@@ -312,52 +312,6 @@ class TasksStore(
         }
     }
 
-    init {
-        require(maxPlans > 0 && maxFeedVersions > 0 && maxFeedItemsPerConversation > 0 && maxFeedTextChars > 0)
-        if (cache != null) scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val cached = try { cache.read() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            if (!cached.isNullOrEmpty()) synchronized(todosLock) {
-                if (answered == null && _todos.value.isEmpty()) { written = cached; _todos.value = cached }
-            }
-        }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            connection.events.collect { e ->
-                when (e) {
-                    is TodosEvent -> requestTodosReload(immediate = false)
-                    is persona.core.contracts.SessionsListEvent -> agentLookup.refresh()
-                    is AssistantFeedEvent -> {
-                        api.noteFeedOwner(e.item, e.manager)
-                        received(listOf(e.item))
-                        if (e.item.kind == "task") ensureTodo(e.item.ref, e.item.todoWriteSeq)
-                        e.item.plan?.let(::ensurePlanTodos)
-                    }
-                    is TaskPlanEvent -> {
-                        putPlans(mapOf(e.plan.id to e.plan))
-                        ensurePlanTodos(e.plan)
-                    }
-                    is AssistantViewEvent -> cards.view(e.conversation, e.view)
-                    is AssistantViewActionEvent -> cards.answer(e.conversation, e.action)
-                    is AssistantViewBlockEvent -> cards.block(e.conversation, e.key)
-                    is AssistantSurfaceStreamEvent -> cards.surfaceStream(e)
-                    else -> Unit
-                }
-            }
-        }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            connection.state.collect {
-                if (it == ConnectionState.Online) {
-                    reloadTodos()
-                    agentLookup.refresh()
-                    loaded.value.forEach(::load)
-                    refreshPushIntercepts()
-                } else {
-                    heldPushesRevision.incrementAndGet()
-                    _heldPushesLoading.value = false
-                }
-            }
-        }
-    }
-
     /** Refresh only while the main Assistant page is visible or a hub reconnects; older responses cannot land late. */
     fun refreshPushIntercepts() {
         scope.launch {
@@ -1620,6 +1574,52 @@ class TasksStore(
                 if (current == captured) {
                     later.update { it - card.id }
                     received(listOf(restored))
+                }
+            }
+        }
+    }
+
+    init {
+        require(maxPlans > 0 && maxFeedVersions > 0 && maxFeedItemsPerConversation > 0 && maxFeedTextChars > 0)
+        if (cache != null) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val cached = try { cache.read() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            if (!cached.isNullOrEmpty()) synchronized(todosLock) {
+                if (answered == null && _todos.value.isEmpty()) { written = cached; _todos.value = cached }
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.events.collect { e ->
+                when (e) {
+                    is TodosEvent -> requestTodosReload(immediate = false)
+                    is persona.core.contracts.SessionsListEvent -> agentLookup.refresh()
+                    is AssistantFeedEvent -> {
+                        api.noteFeedOwner(e.item, e.manager)
+                        received(listOf(e.item))
+                        if (e.item.kind == "task") ensureTodo(e.item.ref, e.item.todoWriteSeq)
+                        e.item.plan?.let(::ensurePlanTodos)
+                    }
+                    is TaskPlanEvent -> {
+                        putPlans(mapOf(e.plan.id to e.plan))
+                        ensurePlanTodos(e.plan)
+                    }
+                    is AssistantViewEvent -> cards.view(e.conversation, e.view)
+                    is AssistantViewActionEvent -> cards.answer(e.conversation, e.action)
+                    is AssistantViewBlockEvent -> cards.block(e.conversation, e.key)
+                    is AssistantSurfaceStreamEvent -> cards.surfaceStream(e)
+                    else -> Unit
+                }
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.state.collect {
+                if (it == ConnectionState.Online) {
+                    reloadTodos()
+                    agentLookup.refresh()
+                    loaded.value.forEach(::load)
+                    refreshPushIntercepts()
+                } else {
+                    heldPushesRevision.incrementAndGet()
+                    _heldPushesLoading.value = false
                 }
             }
         }

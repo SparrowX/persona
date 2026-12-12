@@ -84,11 +84,11 @@ class HandoffCardsUiTest {
     @Test fun theCardsFollowTheStoreNotAPrebuiltList() {
         val at = "2026-11-12T10:00:00Z"
         val plan = TaskPlan("p", "main", listOf(PlanTask("Planned work", todoId = "planned")), "started", at)
-        val active = FeedItem("task-planned", "main", at, "task", "planned", buildJsonObject { put("wake", "active") })
+        val active = FeedItem("task-planned", "main", at, "task", "planned", body = buildJsonObject { put("wake", "active") })
         val planned = hint(AssistantTaskCards.lines(emptyList(),
             listOf(FeedItem("plan", "main", at, "plan", "p"), active), mapOf("p" to plan),
             listOf(Todo("planned", "Planned work", origin = "main", planId = "p"))))
-        val resumed = FeedItem("task-alone", "main", at, "task", "alone", buildJsonObject { put("wake", "resumed") })
+        val resumed = FeedItem("task-alone", "main", at, "task", "alone", body = buildJsonObject { put("wake", "resumed") })
         val alone = hint(AssistantTaskCards.lines(emptyList(), listOf(resumed), emptyMap(),
             listOf(Todo("alone", "Already running", origin = "main"))))
         val broken = hint(AssistantTaskCards.lines(emptyList(),
@@ -118,7 +118,7 @@ class HandoffCardsUiTest {
             Todo("alone", "Already running", origin = "main"),
             Todo("broken", "Broken task", origin = "main", startError = "launcher missing"),
         )
-        api.items = listOf(FeedItem("receipt", "main", at, "receipt", "broken", buildJsonObject { put("state", "failed") }))
+        api.items = listOf(FeedItem("receipt", "main", at, "receipt", "broken", body = buildJsonObject { put("state", "failed") }))
         api.gate.complete(Unit)
         store.load("main")
         rule.waitForIdle()
@@ -132,18 +132,41 @@ class HandoffCardsUiTest {
         rule.onNodeWithText("ALREADY ACTIVE").assertDoesNotExist()
     }
 
+    @Test fun anUnknownRoleWithoutACatalogRendersOneHandleMention() {
+        val at = "2026-11-12T10:00:00Z"
+        val feed = FeedItem("direct", "main", at, "task", "direct-task", body = buildJsonObject {
+            put("preset", "write")
+            put("agent", "opencode")
+        })
+        val hint = hint(AssistantTaskCards.lines(emptyList(), listOf(feed), emptyMap(),
+            listOf(Todo("direct-task", "Draft a test outline", origin = "main"))))
+        val api = Api()
+        val store = TasksStore(api, Connection(), CoroutineScope(Dispatchers.Unconfined))
+        store.reloadTodos()
+        rule.setContent {
+            PersonaTheme {
+                // No LocalCollaborationRoles: the catalog is still unknown, so the handle is the only identity.
+                val host = AssistantTaskHost(store, "main", emptyList(), { it }, {}, { throw it }, {},
+                    collaborationRolesEnabled = true)
+                DispatchHandoffCards(hint, host)
+            }
+        }
+        rule.onNodeWithText("@write · OpenCode").assertIsDisplayed()
+        rule.onAllNodesWithText("@@write").assertCountEquals(0)
+    }
+
     @Test fun dispatchReceiptsShowTheBindingWhileStartingAndPreferTheAgentThatLinked() {
         val at = "2026-11-12T10:00:00Z"
         val plan = TaskPlan("p", "main", listOf(PlanTask("Review launch notes", todoId = "planned",
             resolved = TaskResolvedLaunch(preset = "review", presetDisplayName = "Review", agent = "codex"))), "started", at)
         val feed = listOf(
             FeedItem("planned", "main", at, "plan", "p"),
-            FeedItem("direct", "main", "2026-11-12T10:01:00Z", "task", "direct-task", buildJsonObject {
+            FeedItem("direct", "main", "2026-11-12T10:01:00Z", "task", "direct-task", body = buildJsonObject {
                 put("preset", "write")
                 put("preset_display_name", "Write")
                 put("agent", "opencode")
             }),
-            FeedItem("unmatched", "main", "2026-11-12T10:02:00Z", "task", "unmatched-task", buildJsonObject {
+            FeedItem("unmatched", "main", "2026-11-12T10:02:00Z", "task", "unmatched-task", body = buildJsonObject {
                 put("agent", "agy")
             }),
         )

@@ -3,15 +3,40 @@ package hub
 import (
 	"cmp"
 	"context"
+	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 type requestClient struct {
-	Platform string
-	Version  string
-	Instance string
+	Platform       string
+	Version        string
+	Instance       string
+	ClientProtocol int
+	MinHubProtocol int
+	Build          int
+}
+
+func declaredClient(r *http.Request) requestClient {
+	client := requestClientOf(r.Context())
+	var query url.Values
+	if r.URL.Path == "/api/v1/ws" {
+		query = r.URL.Query()
+	}
+	number := func(header, param string) int {
+		value, err := strconv.Atoi(cmp.Or(r.Header.Get(header), query.Get(param)))
+		if err != nil || value < 0 {
+			return 0
+		}
+		return value
+	}
+	client.ClientProtocol = number("X-Persona-Client-Protocol", "client_protocol")
+	client.MinHubProtocol = number("X-Persona-Min-Hub-Protocol", "min_hub_protocol")
+	client.Build = number("X-Persona-App-Build", "app_build")
+	return client
 }
 
 type requestClientKey struct{}

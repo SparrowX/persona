@@ -53,6 +53,17 @@ func historyReasonText(l i18n.Lang, r historyReason) string {
 		return r.Text
 	}
 	key := "assistant-kb_history.reason_" + r.Code
+	if r.Args["minutes"] == "" && r.Args["seconds"] != "" {
+		if i18n.Has(key + "_seconds") {
+			key += "_seconds"
+		} else if i18n.Has(key) && strings.Contains(i18n.T(l, key), "{minutes}") {
+			s := r.String()
+			if r.Text != "" {
+				s += ": " + r.Text
+			}
+			return s
+		}
+	}
 	if r.Code == "" || !i18n.Has(key) {
 		s := r.String()
 		if r.Text != "" {

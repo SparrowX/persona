@@ -22,21 +22,23 @@ export function chartKind(item: UIItem): "bar" | "line" {
 export function ChartFrame({ item, compact, colors, children }: { item: UIItem; compact?: boolean; colors?: string[]; children: ReactNode }) {
   const series = item.series ?? [];
   const kind = chartKind(item);
+  const right = series.some((s) => s.axis === "right") || [...(item.reference_lines ?? []), ...(item.reference_bands ?? [])].some((a) => a.axis === "right");
   const title = item.title;
   const swatches = colors ?? seriesColors(series);
   return (
     <div className={cx(compact ? "px-4 py-2" : "px-4 pt-3 pb-2.5")}>
-      {(title || series.length > 1 || (item.unit && !compact)) && (
+      {(title || series.length > 1 || (item.unit && !compact) || (right && item.right_unit && !compact)) && (
         <div className="mb-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
           {title && <h4 className={cx("min-w-0 truncate font-medium text-ink-2", compact ? "text-[11.5px]" : "text-[12.5px]")}>{title}</h4>}
           {/* the axis' numbers are in the unit: say it once */}
           {item.unit && !compact && <span className="-ml-1.5 shrink-0 truncate text-[11px] text-ink-3">{title ? `· ${item.unit}` : item.unit}</span>}
+          {right && item.right_unit && !compact && <span data-right-unit className="-ml-1.5 shrink-0 truncate text-[11px] text-ink-3">{title || item.unit ? `· ${item.right_unit}` : item.right_unit}</span>}
           <span className="flex-1" />
           {series.length > 1 && (
             <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
               {series.map((s, i) => (
                 <span key={i} className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-ink-2">
-                  {kind === "bar" ? (
+                  {(s.kind ?? kind) === "bar" || (s.kind ?? kind) === "area" ? (
                     <span aria-hidden className="inline-block size-2 rounded-[2px]" style={{ background: swatches[i] }} />
                   ) : (
                     <span aria-hidden className="inline-block h-[2px] w-3 rounded-full" style={{ background: swatches[i] }} />

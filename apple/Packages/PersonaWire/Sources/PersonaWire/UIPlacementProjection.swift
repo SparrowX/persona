@@ -125,6 +125,7 @@ public struct UIPlacementProjection: Equatable, Sendable {
         let requiresOrderAdoption: Bool
         let hasOverride: Bool
         let hasOrderOverride: Bool
+        let visibilities: [UIPlacementVisibility]
         let variants: [UIPlacementEntryVariantID]
         let hasVariantOverride: Bool
     }
@@ -144,12 +145,14 @@ public struct UIPlacementProjection: Equatable, Sendable {
             let requiresAdoption = !accepted.contains(entry.id)
             if requiresAdoption && recommendation.digest.isEmpty { continue }
             let supported = region.entryVariants[entry.id] ?? []
-            let variants = entryChoices.first { $0.id == entry.id }?.variants?.filter(supported.contains) ?? []
+            let choices = entryChoices.first { $0.id == entry.id }
+            let variants = choices?.variants?.filter(supported.contains) ?? []
+            let visibilities = choices?.visibilities?.filter(UIPlacementVisibility.all.contains) ?? UIPlacementVisibility.all
             entries[entry.id] = EditEntry(requiresAdoption: requiresAdoption,
                                          requiresOrderAdoption: !named.contains(entry.id),
                                          hasOverride: device?.visibility != nil,
                                          hasOrderOverride: !region.defaultOrder.isEmpty && local?.order?.contains(entry.id) == true,
-                                         variants: variants, hasVariantOverride: device?.variant.map(variants.contains) == true)
+                                         visibilities: visibilities, variants: variants, hasVariantOverride: device?.variant.map(variants.contains) == true)
         }
         return entries
     }

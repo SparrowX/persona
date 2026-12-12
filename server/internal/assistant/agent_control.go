@@ -583,6 +583,10 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 				return Todo{}, false, errors.New("a takeover keeps the previous task contract. Adopt the Agent first, then use task_scope to change work_mode or completion_mode")
 			}
 		}
+	} else if opts.contract != nil {
+		if err := taskapp.ValidateDeliveryMode(s.deliveryGate(ctx), "", opts.contract.CompletionMode); err != nil {
+			return Todo{}, false, err
+		}
 	}
 	title, retitle := s.adoptedTitle(ctx, c, title, prompt)
 	row := s.newTaskTodoRow(ctx, "todo_"+randomHex(8), title, notes, self, "", "", "", "", "")

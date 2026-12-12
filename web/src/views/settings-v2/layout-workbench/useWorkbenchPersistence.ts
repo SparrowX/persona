@@ -7,20 +7,247 @@ import {
   patchPublicUIPlacements,
   type PrivatePlacementPatchResult,
   type PublicPlacementPatchResult,
+  type PublicPlacements,
 } from "../../../lib/ui-placements-client";
 import type { UIPlacementEdit } from "../../../lib/ui-placements-edits";
+import { effectiveUIPlacements } from "../../../lib/ui-placements-effective";
 import type { UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
-import { uIPlacementScope, type UIPlacementScope } from "../../../lib/ui-placements-wire";
+import {
+  uIPlacementEntryVariantID,
+  uIPlacementID,
+  uIPlacementRegionID,
+  uIPlacementScope,
+  uIPlacementSlotID,
+  uIPlacementVariantID,
+  type UIPlacementID,
+  type UIPlacementScope,
+} from "../../../lib/ui-placements-wire";
 import { toast } from "../../../ui/atoms";
 import {
+  buildSingleEditUndo,
   captureLayoutHistoryPayload,
+  extractScopeOverrides,
   fingerprintLayoutPayload,
   layoutHistoryStore,
+  type LayoutHistoryOwner,
   type LayoutHistoryPayload,
+  type LayoutLeafChange,
 } from "../interface-layout-history";
 import { applyOptimisticPlacementEdits } from "../interface-layout-model";
+import type { UndoToastItem } from "./UndoToast";
 import type { PendingPublicPreview, WorkbenchLayout } from "./useWorkbenchLayout";
 import { scopeLabelFor } from "./useWorkbenchNavigation";
+
+export interface PendingSingleEditUndo extends UndoToastItem {
+  owner: LayoutHistoryOwner;
+  changes?: readonly LayoutLeafChange[];
+  localUndo?: () => void;
+}
+
+function ownerOfSnapshot(snapshot: PublicPlacements): LayoutHistoryOwner {
+  if (snapshot.layout.owner.kind === "assistant_private") {
+    return { kind: "assistant_private", managerId: snapshot.layout.owner.manager_id };
+  }
+  return { kind: "hub_public", managerId: snapshot.layout.owner.manager_id };
+}
+
+/**
+ * Derive exact per-leaf before/after deltas for a PATCH batch against `snapshot` at `scope`
+ * so `buildSingleEditUndo` reverts ONLY the leaves touched by this single edit.
+ */
+export function extractLeafChangesFromOps(
+  snapshot: PublicPlacements,
+  scope: UIPlacementScope,
+  operations: readonly UIPlacementEdit[],
+): LayoutLeafChange[] {
+  const prevOverrides = extractScopeOverrides(snapshot.layout.overrides, scope);
+  const prevByRegion = new Map(prevOverrides.map((region) => [region.region_id, region]));
+  const projectedByRegion = new Map(
+    effectiveUIPlacements(snapshot, scope).map((bucket) => [bucket.region_id as string, bucket]),
+  );
+
+  const leafMap = new Map<string, LayoutLeafChange>();
+  const orderBeforeByRegion = new Map<string, readonly UIPlacementID[] | null>();
+  const orderCurrentByRegion = new Map<string, UIPlacementID[]>();
+  const adoptedByRegion = new Map<string, UIPlacementID[]>();
+
+  const ensureOrderTrack = (regionId: string) => {
+    if (orderCurrentByRegion.has(regionId)) return;
+    const prevRegion = prevByRegion.get(regionId);
+    const prevExplicitOrder = prevRegion?.order?.length ? prevRegion.order.map(uIPlacementID) : null;
+    orderBeforeByRegion.set(regionId, prevExplicitOrder);
+    if (prevExplicitOrder) {
+      orderCurrentByRegion.set(regionId, [...prevExplicitOrder]);
+    } else {
+      const liveIds = (projectedByRegion.get(regionId)?.entries ?? [])
+        .filter((entry) => entry.binding && entry.visibility)
+        .map((entry) => entry.id);
+      const adopted = adoptedByRegion.get(regionId) ?? [];
+      const merged = [...liveIds];
+      for (const id of adopted) {
+        if (!merged.includes(id)) merged.push(id);
+      }
+      orderCurrentByRegion.set(regionId, merged);
+    }
+  };
+
+  for (const op of operations) {
+    if (op.op === "adopt_recommendation") {
+      for (const conf of op.confirmed) {
+        if (conf.leaf !== "binding" || !conf.target.id) continue;
+        const list = adoptedByRegion.get(conf.target.region_id) ?? [];
+        if (!list.includes(conf.target.id)) list.push(conf.target.id);
+        adoptedByRegion.set(conf.target.region_id, list);
+      }
+      continue;
+    }
+
+    const regionId = op.target.region_id;
+    const prevRegion = prevByRegion.get(regionId);
+
+    if (op.op === "set_visibility" && op.target.id) {
+      const key = `${regionId}:${op.target.id}:visibility`;
+      const prevEntry = prevRegion?.entries?.find((e) => e.id === op.target.id);
+      const existing = leafMap.get(key);
+      const before = existing && existing.leaf === "visibility" ? existing.before : (prevEntry?.visibility ?? null);
+      leafMap.set(key, {
+        target: { region_id: regionId, id: op.target.id },
+        leaf: "visibility",
+        before,
+        after: op.visibility,
+      });
+    } else if (op.op === "set_slot" && op.target.id) {
+      const key = `${regionId}:${op.target.id}:slot`;
+      const prevEntry = prevRegion?.entries?.find((e) => e.id === op.target.id);
+      const existing = leafMap.get(key);
+      const before =
+        existing && existing.leaf === "slot"
+          ? existing.before
+          : prevEntry?.slot
+            ? uIPlacementSlotID(prevEntry.slot)
+            : null;
+      leafMap.set(key, {
+        target: { region_id: regionId, id: op.target.id },
+        leaf: "slot",
+        before,
+        after: op.slot,
+      });
+    } else if (op.op === "set_entry_variant" && op.target.id) {
+      const key = `${regionId}:${op.target.id}:entry_variant`;
+      const prevEntry = prevRegion?.entries?.find((e) => e.id === op.target.id);
+      const existing = leafMap.get(key);
+      const before =
+        existing && existing.leaf === "entry_variant"
+          ? existing.before
+          : prevEntry?.entry_variant
+            ? uIPlacementEntryVariantID(prevEntry.entry_variant)
+            : null;
+      leafMap.set(key, {
+        target: { region_id: regionId, id: op.target.id },
+        leaf: "entry_variant",
+        before,
+        after: op.variant,
+      });
+    } else if (op.op === "set_limit") {
+      const key = `${regionId}::limit`;
+      const existing = leafMap.get(key);
+      const before = existing && existing.leaf === "limit" ? existing.before : (prevRegion?.limit ?? null);
+      leafMap.set(key, {
+        target: { region_id: regionId },
+        leaf: "limit",
+        before,
+        after: op.limit,
+      });
+    } else if (op.op === "set_variant") {
+      const key = `${regionId}::variant`;
+      const existing = leafMap.get(key);
+      const before =
+        existing && existing.leaf === "variant"
+          ? existing.before
+          : prevRegion?.variant
+            ? uIPlacementVariantID(prevRegion.variant)
+            : null;
+      leafMap.set(key, {
+        target: { region_id: regionId },
+        leaf: "variant",
+        before,
+        after: op.variant,
+      });
+    } else if (op.op === "move_before" && op.target.id) {
+      ensureOrderTrack(regionId);
+      const order = orderCurrentByRegion.get(regionId)!;
+      if (!order.includes(op.target.id)) order.push(op.target.id);
+      if (!order.includes(op.before_id)) order.push(op.before_id);
+      const fromIdx = order.indexOf(op.target.id);
+      if (fromIdx >= 0) order.splice(fromIdx, 1);
+      const beforeIdx = order.indexOf(op.before_id);
+      if (beforeIdx >= 0) order.splice(beforeIdx, 0, op.target.id);
+      else order.push(op.target.id);
+    } else if (op.op === "clear_override") {
+      if (op.leaf === "limit") {
+        const key = `${regionId}::limit`;
+        const existing = leafMap.get(key);
+        const before = existing && existing.leaf === "limit" ? existing.before : (prevRegion?.limit ?? null);
+        leafMap.set(key, { target: { region_id: regionId }, leaf: "limit", before, after: null });
+      } else if (op.leaf === "variant") {
+        const key = `${regionId}::variant`;
+        const existing = leafMap.get(key);
+        const before =
+          existing && existing.leaf === "variant"
+            ? existing.before
+            : prevRegion?.variant
+              ? uIPlacementVariantID(prevRegion.variant)
+              : null;
+        leafMap.set(key, { target: { region_id: regionId }, leaf: "variant", before, after: null });
+      } else if (op.leaf === "order" && op.target.id) {
+        ensureOrderTrack(regionId);
+        const order = orderCurrentByRegion.get(regionId)!;
+        const idx = order.indexOf(op.target.id);
+        if (idx >= 0) order.splice(idx, 1);
+      } else if (op.target.id) {
+        const prevEntry = prevRegion?.entries?.find((e) => e.id === op.target.id);
+        if (op.leaf === "visibility") {
+          const key = `${regionId}:${op.target.id}:visibility`;
+          const existing = leafMap.get(key);
+          const before = existing && existing.leaf === "visibility" ? existing.before : (prevEntry?.visibility ?? null);
+          leafMap.set(key, { target: { region_id: regionId, id: op.target.id }, leaf: "visibility", before, after: null });
+        } else if (op.leaf === "slot") {
+          const key = `${regionId}:${op.target.id}:slot`;
+          const existing = leafMap.get(key);
+          const before =
+            existing && existing.leaf === "slot"
+              ? existing.before
+              : prevEntry?.slot
+                ? uIPlacementSlotID(prevEntry.slot)
+                : null;
+          leafMap.set(key, { target: { region_id: regionId, id: op.target.id }, leaf: "slot", before, after: null });
+        } else if (op.leaf === "entry_variant") {
+          const key = `${regionId}:${op.target.id}:entry_variant`;
+          const existing = leafMap.get(key);
+          const before =
+            existing && existing.leaf === "entry_variant"
+              ? existing.before
+              : prevEntry?.entry_variant
+                ? uIPlacementEntryVariantID(prevEntry.entry_variant)
+                : null;
+          leafMap.set(key, { target: { region_id: regionId, id: op.target.id }, leaf: "entry_variant", before, after: null });
+        }
+      }
+    }
+  }
+
+  const changes: LayoutLeafChange[] = [...leafMap.values()];
+  for (const [rawRegionId, afterOrder] of orderCurrentByRegion) {
+    const beforeOrder = orderBeforeByRegion.get(rawRegionId) ?? null;
+    changes.push({
+      target: { region_id: uIPlacementRegionID(rawRegionId) },
+      leaf: "order",
+      before: beforeOrder,
+      after: afterOrder.length ? afterOrder : null,
+    });
+  }
+  return changes;
+}
 
 export function useWorkbenchPersistence(
   {
@@ -33,9 +260,13 @@ export function useWorkbenchPersistence(
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   const [privateSaving, setPrivateSaving] = useState(false);
   const [privateConflictNotice, setPrivateConflictNotice] = useState<string | null>(null);
+  const [pendingUndo, setPendingUndo] = useState<PendingSingleEditUndo | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const undoSeqRef = useRef(0);
 
   useEffect(() => {
     setPrivateConflictNotice(null);
+    setPendingUndo(null);
   }, [shownManagerId]);
 
   // Local Layout History snapshot, fingerprint, and anti-churn session lifecycle (per scope).
@@ -88,8 +319,10 @@ export function useWorkbenchPersistence(
     };
   }, []);
 
+  const dismissUndo = useCallback(() => setPendingUndo(null), []);
+
   const applyLocalEdit = useCallback(
-    (edit: () => void) => {
+    (edit: () => void, undoMeta?: { label?: string; undo?: () => void }) => {
       const preEditPayload = latestSessionRef.current.payload;
       edit();
       const postPayload = captureLayoutHistoryPayload({
@@ -101,6 +334,16 @@ export function useWorkbenchPersistence(
         overviewPrefs: getOverviewPrefs(),
       });
       layoutHistoryStore.recordEdit(effectiveScope, preEditPayload, postPayload);
+      if (undoMeta?.undo) {
+        undoSeqRef.current += 1;
+        setPendingUndo({
+          id: `undo-local-${undoSeqRef.current}`,
+          label: undoMeta.label ?? t("settings-ui-layout.undo_saved_generic"),
+          scope: effectiveScope,
+          owner: { kind: "hub_public", managerId: snapshot?.layout.owner.manager_id },
+          localUndo: undoMeta.undo,
+        });
+      }
     },
     [effectiveScope, privateSnapshot, shownManagerId, snapshot],
   );
@@ -113,6 +356,8 @@ export function useWorkbenchPersistence(
         scope?: "global" | UIPlacementFormFactor | UIPlacementScope;
         successToast?: string;
         skipHistory?: boolean;
+        skipUndo?: boolean;
+        undoLabel?: string;
       },
     ): Promise<PublicPlacementPatchResult | null> => {
       if (!operations.length) return null;
@@ -128,18 +373,23 @@ export function useWorkbenchPersistence(
         return null;
       }
       const preEditPayload = latestSessionRef.current.payload;
-      const targetScope = opts?.scope !== undefined ? opts.scope : effectiveScope;
+      const targetScope = uIPlacementScope(opts?.scope !== undefined ? opts.scope : effectiveScope);
       const preTargetPayload =
         targetScope === effectiveScope
           ? preEditPayload
           : captureLayoutHistoryPayload({
               publicSnapshot: snapshot,
               privateSnapshot,
-              scope: uIPlacementScope(targetScope),
+              scope: targetScope,
               managerId: shownManagerId,
               sidebarPrefs,
               overviewPrefs,
             });
+      const leafChanges = !opts?.skipUndo
+        ? extractLeafChangesFromOps(snapshot, targetScope, operations)
+        : [];
+      const patchOwner = ownerOfSnapshot(snapshot);
+
       if (onPendingPreview && targetScope === effectiveScope) {
         onPendingPreview({
           baseSnapshot: snapshot,
@@ -159,6 +409,20 @@ export function useWorkbenchPersistence(
         if (result.status === "saved") {
           if (!opts?.skipHistory) {
             layoutHistoryStore.recordEdit(targetScope, preTargetPayload);
+          }
+          if (!opts?.skipUndo && leafChanges.length > 0) {
+            const candidate = buildSingleEditUndo(targetScope, patchOwner, leafChanges);
+            if (candidate.operations.length > 0) {
+              undoSeqRef.current += 1;
+              setPendingUndo({
+                id: `undo-pub-${undoSeqRef.current}`,
+                label: opts?.undoLabel ?? t("settings-ui-layout.undo_saved_generic"),
+                scope: targetScope,
+                showScopeBadge: targetScope !== effectiveScope,
+                owner: patchOwner,
+                changes: leafChanges,
+              });
+            }
           }
           if (opts?.successToast) toast(opts.successToast, "ok");
         } else if (result.status === "conflict") {
@@ -210,7 +474,7 @@ export function useWorkbenchPersistence(
   const runPrivatePlacementPatch = useCallback(
     async (
       operations: readonly UIPlacementEdit[],
-      opts?: { successToast?: string; skipHistory?: boolean },
+      opts?: { successToast?: string; skipHistory?: boolean; skipUndo?: boolean; undoLabel?: string },
     ): Promise<PrivatePlacementPatchResult | null> => {
       if (!operations.length) return null;
       if (!privateSnapshot || privateReadOnlyReason || privateSnapshot.layout.owner.manager_id !== shownManagerId) {
@@ -226,6 +490,11 @@ export function useWorkbenchPersistence(
         return null;
       }
       const preEditPayload = latestSessionRef.current.payload;
+      const leafChanges = !opts?.skipUndo
+        ? extractLeafChangesFromOps(privateSnapshot, effectiveScope, operations)
+        : [];
+      const patchOwner = ownerOfSnapshot(privateSnapshot);
+
       setPrivateSaving(true);
       setPrivateConflictNotice(null);
       try {
@@ -238,6 +507,19 @@ export function useWorkbenchPersistence(
         if (result.status === "saved") {
           if (!opts?.skipHistory) {
             layoutHistoryStore.recordEdit(effectiveScope, preEditPayload);
+          }
+          if (!opts?.skipUndo && leafChanges.length > 0) {
+            const candidate = buildSingleEditUndo(effectiveScope, patchOwner, leafChanges);
+            if (candidate.operations.length > 0) {
+              undoSeqRef.current += 1;
+              setPendingUndo({
+                id: `undo-priv-${undoSeqRef.current}`,
+                label: opts?.undoLabel ?? t("settings-ui-layout.undo_saved_generic"),
+                scope: effectiveScope,
+                owner: patchOwner,
+                changes: leafChanges,
+              });
+            }
           }
           if (opts?.successToast) toast(opts.successToast, "ok");
         } else if (result.status === "conflict") {
@@ -263,6 +545,49 @@ export function useWorkbenchPersistence(
     [assistantName, effectiveScope, explicitPatchScope, formFactor, privateReadOnlyReason, privateSnapshot, shownManagerId],
   );
 
+  const executeSingleEditUndo = useCallback(async () => {
+    if (!pendingUndo || undoing) return;
+    if (pendingUndo.localUndo) {
+      setUndoing(true);
+      try {
+        pendingUndo.localUndo();
+        setPendingUndo(null);
+        toast(t("settings-ui-layout.undo_done"), "ok");
+      } finally {
+        setUndoing(false);
+      }
+      return;
+    }
+    if (!pendingUndo.changes?.length) {
+      setPendingUndo(null);
+      return;
+    }
+    const plan = buildSingleEditUndo(pendingUndo.scope, pendingUndo.owner, pendingUndo.changes);
+    if (!plan.operations.length) {
+      setPendingUndo(null);
+      return;
+    }
+    setUndoing(true);
+    try {
+      const result =
+        plan.owner.kind === "assistant_private"
+          ? await runPrivatePlacementPatch(plan.operations, {
+              skipUndo: true,
+              successToast: t("settings-ui-layout.undo_done"),
+            })
+          : await runPlacementPatch(plan.operations, {
+              scope: plan.scope,
+              skipUndo: true,
+              successToast: t("settings-ui-layout.undo_done"),
+            });
+      if (result?.status === "saved") {
+        setPendingUndo(null);
+      }
+    } finally {
+      setUndoing(false);
+    }
+  }, [pendingUndo, runPlacementPatch, runPrivatePlacementPatch, undoing]);
+
   const clearHistory = () => {
     layoutHistoryStore.clearScope(effectiveScope);
     toast(t("settings-ui-layout.history_cleared", { scope: scopeLabelFor(effectiveScope) }), "info");
@@ -271,6 +596,7 @@ export function useWorkbenchPersistence(
   return {
     saving, privateSaving, conflictNotice, setConflictNotice, privateConflictNotice, setPrivateConflictNotice,
     runPlacementPatch, runPrivatePlacementPatch, applyLocalEdit,
+    pendingUndo, undoing, executeSingleEditUndo, dismissUndo,
     currentPayload, currentPayloadFingerprint, historyEntries, clearHistory,
     removeHistoryEntry: (entryId: string) => layoutHistoryStore.removeEntry(effectiveScope, entryId),
   };

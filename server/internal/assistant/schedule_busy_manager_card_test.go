@@ -228,7 +228,7 @@ func TestSessionBusyLeavesOutOnlyManagerCards(t *testing.T) {
 			}
 			// The owner's message waits for its receipt; the snapshot carries the cards on as they are.
 			r.s.fleetTakeSnapshot(Snapshot{Sessions: []SessionView{{MachineID: "server", SessionID: sid,
-				Undelivered: []proto.UndeliveredMessage{{ID: "m1", Text: "Redo it.", At: time.Now(), Reason: proto.UndeliveredAwaitingReceipt}}}},
+				Undelivered: []proto.UndeliveredMessage{{ID: "m1", Text: "Redo it.", At: time.Now(), State: proto.UndeliveredWaiting, Reason: proto.UndeliveredAwaitingReceipt}}}},
 				Interactions: r.s.workCards()})
 			if row := listed(t, r.s, "server", sid); row.State != proto.StateNeedsYou || row.PendingInteractions != 1 {
 				t.Fatalf("still needs_you with the card: %+v", row)

@@ -35,6 +35,7 @@ func TestPresentationBatchAdoptsOnlyConfirmedLeaves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	current.EntryPresentation = true
 	target := assistantwire.UIPlacementTarget{Scope: "web:regular", RegionID: "core/actions", ID: "core/item"}
 	adopt := func(revision assistantwire.UIPlacementRevision, leaf assistantwire.UIPlacementLeaf) assistantwire.UIPlacementOp {
 		return assistantwire.UIPlacementOp{Op: "adopt_recommendation", Revision: revision, RecommendationDigest: rec.Digest,
@@ -68,7 +69,7 @@ func TestPresentationBatchAdoptsOnlyConfirmedLeaves(t *testing.T) {
 
 func TestClearPresentationPreservesUnknownFieldsByID(t *testing.T) {
 	rec := presentationCatalog()
-	current := uiplacementsadapt.Record{Stored: json.RawMessage(`{
+	current := uiplacementsadapt.Record{EntryPresentation: true, Stored: json.RawMessage(`{
 		"owner":{"kind":"hub_public","hub_scope":"example-hub","manager_id":"layout-manager"},"revision":"first",
 		"baseline":[{"scope":"global","region_id":"core/actions","entries":[{"id":"core/item","binding":{"hosts":["web"],"future":1},"visibility":"pinned","slot":"bottom","variant":"bar"}]}],
 		"overrides":[{"scope":"web:regular","region_id":"core/actions","variant":"dense","entries":[
@@ -96,6 +97,7 @@ func TestClearPresentationPreservesUnknownFieldsByID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plain.EntryPresentation = true
 	reset := patchLayout(t, plain, rec, "second",
 		assistantwire.UIPlacementOp{Op: "set_slot", Target: &target, Slot: "inline"},
 		assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: "more"}, clearSlot,
@@ -244,6 +246,10 @@ func TestEntryPresentationInheritsEachLeafAcrossSheets(t *testing.T) {
 	}
 	target := assistantwire.UIPlacementTarget{Scope: "web:regular", RegionID: "core/actions", ID: "core/item"}
 	updated := patchLayout(t, current, rec, "second", assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: "more"})
+	if entry := updated.Receipt.Layout.Overrides[0].Entries[0]; entry.Variant != "" || entry.Slot != "" || entry.Visibility != "more" {
+		t.Fatalf("legacy receipt exposed a presentation leaf: %+v", entry)
+	}
+	updated.EntryPresentation = true
 	for _, sample := range []struct {
 		scope      assistantwire.UIPlacementScope
 		slot       assistantwire.UIPlacementSlotID
@@ -260,7 +266,11 @@ func TestEntryPresentationInheritsEachLeafAcrossSheets(t *testing.T) {
 			Scope: sample.scope, RegionID: target.RegionID, Variant: "dense", Entries: []assistantwire.UIPlacementEntry{want},
 		}}}.check(t, updated, rec)
 	}
-	if entry := updated.Receipt.Layout.Overrides[0].Entries[0]; entry.Variant != "" || entry.Slot != "inline" {
+	state, err := uiplacementsadapt.Read(updated, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry := state.Layout.Overrides[0].Entries[0]; entry.Variant != "" || entry.Slot != "inline" {
 		t.Fatalf("old write materialized or erased a leaf: %+v", entry)
 	}
 }

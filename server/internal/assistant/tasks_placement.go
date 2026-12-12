@@ -1339,10 +1339,10 @@ func (s *Service) taskDispatchSpace(ctx context.Context, supervisor string) stri
 	return space
 }
 
-func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func(assistantwire.LaunchDraftInput) kitoutcome.Of[launch.LaunchDraft, launch.Fail], keep *models.TierKeep, target ...*Device) (assistantwire.ResolvedLaunchWire, *models.TierPick, models.StartAgent, map[string]any, error) {
-	if draftFn == nil {
-		draftFn = launchadapt.DraftFromTaskPlan
-	}
+// planTaskLaunchReq is the part of t's dispatch request that chooses what it starts: its draft, its space, the
+// direction lead whose pin it follows and whether it skips the model defaults. resolvePlanTask starts t with it and
+// fallbackTaskLauncher judges the computers t could start on with it, so the two never disagree on the launcher.
+func (s *Service) planTaskLaunchReq(ctx context.Context, t *PlanTask) models.LaunchResolveReq {
 	launcher, model, perm := t.Launcher, t.Model, t.Permission
 	if t.defaulted {
 		launcher = ""
@@ -1353,17 +1353,25 @@ func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func
 	if t.CallerPermission != nil && !t.preservePermission {
 		perm = *t.CallerPermission
 	}
+	return models.LaunchResolveReq{
+		Draft: assistantwire.LaunchDraftInput{Machine: t.Machine, Pool: t.Pool, Workdir: t.Cwd, Host: t.Host, Preset: t.Tier, Runtime: t.Runtime, Channel: t.Channel, Launcher: launcher, Model: model, Effort: t.Effort, Speed: t.Speed, Capability: t.Capability, LegacyPermissionMode: perm, ReadonlyWork: t.Readonly, Todo: t.TodoID},
+		Space: s.taskDispatchSpace(ctx, t.Supervisor), DirectionID: s.taskPinDirection(ctx, t), TaskDispatch: true,
+		SkipModelDefaults: t.LauncherDefaultModel, RequireLauncher: t.Pool != "",
+	}
+}
+
+func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func(assistantwire.LaunchDraftInput) kitoutcome.Of[launch.LaunchDraft, launch.Fail], keep *models.TierKeep, target ...*Device) (assistantwire.ResolvedLaunchWire, *models.TierPick, models.StartAgent, map[string]any, error) {
+	if draftFn == nil {
+		draftFn = launchadapt.DraftFromTaskPlan
+	}
 	var tgt *Device
 	if len(target) > 0 {
 		tgt = target[0]
 	}
 	var agent models.StartAgent
-	req := models.LaunchResolveReq{
-		Draft:   assistantwire.LaunchDraftInput{Machine: t.Machine, Pool: t.Pool, Workdir: t.Cwd, Host: t.Host, Preset: t.Tier, Runtime: t.Runtime, Channel: t.Channel, Launcher: launcher, Model: model, Effort: t.Effort, Speed: t.Speed, Capability: t.Capability, LegacyPermissionMode: perm, ReadonlyWork: t.Readonly, Todo: t.TodoID},
-		DraftFn: draftFn, Space: s.taskDispatchSpace(ctx, t.Supervisor), DirectionID: s.taskPinDirection(ctx, t), Keep: keep, TaskDispatch: true, DescribePreset: true, Target: tgt, SkipModelDefaults: t.LauncherDefaultModel,
-		RequireLauncher: t.Pool != "", OutAgent: &agent,
-		FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
-	}
+	req := s.planTaskLaunchReq(ctx, t)
+	req.DraftFn, req.Keep, req.DescribePreset, req.Target, req.OutAgent = draftFn, keep, true, tgt, &agent
+	req.FailClosedReadonly, req.Caller = true, assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"}
 	if spawn, ok := ctx.Value(taskSpawnLaunchKey{}).(assistantwire.LaunchCallerInput); ok {
 		req.DraftFn, req.Caller, req.IgnorePresetPermission = launchadapt.DraftFromTaskSpawn, spawn, true
 	}

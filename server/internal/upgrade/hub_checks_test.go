@@ -15,8 +15,39 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/upgrade"
 )
+
+func TestMain(main *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "hub" {
+		if len(os.Args) != 4 || os.Args[2] != "preflight" || os.Args[3] != upgrade.PreflightDatabaseLedgerArg {
+			os.Exit(1)
+		}
+		if err := upgrade.ServeHubPreflight(context.Background(), os.Stdin, os.Stdout, 10); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(main.Run())
+}
+
+func TestCandidatePreflightLegacyWebDevManifest(t *testing.T) {
+	manifest, err := update.ParseManifest([]byte(`{"version":"web-dev-legacy","build":10,
+		"files":{"linux-amd64":{}},"hub_preflight":{"format":1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := hubPolicy(t, string(manifest.HubPreflight)).WithClientFloors(manifest.MinAppBuild, manifest.MinClientProtocol)
+	snapshot := policy.NewSnapshot(manifest.Build, manifest.Protocol)
+	for _, track := range []db.MigrationTrack{db.HubMigrationTrack(), db.ManagerMigrationTrack()} {
+		snapshot.RequireDatabaseStartup(track, 1, db.MigrationCompatibilitySnapshot{Generation: 1, LatestMigration: 419})
+	}
+	checks, err := upgrade.RunHubPreflight(t.Context(), os.Args[0], policy, snapshot)
+	if err != nil || len(checks) != 0 {
+		t.Fatalf("legacy web-dev preflight: %v, %v", checks, err)
+	}
+}
 
 func publishedCandidateRequest(t *testing.T, facts string) string {
 	t.Helper()
@@ -150,11 +181,15 @@ func TestPublishedPolicyAndCandidateAgree(t *testing.T) {
 	if !policy.Declared() || policy.ReadsClients() != enabled {
 		t.Fatalf("unexpected preflight or client inventory requirement: %s", declaration)
 	}
-	var output bytes.Buffer
-	payload := fmt.Sprintf(`{"format":1,"policy":%s,"snapshot":{"build":10,"protocol":%d,"clients":[{"initiating":true}]}}`, declaration, proto.Protocol)
-	if err := upgrade.ServeHubPreflight(t.Context(), strings.NewReader(payload), &output, 10); err != nil ||
-		strings.Contains(output.String(), "initiating_client") != enabled {
-		t.Fatalf("published declaration: %s, %v", &output, err)
+	for _, protocol := range []int{0, proto.Protocol} {
+		payload := fmt.Sprintf(`{"format":1,"policy":%s,"snapshot":{"build":10,"protocol":%d,"clients":[
+			{"initiating":true},{"active":true,"build":%d,"protocol":%d,"min_hub_protocol":%d}]}}`,
+			declaration, protocol, proto.MinAppBuild, proto.MinClientProtocol, proto.Protocol)
+		var output bytes.Buffer
+		if err := upgrade.ServeHubPreflight(t.Context(), strings.NewReader(payload), &output, 10); err != nil ||
+			strings.Contains(output.String(), "initiating_client") != enabled || strings.Contains(output.String(), "active_clients") {
+			t.Fatalf("published declaration with protocol %d: %s, %v", protocol, &output, err)
+		}
 	}
 }
 
@@ -170,7 +205,7 @@ func TestCandidateRejectsInconsistentDeclarations(t *testing.T) {
 		{"missing declaration", `{}`, proto.Protocol},
 		{"null declaration", `null`, proto.Protocol},
 		{"unknown format", `{"format":2}`, proto.Protocol},
-		{"undeclared protocol", string(declaration), 0},
+		{"missing declaration with legacy protocol", `{}`, 0},
 		{"different protocol", string(declaration), proto.Protocol + 1},
 		{"different build floor", fmt.Sprintf(`{"format":1,"client":{"min_app_build":%d}}`, proto.MinAppBuild+1), proto.Protocol},
 		{"different protocol floor", fmt.Sprintf(`{"format":1,"client":{"min_client_protocol":%d}}`, proto.MinClientProtocol+1), proto.Protocol},
@@ -383,7 +418,8 @@ printf '%s' '{"format":1,"checks":[]}'`, true, false},
 }
 
 func TestCandidatePreflightChecksActiveDatabaseWrites(t *testing.T) {
-	payload := publishedCandidateRequest(t, `,"database_generations":{"hub":1,"manager":2}`)
+	const payload = `{"format":1,"policy":{"format":1,"client":{}},"snapshot":{"build":10,"protocol":0,
+		"database_generations":{"hub":1,"manager":2}}}`
 	var out bytes.Buffer
 	if err := upgrade.ServeHubPreflight(t.Context(), strings.NewReader(payload), &out, 10); err != nil {
 		t.Fatal(err)

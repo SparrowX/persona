@@ -41,6 +41,9 @@ func (n *Node) exclusiveRuntime(ctx context.Context) *runtimeConn {
 
 // runtimeOfIn resolves an explicitly selected AGY companion or an exclusive engine runtime before the default lookup.
 func (n *Node) runtimeOfIn(ctx context.Context, name string) *runtimeConn {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return n.runtimeOf(name)
+	}
 	if assistantLauncherPurpose(ctx) {
 		return n.assistantRuntime(name)
 	}
@@ -90,6 +93,9 @@ func (n *Node) agyBridgeLastError() string {
 // startRuntimeIn is startRuntime for a start in ctx: the start host's exclusive engine runtime for a name it offers,
 // else what a terminal host's start would go to. An explicit Companion host accepts only its own runtime.
 func (n *Node) startRuntimeIn(ctx context.Context, name string) (*runtimeConn, string) {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return n.runtimeOf(name), ""
+	}
 	if h := n.exclusiveRuntime(ctx); h != nil {
 		if _, own := h.launcherNamed(name); own {
 			return h, ""
@@ -108,6 +114,9 @@ func (n *Node) startRuntimeIn(ctx context.Context, name string) (*runtimeConn, s
 // desktop companion advertising its own launcher name) stays on that runtime unless the caller
 // explicitly targeted a terminal host or a matching shell/PATH launcher exists.
 func (n *Node) usesAgyPane(ctx context.Context, name, agentType string) bool {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return false
+	}
 	kind := n.startKind(ctx)
 	if assistantLauncherPurpose(ctx) || (kind != proto.EngineHerdr && kind != proto.EngineHerdrCore) ||
 		n.agentKindOf(name, agentType) != agyAgent {
@@ -164,6 +173,9 @@ func (n *Node) engineHostLaunchers(h *runtimeConn) []proto.Launcher {
 // what the caller said (the hub's word, from the form or a task), else a launcher kept in Persona's agent, else the
 // login shell's word for it, else what its name says (launcherAgentType).
 func (n *Node) agentKindOf(name, given string) string {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return agyAgent
+	}
 	if given != "" {
 		return given
 	}

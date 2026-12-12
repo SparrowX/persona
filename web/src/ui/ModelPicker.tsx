@@ -8,6 +8,8 @@ import { customModel, defaultDetail, defaultModel, LAUNCHER_DEFAULT_MODEL_ID, li
 import { localizeModelDescription, localizeModelName } from "../lib/model-copy";
 import { cleanModelId } from "../lib/model-id";
 import { suggestModelId, typedModelProblem } from "../lib/model-id-input";
+import { contextSize } from "../lib/model-panel";
+import { modelQuotaReason } from "../lib/quota";
 import { Collapse, cx, IconButton, Spinner } from "./atoms";
 import { Icon } from "./icons";
 import { ModelIdField } from "./ModelIdField";
@@ -159,9 +161,10 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
               <ModelRow
                 key={m.id}
                 name={localizeModelName(modelName(m), m.id)}
-                detail={modelDetail(m)}
+                detail={[modelDetail(m), m.context_window && t("ui-modelpanel.context", { value: contextSize(m.context_window) })].filter(Boolean).join(" · ")}
                 note={localizeModelDescription(m.description)}
                 badge={isCurrentDefault(m) ? t("ui-modelpicker.current_default") : undefined}
+                cooldown={modelQuotaReason(models.list?.unavailable_models, m.id)}
                 bridgeTier={m.edge_tier === "bridged_stable" || m.edge_tier === "bridged_experimental" ? m.edge_tier : undefined}
                 selected={m === picked}
                 onPick={() => onPick(m.id)}
@@ -224,7 +227,7 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
 
 // A row of the list: the model's name, then the id / concrete model it stands for, or its description when the name
 // already says that (Codex's GPT-5.5-Mini), plus an optional restrained badge for the launcher's current default model.
-function ModelRow({ name, detail, note, badge, bridgeTier, selected, onPick, mono }: { name: string; detail?: string; note?: string; badge?: string; bridgeTier?: "bridged_stable" | "bridged_experimental"; selected: boolean; onPick: () => void; mono?: boolean }) {
+function ModelRow({ name, detail, note, badge, cooldown, bridgeTier, selected, onPick, mono }: { name: string; detail?: string; note?: string; badge?: string; cooldown?: string; bridgeTier?: "bridged_stable" | "bridged_experimental"; selected: boolean; onPick: () => void; mono?: boolean }) {
   const hasSecondary = Boolean(detail || note);
   return (
     <button
@@ -256,6 +259,7 @@ function ModelRow({ name, detail, note, badge, bridgeTier, selected, onPick, mon
           {badge}
         </span>
       )}
+      {cooldown && <span title={cooldown} data-model-cooldown="" className="shrink-0 whitespace-nowrap rounded-full bg-orange-tint px-1.5 py-0.5 text-submeta font-medium text-orange">{t("ui-modelpanel.quota_exhausted")}</span>}
       {selected && <Icon name="check" size={13} stroke={2.5} className="shrink-0 text-accent-ink" />}
     </button>
   );

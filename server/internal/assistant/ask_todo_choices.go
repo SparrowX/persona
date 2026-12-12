@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/larkhost"
@@ -257,7 +258,7 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 			Source: db.DecisionManual, CreatedAt: now.Add(time.Duration(i) * time.Microsecond)})
 	}
 	msg := relayMsg{From: a.TodoID, FromTitle: "待办「" + title + "」", Tool: askAnswerTool, // i18n-ignore: existing relay label
-		Text: renderAskAnswer(a, s.location(ctx), choices, false, false), At: now, QueuedAt: now}
+		Text: askround.AnswerTo(a, s.location(ctx), choices, false, false, false), At: now, QueuedAt: now}
 	var inserted []db.TodoDecisionRow
 	var doneKeys [][2]string
 	err = func() error {

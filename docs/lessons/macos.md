@@ -2,6 +2,12 @@
 
 Pitfalls, unusual behavior, and the decisions made at the time (formerly in `CLAUDE.md`; see `docs/lessons/README.md` for the index). Add new lessons to the relevant section, or create one if none fits.
 
+- A desktop file link and a playing video have different context menu targets (#30475). The latter can contain
+  a signed download URL. Rebuild a clean viewer link for the browser, and recheck the local node and file when
+  the person chooses a native action. The file or the active page can change while the menu is open.
+  Exercise the message wrapper too (#30492). Calling `preventDefault` there suppresses the shell's menu
+  even when the same video works in a standalone file panel.
+
 - Keep Loom screen compilation on `MainActor` (#25254). After the XCTest method became `async`, Loom's recursive
   `Codegen.emit` exhausted a cooperative worker thread's stack and the test exited with `SIGBUS`.
   Profile and screen source reads belong in `PersonaProfile.load`, which runs on the global executor in the Mac package.

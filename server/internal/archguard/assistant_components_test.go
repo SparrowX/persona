@@ -77,6 +77,8 @@ var componentHooks = []struct {
 	{"internal/assistant/sharedresources/hooks.go", 2},
 	// the root's BotMux owner suggestions test: the suggestion it decodes and the fan-out's bound (#7891)
 	{"internal/assistant/botmuxowner/hooks.go", 2},
+	// the root's question read marks test: the bounds of one POST it goes one past (#7891)
+	{"internal/assistant/questionreads/hooks.go", 2},
 }
 
 const componentHooksHint = "move the test that needs it into the component's own package and delete the hook " +

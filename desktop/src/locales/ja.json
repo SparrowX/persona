@@ -1,4 +1,8 @@
 {
+  "file_play_browser": "ブラウザで再生",
+  "file_play_default": "デフォルトのプレーヤーで再生",
+  "file_show_finder": "Finderに表示",
+  "file_open_failed": "ファイルを開けませんでした。ファイルを確認して、もう一度お試しください。",
   "welcome": "Persona に接続",
   "welcome_subtitle": "デバイスのペアリングリンクで1ステップサインイン、または Hub アドレスを入力。Persona Link は任意です。",
   "settings_title": "ローカル設定",

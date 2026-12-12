@@ -13,6 +13,19 @@ import {
 } from "../interface-layout-catalog";
 import { COPY_TARGET_OPTIONS, type TargetScopeMode } from "../interface-layout-model";
 import type { FeedFilter } from "./projection";
+import {
+  createWorkbenchSelection,
+  deriveFloatBarState,
+  deriveRegionPopoverState,
+  selectWorkbenchItem,
+  selectWorkbenchRegion,
+  withSelectionScope,
+  type DerivedFloatBarState,
+  type DerivedRegionPopoverState,
+  type SelectionOverlayAnchor,
+  type WorkbenchSelection,
+  type WorkbenchSelectionSurface,
+} from "./selection";
 
 export interface InterfaceLayoutPageProps {
   onNavigate?: (
@@ -21,16 +34,9 @@ export interface InterfaceLayoutPageProps {
   ) => void;
 }
 
-export interface FloatBarState {
-  regionId: string;
-  itemId: string;
-  anchor: HTMLElement;
-}
+export type FloatBarState = DerivedFloatBarState;
 
-export interface RegionPopoverState {
-  regionId: string;
-  anchor: HTMLElement;
-}
+export type RegionPopoverState = DerivedRegionPopoverState;
 
 export type PreviewHost = "web" | "ios" | "android" | "harmony";
 
@@ -139,10 +145,11 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
   const [restoreAlignRight, setRestoreAlignRight] = useState(false);
   const [, setHistoryClockTick] = useState(0);
   const [openInfoRegionId, setOpenInfoRegionId] = useState<string | null>(null);
-  const [activeRegionId, setActiveRegionId] = useState<string>("core/conversation.header");
-  const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
-  const [floatBar, setFloatBar] = useState<FloatBarState | null>(null);
-  const [regionPopover, setRegionPopover] = useState<RegionPopoverState | null>(null);
+  // Single unified selection state (regionId + itemId + scope + surface) shared across canvas, Feed, Inspector & overlays (#28869 Phase 12-3).
+  const [rawSelection, setRawSelection] = useState<WorkbenchSelection>(() =>
+    createWorkbenchSelection("core/conversation.header", webUIPlacementScope(initialViewport())),
+  );
+  const [overlayAnchor, setOverlayAnchor] = useState<SelectionOverlayAnchor | null>(null);
 
   const workbenchRef = useRef<HTMLDivElement>(null);
   const locateRef = useRef<HTMLDivElement>(null);
@@ -160,6 +167,39 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
   const formFactor = previewViewport;
   const setFormFactor = setPreviewViewport;
   const effectiveScope = editingScope;
+  const selection = useMemo(
+    () => withSelectionScope(rawSelection, editingScope),
+    [editingScope, rawSelection],
+  );
+  const activeRegionId = selection.regionId;
+  const focusedItemId = selection.itemId;
+  const floatBar = useMemo(
+    () => deriveFloatBarState(selection, overlayAnchor),
+    [overlayAnchor, selection],
+  );
+  const regionPopover = useMemo(
+    () => deriveRegionPopoverState(selection, overlayAnchor),
+    [overlayAnchor, selection],
+  );
+
+  const setFloatBar = useCallback((next: FloatBarState | null) => {
+    if (!next) {
+      setOverlayAnchor((cur) => (cur?.kind === "item" ? null : cur));
+      return;
+    }
+    setRawSelection((cur) => selectWorkbenchItem(cur, next.regionId, next.itemId, "canvas"));
+    setOverlayAnchor({ kind: "item", anchor: next.anchor });
+  }, []);
+
+  const setRegionPopover = useCallback((next: RegionPopoverState | null) => {
+    if (!next) {
+      setOverlayAnchor((cur) => (cur?.kind === "region" ? null : cur));
+      return;
+    }
+    setRawSelection((cur) => selectWorkbenchRegion(cur, next.regionId, "canvas"));
+    setOverlayAnchor({ kind: "region", anchor: next.anchor });
+  }, []);
+
   const scopeMode = useMemo(() => scopeModeOf(editingScope), [editingScope]);
   const scopeMismatch = useMemo(
     () => computeScopeMismatch(editingScope, previewHost, previewViewport, activeRegionId, focusedItemId),
@@ -335,9 +375,16 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
   }, [fullscreen]);
 
   const syncCanvasToRegion = useCallback(
-    (regionId: string) => {
+    (regionId: string, opts?: { preserveItem?: boolean; surface?: WorkbenchSelectionSurface }) => {
+      const updateSelection = (targetRegionId: string) => {
+        setRawSelection((cur) =>
+          opts?.preserveItem && cur.regionId === targetRegionId
+            ? cur
+            : selectWorkbenchRegion(cur, targetRegionId, opts?.surface ?? cur.surface),
+        );
+      };
       if (regionId === COMPOSER_SAVED_PROMPTS_REGION) {
-        setActiveRegionId(regionId);
+        updateSelection(regionId);
         setDeckTab("current");
         closeMenu("locate");
         setOpenInfoRegionId(null);
@@ -346,7 +393,7 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
       }
       const region = getWorkbenchRegion(regionId);
       if (!region) return;
-      setActiveRegionId(region.id);
+      updateSelection(region.id);
       setDeckTab("current");
       closeMenu("locate");
       setOpenInfoRegionId(null);
@@ -366,12 +413,34 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
     [closeMenu],
   );
 
+  const selectControl = useCallback(
+    (
+      regionId: string,
+      itemId: string | null,
+      opts?: { anchor?: HTMLElement | null; surface?: WorkbenchSelectionSurface; syncCanvas?: boolean },
+    ) => {
+      const surface = opts?.surface ?? "canvas";
+      if (opts?.syncCanvas) {
+        syncCanvasToRegion(regionId, { preserveItem: true, surface });
+      }
+      setRawSelection((cur) =>
+        itemId ? selectWorkbenchItem(cur, regionId, itemId, surface) : selectWorkbenchRegion(cur, regionId, surface),
+      );
+      setDeckTab("current");
+      setOpenInfoRegionId(null);
+      if (opts?.anchor) {
+        setOverlayAnchor({ kind: itemId ? "item" : "region", anchor: opts.anchor });
+      } else {
+        setOverlayAnchor(null);
+      }
+    },
+    [syncCanvasToRegion],
+  );
+
   const focusRegion = useCallback(
     (regionId: string, opts?: { scrollFeed?: boolean; scrollCanvas?: boolean }) => {
-      syncCanvasToRegion(regionId);
-      setFocusedItemId(null);
-      setFloatBar(null);
-      setRegionPopover(null);
+      syncCanvasToRegion(regionId, { surface: opts?.scrollCanvas ? "feed" : "inspector" });
+      setOverlayAnchor(null);
       if (!fullscreen && opts?.scrollCanvas) {
         requestAnimationFrame(() => {
           workbenchRef.current?.scrollIntoView?.({ block: "start", behavior: scrollBehavior() });
@@ -393,15 +462,13 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
 
   const handleSelectZone = useCallback(
     (regionId: string, anchor: HTMLElement | null) => {
-      setActiveRegionId(regionId);
-      setFocusedItemId(null);
-      setFloatBar(null);
+      setRawSelection((cur) => selectWorkbenchRegion(cur, regionId, "canvas"));
       setDeckTab("current");
       setOpenInfoRegionId(null);
       if (anchor && (!fullscreen || !inspectorOpen)) {
-        setRegionPopover({ regionId, anchor });
+        setOverlayAnchor({ kind: "region", anchor });
       } else {
-        setRegionPopover(null);
+        setOverlayAnchor(null);
       }
     },
     [fullscreen, inspectorOpen],
@@ -409,15 +476,13 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
 
   const handleSelectItem = useCallback(
     (regionId: string, itemId: string, anchor: HTMLElement | null) => {
-      setActiveRegionId(regionId);
-      setFocusedItemId(itemId);
+      setRawSelection((cur) => selectWorkbenchItem(cur, regionId, itemId, "canvas"));
       setDeckTab("current");
       setOpenInfoRegionId(null);
-      setRegionPopover(null);
       if (anchor) {
-        setFloatBar({ regionId, itemId, anchor });
+        setOverlayAnchor({ kind: "item", anchor });
       } else {
-        setFloatBar(null);
+        setOverlayAnchor(null);
       }
       if (fullscreen || !anchor) {
         requestAnimationFrame(() => {
@@ -466,14 +531,14 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
           setPreviewViewport(catalogHit.item.formFactors[0]!);
         }
       }
-      setActiveRegionId(regionId);
-      setFocusedItemId(itemId ?? null);
+      setRawSelection((cur) =>
+        itemId ? selectWorkbenchItem(cur, regionId, itemId, "search") : selectWorkbenchRegion(cur, regionId, "search"),
+      );
       setDeckTab("current");
       setDeckFilter("all");
       if (fullscreen) setInspectorOpen(true);
       else setFeedFilter("all");
-      setFloatBar(null);
-      setRegionPopover(null);
+      setOverlayAnchor(null);
 
       let cancelled = false;
       let rafId = 0;
@@ -584,6 +649,7 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
     setShowHidden,
     openInfoRegionId,
     setOpenInfoRegionId,
+    selection,
     activeRegionId,
     focusedItemId,
     floatBar,
@@ -595,6 +661,7 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
     floatBarRef,
     regionPopoverRef,
     syncCanvasToRegion,
+    selectControl,
     focusRegion,
     locateTarget,
     handleSelectZone,

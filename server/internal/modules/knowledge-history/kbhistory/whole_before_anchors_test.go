@@ -303,9 +303,9 @@ func TestPersonalHistoryWithAndWithoutSearch(t *testing.T) {
 			q := ht.src.queries[0]
 			if mode == "positional" {
 				// Anchorless g starts after anchor page 1 discovers its hit; it reads Around="5"
-				// incrementally once (right after [archives, anchors <year>]), then finishes as
+				// incrementally once (after both archive lookups and the first anchor page), then finishes as
 				// done after all 3 anchor pages complete.
-				if ht.src.count("anchors") != 3 || q.Around != "5" || slices.Index(ht.src.calls, "page g") != 2 {
+				if ht.src.count("anchors") != 3 || q.Around != "5" || ht.src.count("archives") != 2 || slices.Index(ht.src.calls, "page g") != 3 {
 					t.Fatalf("unexpected positional read: %v, %+v", ht.src.calls, q)
 				}
 			} else if ht.src.count("anchors") != 0 || q.Around != "" || ht.state("g").Filter == nil {

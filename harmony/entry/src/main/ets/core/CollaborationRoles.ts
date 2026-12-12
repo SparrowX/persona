@@ -45,6 +45,9 @@ export interface CollaborationRoleDraft {
   readonly prompt: string;
   readonly inherit: boolean;
   readonly candidates: ModelProfileTierCandidate[];
+  readonly candidatePolicy: string;
+  readonly delegationMode: string;
+  readonly readonly: boolean;
 }
 
 export interface CollaborationRoleInput {
@@ -56,7 +59,15 @@ export interface CollaborationRoleInput {
   readonly prompt: string;
   readonly inherit: boolean;
   readonly candidates: ModelProfileTierCandidate[];
+  readonly candidatePolicy: string;
+  readonly delegationMode: string;
+  readonly readonly: boolean;
+  readonly system: boolean;
 }
+
+export type RoleDelegationMode = 'prefer' | 'always';
+export type RoleFallbackPolicy = 'pace' | 'ordered';
+export type FallbackDiversityIssue = 'source' | 'model';
 
 export type CollaborationRoleTransport = (
   path: string, method: string, body?: Record<string, Object>, manager?: string
@@ -95,6 +106,8 @@ export function parseCollaborationRoleCatalog(raw: Record<string, Object>): Coll
       speed: tier.speed,
       permission_mode: tier.permission_mode,
       candidate_policy: tier.candidate_policy,
+      delegation_mode: tier.delegation_mode,
+      readonly: tier.readonly,
       host: tier.host,
       description: tier.description,
       candidates: tier.candidates,
@@ -135,6 +148,60 @@ export function modelRoleSummary(role: CollaborationRole): string {
     .filter((value: string | undefined): boolean => Boolean(value)).join(' · ');
 }
 
+/** The role's delegation mode; an absent or unknown stored value is the default "prefer". */
+export function roleDelegationMode(role?: Pick<ModelProfileTier, 'delegation_mode'>): RoleDelegationMode {
+  return role?.delegation_mode === 'always' ? 'always' : 'prefer';
+}
+
+/** The fallback policy the editor should show; an absent value is the default quota-aware "pace". */
+export function roleFallbackPolicy(role?: Pick<ModelProfileTier, 'candidate_policy'>): RoleFallbackPolicy {
+  return role?.candidate_policy === 'ordered' ? 'ordered' : 'pace';
+}
+
+/**
+ * Whether a fallback chain shares one point of failure: every candidate on the same source, or every named model
+ * identical. It is advisory only: a shared-source chain can still be saved.
+ */
+export function fallbackDiversityIssue(
+  candidates: readonly Pick<ModelProfileTierCandidate, 'launcher' | 'model'>[]
+): FallbackDiversityIssue | undefined {
+  const filled = candidates.filter((candidate: Pick<ModelProfileTierCandidate, 'launcher' | 'model'>): boolean =>
+    Boolean(candidate.launcher || candidate.model));
+  if (filled.length < 2) return undefined;
+  const launchers = new Set<string>(filled.map((candidate: Pick<ModelProfileTierCandidate, 'launcher' | 'model'>): string =>
+    candidate.launcher).filter((launcher: string): boolean => Boolean(launcher)));
+  if (launchers.size === 1) return 'source';
+  const models = filled.map((candidate: Pick<ModelProfileTierCandidate, 'launcher' | 'model'>): string =>
+    (candidate.model || '').trim()).filter((model: string): boolean => Boolean(model));
+  if (models.length === filled.length && new Set<string>(models).size === 1) return 'model';
+  return undefined;
+}
+
+export function findCollaborationRole(
+  handle: string, catalog: CollaborationRoleCatalog | null
+): CollaborationRole | undefined {
+  const name = handle.trim().replace(/^@/, '').toLowerCase();
+  if (!name || !catalog) return undefined;
+  return catalog.roles.find((role: CollaborationRole): boolean => role.id.toLowerCase() === name ||
+    Boolean(role.aliases?.some((alias: string): boolean => alias.replace(/^@/, '').toLowerCase() === name)));
+}
+
+/**
+ * The label a role card shows: the recorded display name, then the owning Assistant's catalog, then the handle.
+ * An empty string means the attempt carried no role identity and keeps the generic collaborator label.
+ */
+export function collaborationRoleLabel(
+  handle: string, presetDisplayName: string, catalog: CollaborationRoleCatalog | null, builtInName: string = ''
+): string {
+  const recorded = presetDisplayName.trim();
+  if (recorded) return recorded;
+  const role = findCollaborationRole(handle, catalog);
+  if (role?.displayName) return role.displayName;
+  if (builtInName.trim()) return builtInName.trim();
+  const name = handle.trim().replace(/^@/, '');
+  return name ? '@' + name : '';
+}
+
 export function canAddCollaborationRole(catalog: CollaborationRoleCatalog): boolean {
   return catalog.roles.filter((role: CollaborationRole): boolean => isDispatchRole(role)).length < MAX_TIERS;
 }
@@ -168,7 +235,10 @@ export function collaborationRoleDraft(role?: CollaborationRole): CollaborationR
     description: role?.description || '',
     prompt: role?.prompt || '',
     inherit: role?.inherited === true,
-    candidates: role?.candidates?.length ? role.candidates.slice() : [primary]
+    candidates: role?.candidates?.length ? role.candidates.slice() : [primary],
+    candidatePolicy: roleFallbackPolicy(role),
+    delegationMode: roleDelegationMode(role),
+    readonly: role?.readonly === true
   };
 }
 
@@ -197,6 +267,11 @@ export function collaborationRoleProblem(
   if (!draft.candidates.length || draft.candidates.some((candidate: ModelProfileTierCandidate): boolean =>
     !candidate.launcher && !candidate.runtime && !candidate.channel)) return 'collaboration_role_choose_runtime';
   if (draft.candidates.length > MAX_ROLE_CANDIDATES) return 'collaboration_role_candidate_limit';
+  // A read-only role is a hard boundary: a write permission would be refused by the hub, so say so before saving.
+  if (draft.readonly && draft.candidates.some((candidate: ModelProfileTierCandidate): boolean => {
+    const mode = (candidate.permission_mode || '').trim();
+    return !!mode && mode !== 'plan' && mode !== 'readonly';
+  })) return 'collaboration_role_readonly_permission';
   return '';
 }
 
@@ -227,11 +302,33 @@ export async function readCollaborationRoles(
   return requireCatalog(await transport(ROLE_PATH, 'GET', undefined, manager));
 }
 
+/**
+ * A read-only role: the primary setup runs with Plan, and a fallback keeps only a read-only permission. A hidden
+ * write mode never reaches the hub where it would be refused.
+ */
+export function readonlyCandidates(candidates: ModelProfileTierCandidate[]): ModelProfileTierCandidate[] {
+  return candidates.map((candidate: ModelProfileTierCandidate, index: number): ModelProfileTierCandidate => {
+    const mode = (candidate.permission_mode || '').trim();
+    return {
+      launcher: candidate.launcher,
+      model: candidate.model,
+      effort: candidate.effort,
+      speed: candidate.speed,
+      permission_mode: index === 0 ? (mode === 'readonly' ? 'readonly' : 'plan') :
+        (mode === 'plan' || mode === 'readonly' ? mode : undefined),
+      runtime: candidate.runtime,
+      channel: candidate.channel,
+      orchestrator: candidate.orchestrator
+    };
+  });
+}
+
 export async function saveCollaborationRole(
   transport: CollaborationRoleTransport, manager: string, id: string, input: CollaborationRoleInput
 ): Promise<CollaborationRoleCatalog> {
   const inherited = id === SUPERVISE_ROLE && input.inherit;
-  const primary = input.candidates[0];
+  const candidates = input.readonly ? readonlyCandidates(input.candidates) : input.candidates;
+  const primary = candidates[0];
   if (!inherited && !primary) throw new Error('collaboration_role_choose_runtime');
   const body: Record<string, Object> = inherited ? { launcher: '', inherit: true } : candidateBody(primary);
   body['revision'] = input.revision;
@@ -240,9 +337,17 @@ export async function saveCollaborationRole(
   body['description'] = input.description.trim();
   body['prompt'] = input.prompt.trim();
   if (input.previousId && input.previousId !== id) body['previous_id'] = input.previousId;
-  if (!inherited && input.candidates.length > 1) {
-    body['candidate_policy'] = 'ordered';
-    body['candidates'] = input.candidates.map((candidate: ModelProfileTierCandidate): Record<string, Object> =>
+  // System roles (supervise) never carry a delegation or read-only policy; the hub refuses both.
+  const policy = !inherited && !input.system && id !== SUPERVISE_ROLE;
+  if (policy) {
+    body['delegation_mode'] = input.delegationMode === 'always' ? 'always' : '';
+    body['readonly'] = input.readonly === true;
+    if (candidates.length > 1) {
+      body['candidate_policy'] = input.candidatePolicy === 'ordered' ? 'ordered' : 'pace';
+    }
+  }
+  if (!inherited && candidates.length > 1) {
+    body['candidates'] = candidates.map((candidate: ModelProfileTierCandidate): Record<string, Object> =>
       candidateBody(candidate));
   }
   return requireCatalog(await transport(ROLE_PATH + '/' + encodeURIComponent(id), 'PUT', body, manager));

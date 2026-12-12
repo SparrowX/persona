@@ -47,6 +47,16 @@ func listLines(text string) []string {
 	return out
 }
 
+func testdataAtBase(t *testing.T, base, name string) (string, bool) {
+	t.Helper()
+	if base == "" {
+		return "", false
+	}
+	path := "server/internal/archguard/testdata/" + name
+	text, found := gitBlobs(t, base, []string{path})[path]
+	return text, found
+}
+
 // listLine is a list's line without its comment, its fields joined by one space; "" when nothing is left.
 func listLine(line string) string {
 	if i := strings.Index(line, "#"); i >= 0 {

@@ -19,6 +19,8 @@ const (
 	PromptRuntimeSlimKey       = "assistant.prompt_runtime_slim"
 	PromptContextDedupKey      = "assistant.prompt_context_dedup"
 	ParkWatchAutoApproveKey    = "assistant.park_watch_auto_approve"
+	DeliveryGateKey            = "assistant.delivery_gate"
+	DoneNeedsDeliveryKey       = "assistant.done_needs_delivery"
 	CapabilityPinningKey       = "assistant.capability_pinning"
 	CapabilityUsageKey         = "assistant.capability_usage"
 	AgentNotesDispatchKey      = "assistant.agent_notes_dispatch"
@@ -434,20 +436,16 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			About: prompts.RenderMeetingTranscriptionSetting(),
 			Value: "device or hub",
 		},
-		"assistant.delivery_gate": {
+		DeliveryGateKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_delivery_gate"),
-			About: "merged (the default): supervised tasks with linked PR(s) or GitHub issue(s) stay open until the PR is merged " +
-				"and linked issue(s) are closed (unless explicitly PR-only/draft-only or outcome cannot). off: close strictly on " +
-				"done_when with no delivery gate. live: also require the change to be deployed and live on the running hub " +
-				"(equivalent to assistant.done_needs_delivery=true). Applies from the next judgment / review",
+			About: "Minimum delivery requirement for supervised code tasks. Opening a PR is not completion. " +
+				"merged (default): wait for delivery PRs to merge and related issues to close. live: also verify deployment. " +
+				"off: no global requirement. Stricter task commitments still apply. Tasks without code delivery are unaffected. Changes require owner confirmation.",
 			Value: "off, merged or live",
 		},
-		"assistant.done_needs_delivery": {
+		DoneNeedsDeliveryKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_done_needs_delivery"),
-			About: "legacy boolean alias for assistant.delivery_gate: true sets delivery_gate to live (close only once live and " +
-				"checked, and hand the delivery standard to the agent); false sets delivery_gate to off (no delivery gate). " +
-				"Prefer assistant.delivery_gate (off / merged / live). Either way the judge never closes a supervised task: delivery " +
-				"waits for its supervisor's task_review. Applies from the next judgment / task",
+			About: "Legacy alias for assistant.delivery_gate: true sets live, false sets off. Prefer assistant.delivery_gate for merged. Changes require owner confirmation.",
 			Value: "true or false",
 		},
 		"assistant.review_sample_percent": {
@@ -1037,8 +1035,8 @@ var CardTitleKeys = map[string]string{
 	"assistant.recording_days":                      "title_recording_days",
 	"assistant.recording_audio_days":                "title_recording_audio_days",
 	"assistant.recording_text_days":                 "title_recording_text_days",
-	"assistant.delivery_gate":                       "title_delivery_gate",
-	"assistant.done_needs_delivery":                 "title_done_needs_delivery",
+	DeliveryGateKey:                                 "title_delivery_gate",
+	DoneNeedsDeliveryKey:                            "title_done_needs_delivery",
 	"assistant.review_sample_percent":               "title_review_sample_percent",
 	"assistant.leaders":                             "title_leaders",
 	"assistant.briefing_waits":                      "title_briefing_waits",

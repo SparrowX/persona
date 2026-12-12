@@ -26,7 +26,7 @@ type historyProgram struct{ *exampleProgram }
 
 func (p *historyProgram) Manifest() connector.Manifest {
 	m := p.exampleProgram.Manifest()
-	m.Capabilities = append(m.Capabilities, connector.CapHistory, connector.CapHistoryAnchors)
+	m.Capabilities = append(m.Capabilities, connector.CapHistory, connector.CapHistoryAnchors, connector.CapHistoryLocalAnchors)
 	m.HistoryFill = "local"
 	return m
 }
@@ -70,7 +70,7 @@ func (*historyProgram) HistoryAnchors(_ context.Context, q connectorwire.History
 	return connectorwire.HistoryAnchors{Anchors: []connectorwire.HistoryAnchor{
 		{Chat: "gone", Source: "examplefeed", Position: "9", At: q.Since, Mention: true, Message: &hit},
 		{Chat: "dm1", Position: "3", At: q.Since.Add(time.Hour), Mine: true},
-	}, Next: q.Chat + "|" + q.Cursor + "|" + strconv.Itoa(q.Limit), More: true}, nil
+	}, Next: q.Chat + "|" + q.Cursor + "|" + strconv.Itoa(q.Limit), More: true, Fill: q.Fill}, nil
 }
 
 // The history calls reach the program and come back field for field, under both openings: pages, unreadable,
@@ -94,6 +94,9 @@ func TestProgramHistory(t *testing.T) {
 			waitUntil(t, "the reported history fill", func() bool { return conn.Manifest().HistoryFill == "local" })
 			if got := connector.Capabilities(conn); !slices.Contains(got, "history") || !slices.Contains(got, "history_anchors") {
 				t.Fatalf("the registry lists %v", got)
+			}
+			if !conn.Manifest().Has(connector.CapHistoryLocalAnchors) {
+				t.Fatalf("manifest lost CapHistoryLocalAnchors: %v", conn.Manifest().Capabilities)
 			}
 			h, ok := connector.As[connector.History](conn)
 			if !ok {
@@ -137,9 +140,13 @@ func TestProgramHistory(t *testing.T) {
 			}
 			since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			res, err := a.HistoryAnchors(ctx, connectorwire.HistoryAnchorsQuery{Since: since, Cursor: "c1", Limit: 10})
-			if err != nil || len(res.Anchors) != 2 || res.Next != "|c1|10" || !res.More || res.Anchors[0].Message == nil ||
+			if err != nil || len(res.Anchors) != 2 || res.Next != "|c1|10" || !res.More || res.Fill != "" || res.Anchors[0].Message == nil ||
 				res.Anchors[0].Message.ID != "m9" || res.Anchors[0].Source != "examplefeed" || !res.Anchors[0].At.Equal(since) || !res.Anchors[1].Mine {
 				t.Fatalf("anchors %+v %v", res, err)
+			}
+			localRes, err := a.HistoryAnchors(ctx, connectorwire.HistoryAnchorsQuery{Fill: "local", Cursor: "lc1", Limit: 100})
+			if err != nil || localRes.Fill != "local" || localRes.Next != "|lc1|100" {
+				t.Fatalf("local anchors %+v %v", localRes, err)
 			}
 			raw, _ := json.Marshal(res.Anchors[0])
 			if string(raw) != `{"chat":"gone","source":"examplefeed","position":"9","at":"2026-01-01T00:00:00Z","mention":true,"message":{"id":"m9","position":"9","sender_name":"Example B","mentioned":true,"text":"a mention","at":"2026-01-01T00:00:00Z"}}` {

@@ -308,6 +308,9 @@ type Meta struct {
 	// codexTurnModel: the model the turn under way runs on (its turn_context), which the turn's agent items carry.
 	// task_started clears it, as a window starting there has none.
 	codexTurnModel string
+	// CodexModelSwitchAt dates a native settings change to the current model. The
+	// initial choice and a turn reporting a different model are not switches.
+	CodexModelSwitchAt time.Time
 	// LastTurnWake: the latest turn was started by a background task reporting back, not by a message (no
 	// "finished" push for it).
 	LastTurnWake bool
@@ -355,6 +358,9 @@ type Meta struct {
 
 func (m *Meta) observeCodexSettings(s CodexThreadSettings, at time.Time) {
 	if s.Model != "" && !at.Before(m.ModelAt) {
+		if m.Model != s.Model {
+			m.CodexModelSwitchAt = time.Time{}
+		}
 		m.Model, m.ModelAt = s.Model, at
 	}
 	if s.ReasoningEffort != nil && *s.ReasoningEffort != "" && !at.Before(m.EffortAt) {
@@ -369,6 +375,17 @@ func (m *Meta) observeCodexSettings(s CodexThreadSettings, at time.Time) {
 			m.ServiceTier, m.ServiceTierAt = tier, at
 		}
 	}
+}
+
+// applyCodexSettings returns the previous model only for a confirmed switch.
+func (m *Meta) applyCodexSettings(s CodexThreadSettings, at time.Time) string {
+	previous := m.Model
+	m.observeCodexSettings(s, at)
+	if previous == "" || previous == m.Model {
+		return ""
+	}
+	m.CodexModelSwitchAt = at
+	return previous
 }
 
 // ObserveNamingMetadata reads title provenance, usage and Codex turn settings during an existing incremental scan.
@@ -441,7 +458,7 @@ func (m *Meta) ObserveNamingMetadata(line []byte) {
 		case "thread_settings_applied":
 			// A /model typed between turns is a small line too: a long tool result after it can push it out of the tail.
 			if e.Payload.ThreadSettings != nil {
-				m.observeCodexSettings(*e.Payload.ThreadSettings, e.Timestamp)
+				m.applyCodexSettings(*e.Payload.ThreadSettings, e.Timestamp)
 			}
 		case "token_count":
 			if info := e.Payload.Info; info != nil {

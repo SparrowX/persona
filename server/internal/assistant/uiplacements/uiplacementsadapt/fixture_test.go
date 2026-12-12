@@ -12,20 +12,68 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-func fixtures[T any](t *testing.T, name string) []T {
+func readFixture[T any](t *testing.T, name string) T {
 	t.Helper()
 	data, err := os.ReadFile("../../../../../spec/fixtures/ui-placements/" + name + ".json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var table struct{ Cases []T }
+	var table T
 	if err := json.Unmarshal(data, &table); err != nil {
 		t.Fatal(err)
 	}
+	return table
+}
+
+func fixtures[T any](t *testing.T, name string) []T {
+	t.Helper()
+	table := readFixture[struct{ Cases []T }](t, name)
 	if len(table.Cases) == 0 {
 		t.Fatalf("%s has no cases", name)
 	}
 	return table.Cases
+}
+
+func TestWebEntryVariantsOnAcceptedBindings(t *testing.T) {
+	fixture := readFixture[struct {
+		Web struct {
+			Scopes       []assistantwire.UIPlacementScope
+			EntryChoices []assistantwire.UIPlacementEntryChoices `json:"entry_choices"`
+		}
+	}](t, "behavior")
+	for _, choice := range fixture.Web.EntryChoices {
+		entry := assistantwire.UIPlacementEntry{ID: choice.ID, Binding: &assistantwire.UIPlacementBinding{Hosts: []string{"web"}}, Visibility: "pinned"}
+		baseline := []assistantwire.UIPlacementBucket{{Scope: "global", RegionID: choice.RegionID, Entries: []assistantwire.UIPlacementEntry{entry}}}
+		row, err := uiplacementsadapt.Initialize(uiplacementsadapt.Record{}, presentationOwner(), "first", baseline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.EntryPresentation = true
+		for _, scope := range fixture.Web.Scopes {
+			choice.Scope = scope
+			rec := assistantwire.UIPlacementRecommendation{Digest: "preview", Baseline: baseline, EntryChoices: []assistantwire.UIPlacementEntryChoices{choice}}
+			target := assistantwire.UIPlacementTarget{Scope: scope, RegionID: choice.RegionID, ID: choice.ID}
+			for _, variant := range choice.Variants {
+				edited := patchLayout(t, row, rec, "second", assistantwire.UIPlacementOp{Op: "set_entry_variant", Target: &target, EntryVariant: &variant})
+				for _, other := range fixture.Web.Scopes {
+					want := entry
+					if scope == other {
+						want.Variant = variant
+					}
+					projectionFixture{Scope: other, Projection: []assistantwire.UIPlacementBucket{{
+						Scope: other, RegionID: choice.RegionID, Entries: []assistantwire.UIPlacementEntry{want},
+					}}}.check(t, edited, rec)
+				}
+				cleared := patchLayout(t, edited, rec, "third", assistantwire.UIPlacementOp{Op: "clear_override", Target: &target, Leaf: "entry_variant"})
+				if !reflect.DeepEqual(cleared.Receipt.Layout.Baseline, baseline) {
+					t.Fatalf("%s/%s: editing a variant changed the baseline: %s", scope, choice.ID, cleared.Stored)
+				}
+				projectionFixture{Scope: scope, Projection: []assistantwire.UIPlacementBucket{{
+					Scope: scope, RegionID: choice.RegionID, Entries: []assistantwire.UIPlacementEntry{entry},
+				}}}.check(t, cleared, rec)
+			}
+		}
+	}
 }
 
 func TestComposerBehaviorAcrossAvailabilityChanges(t *testing.T) {

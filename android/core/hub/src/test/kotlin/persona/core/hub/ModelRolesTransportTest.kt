@@ -78,7 +78,7 @@ class ModelRolesTransportTest {
             server.takeRequest()
             with(server.takeRequest()) {
                 assertEquals("/api/v1/model-roles/write?manager=work", path)
-                assertEquals("""{"launcher":"managed","revision":6,"default":true}""", body.readUtf8())
+                assertEquals("""{"launcher":"managed","candidate_policy":"","delegation_mode":"","readonly":false,"revision":6,"default":true}""", body.readUtf8())
             }
 
             server.respond(enabled)
@@ -88,7 +88,7 @@ class ModelRolesTransportTest {
             assertNull(afterClear.defaultRole)
             assertEquals("review", afterClear.effectiveDefaultRole)
             server.takeRequest()
-            assertEquals("""{"launcher":"managed","revision":7,"default":false}""", server.takeRequest().body.readUtf8())
+            assertEquals("""{"launcher":"managed","candidate_policy":"","delegation_mode":"","readonly":false,"revision":7,"default":false}""", server.takeRequest().body.readUtf8())
         }
     }
 
@@ -130,7 +130,7 @@ class ModelRolesTransportTest {
             with(server.takeRequest()) {
                 assertEquals("PUT", method)
                 assertEquals("/api/v1/model-roles/review?manager=work", path)
-                assertEquals("""{"launcher":"local","revision":4}""", body.readUtf8())
+                assertEquals("""{"launcher":"local","candidate_policy":"","delegation_mode":"","readonly":false,"revision":4}""", body.readUtf8())
             }
 
             server.respond("""{"manager":"work","collaboration_roles":true}""")

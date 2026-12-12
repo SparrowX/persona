@@ -9,10 +9,11 @@ struct ConversationLayoutSettingsPage: View {
     var body: some View {
         let scope = HubLink.placementScope
         SettingsForm {
-            if let hub = model.hub, model.isMultiHub {
-                Section {
+            Section {
+                if let hub = model.hub, model.isMultiHub {
                     LabeledContent("Hub", value: model.groupName(hub.group))
                 }
+                LayoutScopeNote()
             }
             Section("Conversation [Interface Layout]") {
                 group(.header)
@@ -24,7 +25,6 @@ struct ConversationLayoutSettingsPage: View {
                 }
                 .accessibilityIdentifier("conversation-layout-message-blocks")
                 group(.composer)
-                if scope == .iPhone { group(.phoneTabs) }
                 NavigationLink {
                     SavedPromptLayoutSettings()
                 } label: {
@@ -33,6 +33,31 @@ struct ConversationLayoutSettingsPage: View {
                 .accessibilityIdentifier("conversation-layout-saved-prompts")
             }
             Section {
+                if scope == .iPhone { group(.phoneTabs) }
+                #if canImport(PersonaNavigationSchedules)
+                NavigationLink {
+                    SidebarPagesSettingsView()
+                } label: {
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text("Sidebar Pages")
+                        if SidebarNavigationController.shared.canUpdateSidebar(features: model.hubFeatures) {
+                            Text("Arrange pages and find hidden shortcuts.")
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("interface-layout-sidebar")
+                #endif
+            } header: {
+                Text("Navigation")
+            } footer: {
+                #if canImport(PersonaNavigationSchedules)
+                Text("Sidebar pages sync across all devices on this hub.")
+                #endif
+            }
+            Section("Other Pages") {
                 ForEach(SecondaryLayoutPage.allCases) { page in
                     NavigationLink {
                         SecondaryLayoutPageView(page: page)
@@ -41,8 +66,6 @@ struct ConversationLayoutSettingsPage: View {
                     }
                     .accessibilityIdentifier("interface-layout-\(page.rawValue)")
                 }
-            } footer: {
-                Text(scope == .iPad ? "Changes apply to iPads on this hub." : "Changes apply to iPhones on this hub.")
             }
         }
         .themedGroupedPage()
@@ -111,29 +134,19 @@ private struct PublicLayoutSettings: View {
         let reader = model.hub?.uiPlacementEditor
         let editor = reader?.editor(in: group.region)
         SettingsForm {
-            Section {
-                LayoutPlacementStatus(editor: editor, id: "conversation-layout-status")
+            LayoutPlacementStatus(editor: editor, id: "conversation-layout-status")
+            if group == .composer, let reader {
+                ComposerModelSettings(reader: reader)
+            }
+            Section("Visibility [Interface Layout]") {
                 ForEach(group.actions(on: HubLink.placementScope)) { action in
                     LayoutPlacementRow(title: String(localized: action.title), id: action.id, reader: reader,
                                        defaultVisibility: action.defaultVisibility, region: group.region,
-                                       showsDeviceChoice: group != .header)
+                                       showsDeviceChoice: group != .header,
+                                       isCurrent: { model.hub?.uiPlacementEditor === reader })
                 }
             }
-            if let reader {
-                if group == .composer {
-                    ComposerModelSettings(reader: reader)
-                }
-                Section {
-                    if editor?.canRetry == true {
-                        Button("Try Again") { reader.retry() }
-                    }
-                    Button("Restore Defaults") {
-                        Task { await reader.restoreDefaults(in: group.region) }
-                    }
-                    .disabled(editor?.status != .ready || editor?.hasOverride != true)
-                    .accessibilityIdentifier("restore-layout-region")
-                }
-            }
+            LayoutRegionActions(reader: reader, region: group.region, title: group.title)
         }
         .themedGroupedPage()
         .detailTitle(String(localized: group.title))
@@ -141,7 +154,49 @@ private struct PublicLayoutSettings: View {
     }
 }
 
+struct LayoutScopeNote: View {
+    var body: some View {
+        Text(HubLink.placementScope == .iPad ? "Changes apply to iPads on this hub." : "Changes apply to iPhones on this hub.")
+            .font(Theme.Font.secondary)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct LayoutRegionActions: View {
+    @Environment(AppModel.self) private var model
+    let reader: UIPlacementReader?
+    let region: UIPlacementRegionID
+    let title: LocalizedStringResource
+
+    var body: some View {
+        if let reader {
+            let editor = reader.editor(in: region)
+            Section {
+                if editor.canRetry {
+                    Button("Try Again") { reader.retry() }
+                }
+                Button("Restore Defaults") {
+                    Task {
+                        guard model.hub?.uiPlacementEditor === reader else { return }
+                        await reader.restoreDefaults(in: region)
+                    }
+                }
+                .disabled(editor.status != .ready || !editor.hasOverride)
+                .accessibilityLabel("Restore defaults for \(String(localized: title))")
+                .accessibilityHint("Clears your choices in this section for this type of device.")
+                .accessibilityIdentifier("restore-layout-region")
+            } header: {
+                Text("Restore Layout")
+            } footer: {
+                LayoutScopeNote()
+            }
+        }
+    }
+}
+
 private struct ComposerModelSettings: View {
+    @Environment(AppModel.self) private var app
     let reader: UIPlacementReader
     private let region = ComposerActionPlacement.region.id
     private let model = ComposerActionPlacement.model.id
@@ -154,19 +209,24 @@ private struct ComposerModelSettings: View {
                 ForEach(ComposerModelVariant.allCases, id: \.self) { variant in
                     if editor.variants.contains(variant.id) {
                         Button {
-                            Task { await reader.edit(.setEntryVariant(variant.id), entry: model, in: region) }
+                            edit(.setEntryVariant(variant.id))
                         } label: {
                             choice(variant, selected: current == variant)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Model Button")
+                        .accessibilityValue(name(variant))
+                        .accessibilityHint("Changes how the model button looks in the message box.")
                         .accessibilityAddTraits(current == variant ? .isSelected : [])
                         .accessibilityIdentifier("composer-model-" + variant.rawValue)
                     }
                 }
                 if editor.hasVariantOverride {
                     Button("Restore Default") {
-                        Task { await reader.edit(.restoreEntryVariant, entry: model, in: region) }
+                        edit(.restoreEntryVariant)
                     }
+                    .accessibilityLabel("Restore default model button")
+                    .accessibilityHint("Keeps the button’s visibility and your other tools unchanged.")
                     .accessibilityIdentifier("composer-model-restore")
                 }
             }
@@ -174,21 +234,33 @@ private struct ComposerModelSettings: View {
         }
     }
 
+    private func edit(_ edit: UIPlacementReader.Edit) {
+        Task {
+            guard app.hub?.uiPlacementEditor === reader else { return }
+            await reader.edit(edit, entry: model, in: region)
+        }
+    }
+
+    private func name(_ variant: ComposerModelVariant) -> Text {
+        Text(variant == .full ? "Name and Effort" : "Icon Only")
+    }
+
     private func choice(_ variant: ComposerModelVariant, selected: Bool) -> some View {
-        let name = Text(variant == .full ? "Name and Effort" : "Icon Only").lineLimit(1)
+        let title = name(variant).lineLimit(1)
         let preview = ComposerModelLabel(title: .init(model: String(localized: "Model [Assistant View c98e11]"),
                                                      effort: String(localized: "High [Session Modes b1c278]")),
                                         disclosure: true, compact: variant == .compact)
             .accessibilityHidden(true)
         return HStack(spacing: Theme.Space.s) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: Theme.Space.s) { name; Spacer(minLength: Theme.Space.s); preview }
-                VStack(alignment: .leading, spacing: Theme.Space.xs) { name; preview }
+                HStack(spacing: Theme.Space.s) { title.fixedSize(); Spacer(minLength: Theme.Space.s); preview.fixedSize() }
+                VStack(alignment: .leading, spacing: Theme.Space.xs) { title; preview }
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ThemedIcon(Theme.Icon.done).foregroundStyle(Theme.accent)
                 .opacity(selected ? 1 : 0).accessibilityHidden(true)
         }
+        .tapTargetHeight()
         .contentShape(.rect)
     }
 }
@@ -234,7 +306,11 @@ private struct SavedPromptLayoutSettings: View {
                     }
                 }
                 .disabled(editor.status != .ready || !editor.hasOverride)
+                .accessibilityLabel("Restore defaults for \(String(localized: "Saved Prompts"))")
+                .accessibilityHint("Clears your choices in this section for this type of device.")
                 .accessibilityIdentifier("restore-layout-region")
+            } header: {
+                Text("Restore Layout")
             }
         }
         .themedGroupedPage()
@@ -253,42 +329,67 @@ struct LayoutPlacementRow: View {
     var showsNativeDefault = false
     var isCurrent: () -> Bool = { true }
 
-    private enum Choice: Hashable {
-        case visibility(UIPlacementVisibility)
-        case restore
-    }
-
     var body: some View {
         let editor = reader?.editor(for: id, in: region)
-        let selected = showsDeviceChoice && editor?.hasOverride != true ? defaultVisibility : editor?.visibility ?? defaultVisibility
-        let selection = Binding<Choice>(get: {
-            showsNativeDefault && editor?.hasOverride != true ? .restore : .visibility(selected)
-        }, set: { choice in
-            guard let reader else { return }
-            Task {
-                guard isCurrent() else { return }
-                switch choice {
-                case .visibility(let value): await reader.edit(.setVisibility(value), entry: id, in: region)
-                case .restore: await reader.edit(.restoreDefault, entry: id, in: region)
+        let value = showsDeviceChoice && editor?.hasOverride != true ? defaultVisibility : editor?.visibility ?? defaultVisibility
+        let native = showsNativeDefault && editor?.hasOverride != true
+        let current = native ? Text("Default") : state(value)
+        Menu {
+            ForEach(editor?.visibilities ?? [], id: \.self) { visibility in
+                Button {
+                    edit(.setVisibility(visibility))
+                } label: {
+                    if !native && visibility == value {
+                        Label { label(visibility) } icon: { ThemedIcon(Theme.Icon.done) }
+                    } else {
+                        label(visibility)
+                    }
                 }
             }
-        })
-
-        Picker(selection: selection) {
-            Text("Show").tag(Choice.visibility(.pinned))
-            Text("Move to More").tag(Choice.visibility(.more))
-            Text("Hide").tag(Choice.visibility(.hidden))
             if editor?.hasOverride == true {
-                Text("Restore Default").tag(Choice.restore)
-            } else if showsNativeDefault {
-                Text("Default").tag(Choice.restore)
+                Button("Restore Default") { edit(.restoreDefault) }
             }
         } label: {
-            Text(title)
+            HStack(spacing: Theme.Space.s) {
+                Text(title).foregroundStyle(Color.primary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                current.lineLimit(1).fixedSize()
+                ThemedIcon(Theme.Icon.choices).font(Theme.Font.caption)
+            }
+            .tapTargetHeight()
+            .contentShape(.rect)
         }
-        .pickerStyle(.menu)
-        .disabled(editor?.status != .ready)
+        .buttonStyle(.borderless)
+        .disabled(editor?.status != .ready || (editor?.visibilities.isEmpty == true && editor?.hasOverride != true))
+        .accessibilityLabel(title)
+        .accessibilityValue(current)
+        .accessibilityHint("Choose where this item appears.")
         .accessibilityIdentifier("layout-placement-\(id.rawValue)")
+    }
+
+    private func state(_ visibility: UIPlacementVisibility) -> Text {
+        switch visibility {
+        case .pinned: Text("Shown [Sidebar Visibility]")
+        case .more: Text("More")
+        case .hidden: Text("Hidden [Sidebar Visibility]")
+        case .unknown: Text("Default")
+        }
+    }
+
+    private func label(_ visibility: UIPlacementVisibility) -> Text {
+        switch visibility {
+        case .pinned: Text("Show")
+        case .more: Text("Move to More")
+        case .hidden: Text("Hide")
+        case .unknown: Text("Default")
+        }
+    }
+
+    private func edit(_ change: UIPlacementReader.Edit) {
+        Task {
+            guard isCurrent() else { return }
+            await reader?.edit(change, entry: id, in: region)
+        }
     }
 }
 

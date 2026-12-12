@@ -230,5 +230,6 @@
   "switch_skip_inheritor": "このデフォルトに従う「{use}」が動かなくならないよう、スキップしました。",
   "err_direction_pin_lead": "モデルを固定できるのは方向リードの会話だけです。",
   "err_direction_pin_provider": "このサーバーが認識している Agent ランチャーと、実行できるモデルと思考レベルを選んでください。",
-  "switch_skip_pinned_direction": "この方向リードは自分のモデルを固定しています。"
+  "switch_skip_pinned_direction": "この方向リードは自分のモデルを固定しています。",
+  "switch_skip_pinned_conversation": "この会話は自分のモデルを固定しています。"
 }

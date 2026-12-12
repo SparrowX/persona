@@ -40,6 +40,12 @@ type DirectionLeadHost interface {
 	IsDirectionLead(ctx context.Context, sid string) bool
 }
 
+// DirectionLeadsHost lists the direction leads, so GET /api/v1/model-config/direction-pins can name the ones a client
+// may pin. A host without it lists none (the pins are still listed).
+type DirectionLeadsHost interface {
+	DirectionLeads(ctx context.Context) []string
+}
+
 func (c *Component) isDirectionLead(ctx context.Context, sid string) bool {
 	h, ok := c.host.(DirectionLeadHost)
 	return ok && sid != "" && h.IsDirectionLead(ctx, sid)
@@ -113,6 +119,8 @@ func (c *Component) writeDirectionPin(ctx context.Context, dir string, pin *assi
 			return false, err
 		}
 		if updated {
+			c.dropDirectionPinCache()
+			c.host.Publish(ctx) // a lead's model_pick.pinned follows its pin
 			return true, nil
 		}
 	}
@@ -129,6 +137,14 @@ func (c *Component) directionPinList(ctx context.Context) (assistantwire.ModelDi
 		if pin := pins[id]; pin.Provider != "" {
 			pin.DirectionID = wireids.SessionID(id)
 			out.Pins = append(out.Pins, pin)
+		}
+	}
+	if h, ok := c.host.(DirectionLeadsHost); ok {
+		out.Leads = []assistantwire.ModelDirectionLead{}
+		for _, id := range h.DirectionLeads(ctx) {
+			title, _, _ := c.switchAllConversation(ctx, "", id)
+			out.Leads = append(out.Leads, assistantwire.ModelDirectionLead{DirectionID: wireids.SessionID(id), Title: cmp.Or(title, id),
+				Pinned: pins[id].Provider != ""})
 		}
 	}
 	return out, nil

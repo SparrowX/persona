@@ -11,6 +11,16 @@ struct SidebarPagesSettingsView: View {
 
     private var snapshot: SidebarNavigationController.Snapshot { controller.snapshot }
     private var canEdit: Bool { controller.canEdit }
+    private var canUpdateSidebar: Bool { controller.canUpdateSidebar(features: model.hubFeatures) }
+    private var busy: Bool { snapshot.isSaving || controller.updatingEntry != nil }
+
+    @State private var sections = SidebarNavigationCatalog.EditorPages()
+
+    private struct EditorInput: Equatable {
+        let available: [SidebarNavigationCatalog.PageItem]
+        let arrangement: NavigationArrangement
+        let omitted: Set<NavigationPageID>
+    }
 
     private var availablePages: [SidebarNavigationCatalog.PageItem] {
         SidebarNavigationCatalog.availablePages(
@@ -24,10 +34,6 @@ struct SidebarPagesSettingsView: View {
         )
     }
 
-    private var orderedPages: [SidebarNavigationCatalog.PageItem] {
-        SidebarNavigationCatalog.orderedCatalog(availablePages, using: snapshot.arrangement)
-    }
-
     private var bindingToken: String {
         let group = model.hub?.group ?? ""
         let linkHash = model.hub.map { String(ObjectIdentifier($0).hashValue) } ?? "none"
@@ -37,12 +43,16 @@ struct SidebarPagesSettingsView: View {
     }
 
     var body: some View {
-        let pages = orderedPages
         List {
             statusBannersSection
-            pagesSection(pages)
+            hiddenSection(sections.hidden)
+            pagesSection(sections.pages)
             resetSection
             fixedDestinationsSection
+        }
+        .onChange(of: EditorInput(available: availablePages, arrangement: snapshot.arrangement,
+                                  omitted: snapshot.sidebarOmitted), initial: true) { _, input in
+            sections = .init(input.available, arrangement: input.arrangement, omitted: input.omitted)
         }
         .themedGroupedPage()
         .environment(\.editMode, .constant(canEdit ? .active : .inactive))
@@ -50,6 +60,9 @@ struct SidebarPagesSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if controller.updatingEntry != nil {
+                    ProgressView().accessibilityLabel("Saving layout…")
+                }
                 if snapshot.hasDraft {
                     Button {
                         Haptics.tap()
@@ -58,7 +71,7 @@ struct SidebarPagesSettingsView: View {
                         Text(String(localized: "Discard [Sidebar Pages]", defaultValue: "Discard", comment: "Revert unsaved sidebar arrangement changes"))
                             .lineLimit(1)
                     }
-                    .disabled(snapshot.isSaving)
+                    .disabled(busy)
                     .accessibilityIdentifier("sidebar-pages-discard")
                 }
                 if canEdit && snapshot.hasDraft {
@@ -73,10 +86,14 @@ struct SidebarPagesSettingsView: View {
                             Text(String(localized: "Save [Sidebar Pages]", defaultValue: "Save", comment: "Save sidebar arrangement to hub"))
                                 .lineLimit(1)
                         }
+                        .disabled(busy)
                         .accessibilityIdentifier("sidebar-pages-save")
                     }
                 }
             }
+        }
+        .onChange(of: controller.sidebarFailure) { _, failure in
+            if let failure { AccessibilityNotification.Announcement(SidebarNavigationText.failureMessage(failure)).post() }
         }
         .task(id: bindingToken) {
             controller.bind(hub: model.hub, hasFullAccess: !model.isDemo)
@@ -89,6 +106,9 @@ struct SidebarPagesSettingsView: View {
     }
 
     @ViewBuilder private var statusBannersSection: some View {
+        if let failure = controller.sidebarFailure {
+            noticeRow(text: SidebarNavigationText.failureMessage(failure), tone: .danger, id: "sidebar-entry-error")
+        }
         if let saveFailure = snapshot.saveFailure {
             Section {
                 NoticeBanner(text: SidebarNavigationText.failureMessage(saveFailure), tone: .danger) {
@@ -100,7 +120,7 @@ struct SidebarPagesSettingsView: View {
                             Text(String(localized: "Retry [Sidebar Pages]", defaultValue: "Retry", comment: "Retry saving sidebar arrangement"))
                                 .lineLimit(1)
                         }
-                        .disabled(snapshot.isSaving || !canEdit)
+                        .disabled(busy || !canEdit)
                         .accessibilityIdentifier("sidebar-pages-retry-save")
                         Button(role: .destructive) {
                             Haptics.tap()
@@ -109,7 +129,7 @@ struct SidebarPagesSettingsView: View {
                             Text(String(localized: "Discard [Sidebar Pages]", defaultValue: "Discard", comment: "Revert unsaved sidebar arrangement changes"))
                                 .lineLimit(1)
                         }
-                        .disabled(snapshot.isSaving)
+                        .disabled(busy)
                     }
                 }
                 .listRowInsets(EdgeInsets())
@@ -177,6 +197,52 @@ struct SidebarPagesSettingsView: View {
         }
     }
 
+    private func update(_ op: NavigationClient.SidebarUpdate.Operation, page: SidebarNavigationCatalog.PageItem) {
+        Haptics.tap()
+        controller.updateSidebar(op, page: page.id, features: model.hubFeatures)
+    }
+
+    @ViewBuilder private func hiddenSection(_ hidden: [SidebarNavigationCatalog.PageItem]) -> some View {
+        if canUpdateSidebar || !hidden.isEmpty {
+            Section {
+                if hidden.isEmpty {
+                    Text("No hidden shortcuts").foregroundStyle(.secondary)
+                }
+                ForEach(hidden) { page in
+                    HStack(spacing: Theme.Space.m) {
+                        SidebarPageLabel(page: page)
+                        if canUpdateSidebar {
+                            Button { update(.restore, page: page) } label: {
+                                Text("Restore").lineLimit(1).fixedSize().tapTargetHeight().contentShape(.rect)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(busy)
+                            .accessibilityLabel("Restore \(page.title)")
+                            .accessibilityHint("Returns this shortcut to its previous location on all devices.")
+                            .accessibilityIdentifier("sidebar-page-restore-\(page.id.rawValue)")
+                        }
+                    }
+                }
+            } header: {
+                Text("Hidden from Sidebar")
+            } footer: {
+                if canUpdateSidebar {
+                    Text("Hiding a shortcut keeps the page and its notifications available.")
+                } else {
+                    Text("This layout is read-only.")
+                }
+            }
+        }
+    }
+
+    private func move(_ source: IndexSet, to destination: Int, in pages: [SidebarNavigationCatalog.PageItem]) {
+        guard canEdit, !busy else { return }
+        var reordered = pages.map(\.id)
+        reordered.move(fromOffsets: source, toOffset: destination)
+        Haptics.tap()
+        controller.apply(.reorder(reordered))
+    }
+
     private func pagesSection(_ pages: [SidebarNavigationCatalog.PageItem]) -> some View {
         Section {
             if snapshot.access == .unloaded && snapshot.isRefreshing && pages.isEmpty {
@@ -187,26 +253,23 @@ struct SidebarPagesSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                ForEach(pages) { page in
+                ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
                     SidebarPageArrangementRow(
-                        page: page,
+                        page: page, index: index, count: pages.count,
                         visibility: snapshot.arrangement.visibility(of: page.id),
-                        canEdit: canEdit,
+                        canEdit: canEdit, canOmit: canUpdateSidebar,
+                        onMove: { offset in move(IndexSet(integer: index), to: offset, in: pages) },
+                        onOmit: { update(.omit, page: page) },
                         onSelectVisibility: { next in
                             Haptics.tap()
-                            _ = controller.apply(.setVisibility(page.id, next))
+                            controller.apply(.setVisibility(page.id, next))
                         }
                     )
+                    .disabled(busy)
                     .deleteDisabled(true)
-                    .moveDisabled(!canEdit)
+                    .moveDisabled(!canEdit || busy)
                 }
-                .onMove { source, destination in
-                    guard canEdit else { return }
-                    var reordered = pages.map(\.id)
-                    reordered.move(fromOffsets: source, toOffset: destination)
-                    Haptics.tap()
-                    _ = controller.apply(.reorder(reordered))
-                }
+                .onMove { move($0, to: $1, in: pages) }
             }
         } header: {
             HStack(spacing: Theme.Space.s) {
@@ -217,9 +280,14 @@ struct SidebarPagesSettingsView: View {
                 }
             }
         } footer: {
-            Text(canEdit
-                 ? String(localized: "Drag to reorder pages or choose whether each page stays shown, hidden, or follows the default. Saved changes sync across your devices.")
-                 : String(localized: "Your sidebar reflects the pages available on this hub."))
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                if canUpdateSidebar {
+                    Text("Hiding and restoring shortcuts takes effect immediately on all devices.")
+                }
+                Text(canEdit
+                     ? String(localized: "Use the menu or drag to reorder, then tap Save to sync across devices.")
+                     : String(localized: "Your sidebar reflects the pages available on this hub."))
+            }
         }
     }
 
@@ -234,7 +302,7 @@ struct SidebarPagesSettingsView: View {
                 } label: {
                     Text(String(localized: "Reset to Default [Sidebar Pages]", defaultValue: "Reset to Default", comment: "Put the sidebar pages back in their default order and visibility"))
                 }
-                .disabled(snapshot.isSaving)
+                .disabled(busy)
                 .accessibilityIdentifier("sidebar-pages-reset")
             } footer: {
                 Text(String(localized: "Puts every page back in its default order and visibility. Save to apply it on all your devices."))
@@ -274,7 +342,7 @@ struct SidebarPagesSettingsView: View {
                 Text(detail)
                     .font(Theme.Font.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             ThemedIcon(Theme.Icon.locked)
@@ -286,67 +354,76 @@ struct SidebarPagesSettingsView: View {
     }
 }
 
-/// One row in the sidebar page editor: icon, title, optional extension owner, and visibility selector.
-private struct SidebarPageArrangementRow: View {
+private struct SidebarPageLabel: View {
     let page: SidebarNavigationCatalog.PageItem
-    let visibility: NavigationArrangement.Visibility
-    let canEdit: Bool
-    let onSelectVisibility: (NavigationArrangement.Visibility) -> Void
-
-    private var visibilityTint: Color {
-        switch visibility {
-        case .shown: Theme.accent
-        case .hidden: .secondary
-        case .automatic: .secondary
-        }
-    }
-
-    private var visibilitySymbol: String {
-        switch visibility {
-        case .shown: Theme.Icon.view
-        case .hidden: Theme.Icon.hide
-        case .automatic: Theme.Icon.choices
-        }
-    }
 
     var body: some View {
         HStack(spacing: Theme.Space.m) {
             ThemedIcon(page.symbol)
                 .font(Theme.Font.body)
-                .foregroundStyle(visibility == .hidden ? Color.secondary : Theme.accent)
                 .scaledFrame(width: Theme.Size.iconL, height: Theme.Size.iconL)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(page.title)
-                    .font(Theme.Font.body)
-                    .foregroundStyle(visibility == .hidden ? Color.secondary : Color.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(page.title).font(Theme.Font.body)
                 if let subtitle = page.subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(Theme.Font.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(subtitle).font(Theme.Font.caption).foregroundStyle(.secondary)
                 }
             }
-            Spacer(minLength: Theme.Space.s)
-            if canEdit {
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sidebar-page-row-\(page.id.rawValue)")
+    }
+}
+
+private struct SidebarPageArrangementRow: View {
+    let page: SidebarNavigationCatalog.PageItem
+    let index: Int
+    let count: Int
+    let visibility: NavigationArrangement.Visibility
+    let canEdit: Bool
+    let canOmit: Bool
+    let onMove: (Int) -> Void
+    let onOmit: () -> Void
+    let onSelectVisibility: (NavigationArrangement.Visibility) -> Void
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s) {
+            SidebarPageLabel(page: page)
+            if canEdit || canOmit {
                 Menu {
-                    visibilityOption(.automatic)
-                    visibilityOption(.shown)
-                    visibilityOption(.hidden)
+                    if canEdit {
+                        if index > 0 {
+                            Button("Move Up", systemImage: Theme.Icon.up) { onMove(index - 1) }
+                        }
+                        if index + 1 < count {
+                            Button("Move Down", systemImage: Theme.Icon.down) { onMove(index + 2) }
+                        }
+                    }
+                    if canOmit {
+                        Button("Hide from Sidebar", systemImage: Theme.Icon.hide, action: onOmit)
+                    }
+                    if canEdit {
+                        Menu("Page Visibility") {
+                            visibilityOption(.automatic)
+                            visibilityOption(.shown)
+                            visibilityOption(.hidden)
+                        }
+                    }
                 } label: {
                     HStack(spacing: Theme.Space.xs) {
-                        ThemedIcon(visibilitySymbol)
-                            .font(Theme.Font.caption)
-                        Text(SidebarNavigationText.visibilityTitle(visibility))
-                            .font(Theme.Font.captionMedium)
-                            .lineLimit(1)
+                        Text(SidebarNavigationText.visibilityTitle(visibility)).font(Theme.Font.captionMedium).lineLimit(1)
+                        ThemedIcon(Theme.Icon.moreMenu)
                     }
-                    .foregroundStyle(visibilityTint)
-                    .padding(.horizontal, Theme.Space.sm)
-                    .padding(.vertical, Theme.Space.xs)
-                    .background(Theme.Fill.chip, in: .capsule)
+                    .fixedSize()
+                    .tapTargetHeight()
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(page.title)
+                .accessibilityValue("\(SidebarNavigationText.visibilityTitle(visibility)), \(index + 1) of \(count)")
+                .accessibilityHint(canEdit ? Text("Move this page or change its visibility.") : Text("Hide from Sidebar"))
                 .accessibilityIdentifier("sidebar-page-visibility-\(page.id.rawValue)")
             } else {
                 Text(SidebarNavigationText.visibilityTitle(visibility))
@@ -356,7 +433,6 @@ private struct SidebarPageArrangementRow: View {
                     .accessibilityIdentifier("sidebar-page-visibility-\(page.id.rawValue)")
             }
         }
-        .accessibilityIdentifier("sidebar-page-row-\(page.id.rawValue)")
     }
 
     private func visibilityOption(_ choice: NavigationArrangement.Visibility) -> some View {

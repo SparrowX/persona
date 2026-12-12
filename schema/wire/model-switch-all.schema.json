@@ -256,7 +256,8 @@
         "no_active_profile",
         "balanced_kept",
         "keeps_its_agent",
-        "pinned_direction"
+        "pinned_direction",
+        "pinned_conversation"
       ]
     },
     "ModelSwitchSkipped": {
@@ -334,6 +335,10 @@
         "other_engine": {
           "type": "boolean",
           "description": "The defaults run another kind of agent. Such a conversation keeps its own agent unless a cross-engine handoff is turned on."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Its own model is pinned: following the defaults skips it (pinned_conversation, or pinned_direction for a direction lead)."
         }
       }
     },
@@ -472,6 +477,35 @@
           "items": {
             "$ref": "#/$defs/ModelDirectionPin"
           }
+        },
+        "leads": {
+          "type": "array",
+          "description": "Every direction lead, pinned or not, so a client can offer to pin one. Absent from an older server.",
+          "items": {
+            "$ref": "#/$defs/ModelDirectionLead"
+          }
+        }
+      }
+    },
+    "ModelDirectionLead": {
+      "type": "object",
+      "description": "A direction lead the pins can name.",
+      "required": [
+        "direction_id",
+        "title"
+      ],
+      "properties": {
+        "direction_id": {
+          "$ref": "ids.schema.json#/$defs/SessionID",
+          "description": "The direction lead's conversation."
+        },
+        "title": {
+          "type": "string",
+          "description": "The conversation's title, else its short id."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "It has a pin (listed in pins)."
         }
       }
     },

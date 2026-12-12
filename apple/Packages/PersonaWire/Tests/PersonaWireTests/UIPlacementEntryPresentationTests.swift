@@ -82,6 +82,37 @@ import Testing
         #expect(!reader.editor().hasOverride)
     }
 
+    @Test(arguments: [AppleUIPlacementScope.iPhone, .iPad])
+    func mobileModelWithoutSlotsRespectsVisibilityAndResetsBothLeaves(scope: AppleUIPlacementScope) async throws {
+        let reader = UIPlacementReader(scope: scope, region: registration)
+        let target = UIPlacementTarget(scope: .init(scope.rawValue), regionId: region, id: model)
+        var choice = UIPlacementEntryChoices(scope: target.scope, regionId: region, id: model,
+                                             variants: [full, compact], visibilities: [.pinned, .more, .hidden])
+        let original = UIPlacementLayout(owner: owner, revision: .init("original"), baseline: [baseline])
+        var edited = original
+        edited.overrides = [bucket(scope.rawValue, .init(id: model, visibility: .more, variant: compact))]
+        var patches: [UIPlacementPatch] = []
+        let write: UIPlacementReader.Write = { patch in
+            patches.append(patch)
+            return try JSON.encoder.encode(UIPlacementReceipt(layout: original))
+        }
+        await reader.hello(hello, write: write) { try document(edited, [choice]) }?.value
+        #expect(reader.editor(for: model).variants == [full, compact])
+        #expect(reader.editor(for: model).visibilities == [.pinned, .more, .hidden])
+        #expect(reader.projection?.entries.first?.slot == nil)
+        await reader.restoreDefaults(in: region)
+        #expect(patches.first?.operations == [
+            .clearOverride(.init(target: target, leaf: .visibility)),
+            .clearOverride(.init(target: target, leaf: .entryVariant))
+        ])
+        #expect(!reader.editor().hasOverride)
+        choice.visibilities = [.pinned, .unknown("future")]
+        await reader.hello(hello, write: write) { try document(original, [choice]) }?.value
+        #expect(reader.editor(for: model).visibilities == [.pinned])
+        await reader.edit(.setVisibility(.hidden), entry: model)
+        #expect(patches.count == 1)
+    }
+
     @Test func noControlOrWritesWithoutExactSupportedChoicesOrAfterDowngrade() async throws {
         let reader = UIPlacementReader(scope: .iPhone, region: registration)
         let layout = UIPlacementLayout(owner: owner, revision: .init("rev"), baseline: [baseline],

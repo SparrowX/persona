@@ -187,6 +187,7 @@ func (n *Node) usageSnapshot() proto.UsageSnapshot {
 		at := st.at
 		st.mu.Unlock()
 		n.backfillAgyWrapperLaunchers(view)
+		n.filterAgyProfileUsage(view)
 		return formatUsageSnapshot(view, at)
 	}
 	gen := st.scanGen
@@ -214,6 +215,7 @@ func (n *Node) usageSnapshot() proto.UsageSnapshot {
 		n.persistUsageWindows()
 	}
 	n.backfillAgyWrapperLaunchers(view)
+	n.filterAgyProfileUsage(view)
 	return formatUsageSnapshot(view, at)
 }
 

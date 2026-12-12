@@ -107,15 +107,20 @@ func directSnapshotFixture() Snapshot {
 		Approvals:  []SnapshotApproval{{ID: "todo_2", Title: "Publish the site", Stage: "PR merged", Gate: "waiting to deploy"}},
 		Plans:      []SnapshotPlan{{ID: "plan_1", At: at, Titles: []string{"Clean the inbox"}, Tasks: 1}},
 		PlansTotal: 1,
+		// The exceptions the standard snapshot asks to report: only the failed start, the held notification and the
+		// missed runs show.
+		Missed: []SnapshotMiss{{At: at, Label: "Nightly backup", Why: "disk full"}, {At: at, Label: "Weekly digest", Skipped: true}}, MissedTotal: 3,
 		// Left to the tools under the direct profile.
-		Machines:  []SnapshotMachine{{Name: "Hub", ID: "hub", Online: true}},
-		Working:   []SnapshotAgent{{Label: "busy", Machine: "hub", Session: "i9j0"}},
-		KB:        "KNOWLEDGE-DIGEST",
-		Tasks:     []SnapshotTask{{ID: "todo_3", Title: "OPEN-TASK-ROW", State: "running"}},
-		OpenTodos: []SnapshotOpenTodo{{ID: "todo_4", Title: "OPEN-TODO-ROW"}}, OpenTodosTotal: 1, OpenTodosLoaded: true,
+		Machines:       []SnapshotMachine{{Name: "Hub", ID: "hub", Online: true}},
+		Working:        []SnapshotAgent{{Label: "busy", Machine: "hub", Session: "i9j0"}},
+		KB:             "KNOWLEDGE-DIGEST",
+		Tasks:          []SnapshotTask{{ID: "todo_3", Title: "OPEN-TASK-ROW", State: "running"}},
+		OpenTodos:      []SnapshotOpenTodo{{ID: "todo_4", Title: "OPEN-TODO-ROW"}, {ID: "todo_5", Title: "Rename the photos", Failed: true}},
+		OpenTodosTotal: 2, OpenTodosLoaded: true,
 		Unaccepted: []SnapshotAccept{{Title: "ACCEPTANCE-ROW", Verdict: "done", Since: at}}, UnacceptedTotal: 1,
 		Followups: []SnapshotFollowup{{At: at, Label: "FOLLOWUP-ROW"}}, FollowupsTotal: 1,
-		Notified: []SnapshotNotified{{At: at, Level: "push", Title: "NOTIFIED-ROW"}}, NotifiedTotal: 1,
+		Notified:         []SnapshotNotified{{At: at, Level: "P1", Title: "NOTIFIED-ROW"}, {At: at, Level: "P0", Title: "Disk is almost full", Held: true}},
+		NotifiedTotal:    2,
 		FollowingEnabled: true, PhoneOnline: true, Apps: []SnapshotApp{{Platform: "ios", Version: "1.0"}},
 	}
 }
@@ -126,7 +131,8 @@ func TestSnapshotDirectGoldens(t *testing.T) {
 			got := RenderSnapshotDirect(directSnapshotFixture(), tc.lang)
 			checkDirectGolden(t, "snapshot_direct."+tc.name, got)
 			for _, want := range []string{"Asia/Shanghai", "Mail needs signing in again", "6-digit login code", "pick A or B",
-				"ship today?", "Keep the old backups?", "Publish the site", "Clean the inbox"} {
+				"ship today?", "Keep the old backups?", "Publish the site", "Clean the inbox", `"Rename the photos" (todo_5)`,
+				"Nightly backup", "disk full", "Weekly digest", "3", `P0 "Disk is almost full"`} {
 				if !strings.Contains(got, want) {
 					t.Fatalf("direct snapshot misses %q:\n%s", want, got)
 				}
@@ -149,6 +155,55 @@ func TestSnapshotDirectWithNothingWaiting(t *testing.T) {
 	if want := "- Now: 2026-12-09 Wed 09:30 (UTC)\n- Everything else (tasks, acceptance, follow-ups, knowledge, Agents, computers): query the tools when you need it."; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+}
+
+// directExceptionLabels start the lines the exceptions add, in each golden language.
+var directExceptionLabels = []string{
+	"- Tasks whose Agent did not start", "- Scheduled runs that did not succeed", "- Notifications quiet mode held back",
+	"- 没开起来、还在等用户的任务", "- 没成功的定时任务", "- 被静音没响的通知",
+	"- Agent が起動せずユーザー待ちのタスク", "- 昨日 18:00 以降に成功しなかった定期タスク", "- サイレントで鳴らなかった通知",
+}
+
+// Without an exception the direct snapshot is byte for byte what it was before the exception lines existed: the
+// golden with those lines taken out. A notification that rang and a to-do that started add nothing.
+func TestSnapshotDirectExceptionsOnlyWhenPresent(t *testing.T) {
+	for _, tc := range directLanguages {
+		t.Run(tc.name, func(t *testing.T) {
+			s := directSnapshotFixture()
+			s.Missed, s.MissedTotal = nil, 0
+			s.OpenTodos = s.OpenTodos[:1]
+			s.Notified = s.Notified[:1]
+			got := RenderSnapshotDirect(s, tc.lang)
+			want, err := os.ReadFile(filepath.Join("testdata", "snapshot_direct."+tc.name+".golden"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kept []string
+			removed := 0
+			for l := range strings.SplitSeq(string(want), "\n") {
+				if slicesContainsPrefix(directExceptionLabels, l) {
+					removed++
+					continue
+				}
+				kept = append(kept, l)
+			}
+			if removed != 3 {
+				t.Fatalf("the golden has %d exception lines, want 3", removed)
+			}
+			if got != strings.Join(kept, "\n") {
+				t.Fatalf("without exceptions the direct snapshot changed:\n%s", got)
+			}
+		})
+	}
+}
+
+func slicesContainsPrefix(prefixes []string, line string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(line, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestContextDirectGoldens(t *testing.T) {

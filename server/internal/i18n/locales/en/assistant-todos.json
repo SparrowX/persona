@@ -18,6 +18,7 @@
   "delete_batch_card": "Permanently delete {count} to-dos?\n{preview}",
   "delete_batch_more": "and {count} more",
   "complete_card": "Mark the task “{title}” done (its agents are closed once they are idle)",
+  "question_close_card": "Close the question “{title}” without an answer in the to-do",
   "reopen_card": "Reopen the task “{title}”",
   "supervision_needs_deployment": "Merged; deployment and live verification still required",
   "someday_closed": "Only an open to-do can be put off to Someday",

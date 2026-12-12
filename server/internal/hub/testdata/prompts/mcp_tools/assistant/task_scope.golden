@@ -51,7 +51,7 @@
           "landed",
           "verified"
         ],
-        "description": "Omit to keep; inherit uses the delivery gate."
+        "description": "Omit to keep; never lower, even via inherit."
       },
       "done_when": {
         "type": "array",

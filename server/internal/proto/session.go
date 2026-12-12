@@ -890,6 +890,10 @@ type ModelPick struct {
 	// the alias, and an older client keeps reading the launcher.
 	Runtime string `json:"runtime,omitempty"`
 	Channel string `json:"channel,omitempty"`
+	// Pinned: the conversation keeps this model when Switch all models makes the others follow the defaults
+	// (feature assistant_model_pick_pin, docs/assistant/model-config.md "Pinning a conversation's model"). Absent is
+	// not pinned, as before.
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 // UndeliveredMessage is one of Session.Undelivered: an owner's message its manager keeps after it could not go in.

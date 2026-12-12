@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { projectTranscriptRows } from '../entry/src/main/ets/core/Domain.ts';
-import { collaborationCall, collaborationHandle } from '../entry/src/main/ets/core/CollaborationTranscript.ts';
+import {
+  collaborationCall, collaborationHandle, standaloneCollaborationStep
+} from '../entry/src/main/ets/core/CollaborationTranscript.ts';
 import { parseEngineSwitchText } from '../entry/src/main/ets/core/EngineSwitch.ts';
 import {
   decodeHandoffRangePage, decodeTodoHandoff, findTodoHandoff, handoffActionBody, handoffRangePath, todoHandoffPath
@@ -39,13 +41,43 @@ test('only opted-in Persona role dispatches become independent timeline rows', (
   assert.deepEqual(enabled.filter(row => row.kind === 'work').flatMap(row => row.work.inspectionSteps.map(step => step.id)), ['item-2', 'item-6']);
   assert.ok(!enabled.find(row => row.kind === 'reply').processIds.includes(role.id));
   assert.deepEqual(collaborationCall(role.step, role.handle), {
-    handle: 'review', description: 'Review the plan', status: 'done', model: 'model-1', speed: 'fast',
-    machine: 'computer', session: 'child', todo: 'todo-test', resultText: '', reports: [],
+    handle: 'review', presetDisplayName: '', engine: '', description: 'Review the plan', status: 'done',
+    model: 'model-1', speed: 'fast', machine: 'computer', session: 'child', todo: 'todo-test',
+    resultText: '', reports: [],
   });
   assert.equal(project(items, false, memory).some(row => row.kind === 'collaboration'), false);
 
   const source = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', import.meta.url), 'utf8');
   assert.match(source, /@Builder message\(entry: RepeatItem<ConversationLine>\)[\s\S]*?if \(entry\.item\.message!\.collaboration\)[\s\S]*?CollaborationRoleRow\(/);
+});
+
+test('plans, Agent starts and failed spawns stay in the work summary while a launched child stays standalone', () => {
+  const items = [
+    item(1, 'text', 'user', { text: 'Ship the review' }),
+    tool(2, 'task_plan', { tool_input: { tasks: [{ tier: 'review', title: 'Single plan task' }] } }),
+    receipt(3, 2, { text: JSON.stringify({ plan: { tasks: [{ todo_id: 'todo-plan' }] } }) }),
+    tool(4, 'agent_start', { tool_input: { tier: 'review' } }),
+    receipt(5, 4, { text: 'started' }),
+    tool(6, 'task_spawn', { tool_input: { tier: 'review', title: 'Failed child' } }),
+    receipt(7, 6, { is_error: true, text: 'No capacity' }),
+    tool(8, 'task_spawn', { tool_input: { tier: 'review', title: 'Launched child' } }),
+    receipt(9, 8, { text: JSON.stringify({ session_id: 'child', machine_id: 'computer', todo_id: 'todo-spawn' }) }),
+    item(10, 'text', 'assistant', { text: 'Done.' }),
+  ];
+  const memory = { exchanges: new Map() };
+  const rows = project(items, true, memory);
+  assert.deepEqual(rows.map(row => row.kind), ['input', 'work', 'collaboration', 'reply']);
+  assert.deepEqual(rows.filter(row => row.kind === 'work')
+    .flatMap(row => row.work.inspectionSteps.map(step => step.id)), ['item-2', 'item-4', 'item-6']);
+  assert.equal(rows.find(row => row.kind === 'collaboration').step.id, 'item-8');
+  assert.ok(!rows.some(row => row.kind === 'collaboration' && row.step.id === 'item-6'));
+  assert.equal(standaloneCollaborationStep(items[1], { is_error: false }), false);
+  assert.equal(standaloneCollaborationStep(items[3], null), false);
+  assert.equal(standaloneCollaborationStep(items[5], { is_error: true }), false);
+  assert.equal(standaloneCollaborationStep(items[7], { is_error: false }), true);
+  // A spawn still running has no result yet, so it remains inspectable inside the work summary.
+  const running = project([items[0], items[7]], true, { exchanges: new Map() });
+  assert.deepEqual(running.map(row => row.kind), ['input', 'work']);
 });
 
 test('recognizes the dispatch shapes and leaves other namespaces and ordinary work alone', () => {

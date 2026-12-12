@@ -86,7 +86,7 @@ func weaveOrder(actions, status []assistantwire.UIPlacementID, positions []int) 
 // group order after inheritance, without inventing an order override or accepting absent entries.
 func (row storedLayout) effectiveComposer(buckets []assistantwire.UIPlacementBucket, unified bool) {
 	if !unified {
-		legacyComposer(buckets)
+		legacyPresentation(buckets)
 		return
 	}
 	for _, bucket := range buckets {
@@ -260,17 +260,14 @@ func splitComposer(before []settingshape.Preserving[storedBucket], after []assis
 }
 
 // Downgrade only the response, never the input to Decide: a V1 order edit must not persist this fallback.
-func legacyComposer(buckets []assistantwire.UIPlacementBucket) {
+func legacyPresentation(buckets []assistantwire.UIPlacementBucket) {
 	for _, bucket := range buckets {
-		if bucket.RegionID != composerActions && bucket.RegionID != composerStatus {
-			continue
-		}
-		for index, entry := range bucket.Entries {
+		for index := range bucket.Entries {
+			entry := &bucket.Entries[index]
 			entry.Slot, entry.Variant = "", ""
 			if bucket.RegionID == composerStatus && entry.Visibility == assistantwire.UIPlacementVisibilityMore {
 				entry.Visibility = assistantwire.UIPlacementVisibilityPinned
 			}
-			bucket.Entries[index] = entry
 		}
 	}
 }

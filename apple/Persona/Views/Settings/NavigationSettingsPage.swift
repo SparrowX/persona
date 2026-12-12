@@ -37,6 +37,7 @@ struct NavigationSettingsPage: View {
                     )
                 }
                 .settingsListRow(SettingsPage.sidebarPages)
+                .accessibilityHint("Arrange pages and find hidden shortcuts.")
                 .accessibilityIdentifier("settings-sidebar-pages")
                 .bareListRow()
             } footer: {

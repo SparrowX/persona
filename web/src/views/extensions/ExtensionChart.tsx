@@ -21,6 +21,8 @@ import { ChartFrame, LABEL_H, plotHeight } from "./ChartFrame";
 import { GLIDE_MS, reducedMotion, useTween } from "../../ui/motion";
 import { useWidth } from "../../lib/use-width";
 import { dragAxis } from "../../lib/drawer";
+import { isV17Chart } from "../../lib/extension-chart-v17";
+import { ExtensionChartV17 } from "./ExtensionChartV17";
 
 const FONT = 10.5; // axis text, px
 const TOP = 6;
@@ -64,6 +66,7 @@ function summaryOf(item: UIItem, kind: string, n: number): string {
 }
 
 export function ExtensionChart({ item, compact }: { item: UIItem; compact?: boolean }) {
+  if (isV17Chart(item)) return <ExtensionChartV17 item={item} compact={compact} />;
   if (item.kind === "donut" || item.kind === "pie") return <RoundChart item={item} compact={compact} />;
   // A stacked bar of one category (a persona-card's single day) is a horizontal segmented bar, not a lone column.
   const share = stackedShare(item);

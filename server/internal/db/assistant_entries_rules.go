@@ -270,5 +270,8 @@ func insertEntry(ctx context.Context, tx pgx.Tx, e proto.AssistantEntry) (proto.
 		return e, err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO assistant_entries(id,at,supersedes,body) VALUES($1,$2,NULLIF($3,''),$4)`, e.ID, e.At, e.Supersedes, b)
-	return e, err
+	if err != nil {
+		return e, err
+	}
+	return e, recordEntryBehavior(ctx, tx, e)
 }

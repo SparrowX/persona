@@ -184,7 +184,8 @@ type SettingsView struct {
 	// defaultPermissionMode is new conversations' permission mode ("": the built-in default).
 	defaultPermissionMode string
 	// limitFallbacks are the launchers a usage limit falls back to, as saved (CleanLimitFallbacks cleans them).
-	limitFallbacks []string
+	limitFallbacks          []string
+	automaticLimitFallbacks bool
 
 	collaborationRoles bool
 }
@@ -194,6 +195,11 @@ type SettingsView struct {
 func NewSettingsView(machineID, main, mainRouteMachine, launcher, defaultPermissionMode string, limitFallbacks []string, collaborationRoles bool) SettingsView {
 	return SettingsView{machineID: machineID, main: main, mainRouteMachine: mainRouteMachine, launcher: launcher,
 		defaultPermissionMode: defaultPermissionMode, limitFallbacks: limitFallbacks, collaborationRoles: collaborationRoles}
+}
+
+func (view SettingsView) WithAutomaticLimitFallbacks(enabled bool) SettingsView {
+	view.automaticLimitFallbacks = enabled
+	return view
 }
 
 // The purposes the rest of the assistant runs its models under, declared with the list that names them.
