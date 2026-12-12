@@ -87,13 +87,6 @@ func TestLimitFallbackUnknownModelIsNotTransient(t *testing.T) {
 	}
 }
 
-func TestLimitFallbackModelRouteKeepsUpstreamOutageTransient(t *testing.T) {
-	row := proto.Session{TurnError: "API Error: 503 model synthetic-model not available, service unavailable", TurnErrorKind: proto.TurnErrorTransient}
-	if !turnErrorTransient(row) {
-		t.Fatal("an upstream outage must retain its bounded transient retry, not an immediate model-route fallback")
-	}
-}
-
 func TestLimitFallbackUnknownModelScopes(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, kind string

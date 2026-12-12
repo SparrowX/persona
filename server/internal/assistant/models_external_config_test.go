@@ -106,7 +106,7 @@ func TestExternalStoredConfigurationIsRejectedAtResolution(t *testing.T) {
 	f.hello.Assistant.Launcher = l.Name
 	f.mu.Unlock()
 	s.prefs.mu.Lock()
-	s.prefs.cached = &Settings{Main: "main", MachineID: "server", Launcher: l.Name}
+	s.prefs.cached = new(storedSettings{}.With(Settings{Main: "main", MachineID: "server", Launcher: l.Name}))
 	s.prefs.mu.Unlock()
 	_, err := s.models().ResolveModel(t.Context(), "assistant")
 	requireExternalError(t, err, "purpose_unsupported")

@@ -9,6 +9,7 @@ import { stateCount } from "../../lib/state-labels";
 import { conversationManager, defaultManager, routedConversationManager, sameManager } from "../../lib/manager-choice";
 import { taskPlacementWait } from "../../lib/start-retry";
 import { taskSessionLookup, useStore, type State } from "../../lib/store";
+import { missingTodoState, type MissingTodoSync } from "../../lib/handoff-todo-sync";
 import { useStoreRows } from "../../lib/store-rows";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -28,6 +29,28 @@ import {
 
 const HANDOFF_PREREQ_INLINE_LIMIT = 3;
 const PREREQ_QUEUE_KEYS = new Set(["todo_blockers", "request_prerequisites"]);
+
+function todoSync(state: State): MissingTodoSync {
+  return {
+    loaded: state.todosLoaded,
+    syncedWriteSeq: state.todoWriteSeq,
+    refreshPending: state.todoRefreshing,
+  };
+}
+
+function legacyRefetch(state: State, id: string | undefined) {
+  const firstSeenAt = id ? state.todoFirstSeen[id] : undefined;
+  return {
+    legacyRefetchDone: Boolean(id && state.todoRefetchDone[id]),
+    firstSeenAt,
+  };
+}
+
+function legacyElapsed(firstSeenAt: number | undefined, cardAt: string | undefined): number {
+  const first = firstSeenAt ? Date.now() - firstSeenAt : 0;
+  const parsed = cardAt ? Date.parse(cardAt) : NaN;
+  return Number.isFinite(parsed) ? Math.max(first, Date.now() - parsed) : first;
+}
 
 interface HandoffPrerequisiteState {
   hadPrerequisites: boolean;
@@ -409,6 +432,8 @@ function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: St
     const manager = plan.manager ?? todo?.manager ?? conversationManager(plan.conversation) ?? routedConversationManager(plan.conversation) ?? defaultManager();
     return taskHandoffs(todo, {
       key: `${plan.id}/${i}`, title: task.title, error: task.error, todoId: id, superseded,
+      todoWriteSeq: task.todo_write_seq,
+      ...legacyRefetch(state, id),
       preset: task.resolved ? task.resolved.preset : task.dispatch?.tier || task.tier,
       presetDisplayName: task.resolved?.preset_display_name,
       manager,
@@ -421,7 +446,7 @@ function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: St
       waitingPrerequisiteLine: prereq.line,
       waitingPrerequisiteTitles: prereq.tooltip,
       startingFromQueue,
-    }, task.continues ? "continuation" : "started", plans, state.todosLoaded, since);
+    }, task.continues ? "continuation" : "started", plans, todoSync(state), since);
   });
 }
 
@@ -456,9 +481,20 @@ function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items
         if (!id || seen.has(id)) continue;
         seen.add(id);
         const todo = s.todos.find((x) => x.id === id);
+        const legacy = legacyRefetch(s, id);
+        const gone = !todo && missingTodoState({
+          todoId: id,
+          entryWriteSeq: item.todo_write_seq,
+          sync: {
+            ...todoSync(s),
+            legacyRefetchDone: legacy.legacyRefetchDone,
+            legacyElapsedMs: legacyElapsed(legacy.firstSeenAt, item.at),
+          },
+        }) === "gone";
         out.push({
           key: id, todo: todo?.id, title: todo?.title ?? "", wake: "active",
-          taskStatus: todo && todoStatus(todo, lookup), ended: !todo && s.todosLoaded,
+          taskStatus: todo && todoStatus(todo, lookup), ended: gone,
+          missingTodoId: todo ? undefined : id, todoWriteSeq: item.todo_write_seq,
         });
         continue;
       }
@@ -479,6 +515,8 @@ function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items
         const prereq = resolveHandoffPrerequisites(todo, undefined, undefined, s.todos);
         for (const h of taskHandoffs(todo, {
           key: item.id, title: "", todoId: item.ref,
+          todoWriteSeq: item.todo_write_seq,
+          ...legacyRefetch(s, item.ref),
           manager,
           excludeSpawned: s.assistant?.collaboration_roles === true && sameManager(s.assistant.manager, manager),
           preset: field(item, "preset"),
@@ -490,7 +528,7 @@ function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items
           waitingPrerequisiteLine: prereq.line,
           waitingPrerequisiteTitles: prereq.tooltip,
           startingFromQueue: prereq.hadPrerequisites && !prereq.waiting,
-        }, wake, plans, s.todosLoaded, item.at, TASK_LINE_SLACK_MS)) {
+        }, wake, plans, todoSync(s), item.at, TASK_LINE_SLACK_MS)) {
           const key = seen.has(h.key) ? `${item.id}:${h.key}` : h.key;
           seen.add(key);
           out.push(key === h.key ? h : { ...h, key });

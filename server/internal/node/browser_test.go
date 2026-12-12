@@ -772,6 +772,30 @@ printf '@@persona-browser@@{"value":"done","url":"https://example.com/","title":
 	}
 }
 
+// ego's snapshot refs need not outlive the call that took them: its Stale ref error says how to go on, whether the
+// script threw it or ego printed it without a result.
+func TestBrowserCallHintsAtStaleRefs(t *testing.T) {
+	fakeEgoHome(t, true, false, false, `#!/bin/sh
+cat >/dev/null
+printf '@@persona-browser@@{"error":"Stale ref: @12","url":"https://example.com/","title":"Example Domain"}\n'
+`)
+	res, err := browserCall(context.Background(), json.RawMessage(`{"session": "persona-1", "script": "await page.click('@12')"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if json.Unmarshal(res.Output, &out) != nil || out["error"] != "Stale ref: @12 ("+staleRefHint+")" {
+		t.Fatalf("%s", res.Output)
+	}
+	fakeEgoHome(t, true, false, false, "#!/bin/sh\ncat >/dev/null\necho 'Error: Stale ref: @12' >&2\nexit 1\n")
+	if _, err := browserCall(context.Background(), json.RawMessage(`{"session": "persona-1", "script": "await page.click('@12')"}`)); err == nil || !strings.Contains(err.Error(), "Stale ref: @12 ("+staleRefHint+")") {
+		t.Fatalf("what it said: %v", err)
+	}
+	if got := withStaleRefHint("TypeError: nope"); got != "TypeError: nope" {
+		t.Fatalf("another error got the hint: %q", got)
+	}
+}
+
 // The real ego lite on this Mac (PERSONA_EGO_E2E=1, its first-run setup done): the installed app passes the install's
 // checks, status says ready, a look at example.com in a task space of its own brings back its snapshot and a
 // screenshot, and the space is closed after.

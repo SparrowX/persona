@@ -1,7 +1,10 @@
 import type { OverviewEntry } from "../../../lib/overview-cards";
 import type { PublicPlacements } from "../../../lib/ui-placements-client";
+import { effectiveUIPlacements } from "../../../lib/ui-placements-effective";
 import type { UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
 import { uIPlacementID, type UIPlacementID, type UIPlacementScope } from "../../../lib/ui-placements-wire";
+import { COMPOSER_ACTIONS_REGION } from "../../chat/composer-actions-placements";
+import { COMPOSER_STATUS_BAR_REGION } from "../../chat/composer-status-bar-placements";
 import { WORKBENCH_DOMAINS, WORKBENCH_REGIONS, type WorkbenchDomainId } from "../interface-layout-catalog";
 import {
   resolveOverviewWorkbenchRegion,
@@ -11,14 +14,15 @@ import {
 
 export type FeedFilter = "all" | WorkbenchDomainId | "modified" | "hidden";
 
-function partitionSnapshot({ layout, recommendation }: PublicPlacements) {
+function partitionSnapshot({ layout, recommendation, effective }: PublicPlacements) {
   const partitions = new Map<string, PublicPlacements>();
   function partition(regionId: string) {
     let part = partitions.get(regionId);
     if (!part) {
       part = {
         layout: { ...layout, baseline: [], overrides: [] },
-        recommendation: { ...recommendation, baseline: [], variant_choices: [] },
+        recommendation: { ...recommendation, baseline: [], variant_choices: [], entry_choices: [] },
+        effective,
       };
       partitions.set(regionId, part);
     }
@@ -30,6 +34,13 @@ function partitionSnapshot({ layout, recommendation }: PublicPlacements) {
   for (const choice of recommendation.variant_choices ?? []) {
     partition(choice.region_id).recommendation.variant_choices!.push(choice);
   }
+  for (const choice of recommendation.entry_choices ?? []) {
+    partition(choice.region_id).recommendation.entry_choices!.push(choice);
+  }
+  if (effective) {
+    partition("core/composer.actions");
+    partition("core/composer.status-bar");
+  }
   return partitions;
 }
 
@@ -40,13 +51,20 @@ export function createWorkbenchProjection(snapshot: PublicPlacements | undefined
     const key = `${scope}/${formFactor}`;
     let regions = cache.get(key);
     if (!regions) {
+      const sheet = effectiveUIPlacements(snapshot, scope);
       regions = WORKBENCH_REGIONS.map((region) =>
-        resolveWorkbenchRegion(region, partitions?.get(region.id), scope, formFactor),
+        resolveWorkbenchRegion(region, partitions?.get(region.id), scope, formFactor, sheet),
       );
       cache.set(key, regions);
     }
     return regions;
   };
+}
+
+export function visibleWorkbenchRegions(regions: readonly ResolvedWorkbenchRegion[]): readonly ResolvedWorkbenchRegion[] {
+  return regions.filter(
+    (resolved) => !(resolved.region.id === COMPOSER_STATUS_BAR_REGION && resolved.items.length === 0),
+  );
 }
 
 export function withNavigationPreferences(
@@ -64,24 +82,36 @@ export function withNavigationPreferences(
         return resolved;
     }
   });
+  const visibleRegions = visibleWorkbenchRegions(resolvedRegions);
   const regionsById: ReadonlyMap<string, ResolvedWorkbenchRegion> = new Map(
     resolvedRegions.map((resolved) => [resolved.region.id, resolved]),
   );
   return {
     resolvedRegions,
+    visibleRegions,
     regionsById,
     overviewModified: regionsById.get("core/overview.cards-and-sections")?.modified ?? false,
-    activeRegion: (regionId: string) => regionsById.get(regionId) ?? resolvedRegions[0]!,
+    activeRegion: (regionId: string) => {
+      const target = regionsById.get(regionId);
+      if (target && !(target.region.id === COMPOSER_STATUS_BAR_REGION && target.items.length === 0)) {
+        return target;
+      }
+      if (regionId === COMPOSER_STATUS_BAR_REGION) {
+        return regionsById.get(COMPOSER_ACTIONS_REGION) ?? visibleRegions[0] ?? resolvedRegions[0]!;
+      }
+      return visibleRegions[0] ?? resolvedRegions[0]!;
+    },
   };
 }
 
 export function selectFeedDomains(regions: readonly ResolvedWorkbenchRegion[], filter: FeedFilter) {
+  const visible = visibleWorkbenchRegions(regions);
   return WORKBENCH_DOMAINS.filter(
     (domain) => filter === "all" || filter === "modified" || filter === "hidden" || filter === domain.id,
   )
     .map((domain) => ({
       domain,
-      regions: regions.filter((resolved) => {
+      regions: visible.filter((resolved) => {
         if (resolved.region.domain !== domain.id) return false;
         if (filter === "modified") return resolved.modified;
         if (filter === "hidden") return resolved.items.some((entry) => entry.visibility === "hidden");

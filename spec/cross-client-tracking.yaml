@@ -1,5 +1,38 @@
 schema_version: 1
 items:
+  - id: scheduled-run-outcomes
+    title: Distinguish scheduled run receipts from execution outcomes
+    priority: P1
+    kind: sync-fix
+    client_changes:
+      - Read run_states when present, otherwise runs. Only a confirmed phase earns a success mark.
+      - Keep the execution chat or explicitly identified source chat accessible while the outcome is unknown.
+    impact: People can check progress without assuming a receipt is success or repeating work after a timeout.
+    rollout: Optional execution phases and a complete history alongside the legacy list. No automatic resend for uncertain outcomes.
+    clients:
+      server:
+        status: experiment
+        note: Emits phases, retains the watch across restarts and correlates a late end by the scheduled input.
+      web:
+        status: experiment
+        note: History, task editor and overview presentation are tracked separately in issue 30117.
+      ios:
+        status: gap
+        note: The profile, settings, history and Inbox need native phase handling and simulator verification.
+      android:
+        status: gap
+        note: Check native history and unknown phase handling before rollout.
+      harmony:
+        status: gap
+        note: Verify support for the additive history and summary fields.
+    exit_bar: Verify receipt, delayed completion, failure, uncertainty and chat navigation with mixed client versions.
+    evidence:
+      issues: [30116, 30117]
+      paths:
+        - server/internal/assistant/schedule/schedule_lifecycle.go
+        - server/internal/assistant/schedule/schedule_lifecycle_test.go
+        - server/internal/assistantwire/schedule_phase.go
+        - docs/protocol/protocol.md
   - id: scheduled-task-tags
     title: Scheduled task tags and tag filtering
     priority: P2
@@ -354,6 +387,42 @@ items:
         - sdk/go/wire/contextview.go
         - server/internal/extension/ui_v15.go
         - docs/assistant/assistant-views.md
+  - id: assistant-view-v17-charts
+    title: UI v17 chart reference lines, mixed kinds, dual axes and missing points
+    priority: P2
+    kind: feature
+    client_changes:
+      - Draw reference lines and bands, per-series bar, line or area kinds, a right value axis with its own unit, and gaps at missing points.
+      - Advertise UI v17 when the renderer supports those fields.
+    impact: Health answers show a goal or a normal range, compare two measures on one chart, and leave days without a reading as gaps instead of zeros.
+    rollout: Optional View fields. The hub fits charts for clients below v17 by dropping missing labels and splitting mixed or dual-axis charts.
+    clients:
+      server:
+        status: shipped
+        note: Validates the v17 chart fields, fills the value of a missing point, and fits extension views for older clients.
+      web:
+        status: shipped
+        note: >-
+          Advertises UI v17 and renders reference lines and bands, mixed series kinds, independent left and right
+          axes and units, and missing-point gaps with dash readouts. Legacy single-axis charts keep their existing
+          renderer and right-side tick layout.
+      ios:
+        status: gap
+        note: Receives fitted charts until the renderer advertises UI v17.
+      android:
+        status: gap
+        note: Receives fitted charts until the renderer advertises UI v17.
+      harmony:
+        status: gap
+        note: Receives fitted charts until the renderer advertises UI v17.
+    exit_bar: Each renderer draws the optional chart fields and verifies the fallback with older hubs before advertising UI v17.
+    evidence:
+      issues: [30085]
+      paths:
+        - schema/extension/view.schema.json
+        - sdk/go/wire/viewcheck17.go
+        - server/internal/extension/ui_v17.go
+        - docs/protocol/rolling-upgrade-compatibility.md
   - id: labeled-task-deliverables
     title: Multiple labeled links on task conclusion and decision cards
     priority: P1
@@ -576,10 +645,10 @@ items:
         note: "Intentionally skipped on iOS Release builds (`TodosV1.released = false`): iOS skips graduating the transitional single-bucket `todos_v2` projection and moves directly to the split `tasks-kernel` architecture (Core Tasks `/tasks` + Personal To-dos `/todos`, tracked under `tasks-kernel` / #19908)."
       android:
         status: shipped
-        note: Consumes server-authoritative `todo_view` via `TodoViewProjection` when advertised, with legacy fallback for older hubs.
+        note: Consumes server-authoritative `todo_view` via `TodoViewProjection` when advertised, with legacy fallback for older hubs. Labs and Notifications expose all six task attention preferences without a workflow switch.
       harmony:
         status: shipped
-        note: "`TodoViewWire.ets`, `TodoHubView.ets`, `TodoWorkspacePage.ets`, `LabsSettings.ts`, and `LabsSettingsPage.ets` consume authoritative `todo_view` projections with `expected_todos_v2` optimistic locking and old-hub fallback."
+        note: "`TodoViewWire.ets`, `TodoHubView.ets` and `TodoWorkspacePage.ets` consume authoritative `todo_view` projections with old-hub fallback. Labs exposes all six task attention preferences independently of the legacy grouping preference."
     exit_bar: Server, Web, Android, and Harmony consume authoritative `todo_view` projections matching shared `spec/fixtures/todo-view/` fixtures; iOS intentionally bypasses `todos_v2` Release graduation and converges directly via `tasks-kernel` (#19908).
     evidence:
       issues: [14538, 18023, 19908, 27236]
@@ -613,8 +682,8 @@ items:
       Server and Web GA and retirement of the four legacy Web pages are tracked in [#22476](https://github.com/nwverse/persona/issues/22476).
       Web uses the selected assistant's projection where available and falls back to that assistant's domain APIs.
       The native migration proceeds independently in [#18024](https://github.com/nwverse/persona/issues/18024).
-      Released Android versions with the Labs switch receive `409 integrations_v2_graduated` when turning it off on a GA
-      manager and show their standard save-failure message. Harmony builds with the Labs switch receive the same refusal.
+      Current Android and Harmony clients have no Integrations Labs switch. Older builds that try to turn it off on a GA
+      manager receive `409 integrations_v2_graduated`.
     clients:
       server:
         status: shipped
@@ -632,10 +701,10 @@ items:
         note: "`PersonaIntegrations` (`IntegrationsClient`, `IntegrationsStore`) and `Features/Integrations/` ship the unified GA Settings › Integrations entry without a Labs switch, consuming per-assistant `integrations_projection_v1` with server counts, capability-composed details, `expected_revision` channel routing and full extension configuration editors with 409 `settings_moved` draft preservation and merge recovery, and seamless legacy domain fallback."
       android:
         status: gap
-        note: Implements unified list scaffolding and `integrations_v2` toggle state, but extension/channel config writes lack full `expected_revision` optimistic locking and projection parity.
+        note: Settings has a unified Integrations entry. Extension and channel configuration still lack full `expected_revision` locking and projection parity.
       harmony:
         status: shipped
-        note: "`IntegrationsV2.ts`, `IntegrationsV2Page.ets`, `ManagementModel.ets`, `SettingsPage.ets`, and `LabsSettingsPage.ets` consume per-assistant `integrations_projection_v1`, wire the `expected_integrations_v2` Labs toggle, and enforce `expected_revision` optimistic locking with draft-preserving conflict recovery and legacy fallback."
+        note: "`IntegrationsV2.ts` and `IntegrationsV2Page.ets` use the selected assistant’s capabilities catalog or the `integrations_projection_v1` fallback. `ManagementModel.ets` uses `expected_revision` with draft-preserving conflict recovery."
     exit_bar: Native clients scope integration reads and writes to the assistant, preserve drafts on `expected_revision` conflicts, and consume the Server projection contract.
     evidence:
       issues: [14802, 22476, 18024, 28451]
@@ -1272,7 +1341,7 @@ items:
         note: Watching for You page under Assistant Profile › On Its Own and a row on Scheduled Tasks (`AssistantWatchesView`).
       android:
         status: gap
-        note: No watches screen yet; follow-up issue linked from #21594.
+        note: "No watches screen yet; follow-up issue linked from #21594."
       harmony:
         status: shipped
         note: "`AssistantWatches.ts`, `AssistantWatchesModel.ets`, and `AssistantWatchesPage.ets` add the Watching for you screen under Settings › Assistant and next to Scheduled Tasks with sticky per-manager routing and `assistant_watches` reloads."
@@ -1366,7 +1435,7 @@ items:
         note: "Native Terminal entry and My terminals UI (`HomeTerminal.swift`, `HomeTerminalView.swift`, `MyTerminalsStrip`, `TerminalsView.swift`, `NodeActions.swift`, #25055, Refs #24425): `pane_home_space` / `abilities.home_space`-gated entries in Sidebar, More tab, Agents menu, and Machine detail; reopen-by-default via `HomeTerminalRecents` (`reuse: true`) and `+` new shell (`reuse: false`); localized My terminals workspace/session naming and dedicated strip while keeping ordinary `~` workspaces intact; clear localized status for older hubs/nodes, offline computers, and unsupported engines."
       android:
         status: gap
-        note: No Terminal page or My terminals yet; the native follow-up is #24425.
+        note: "No Terminal page or My terminals yet; the native follow-up is #24425."
       harmony:
         status: shipped
         note: "`HomeTerminal.ts`, `HomeTerminalPage.ets`, `TerminalsSheet.ets`, `SpacesSheet.ets`, `DevicePage.ets`, and `Index.ets` (#25611, Refs #24425) gate Terminal entry on `pane_home_space` / `abilities.home_space === true`, reopen/create home shells (`POST /api/v1/machines/{mid}/panes`), localize My terminals labels, handle tab rename/close with plain-shell checks and saved commands, put chat shell code blocks into terminal, and report `409 node_outdated`, offline, and missing-engine errors cleanly."
@@ -1721,7 +1790,7 @@ items:
         note: Plans parent first and applies or restores the accepted records in one transaction.
       web:
         status: gap
-        note: The generated contract is available. Settings interaction follows in #29755.
+        note: "The generated contract is available. Settings interaction follows in #29755."
       ios:
         status: shipped
         note: Generated PersonaWire contract for the new commands.
@@ -1755,14 +1824,14 @@ items:
         status: shipped
         note: Plans the defaults, overrides, scheduled tasks and presets with the override evaluator and writes them in one transaction.
       web:
-        status: gap
-        note: The generated contract is available. The Everyday models card entry follows in a separate PR (#30020).
+        status: shipped
+        note: "The Everyday models card previews, applies and undoes; a 409 reloads the catalog for the new revision, and a failed Undo is said on its banner (#30107, #30154)."
       ios:
         status: gap
         note: Generated PersonaWire contract only; no Settings entry yet.
       android:
-        status: gap
-        note: The generated Kotlin contract is available. The Settings screen follows in a separate PR (#30020).
+        status: shipped
+        note: Settings › Model configuration has a Switch all models page (source, model, thinking level, options off by default, preview, apply) and Undo on its result; a 409 reloads the catalog, and an expired or outdated receipt is said and takes Undo away.
       harmony:
         status: n/a
         note: No Harmony reader uses the model catalog yet.
@@ -1772,6 +1841,40 @@ items:
       paths:
         - schema/wire/model-switch-all.schema.json
         - spec/fixtures/model-switch-all/commands.json
+        - docs/assistant/model-config.md
+  - id: model-pick-pin
+    title: Pin a conversation's model so Switch all models leaves it alone
+    priority: P2
+    kind: feature
+    client_changes:
+      - "With `assistant_model_pick_pin`, show a pin switch in a conversation's model panel while it keeps a pick of its own; send `PUT …/conversations/{id}/model` with `{\"pinned\"}` alone, and keep the pin when another model is picked."
+      - Say on the Switch all models entry how many directions and conversations are pinned, and before a preview how many a switch will skip (conversations only with follow_defaults on).
+      - List direction leads from `GET /api/v1/model-config/direction-pins` (`leads`) with Pin, Edit and Follow the defaults; say "Pinned X to Y" and "X now follows the global defaults".
+      - Show `pinned_direction` and `pinned_conversation` skips apart from the rest in the preview and the result.
+    impact: A conversation or direction lead someone keeps on a chosen model is not moved by Switch all models with follow_defaults on, and the settings entry for direction pins left out when the upstream PRs were split is back.
+    rollout: Additive; nothing is pinned by default, and an older Hub has no `assistant_model_pick_pin` feature, no `leads` and no `pinned`, so clients show nothing about pins.
+    clients:
+      server:
+        status: shipped
+        note: "`server/internal/assistant/models/model_pick_pins.go`: a lead's pin is its direction pin; other conversations keep a mark in `assistant.model_pick_pins`; `planFollow` skips them as `pinned_conversation`."
+      web:
+        status: gap
+        note: Model panel pin switch, direction pins and pinned counts on the Switch all models card are in review.
+      ios:
+        status: gap
+        note: Generated PersonaWire contract only.
+      android:
+        status: gap
+        note: Model panel pin switch, direction pins and pinned counts on the Switch all models page are in review.
+      harmony:
+        status: n/a
+        note: No Harmony reader uses the model catalog yet.
+    exit_bar: A real Postgres run pins a conversation and a lead, previews and applies follow_defaults with both skipped, keeps their picks, undoes, and unpins.
+    evidence:
+      issues: [30020]
+      paths:
+        - schema/wire/model-switch-all.schema.json
+        - server/internal/assistant/models/model_pick_pins.go
         - docs/assistant/model-config.md
   - id: share-first-use-and-one-dialog
     title: First share on a single-owner hub, one Share entry, and the prerequisite-first Share dialog
@@ -1989,3 +2092,54 @@ items:
         - server/internal/node/cursoracp_route.go
         - android/core/contracts/src/main/kotlin/persona/core/contracts/Models.kt
         - apple/Shared/Models.swift
+  - id: collaboration-role-contract
+    title: Configurable collaboration-role policy and runtime read-only contract
+    priority: P2
+    kind: feature
+    client_changes:
+      - Persist and validate `delegation_mode` (prefer/always) and `readonly` on a role or Agent preset, keeping omitted fields for older clients.
+      - Resolve a read-only role to the read-only capability and Plan mode, refusing an explicit write dispatch before start.
+      - Expose fallback strategy, delegation mode, read-only and role permission in the Web and HarmonyOS role editors, and mark non-default policies on the role list.
+      - Add the same role-editor controls and list tags on iOS, macOS and Android, with the unified chat role card and dispatch attempts kept in the work fold.
+    impact: People can say how a role should fall back, when work should be handed to it, and be sure a read-only role cannot be widened by a dispatch.
+    rollout: Optional role fields with existing defaults; untouched roles and saved profiles keep their current behavior, and the existing Collaboration roles Labs switch still gates the UI.
+    clients:
+      server:
+        status: experiment
+        note: Wire, live role and profile persistence, persona_settings, approval diff and the shared launch resolver enforce the contract; Go tests cover refusal, auto-lock, compatibility and ordered/pace picks.
+      web:
+        status: experiment
+        note: Role editor and list controls with en/zh-Hans/ja strings and a non-blocking fallback-diversity hint; TypeScript, Vitest and production builds verified.
+      ios:
+        status: experiment
+        note: Role editor and list carry fallback strategy, delegation, read-only and permission controls with en/zh-Hans/ja strings; chat uses one role activity card, keeps dispatch attempts in the work fold and drops a spawned child's duplicate handoff row. Simulator builds and persona tests verified.
+      android:
+        status: experiment
+        note: "`ModelProfiles.kt` and `ModelRoles.kt` carry `delegation_mode`/`readonly` and a role save sends all three policy fields canonically; `CollaborationRolesState.kt`, `CollaborationRolesScreen.kt` and `CollaborationRoleBinding.kt` add fallback strategy, delegation, a read-only switch that locks Plan with the runtime hint, the role permission, the non-blocking fallback-diversity hint and restrained read-only / always / ordered tags; `CollaborationCalls.kt`, `ChatLines.kt`, `ChildSessionCards.kt` and `ChatContent.kt` keep only a successful `task_spawn` standalone, fold `task_plan`/`agent_start` attempts (including failed retries) into the work summary, and resolve role names through recorded name → catalog → handle; en / zh-Hans / ja strings are complete."
+      harmony:
+        status: experiment
+        note: The native role editor and list expose fallback strategy, delegation, read-only and role permission with en/zh-Hans/ja strings; chat keeps dispatch attempts in the work fold and resolves role labels through the shared fallback order. Host tests and the API 26 HAP build are the evidence.
+    exit_bar: Server, Web, HarmonyOS, iOS and Android ship with the same role controls and chat presentation.
+    evidence:
+      issues: [30331, 30391, 30392, 30395]
+      paths:
+        - server/internal/assistantwire/model_profiles.go
+        - server/internal/assistant/models/tier_pick.go
+        - server/internal/assistant/models/launch_catalog.go
+        - server/internal/assistant/tasks_plan.go
+        - server/internal/assistant/task_spawn.go
+        - web/src/views/settings/CollaborationRoleEditor.tsx
+        - web/src/views/settings/CollaborationRoles.tsx
+        - web/src/lib/collaboration-roles.ts
+        - apple/Shared/ModelRoles.swift
+        - apple/Shared/ModelProfiles.swift
+        - apple/Persona/Views/Settings/CollaborationRoleDraft.swift
+        - apple/Persona/Views/Settings/CollaborationRolesViews.swift
+        - apple/Persona/Views/Chat/SubagentCard.swift
+        - harmony/entry/src/main/ets/core/CollaborationRoles.ts
+        - harmony/entry/src/main/ets/core/CollaborationTranscript.ts
+        - harmony/entry/src/main/ets/components/CollaborationRolesSection.ets
+        - android/core/contracts/src/main/kotlin/persona/core/contracts/api/ModelProfiles.kt
+        - android/feature/settings/src/main/kotlin/persona/feature/settings/CollaborationRolesState.kt
+        - android/core/domain/src/main/kotlin/persona/core/domain/lines/CollaborationCalls.kt
+        - docs/assistant/model-profiles.md

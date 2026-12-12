@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openAgentMore } from "../../test/agent-menu";
 import { REVIEW_FEATURE, type Item, type Session } from "../../lib/types";
-import { uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope } from "../../lib/ui-placements-wire";
+import { uIPlacementEntryVariantID, uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope } from "../../lib/ui-placements-wire";
 
 // a phone (under 640 px, touch) or a desktop (a mouse), as the test says
 const media = vi.hoisted(() => {
@@ -290,6 +290,75 @@ describe("conversation tasks in the header", () => {
     expect(labels.some((l) => l === "Git")).toBe(true);
     expect(labels).toContain(REVIEW);
     expect(labels.some((l) => l.includes(TASKS))).toBe(true);
+  });
+
+  it("renders icon-label for header tasks, files, and desktop terminal toggle while keeping overflow rows native", async () => {
+    const region_id = uIPlacementRegionID("core/conversation.header");
+    const tasksId = uIPlacementID("core/conversation.tasks");
+    const filesId = uIPlacementID("core/conversation.files");
+    const termId = uIPlacementID("core/conversation.terminal");
+    const baseline = [
+      {
+        scope: uIPlacementScope("global"),
+        region_id,
+        entries: [
+          { id: tasksId, binding: { hosts: ["web"] }, visibility: "pinned" as const },
+          { id: filesId, binding: { hosts: ["web"] }, visibility: "pinned" as const },
+          { id: termId, binding: { hosts: ["web"] }, visibility: "more" as const },
+        ],
+      },
+    ];
+    managed.value = {
+      layout: {
+        owner: { kind: "hub_public", hub_scope: "test-hub", manager_id: uIPlacementManagerID("shared-owner") },
+        revision: uIPlacementRevision("rev-header-variants"),
+        baseline,
+        overrides: [
+          {
+            scope: uIPlacementScope("web:regular"),
+            region_id,
+            entries: [
+              { id: tasksId, visibility: "pinned", variant: uIPlacementEntryVariantID("icon-label") },
+              { id: filesId, visibility: "more", variant: uIPlacementEntryVariantID("icon-label") },
+              { id: termId, visibility: "more", variant: uIPlacementEntryVariantID("icon-label") },
+            ],
+          },
+        ],
+      },
+      recommendation: { digest: "digest-header-variants", baseline },
+    };
+    media.phone = false;
+    media.headerWidth = 960;
+    const onView = vi.fn();
+    act(() =>
+      root.render(
+        <Header
+          session={{ ...agent, manager: TASK_MANAGER }}
+          title={agent.title}
+          machineName="Test"
+          siblings={[]}
+          onInterrupt={() => {}}
+          view="chat"
+          onView={onView}
+          placement={{ id: "core/conversation.tasks", checked: false, onSelect: () => {} }}
+        />,
+      ),
+    );
+    await flush();
+
+    // Pinned tasks and desktop standalone terminal toggle both render icon-label.
+    const tasksBtn = tasksButton()!;
+    expect(tasksBtn.dataset.uiVariant).toBe("icon-label");
+    expect(tasksBtn.querySelector("[data-header-action-label]")?.textContent).toBe(TASKS);
+    const termBtn = header().querySelector<HTMLButtonElement>('[data-ui-placement="core/conversation.terminal"][data-ui-variant="icon-label"]')!;
+    expect(termBtn).not.toBeNull();
+    expect(termBtn.querySelector("[data-header-action-label]")?.textContent).toBe(t("lib-terminals.terminal"));
+
+    // Files configured as `more` with `icon-label` stays out of toolbar and renders natively in More menu.
+    expect(header().querySelector('[data-ui-placement="core/conversation.files"]')).toBeNull();
+    await openHeaderMenu();
+    openAgentMore();
+    expect(menuRows().some((r) => r.textContent === t("chat-chatview.files"))).toBe(true);
   });
 });
 

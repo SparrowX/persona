@@ -72,6 +72,13 @@ var componentHooks = []struct {
 	{"internal/assistant/savedplaces/hooks.go", 2},
 	// the root's busy Lark /agent conversation test: the one switch it queues (#7891)
 	{"internal/assistant/larkagentmodel/hooks.go", 1},
+	// the root's scheduled work queue test: the settings of the shared resources' definitions and of a resource's
+	// mirror it seeds (#7891)
+	{"internal/assistant/sharedresources/hooks.go", 2},
+	// the root's BotMux owner suggestions test: the suggestion it decodes and the fan-out's bound (#7891)
+	{"internal/assistant/botmuxowner/hooks.go", 2},
+	// the root's question read marks test: the bounds of one POST it goes one past (#7891)
+	{"internal/assistant/questionreads/hooks.go", 2},
 }
 
 const componentHooksHint = "move the test that needs it into the component's own package and delete the hook " +
@@ -96,21 +103,98 @@ func TestComponentTestHooksOnlyShrink(t *testing.T) {
 
 // TestComponentTestHooksAreNotCalledInProduction fails when a non-test file outside the component's own package
 // names one of its test hooks: a hook production code calls can never be deleted.
+//
+// Every production file is parsed once for all the rows (productionHookSelectors), not once per row: a walk per row
+// parsed the tree 37 times, about two minutes (#30098). The reports, their number and their order are the ones a walk
+// per row gave: row by row, then file by file in walk order, then selector by selector, and the test still stops at
+// the first row whose hooks.go cannot be read and at the first file a row would read that does not parse.
 func TestComponentTestHooksAreNotCalledInProduction(t *testing.T) {
+	// The hook names of the rows up to the first whose hooks.go cannot be read; componentHookNames stops the test there
+	// below, after the rows before it have reported, as a walk per row did.
+	var hooks []string
+	for _, c := range componentHooks {
+		names, ok := readableHookNames(c.file)
+		if !ok {
+			break
+		}
+		hooks = append(hooks, names...)
+	}
+	files := productionHookSelectors(hooks)
 	for _, c := range componentHooks {
 		names := componentHookNames(t, c.file)
-		productionFilesOutside(t, filepath.Dir(c.file), func(rel string, f *ast.File) {
-			ast.Inspect(f, func(n ast.Node) bool {
-				sel, ok := n.(*ast.SelectorExpr)
-				if !ok || !slices.Contains(names, sel.Sel.Name) {
-					return true
+		pkgDir := filepath.Join(serverDir, filepath.Dir(c.file))
+		for _, f := range files {
+			if !f.walkErr && f.dir == pkgDir {
+				continue
+			}
+			if f.err != nil {
+				t.Fatal(f.err)
+			}
+			for _, name := range f.names {
+				if slices.Contains(names, name) {
+					t.Errorf("RULE component-test-hooks %s names %s, a test hook of %s WHY production code that calls a "+
+						"hook keeps it alive forever FIX %s", f.rel, name, c.file, componentHooksHint)
 				}
-				t.Errorf("RULE component-test-hooks %s names %s, a test hook of %s WHY production code that calls a "+
-					"hook keeps it alive forever FIX %s", rel, sel.Sel.Name, c.file, componentHooksHint)
-				return true
-			})
-		})
+			}
+		}
 	}
+}
+
+// hookSelectors is what productionHookSelectors keeps of one production file: its path relative to the server
+// module, its directory, and the names of its selectors that name a hook, in the order ast.Inspect meets them; or the
+// error that reading it gave. A walk error (walkErr) stops every row, a parse error every row but the file's own.
+type hookSelectors struct {
+	rel, dir string
+	names    []string
+	err      error
+	walkErr  bool
+}
+
+// productionHookSelectors walks the non-test Go files under internal/ once, testdata skipped, as
+// productionFilesOutside does, and keeps of each the selectors that name one of hooks. A file that names none is
+// dropped, so only one file's syntax tree is held at a time. The walk stops at its first walk error, which every row
+// would meet; it goes on past a file that does not parse, which the rows of that file's own package skip.
+func productionHookSelectors(hooks []string) []hookSelectors {
+	want := map[string]bool{}
+	for _, h := range hooks {
+		want[h] = true
+	}
+	var out []hookSelectors
+	err := filepath.WalkDir(filepath.Join(serverDir, "internal"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			out = append(out, hookSelectors{dir: filepath.Dir(path), err: err})
+			return nil
+		}
+		var names []string
+		ast.Inspect(f, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && want[sel.Sel.Name] {
+				names = append(names, sel.Sel.Name)
+			}
+			return true
+		})
+		if len(names) > 0 {
+			rel, _ := filepath.Rel(serverDir, path)
+			out = append(out, hookSelectors{rel: rel, dir: filepath.Dir(path), names: names})
+		}
+		return nil
+	})
+	if err != nil {
+		out = append(out, hookSelectors{err: err, walkErr: true})
+	}
+	return out
 }
 
 // productionFilesOutside hands fn each non-test Go file under internal/ outside pkg (relative to the server module),
@@ -156,6 +240,26 @@ func componentHookNames(t *testing.T, file string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return hookFileNames(f)
+}
+
+// readableHookNames is componentHookNames without a test: ok is false where componentHookNames would stop the test.
+func readableHookNames(file string) (names []string, ok bool) {
+	path := filepath.Join(serverDir, file)
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, false
+	}
+	return hookFileNames(f), true
+}
+
+// hookFileNames are the names f declares at top level (functions and methods but init, types, variables and
+// constants), sorted, each once.
+func hookFileNames(f *ast.File) []string {
 	var out []string
 	for _, d := range f.Decls {
 		switch d := d.(type) {

@@ -23,21 +23,30 @@ func weighted(tool proto.Tool) int {
 	return toolfold.WeightedDefinitionBytes(tool.Name, tool.Description, tool.InputSchema)
 }
 
-func (c Catalog) projectSOTAMain(p pins, declared func(string) toolfold.Sensitivity, now time.Time) compactProjection {
+func (c Catalog) projectSOTASurface(scene toolfold.Scene, p pins, declared func(string) toolfold.Sensitivity, now time.Time) compactProjection {
 	visibility := assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityFailClosed}
 	if c.visibility != nil {
 		visibility.Mode = assistantwire.ToolVisibilityOpen
-		foldadapt.ApplyVisibilityRule(&visibility, c.visibility.Roles[assistantwire.ToolRoleMain], now)
+		foldadapt.ApplyVisibilityRule(&visibility, c.visibility.Roles[assistantwire.ToolVisibilityRole(scene.Name())], now)
 	}
 	client, source, language := assistantwire.SOTAClientBudget{}, assistantwire.CapabilityBudgetReference, c.language
+	observed := scene == toolfold.SceneMain && c.mainBudget.session != ""
+	adapt := func(tools []proto.Tool, language string, denied ...string) []proto.Tool {
+		return foldadapt.Surface(scene, tools, language, denied...)
+	}
+	if observed && !c.mainBudget.sceneAware {
+		adapt = foldadapt.MainSurface
+	}
 	var permitted []proto.Tool
 	if visibility.Mode != assistantwire.ToolVisibilityFailClosed {
-		permitted = foldadapt.MainSurface(visibility.Filter(c.tools, compat.MCPToolIdentity), language, visibility.Denylist...)
-		if c.mainBudget.session != "" {
+		if observed {
 			client, source = c.mainBudget.client, assistantwire.CapabilityBudgetSession
 			if c.mainBudget.tools != nil {
 				permitted, language = c.mainBudget.tools, c.mainBudget.language
 			}
+		}
+		if permitted == nil {
+			permitted = adapt(visibility.Filter(c.tools, compat.MCPToolIdentity), language, visibility.Denylist...)
 		}
 	}
 	metaBytes := 0
@@ -59,21 +68,21 @@ func (c Catalog) projectSOTAMain(p pins, declared func(string) toolfold.Sensitiv
 		tool = toolschema.SOTADefinition(tool, language)
 		size := weighted(tool)
 		sizes[tool.Name], definitions[tool.Name] = size, tool
-		mode := p.mode(capabilityKey{assistantwire.CapabilityTool, tool.Name}, toolfold.SceneMain)
+		mode := p.mode(capabilityKey{assistantwire.CapabilityTool, tool.Name}, scene)
 		locked := toolfold.SOTASensitivityOf(tool.Name, declared) == toolfold.SensitivityHigh
 		requested = append(requested, toolfold.NewSOTACandidate(tool.Name, size, string(mode), locked))
 		defaults = append(defaults, toolfold.NewSOTACandidate(tool.Name, size, "", locked))
 	}
-	for _, tool := range foldadapt.MainSurface(c.tools, language) {
+	for _, tool := range adapt(c.tools, language) {
 		if _, seen := sizes[tool.Name]; !seen {
 			tool = toolschema.SOTADefinition(tool, language)
 			sizes[tool.Name], definitions[tool.Name] = weighted(tool), tool
 		}
 	}
-	state := toolfold.SelectMainSurface(requested, client.BudgetBytes, metaBytes, nil)
+	state := toolfold.SelectSurface(scene, requested, client.BudgetBytes, metaBytes, nil)
 	defaultState := state
 	if len(p) > 0 {
-		defaultState = toolfold.SelectMainSurface(defaults, client.BudgetBytes, metaBytes, nil)
+		defaultState = toolfold.SelectSurface(scene, defaults, client.BudgetBytes, metaBytes, nil)
 	}
 	budget := assistantwire.CapabilityBudgetProjection{Source: source, Unit: assistantwire.CapabilityWeightedBytes}
 	if source == assistantwire.CapabilityBudgetSession {

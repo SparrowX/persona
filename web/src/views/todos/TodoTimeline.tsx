@@ -71,6 +71,17 @@ function actorText(entry: TodoTimelineEntry): string {
   }
 }
 
+const RUN_LINES = new Set(["run_started", "run_ended", "run_failed", "interrupted"]);
+
+// The actor label, or null when the entry's own words already name the run that wrote it ("<run> started"): the
+// run's title would otherwise show twice on one row (#30201).
+function shownActor(entry: TodoTimelineEntry): string | null {
+  const actor = actorText(entry);
+  if (entry.actor.kind !== "run" || entry.text || !RUN_LINES.has(entry.line?.key ?? "")) return actor;
+  const run = entry.line?.args?.run || entry.run?.title || t("todo-timeline.agent");
+  return run === actor ? null : actor;
+}
+
 function entryIcon(entry: TodoTimelineEntry): "activity" | "check" | "clock" | "warning" {
   if (entry.type === "run_failed" || entry.type === "interrupted") return "warning";
   if (entry.type === "parked" || entry.type === "overdue" || entry.type === "ask") return "clock";
@@ -178,6 +189,7 @@ export function TodoTimelineSection({ todoId, manager, updatedAt }: { todoId: st
         <ol id="todo-timeline-list" className="border-t border-line px-3">
           {shown.map((entry) => {
             const text = entryText(entry);
+            const actor = shownActor(entry);
             const detail = [entry.question, entry.reason, entry.line?.args?.error].find((value) => value && value !== text);
             return (
               <li
@@ -192,9 +204,15 @@ export function TodoTimelineSection({ todoId, manager, updatedAt }: { todoId: st
                   className={cx("mt-1 shrink-0", entry.type === "run_failed" || entry.type === "interrupted" ? "text-orange" : "text-ink-3")}
                 />
                 <div className="min-w-0 flex-1 break-words">
+                  {/* The text keeps 12rem before it wraps under the actor, and a long actor truncates on its own line, so a
+                      narrow detail pane never squeezes the text into a sliver beside the actor (#30201). */}
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-                    <span className="shrink-0 text-submeta text-ink-3">{actorText(entry)}</span>
-                    <span className="min-w-0 flex-1 text-meta leading-relaxed text-ink">{text}</span>
+                    {actor !== null && (
+                      <span data-testid="todo-timeline-actor" title={actor} className="min-w-0 max-w-full truncate text-submeta text-ink-3">
+                        {actor}
+                      </span>
+                    )}
+                    <span className="min-w-0 grow basis-48 text-meta leading-relaxed text-ink">{text}</span>
                   </div>
                   {detail && <div className="mt-1 whitespace-pre-wrap text-submeta leading-relaxed text-ink-2">{detail}</div>}
                 </div>

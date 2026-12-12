@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,11 +29,16 @@ import (
 type todoRevisionBook struct {
 	writes     atomic.Uint64
 	categories atomic.Uint64
+	seed       sync.Once
 	once       sync.Once
 	instance   string
 }
 
-func (b *todoRevisionBook) changed() { b.writes.Add(1) }
+func (b *todoRevisionBook) changed() {
+	// Process-local; a millisecond seed keeps a persisted card mark comparable after restart and exact in JavaScript.
+	b.seed.Do(func() { b.writes.Store(uint64(time.Now().UnixMilli())) })
+	b.writes.Add(1)
+}
 
 type todoListRevision struct {
 	rows, categories uint64
@@ -204,13 +210,16 @@ func (s *Service) todoRevisionRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tag := s.todoRevisionCurrent(r.Context())
+	writes := s.trevision.writes.Load()
 	w.Header().Set("ETag", tag)
 	w.Header().Set(assistantwire.TodoRevisionHeader, tag)
+	w.Header().Set(assistantwire.TodoWriteSeqHeader, strconv.FormatUint(writes, 10))
 	if todoRevisionMatches(r.Header.Values("If-None-Match"), tag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	apierr.WriteJSON(w, struct {
-		Revision string `json:"revision"`
-	}{Revision: tag})
+		Revision     string `json:"revision"`
+		TodoWriteSeq uint64 `json:"todo_write_seq,omitempty"`
+	}{Revision: tag, TodoWriteSeq: writes})
 }

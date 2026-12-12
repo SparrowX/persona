@@ -1,15 +1,16 @@
 package prompts
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestAssistantWriteDelegationLanguages(t *testing.T) {
-	for _, locale := range []struct{ name, language, restriction, delegate string }{
-		{"zh-Hans", "", "主对话严禁直接修改业务仓库", "委派"},
-		{"en", "English", "In main chat, never edit work repositories directly", "Delegate even tiny changes"},
-		{"ja", "日本語", "メイン会話で業務リポジトリへの直接編集", "に委任する"},
+	for _, locale := range []struct{ name, language, restriction, delegate, schemaCondition string }{
+		{"zh-Hans", "", "主对话严禁直接修改业务仓库", "委派", "工具有 `todo_id` 才传入"},
+		{"en", "English", "In main chat, never edit work repositories directly", "Delegate even tiny changes", "Pass `todo_id` to reuse an item if offered"},
+		{"ja", "日本語", "メイン会話で業務リポジトリへの直接編集", "に委任する", "`todo_id` があれば指定"},
 	} {
 		t.Run(locale.name, func(t *testing.T) {
 			for _, workGuide := range []bool{false, true} {
@@ -31,8 +32,17 @@ func TestAssistantWriteDelegationLanguages(t *testing.T) {
 						t.Errorf("with guide=%v, the write restriction is missing %q", workGuide, want)
 					}
 				}
-				if !strings.Contains(line, "`task_plan`") {
-					t.Error("the compact catalog needs guidance for older clients that have only task_plan")
+				guardrails := render("assistant/work_guardrails", data)
+				if !strings.Contains(got, guardrails) {
+					t.Error("shared instructions omit work guardrails")
+				}
+				for _, want := range []string{locale.schemaCondition, "`task_plan`", "`every`", "`schedule_routine`"} {
+					if !strings.Contains(guardrails, want) {
+						t.Errorf("with guide=%v, compact guidance lacks %q", workGuide, want)
+					}
+				}
+				if !workGuide {
+					assertGoldenFile(t, filepath.Join("testdata", "assistant_compact_tools."+locale.name+".golden"), guardrails)
 				}
 				if len(got) > len(original) {
 					t.Errorf("with guide=%v, standing instructions grew by %d bytes", workGuide, len(got)-len(original))

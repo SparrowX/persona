@@ -18,6 +18,7 @@ type ChannelMessage struct {
 	Language  string // English / 日本語; empty is zh-Hans
 	Chat      string // where the owner invoked the mention
 	Topic     string // its topic or thread
+	Anchor    string
 	Context   string // extension-gathered context, always data rather than instructions
 	Text      string
 	Quote     string

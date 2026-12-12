@@ -44,7 +44,7 @@ import persona.core.contracts.generated.ExtensionUIGroup
 interface ExtensionUi {
     companion object {
         /** Highest declarative UI version supported by the Android renderer. */
-        const val SupportedVersion = 15
+        const val SupportedVersion = 16
     }
 
     /** Selected authenticated connection scope. A page pins it for its entire navigation lifetime. */
@@ -330,7 +330,7 @@ data class ExtensionViewItem(
     val icon: String? = null,
     /** row (UI version 3): a picture (https) or one or two letters standing in for one. */
     val avatar: ExtensionViewAvatar? = null,
-    /** row (UI version 3): a small picture (https) on the leading side. */
+    /** row (UI version 3) or header (UI version 16): a small picture on the leading side. */
     val thumbnail: ExtensionViewThumbnail? = null,
     /** table (UI version 3): 1 to 8 columns. */
     val columns: List<ExtensionTableColumn>? = null,

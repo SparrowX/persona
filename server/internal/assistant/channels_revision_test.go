@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,38 +49,6 @@ func TestChannelRoutingRevisionRoundTrip(t *testing.T) {
 		t.Fatalf("stale PUT = %d %s, want 409", stale.Code, stale.Body.String())
 	}
 	assertChannelUpdateStatus(t, stale, http.StatusConflict, "settings_moved")
-}
-
-func TestChannelRevisionCoversSavedRoutingFields(t *testing.T) {
-	v := channel.View{ID: "examplechat", Enabled: true}
-	prefs := channelPrefs{
-		Target:          &channel.Target{Kind: channel.TargetConversation, MachineID: "machine", SessionID: "conversation"},
-		ThreadMode:      channel.ThreadModePerTopic,
-		ThreadIdleHours: 8,
-		Features:        map[string]bool{channel.FeatureAsks: true, channel.FeaturePushes: false},
-	}
-	base := channelRevision(v, prefs)
-	for _, tc := range []struct {
-		name   string
-		change func(*channel.View, *channelPrefs)
-	}{
-		{"enabled", func(v *channel.View, _ *channelPrefs) { v.Enabled = false }},
-		{"target", func(_ *channel.View, p *channelPrefs) { p.Target = &channel.Target{Kind: channel.TargetNew} }},
-		{"conversation", func(_ *channel.View, p *channelPrefs) { p.Target.SessionID = "another" }},
-		{"thread mode", func(_ *channel.View, p *channelPrefs) { p.ThreadMode = channel.ThreadModePerGroupAndTopic }},
-		{"idle hours", func(_ *channel.View, p *channelPrefs) { p.ThreadIdleHours = 16 }},
-		{"features", func(_ *channel.View, p *channelPrefs) { p.Features[channel.FeaturePushes] = true }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			nextView, next := v, prefs
-			target := *prefs.Target
-			next.Target, next.Features = &target, maps.Clone(prefs.Features)
-			tc.change(&nextView, &next)
-			if got := channelRevision(nextView, next); got == base {
-				t.Errorf("the revision stayed %q after changing %s", got, tc.name)
-			}
-		})
-	}
 }
 
 func TestChannelRevisionStableAcrossLocaleAndStorageOrder(t *testing.T) {

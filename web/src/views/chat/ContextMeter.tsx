@@ -8,13 +8,10 @@ import { contextHint } from "../../lib/context-notes";
 import { contextLabel, contextTier, contextTooltip, contextUsage, currentContextTokens, type ContextTier, type ContextUsage } from "../../lib/context-usage";
 import { bareModel } from "../../lib/model-change";
 import { formatTokens } from "../../lib/tokens";
-import { usePublicUIPlacements } from "../../lib/ui-placements-client";
-import { PHONE, useMedia } from "../../lib/viewport";
 import { cx } from "../../ui/atoms";
 import { ContextUsageBar } from "../../ui/ContextUsageBar";
 import { Icon } from "../../ui/icons";
 import type { Item, Session } from "../../lib/types";
-import { registerContextMeterOverflow, resolveComposerActionsPlacements } from "./composer-actions-placements";
 import "./ContextMeter.css";
 
 const SessionInsightsPopover = lazy(() => import("./SessionInsightsPopover").then((m) => ({ default: m.SessionInsightsPopover })));
@@ -152,6 +149,7 @@ export interface ContextMeterPopoverProps {
 
 export interface ContextMeterProps {
   session: Session;
+  menuLabel?: string;
   compact?: boolean;
   /** Visual variant: default bar (status row), compact SVG ring + %, or standalone % badge. */
   variant?: ContextMeterVariant;
@@ -176,6 +174,7 @@ export interface ContextMeterProps {
 
 export function ContextMeter({
   session,
+  menuLabel,
   compact = false,
   variant = "bar",
   refined = false,
@@ -191,7 +190,6 @@ export function ContextMeter({
   tokens: controlledTokens,
 }: ContextMeterProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const overflowAnchorRef = useRef<HTMLSpanElement>(null);
   const [internalOpen, setInternalOpen] = useState(false);
   const isOpen = controlledOpen ?? internalOpen;
   const openRef = useRef(isOpen);
@@ -202,8 +200,6 @@ export function ContextMeter({
     if (controlledOpen === undefined) setInternalOpen(next);
     if (next !== openRef.current) onOpenChangeRef.current?.(next);
   }, [controlledOpen]);
-  const setOpenStateRef = useRef(setOpenState);
-  setOpenStateRef.current = setOpenState;
   const close = useCallback(() => setOpenState(false), [setOpenState]);
   const usage = controlledUsage !== undefined ? controlledUsage : contextUsage(session);
   const current = currentContextTokens(session);
@@ -211,20 +207,10 @@ export function ContextMeter({
     () => (controlledTokens !== undefined ? positive(controlledTokens) : current || sessionTokenTotal(items)),
     [controlledTokens, current, items],
   );
-  const publicPlacements = usePublicUIPlacements();
-  const phoneViewport = useMedia(PHONE);
-  const meterVisibility = resolveComposerActionsPlacements(
-    publicPlacements,
-    phoneViewport ? "compact" : "regular",
-  ).visibility["core/composer.context-meter"];
-  const showInline = meterVisibility === "pinned";
-  const showInOverflow = meterVisibility === "more";
-  const allowedByPlacement = showInline || showInOverflow;
   const known = usage !== null || tokens > 0;
-  // close if the window and usage go unknown (e.g. a /clear) or hidden by placement while open
   useEffect(() => {
-    if ((!known || !allowedByPlacement) && isOpen) setOpenState(false);
-  }, [known, allowedByPlacement, isOpen, setOpenState]);
+    if (!known && isOpen) setOpenState(false);
+  }, [known, isOpen, setOpenState]);
 
   const tier = usage ? contextTier(usage) : "ok";
   const tip = known
@@ -237,20 +223,10 @@ export function ContextMeter({
       ? t(usage ? "context.meter_share" : "context.meter", { tokens: formatTokens(shownTokens), percent: usage?.used ?? 0 })
       : usage ? contextLabel(usage) : tip)
     : "";
-  const sessionKey = `${session.machine_id}/${session.session_id}`;
-  useEffect(() => {
-    if (!known || !showInOverflow) return;
-    return registerContextMeterOverflow(sessionKey, {
-      label,
-      tip,
-      open: () => setOpenStateRef.current(true),
-    });
-  }, [known, showInOverflow, sessionKey, label, tip]);
-  if (!known || !allowedByPlacement) return null;
+  if (!known) return null;
 
   const description = usage ? contextHint(usage) : undefined;
   const title = description ? [tip, description].join("\n") : tip;
-  const anchorRef = showInline ? buttonRef : overflowAnchorRef;
   const compactTokenLabel = !usage && tokens > 0 ? t("chat-runningstatusbar.token_count", { tokens: formatTokens(tokens) }) : "";
   const buttonClass = variant === "ring"
     ? "context-meter-ring-btn touch-hit inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 text-submeta whitespace-nowrap transition-colors duration-150 focus-visible:rounded-full!"
@@ -258,64 +234,64 @@ export function ContextMeter({
       ? "context-meter-percent-btn touch-hit inline-flex shrink-0 items-center gap-1 rounded-chip px-1.5 text-submeta whitespace-nowrap transition-colors duration-150"
       : cx("touch-hit -mx-1.5 flex shrink-0 items-center gap-1.5 rounded-chip px-1.5 text-submeta whitespace-nowrap text-ink-3 transition-colors", refined && "hover:bg-hover hover:text-ink", isOpen && "bg-hover");
 
+  const trigger = (
+    // ui-placement-ok: renders the projected inline context meter
+    <button
+      ref={buttonRef}
+      type="button"
+      data-ui-placement="core/composer.context-meter"
+      onClick={() => setOpenState(!isOpen)}
+      aria-haspopup="dialog"
+      aria-expanded={isOpen}
+      aria-label={tip}
+      aria-description={description}
+      title={isOpen ? undefined : title}
+      data-context-variant={variant}
+      data-context-tier={usage ? tier : undefined}
+      className={cx(buttonClass, menuLabel && "mx-0! h-9 w-full rounded-control! px-2! text-meta hover:bg-hover")}
+    >
+      {menuLabel && <span className="mr-auto min-w-0 truncate text-ink">{menuLabel}</span>}
+      {variant === "bar" ? (
+        usage ? (
+          <>
+            {!compact && <ContextUsageBar usage={usage} className={refined ? "h-1 w-8 @min-[28rem]/agent-status:w-10" : "h-1 w-10"} />}
+            <span className={cx("tabular-nums", TIER_TEXT[tier])}>{refined ? `${usage.used}%` : label}</span>
+          </>
+        ) : (
+          <span className="tabular-nums" data-context-tokens>{refined ? compactTokenLabel : label}</span>
+        )
+      ) : variant === "ring" ? (
+        usage ? (
+          <>
+            <ContextUsageRing usage={usage} tip={tip} />
+            <span className={cx("tabular-nums", tier === "danger" ? "font-semibold" : tier === "warn" ? "font-medium" : "")}>
+              {usage.used}%
+            </span>
+            <ContextTierCue tier={tier} />
+          </>
+        ) : (
+          <span className="tabular-nums" data-context-tokens>{compactTokenLabel}</span>
+        )
+      ) : (
+        usage ? (
+          <>
+            <ContextTierCue tier={tier} />
+            <span className={cx("tabular-nums", tier === "danger" ? "font-semibold" : "font-medium")}>
+              {usage.used}%
+            </span>
+          </>
+        ) : (
+          <span className="tabular-nums" data-context-tokens>{compactTokenLabel}</span>
+        )
+      )}
+    </button>
+  );
   return (
     <>
-      {showInline ? (
-        // ui-placement-ok: renders the projected inline context meter
-        <button
-          ref={buttonRef}
-          type="button"
-          data-ui-placement="core/composer.context-meter"
-          onClick={() => setOpenState(!isOpen)}
-          aria-haspopup="dialog"
-          aria-expanded={isOpen}
-          aria-label={tip}
-          aria-description={description}
-          title={isOpen ? undefined : title}
-          data-context-variant={variant}
-          data-context-tier={usage ? tier : undefined}
-          className={buttonClass}
-        >
-          {variant === "bar" ? (
-            usage ? (
-              <>
-                {!compact && <ContextUsageBar usage={usage} className={refined ? "h-1 w-8 @min-[28rem]/agent-status:w-10" : "h-1 w-10"} />}
-                <span className={cx("tabular-nums", TIER_TEXT[tier])}>{refined ? `${usage.used}%` : label}</span>
-              </>
-            ) : (
-              <span className="tabular-nums" data-context-tokens>{refined ? compactTokenLabel : label}</span>
-            )
-          ) : variant === "ring" ? (
-            usage ? (
-              <>
-                <ContextUsageRing usage={usage} tip={tip} />
-                <span className={cx("tabular-nums", tier === "danger" ? "font-semibold" : tier === "warn" ? "font-medium" : "")}>
-                  {usage.used}%
-                </span>
-                <ContextTierCue tier={tier} />
-              </>
-            ) : (
-              <span className="tabular-nums" data-context-tokens>{compactTokenLabel}</span>
-            )
-          ) : (
-            usage ? (
-              <>
-                <ContextTierCue tier={tier} />
-                <span className={cx("tabular-nums", tier === "danger" ? "font-semibold" : "font-medium")}>
-                  {usage.used}%
-                </span>
-              </>
-            ) : (
-              <span className="tabular-nums" data-context-tokens>{compactTokenLabel}</span>
-            )
-          )}
-        </button>
-      ) : (
-        <span ref={overflowAnchorRef} aria-hidden="true" className="inline-block size-0 shrink-0" />
-      )}
+      {trigger}
       {isOpen && (renderPopover ? (
         renderPopover({
-          anchor: anchorRef,
+          anchor: buttonRef,
           session,
           items,
           assistant,
@@ -327,7 +303,7 @@ export function ContextMeter({
       ) : (
         <Suspense fallback={null}>
           <SessionInsightsPopover
-            anchor={anchorRef}
+            anchor={buttonRef}
             session={session}
             items={items}
             assistant={assistant}

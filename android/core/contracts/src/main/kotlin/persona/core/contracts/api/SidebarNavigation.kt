@@ -18,6 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import persona.core.contracts.Hello
 import persona.core.contracts.JsonCodec
 
 /** Server-enforced `/api/v1/navigation` bounds (`server/internal/assistant/navigation.go`). */
@@ -40,9 +41,13 @@ fun canonicalSidebarPageKey(key: String): String = when (key) {
     else -> if (key.startsWith("extension:")) "p:" + key.removePrefix("extension:") else key
 }
 
+fun Hello.canEditSidebarVisibility() = !readOnly && "navigation_sidebar_visibility_v1" in features
+
+fun canOmitSidebarPage(key: String) = key != "settings" && isValidSidebarPageKey(key)
+
 private fun normalizedSidebarOmissions(keys: List<String>): List<String> =
     keys.asSequence().map(::canonicalSidebarPageKey)
-        .filter { it != "settings" && isValidSidebarPageKey(it) }
+        .filter(::canOmitSidebarPage)
         .distinct().take(SIDEBAR_PAGES_MAX).toList()
 
 fun isValidSidebarPageKey(key: String): Boolean = key.isNotEmpty() && SidebarPageKeyPattern.matches(key)
@@ -322,6 +327,13 @@ object NavigationWire {
     fun encode(record: NavigationRecord): String = json(record).toString()
 
     fun encodePagesUpdate(pages: SidebarPrefs): String = encode(NavigationRecord(pages = pages))
+
+    fun encodeSidebarVisibility(page: String, omitted: Boolean): String = buildJsonObject {
+        val key = canonicalSidebarPageKey(page)
+        require(canOmitSidebarPage(key))
+        put("op", if (omitted) "omit_page" else "restore_page")
+        put("page", key)
+    }.toString()
 }
 
 /** Sync state between this device and the hub's `/api/v1/navigation` route. */
@@ -345,7 +357,11 @@ data class SidebarNavigationState(
     val syncStatus: NavigationSyncStatus = NavigationSyncStatus.Unknown,
     val saving: Boolean = false,
     val errorMessage: String? = null,
-)
+    val sidebarVisibilityAvailable: Boolean = false,
+) {
+    val canEditVisibility: Boolean get() = sidebarVisibilityAvailable &&
+        syncStatus != NavigationSyncStatus.ReadOnly && syncStatus != NavigationSyncStatus.LocalOnly
+}
 
 /** Outcome of `GET /api/v1/navigation`. */
 sealed interface NavigationFetchResult {
@@ -369,6 +385,7 @@ sealed interface NavigationSaveResult {
 interface NavigationPreferencesApi {
     suspend fun readNavigation(): NavigationFetchResult
     suspend fun putSidebarPages(pages: SidebarPrefs): NavigationSaveResult
+    suspend fun patchSidebarVisibility(page: String, omitted: Boolean): NavigationSaveResult
 }
 
 /** Live sidebar navigation store shared by the sidebar and Settings › Organize sidebar. */
@@ -376,6 +393,7 @@ interface SidebarNavigationStore {
     val state: StateFlow<SidebarNavigationState>
     suspend fun refresh()
     suspend fun update(prefs: SidebarPrefs): Boolean
+    suspend fun setOmitted(page: String, omitted: Boolean): Boolean
     suspend fun reset(): Boolean = update(SidebarPrefs(extraFields = state.value.prefs.extraFields))
     fun clearError()
 }

@@ -164,7 +164,9 @@ func (h *Manager) kbArchives(ctx context.Context) assistantwire.Archives {
 		_, history := connector.As[connector.History](c)
 		_, anchors := connector.As[connector.HistoryAnchors](c)
 		src := assistantwire.ArchiveSource{ID: c.ID(), PollMS: c.Manifest().Poll.Milliseconds(),
-			Sources: h.archiveSources(c), Media: media, History: history, HistoryAnchors: history && anchors}
+			Sources: h.archiveSources(c), Media: media, History: history, HistoryAnchors: history && anchors,
+			HistoryLocalAnchors: history && anchors && c.Manifest().Has(connector.CapHistoryLocalAnchors),
+			HistoryFill:         c.Manifest().HistoryFill}
 		if c.ID() == imessagewire.ID {
 			src.FenceVersion = assistantwire.ArchiveFenceV1
 		}

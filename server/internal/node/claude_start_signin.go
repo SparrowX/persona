@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -43,5 +44,25 @@ func (n *Node) claudeStartSignInRefusal(
 	if execution.ConfigDir != "" {
 		data["config_dir"] = execution.ConfigDir
 	}
+	if execution.launcherGuessed {
+		// Nothing said which launcher the session ran on (resumeLauncher): signing plain claude in is likely the wrong
+		// remedy, so the refusal says the launcher was a guess and names the ones that could be right (#30251).
+		names := n.claudeLauncherNames()
+		message = guessedLauncherSignInMessage(launcher, names)
+		data["launcher_guessed"], data["launchers"] = true, names
+	}
 	return refusal(proto.CodeClaudeNotLoggedIn, message, data)
+}
+
+// guessedLauncherSignInMessage is the sign-in refusal of a resume on launcher, plain claude taken because nothing
+// said which launcher the session ran on; names are this computer's other Claude Code launchers.
+func guessedLauncherSignInMessage(launcher string, names []string) string {
+	here := "this computer lists no other Claude Code launchers"
+	if len(names) > 0 {
+		here = "launchers here: " + strings.Join(names, ", ")
+	}
+	return fmt.Sprintf(
+		"Persona has no record of the launcher this session ran on, so it tried plain `%s`, which is not signed in on this computer. Nothing was started. Resume the session in a terminal on this computer with the launcher it ran on (%s); if it did run on plain `%s`, run `claude auth login` there first.",
+		launcher, here, launcher,
+	)
 }

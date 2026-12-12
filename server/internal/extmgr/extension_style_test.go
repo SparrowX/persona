@@ -95,3 +95,19 @@ func TestExtensionStyleCallOffline(t *testing.T) {
 		t.Fatalf("offline manager: %v", err)
 	}
 }
+
+// The sources the owner marked internal for the tone cards are the internal_sources settings of the extensions granted
+// style.write by name, the ones that write the cards; a reader's settings count for nothing, and no manager has none.
+func TestToneInternalSourcesComeFromTheCardWriters(t *testing.T) {
+	h := newTestManager(t)
+	kbExtensionSpec(t, h, "example-style-reader", extension.Permissions{Hub: []string{extension.ScopeStyleRead}})
+	kbExtensionSpec(t, h, "example-style-writer", extension.Permissions{Hub: []string{extension.ScopeStyleWrite}})
+	h.extensions.reg.Get("example-style-reader").Record.Config = json.RawMessage(`{"internal_sources":["wechat"]}`)
+	h.extensions.reg.Get("example-style-writer").Record.Config = json.RawMessage(`{"internal_sources":["lark","larksync"]}`)
+	if got := h.ToneInternalSources(context.Background()); strings.Join(got, ",") != "lark,larksync" {
+		t.Fatalf("internal sources: %q", got)
+	}
+	if got := (*Manager)(nil).ToneInternalSources(context.Background()); got != nil {
+		t.Fatalf("no manager: %q", got)
+	}
+}

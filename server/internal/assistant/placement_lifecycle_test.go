@@ -22,6 +22,44 @@ func newPlacementLifecycleEnv(t *testing.T) *placementTestEnv {
 	return e
 }
 
+func TestAgentStartTodoAssociation(t *testing.T) {
+	e := newPlacementLifecycleEnv(t)
+	ctx := context.Background()
+	todo, err := e.s.createTodo(ctx, "Existing task", "keep its ledger", "conv_pub", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.superviseTodo(ctx, todo.ID, "conv_pub", []string{"original acceptance"}, 45); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"machine": "linux-idle", "cwd": "/home/linux/repo", "prompt": "Start another worker on it", "launcher": "codex", "todo_id": todo.ID,
+	})
+	if _, err := e.s.runTool(ctx, "hub-1", "conv_pub", "agent_start", raw); err != nil {
+		t.Fatalf("agent_start(todo_id): %v", err)
+	}
+	current, ok := e.s.todoNow(todo.ID)
+	if !ok || len(current.Agents) != 1 || current.Agents[0].SessionID != "s1" {
+		t.Fatalf("existing todo agents = %+v", current.Agents)
+	}
+	if current.Supervision == nil || current.Supervision.Supervisor != "conv_pub" || len(current.Supervision.DoneWhen) != 1 ||
+		current.Supervision.DoneWhen[0] != "original acceptance" || current.Supervision.ExpectMinutes != 45 {
+		t.Fatalf("existing supervision was replaced: %+v", current.Supervision)
+	}
+	if len(e.s.todos.todos) != 1 {
+		t.Fatalf("agent_start created a second todo: %d", len(e.s.todos.todos))
+	}
+	second, _ := e.s.createTodo(ctx, "Second task", "", "conv_pub", "")
+	if _, err := e.s.resolveAgentStartTodo(ctx, "conv_pub", "", "work on "+todo.ID+" and "+second.ID); err == nil ||
+		!strings.Contains(err.Error(), "pass todo_id explicitly") {
+		t.Fatalf("multiple prompt IDs err = %v", err)
+	}
+	resolved, err := e.s.resolveAgentStartTodo(ctx, "conv_pub", "", "see todo_unknown000000")
+	if err != nil || resolved.ID != "" {
+		t.Fatalf("unknown prompt ID must not bind: %+v %v", resolved, err)
+	}
+}
+
 func TestPlacementLifecycleConfirmedStart(t *testing.T) {
 	t.Run("agent_start confirms chosen only with session_id", func(t *testing.T) {
 		e := newPlacementTestEnv(t)

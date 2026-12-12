@@ -104,6 +104,12 @@ func TestScratchWorkspaceCapabilityAnnounced(t *testing.T) {
 	}
 }
 
+func TestSpaceWorkspaceCapabilityAnnounced(t *testing.T) {
+	if !slices.Contains(Announced, SpaceWorkspace) {
+		t.Fatalf("Announced lacks %q", SpaceWorkspace)
+	}
+}
+
 func TestRepoAdaptersCapabilityRequiresLocalRegistration(t *testing.T) {
 	if slices.Contains(Announced, RepoAdapters) || slices.Contains(Required, RepoAdapters) {
 		t.Fatalf("%q must depend on a node's local adapter registration", RepoAdapters)

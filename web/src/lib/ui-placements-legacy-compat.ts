@@ -16,11 +16,16 @@ export function privatePlacementOwner(value: unknown): UIPlacementOwnerRef | und
     typeof owner.manager_id === "string" && owner.manager_id) return owner;
 }
 
+const ENTRY_PRESENTATION = "ui_placements_entry_presentation_v1";
+
 export function publicPlacementSource(hello: Record<string, unknown>) {
+  const features = Array.isArray(hello.features) ? hello.features : [];
+  const readable = features.includes(UI_PLACEMENTS_FEATURE);
   return {
     owner: publicPlacementOwner(hello.ui_placements_owner),
     // A current Hub still names the owner while its Manager is disconnected or rolled back.
-    readable: Array.isArray(hello.features) && hello.features.includes(UI_PLACEMENTS_FEATURE),
+    readable,
+    view: readable && features.includes(ENTRY_PRESENTATION) ? `?view=${ENTRY_PRESENTATION}` : "",
   };
 }
 

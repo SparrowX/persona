@@ -774,6 +774,9 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 	}
 	var sendErr error
 	if a.Check == "" { // a recurring check's decision goes to the supervisor instead (checkDecided)
+		if err := s.requireUnrecordedDecision(ctx, id, a.AskedAt); err != nil {
+			return acceptResult{}, err
+		}
 		sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
 		if _, err := s.relayToTask(sendCtx, t.Origin, id, msg, label, func(cur Todo) bool {
 			return cur.DoneAt == nil && !acceptAskStale(a, cur)

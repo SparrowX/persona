@@ -25,8 +25,8 @@ type Manifest struct {
 	Build             int64     `json:"build"`
 	Commit            string    `json:"commit"`
 	Released          time.Time `json:"released"`
-	MinAppBuild       int       `json:"min_app_build,omitempty"`
-	MinClientProtocol int       `json:"min_client_protocol,omitempty"`
+	MinAppBuild       int       `json:"min_app_build"`
+	MinClientProtocol int       `json:"min_client_protocol"`
 	// HubPreflight carries the pinned candidate's opt-in declaration. Older releases omit it.
 	HubPreflight json.RawMessage `json:"hub_preflight,omitempty"`
 	Protocol     int             `json:"protocol"`
@@ -158,7 +158,21 @@ type File struct {
 
 // ParseManifest reads latest.json.
 func ParseManifest(b []byte) (*Manifest, error) {
-	var m Manifest
+	return parseManifest(b, Manifest{})
+}
+
+func ParseReleaseManifest(b []byte) (*Manifest, error) {
+	manifest, err := parseManifest(b, Manifest{MinAppBuild: -1, MinClientProtocol: -1})
+	if err != nil {
+		return nil, err
+	}
+	if manifest.Protocol <= 0 || manifest.MinAppBuild < 0 || manifest.MinClientProtocol < 0 || len(manifest.HubPreflight) == 0 {
+		return nil, errors.New("latest.json is missing a valid Hub compatibility declaration")
+	}
+	return manifest, nil
+}
+
+func parseManifest(b []byte, m Manifest) (*Manifest, error) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return nil, fmt.Errorf("latest.json: %w", err)
 	}

@@ -14,6 +14,13 @@ const (
 	CandidatePolicyOrdered = "ordered" // strict declared order until a window reaches its reserve
 )
 
+// Delegation modes: how the assistant should hand work to a role. Prefer is the default and stored as ""; always
+// means the work a role covers is handed to an Agent on that role instead of being done in the conversation.
+const (
+	DelegationModePrefer = "prefer"
+	DelegationModeAlways = "always"
+)
+
 // CollaborationRoleHandle names a collaboration role. Owners can define new handles.
 type CollaborationRoleHandle string
 
@@ -76,6 +83,13 @@ type ModelTier struct {
 	// CandidatePolicy is "ordered" to prefer this tier's candidates strictly in declared order while every
 	// applicable window remains above its reserve. The default pace policy is stored as "".
 	CandidatePolicy string `json:"candidate_policy,omitempty"`
+	// DelegationMode is "always" when the assistant must hand the work this role covers to an Agent on the role
+	// rather than doing it in the conversation. The default "prefer" is stored as "".
+	DelegationMode string `json:"delegation_mode,omitempty"`
+	// Readonly is a hard role constraint: every dispatch on this role runs read-only. An explicit write request is
+	// refused at dispatch; a dispatch that asks for nothing is locked to the read-only capability and Plan mode.
+	// It is role-level, so it is not a candidate's permission mode.
+	Readonly bool `json:"readonly,omitempty"`
 	// Balanced makes a paced tier with two or more candidates a balanced pool: every launcher family competes by quota
 	// headroom alone (no replacement order, no Codex-as-fallback rule), and a candidate without a quota window acts as
 	// overflow. When the profile in use has one, an Agent start that names no preset, launcher or model joins it
@@ -127,7 +141,7 @@ func (t ModelTier) List() []TierCandidate {
 // so the code after the pick sees the one-candidate tier it always did.
 func (t ModelTier) On(c TierCandidate) ModelTier {
 	return ModelTier{Launcher: c.Launcher, Model: c.Model, Effort: c.Effort, Speed: c.Speed, PermissionMode: c.PermissionMode, Host: t.Host, Description: t.Description,
-		DisplayName: t.DisplayName, Prompt: t.Prompt,
+		DisplayName: t.DisplayName, Prompt: t.Prompt, Readonly: t.Readonly, DelegationMode: t.DelegationMode,
 		Runtime: c.Runtime, Channel: c.Channel, Orchestrator: c.Orchestrator}
 }
 
@@ -147,6 +161,9 @@ func (t *ModelTier) Normalize() {
 	t.Orchestrator = t.Orchestrator.Value()
 	if policy, ok := CanonicalCandidatePolicy(t.CandidatePolicy); ok {
 		t.CandidatePolicy = policy
+	}
+	if mode, ok := CanonicalDelegationMode(t.DelegationMode); ok {
+		t.DelegationMode = mode
 	}
 	if t.Host != nil {
 		if host := strings.TrimSpace(*t.Host); host != "" {
@@ -182,7 +199,8 @@ func (t *ModelTier) Normalize() {
 // Equal reports whether two tiers have the same configuration.
 func (t ModelTier) Equal(o ModelTier) bool {
 	return t.First() == o.First() && t.StartHost() == o.StartHost() && t.Description == o.Description && slices.Equal(t.Candidates, o.Candidates) &&
-		slices.Equal(t.Aliases, o.Aliases) && t.CandidatePolicy == o.CandidatePolicy && t.Balanced == o.Balanced && t.DisplayName == o.DisplayName && t.Prompt == o.Prompt
+		slices.Equal(t.Aliases, o.Aliases) && t.CandidatePolicy == o.CandidatePolicy && t.Balanced == o.Balanced && t.DisplayName == o.DisplayName && t.Prompt == o.Prompt &&
+		t.DelegationMode == o.DelegationMode && t.Readonly == o.Readonly
 }
 
 // CanonicalCandidatePolicy is the stored spelling: "pace" and "" are the default and stored as "". Ordered is the
@@ -204,6 +222,27 @@ func (t ModelTier) Policy() string {
 		return CandidatePolicyOrdered
 	}
 	return CandidatePolicyPace
+}
+
+// CanonicalDelegationMode is the stored spelling: "prefer" and "" are the default and stored as "". Always is the
+// only opt-in mode.
+func CanonicalDelegationMode(v string) (string, bool) {
+	switch strings.TrimSpace(v) {
+	case "", DelegationModePrefer:
+		return "", true
+	case DelegationModeAlways:
+		return DelegationModeAlways, true
+	default:
+		return "", false
+	}
+}
+
+// Delegation is the behaviour the role asks for; an absent value is the default prefer mode.
+func (t ModelTier) Delegation() string {
+	if t.DelegationMode == DelegationModeAlways {
+		return DelegationModeAlways
+	}
+	return DelegationModePrefer
 }
 
 func (t ModelTier) StartHost() string {

@@ -213,7 +213,7 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 		facts := make([]projection.Facts, len(listed))
 		for i := range listed {
 			f := projectionFacts(listed[i], sessions, loc)
-			applyTodosV2FactsConfig(&f, cfg)
+			applyTodoProjectionSettings(&f, cfg)
 			if listed[i].DoneAt == nil || listed[i].StartError != "" {
 				f.Unreached = !reached[listed[i].ID]
 				linked := hasParkInteractionLink(listed[i].Supervision)

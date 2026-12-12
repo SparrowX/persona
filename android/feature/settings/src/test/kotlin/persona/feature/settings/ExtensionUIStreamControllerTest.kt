@@ -89,6 +89,23 @@ class ExtensionUIStreamControllerTest {
         controller.close()
     }
 
+    @Test fun v16PageAdvertisementKeepsNativeStreamV1At15AndRejectsHeaderThumbnail() = runTest {
+        assertEquals(16, ExtensionUi.SupportedVersion)
+        assertEquals(16, persona.core.hub.HttpExtensionManagement.UI_VERSION)
+        assertEquals(15, NativeStreamUiVersion)
+        val connection = Connection()
+        val controller = controller(connection)
+        runCurrent()
+        controller.adapter.session.visibility(true, true)
+        val open = connection.sent.single().getValue("request").jsonObject
+        assertEquals(JsonPrimitive(15), open.getValue("context").jsonObject["ui_version"])
+        val headerWithThumbnail = JsonCodec.parseToJsonElement(
+            """{"sections":[{"key":"albums","items":[{"type":"header","key":"album","title":"Field recordings","thumbnail":{"ref":"coast-cover","aspect":"wide"}}]}]}"""
+        ).jsonObject
+        assertThrows(IllegalArgumentException::class.java) { NativeStreamSchema.validate("UIStreamView", headerWithThumbnail) }
+        controller.close()
+    }
+
     @Test fun eventSnapshotIsAtomicAndDoesNotConsumeReceiptCorrelation() = runTest {
         val connection = Connection()
         val controller = ExtensionUIStreamController(ExtensionStreamBinding(connection, "owner", "group", "manager-a"), "example", "home", dispatcher = StandardTestDispatcher(testScheduler))

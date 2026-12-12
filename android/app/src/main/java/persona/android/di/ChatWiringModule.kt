@@ -97,6 +97,7 @@ object ChatWiringModule {
 internal suspend fun createChatWiring(
     data: ScopedHubData, repositories: ChatDataRepositories,
     connection: OkHttpHubConnection, group: persona.core.contracts.api.HubConnection, isCurrent: () -> Boolean,
+    usage: suspend () -> List<persona.core.contracts.api.UsageAccount>,
     /** The phone's own delete for Undo on a calendar quick result (iOS `CalendarTool.remove`); null: no Undo. */
     quickResults: PhoneQuickResults? = null,
 ): ChatAppBindings {
@@ -127,7 +128,7 @@ internal suspend fun createChatWiring(
             HttpAgentCreationService(data.scope.path, route.endpoint.url, connection.token, connection.http.client,
                 isCurrent = { current() && connection.route.value == route })
         },
-        usage = { persona.core.hub.HttpMachineManagement(connection).usageWindows() },
+        usage = usage,
         // Recent targets of Forward live in the pairing's own preferences, erased with it (#3901).
         forwardMemory = PreferencesForwardMemory(data.listPreferences),
         tasks = persona.core.domain.tasks.TasksStore(persona.core.hub.HttpTasksApi(connection), group, data.coroutineScope,

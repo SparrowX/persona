@@ -7,11 +7,13 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type dispatchInput struct {
 	Title         string   `json:"title"`
 	Prompt        string   `json:"prompt"`
+	TodoID        string   `json:"todo_id,omitempty"`
 	Machine       string   `json:"machine,omitempty"`
 	Cwd           string   `json:"cwd,omitempty"`
 	Tier          string   `json:"tier,omitempty"`
@@ -23,7 +25,7 @@ type dispatchInput struct {
 }
 
 var compactFields = map[string][]string{
-	DispatchTool:        {"title", "prompt", "machine", "cwd", "tier", "readonly", "workspace", "done_when", "goal", "user_requested"},
+	DispatchTool:        {"title", "prompt", "todo_id", "machine", "cwd", "tier", "readonly", "workspace", "done_when", "goal", "user_requested"},
 	"agent_send":        {"machine", "session_id", "text", "resume", "resume_why", "attachments"},
 	"schedule_followup": {"at", "prompt", "title", "wake_on", "push", "user_requested"},
 }
@@ -43,6 +45,12 @@ func ValidateCompactCall(name string, raw json.RawMessage) error {
 	for _, key := range slices.Sorted(maps.Keys(args)) {
 		if !slices.Contains(fields, key) {
 			return fmt.Errorf("%s does not accept %q. Discover %s for advanced options", name, key, advanced)
+		}
+	}
+	if todoID, present := args["todo_id"]; name == DispatchTool && present {
+		var id string
+		if json.Unmarshal(todoID, &id) != nil || strings.TrimSpace(id) == "" || strings.ContainsFunc(id, unicode.IsControl) {
+			return errors.New("task_dispatch: todo_id must be a nonempty to-do ID")
 		}
 	}
 	if name == "schedule_followup" {
@@ -70,6 +78,7 @@ func DispatchPlan(raw json.RawMessage) (json.RawMessage, error) {
 	if len(in.DoneWhen) > 6 {
 		return nil, errors.New("task_dispatch accepts at most six done_when criteria")
 	}
+	in.TodoID = strings.TrimSpace(in.TodoID)
 	var workspace any
 	if in.Workspace != nil {
 		switch *in.Workspace {

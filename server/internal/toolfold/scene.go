@@ -3,8 +3,8 @@ package toolfold
 import "slices"
 
 // Scene is the conversation role a folding decision is made for. The manager derives it from session facts it
-// already holds (role, guest, supervise/aside tool set, caller space, Agent leader tools); the scene never crosses
-// the wire as a protocol value.
+// already holds (role, guest, supervise/aside tool set, caller space, Agent leader tools). Compact Assistant
+// discovery sends the stable scene name to MCP peers that advertise scene support.
 //
 // Scene is a closed set of comparable values rather than a string alias: the domain-layer ratchets count named
 // primitive types in a new library with zero allowance, and the closed set also makes an unknown scene explicit

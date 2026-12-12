@@ -88,7 +88,9 @@ func TestMCPDiscoverySettingsInvalidation(t *testing.T) {
 	if after := list(t); after.Revision != before.Revision {
 		t.Fatal("a profile refresh with the same locale advanced the discovery cursor")
 	}
+	hub.mu.Lock()
 	hub.locale = "ja"
+	hub.mu.Unlock()
 	s.ProfileChanged(t.Context())
 	if after := list(t); after.Revision == before.Revision || after.ToolLanguage != "ja" {
 		t.Fatalf("locale refresh: revision changed = %t, language = %q", after.Revision != before.Revision, after.ToolLanguage)

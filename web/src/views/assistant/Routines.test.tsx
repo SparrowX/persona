@@ -114,11 +114,55 @@ describe("routine tags", () => {
 
 describe("routine run history loading", () => {
   it("uses green success marks for completed runs without coloring failed-run surfaces", async () => {
-    runsReply = () => json({ runs: [run, { ...run, id: "failed-run", title: "Failed summary", status: "failed" }] });
+    runsReply = () => json({ runs: [{ ...run, phase: "succeeded" }, { ...run, id: "failed-run", title: "Failed summary", status: "failed", phase: "failed" }] });
     await render();
     const marks = [...history().querySelectorAll('[role="img"]')];
     expect(marks.some((mark) => mark.classList.contains("bg-green-tint") && mark.classList.contains("text-green"))).toBe(true);
     expect(marks.some((mark) => mark.classList.contains("bg-field") && mark.classList.contains("text-red"))).toBe(true);
+  });
+
+  it("keeps receipts, working and unknown outcomes neutral and opens only the recorded chat", async () => {
+    const accepted = { ...run, phase: "accepted", session_id: "original" };
+    const unconfirmed = { ...accepted, phase: "unconfirmed", status: "failed", error: "Expired" };
+    runsReply = () => json({ runs: [], run_states: [accepted] });
+    await render();
+    const mark = () => history().querySelector('[role="img"]')!;
+    const label = () => mark().getAttribute("aria-label");
+    expect(label()).toBe(t("lib-routines.status_accepted"));
+    expect(mark().classList.contains("text-green")).toBe(false);
+    for (const phase of ["running", "unconfirmed", "future"]) {
+      runsReply = () => json({ runs: [], run_states: [{ ...unconfirmed, phase }] });
+      await refresh();
+      expect(label()).toBe(t(phase === "running" ? "lib-routines.status_running" : "lib-routines.status_unconfirmed"));
+      expect(mark().classList.contains("text-red")).toBe(false);
+      expect(history().querySelectorAll('[role="img"]')).toHaveLength(1);
+    }
+    const path = location.pathname + location.search;
+    try {
+      await act(async () => mark().closest("button")!.click());
+      expect(location.pathname).toBe("/persona/original");
+      expect(calls.some((path) => path.endsWith("/run"))).toBe(false);
+    } finally {
+      window.history.replaceState(null, "", path);
+    }
+  });
+
+  it("handles a lost receipt, a source chat, a legacy receipt and a late completion", async () => {
+    const lost = { ...run, status: "failed", delivery_unknown: true };
+    runsReply = () => json({ runs: [lost] });
+    await render();
+    const mark = () => history().querySelector('[role="img"]')!;
+    expect(mark().getAttribute("aria-label")).toBe(t("lib-routines.status_unconfirmed"));
+    expect(mark().closest("button")).toBeNull();
+    runsReply = () => json({ runs: [], run_states: [{ ...lost, origin_session_id: "source", origin_machine_id: "box" }] });
+    await refresh();
+    expect(mark().closest("button")?.title).toBe(t("assistant-taskeditor.open_source"));
+    runsReply = () => json({ runs: [run] });
+    await refresh();
+    expect(mark().classList.contains("text-green")).toBe(false);
+    runsReply = () => json({ runs: [{ ...run, phase: "succeeded" }] });
+    await refresh();
+    expect(mark().classList.contains("text-green")).toBe(true);
   });
 
   it("shows actual legacy task execution fallback beside successful timing, not eligibility alone", async () => {

@@ -32,6 +32,7 @@
   "previous_round_task_running": "上一轮的任务「{title}」还在进行，这次跳过",
   "busy_wait": "上一轮还在运行，等它跑完再试",
   "run_failed": "定时任务失败：{name}",
+  "run_unconfirmed": "「{name}」的结果尚未确认",
   "run_failed_changed": "错误变了：此前连续失败 {previous} 次，目前连续失败 {total} 次。",
   "run_recovered": "定时任务已恢复：{name}",
   "run_recovered_body": "连续失败 {count} 次后，这次已成功完成。",

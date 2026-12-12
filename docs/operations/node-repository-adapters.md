@@ -289,6 +289,57 @@ on a local checkout whose tracked remote or origin names `team/app` at `code.exa
 The sample reply shows review 12, a passing `unit-test` check and one unresolved comment. Link the sample review
 as task delivery to exercise polling and the merge gate.
 
+## Delivery gate verifiers
+
+The review-time delivery evidence check can ask a Node for a gate result bound to an exact commit. This is separate
+from code-host adapters because the gate network may be reachable from the computer that runs the Node but not from
+the Hub. It is opt-in: without a configured verifier, the gate check is reported as `unverified`.
+
+Set `PERSONA_DELIVERY_VERIFIER_CONFIG` in the Node service environment to an absolute trusted JSON file and restart
+the Node. The file uses the same ownership, permission, regular-file and executable checks as the repository adapter
+configuration. The Hub never sends an executable or arguments; it sends only the repository and commit.
+
+```json
+{
+  "version": 1,
+  "verifiers": [
+    {
+      "repository": "team/app",
+      "command": ["/usr/local/bin/delivery-gate-status"],
+      "timeout_seconds": 15
+    }
+  ]
+}
+```
+
+`repository` is `owner/name`, `host/owner/name`, or a canonical HTTP(S) repository URL. A path entry also matches a
+host-qualified request. `timeout_seconds` defaults to 15 and may be 1–20, within the manager's bounded node-call budget.
+
+The fixed command receives one JSON object on stdin:
+
+```json
+{"version":1,"repository":"team/app","commit":"0123456789abcdef0123456789abcdef01234567"}
+```
+
+It must exit zero and write one JSON object on stdout:
+
+```json
+{
+  "state": "passed",
+  "summary": "All required groups passed for this commit.",
+  "output": "exit=0",
+  "url": "https://ci.example.com/runs/123"
+}
+```
+
+`state` is `passed`, `failed`, `pending` or `unknown`. `summary` is one short line; `output` is an optional excerpt,
+clipped by the Node and again by the manager and always treated as untrusted text. A nonzero exit, timeout, invalid
+response or unavailable executable is an observation failure and becomes `unverified`, not `failed` and not a pass.
+
+The same Node RPC set includes `delivery.commit_exists`, which needs no verifier configuration. It resolves a claimed
+7–40 character SHA in the Agent's task checkout with local Git and returns the full SHA and current HEAD when
+available. An old Node answers both methods as unknown; the manager records `unverified` and continues the review.
+
 ## Troubleshoot
 
 - **Source is missing.** Restart the resident Node after changes, confirm the computer is online, and check

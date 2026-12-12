@@ -674,9 +674,10 @@ entries through `settings.list_filtered`. Each owner filters its own metadata be
 A disconnected or older hub can leave its catalog unavailable while the other entries remain usable. The hub
 keeps the original `settings.list` route for older Managers. Setting changes use the existing owner and its approval flow.
 
-The Manager includes the built-in `persona-settings` skill in each prepared Assistant workspace. The short tool
-description points to the skill, whose index opens the reference for the user's request. The node installs one managed
-copy and links it into the second native skill root. The [Settings v2 graduation contract](../protocol/rolling-upgrade-compatibility.md#settings-v2-graduation)
+The node selects the built-in `persona-settings` skill by default when preparing an Assistant workspace. A user's or
+extension's skill of the same name takes precedence. The short tool description points to the skill, whose index opens
+the reference for the user's request. The node links the built-in into the second native skill root only after it
+verifies the managed copy. The [Settings v2 graduation contract](../protocol/rolling-upgrade-compatibility.md#settings-v2-graduation)
 covers workspace preparation with older peers.
 
 A `persona_settings` change of one of the assistant's own settings (set, add, remove) is a card on the phone. Under the
@@ -3455,7 +3456,9 @@ User-visible differences:
 - Background completion doesn't wake chat; use `schedule_followup` to revisit.
 - Denial reasons appear as "(Not executed)…" messages (native Codex denial carries no text).
 - User `~/.codex/config.toml` MCP servers, `hooks.json`, `AGENTS.md` load too, like Claude user settings; other MCP calls need phone approval outside Allow Everything.
-- The ChatGPT apps of a ChatGPT sign-in (`codex_apps`, every connector of that account) do not: the assistant's Codex starts with `features.apps=false` (#10275). Code mode declares every tool in full in each request (in its `exec` tool's description, nothing loaded on demand); on one install the apps were 295 tools, ~140k tokens of a ~195k request, and the same request without them ~51k (captured from `codex exec --ephemeral` against a local mock, no model called). The assistant has Persona's own tools; the computer's own Codex keeps its apps.
+- Assistant follows Codex's Apps settings, including per-connector restrictions, and also loads Persona's own tools.
+  Older Codex releases can add substantial prompt overhead by declaring app tools in full (#10275, #30226).
+  To turn off ChatGPT apps for that Codex installation, set `apps = false` under `[features]` in its `config.toml`.
 
 Measurement (2026-11-01, isolated hub: fake HOME, separate port / database, real Codex launcher and Lark gateway): new chat (snapshot, `agents_list` no approval), resume,
 ask_user answer, `ol GET /me` allowed, `ol POST …/messages` Lark card denied (model stopped without retry, no send),

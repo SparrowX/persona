@@ -395,16 +395,12 @@ func (s *Service) checkTodoDeliveredRound(ctx context.Context, candidate Todo) (
 		if _, strictOK, err := s.prerequisiteSatisfied(ctx, dep, false, true); err != nil {
 			return nil, "", err
 		} else if strictOK {
-			edges = append(edges, delivered.Edge{ID: dep.ID, Title: dep.Title, Facts: delivered.Facts{Done: true}})
+			edges = append(edges, delivered.NewEdge(dep.ID, dep.Title, delivered.NewFacts(true, false, "", false), time.Time{}))
 			continue
 		}
 		userCheck := dep.Supervision != nil && dep.Supervision.state(dep) == reviewUserCheck
-		edges = append(edges, delivered.Edge{
-			ID:      dep.ID,
-			Title:   dep.Title,
-			Facts:   delivered.Facts{Done: dep.DoneAt != nil, Cancelled: dep.Cancelled(), StartError: dep.StartError, UserCheck: userCheck},
-			CheckAt: todoUserCheckRoundAt(dep),
-		})
+		edges = append(edges, delivered.NewEdge(dep.ID, dep.Title,
+			delivered.NewFacts(dep.DoneAt != nil, dep.Cancelled(), dep.StartError, userCheck), todoUserCheckRoundAt(dep)))
 	}
 	prereqs, key, ok := delivered.Advisory(edges, timeOrZero(candidate.ReopenedAt))
 	if !ok {
@@ -412,7 +408,7 @@ func (s *Service) checkTodoDeliveredRound(ctx context.Context, candidate Todo) (
 	}
 	out := make([]prompts.SupervisePrerequisite, 0, len(prereqs))
 	for _, p := range prereqs {
-		out = append(out, prompts.SupervisePrerequisite{ID: p.ID, Title: p.Title, Reason: delivered.ReasonUserCheck})
+		out = append(out, prompts.SupervisePrerequisite{ID: p.ID(), Title: p.Title(), Reason: delivered.ReasonUserCheck})
 	}
 	return out, key, nil
 }

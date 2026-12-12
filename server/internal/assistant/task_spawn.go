@@ -33,6 +33,12 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		return "", err
 	}
 	machine = s.canonical(machine)
+	// A read-only collaboration role confines the child even when the parent session is writable: no explicit
+	// permission is part of a task_spawn, so the role's contract settles it to Plan instead of failing the handoff.
+	roleReadonly := false
+	if _, roleTier, found, err := s.models().RolePolicy(ctx, a.Tier); err == nil && found && roleTier.Readonly {
+		roleReadonly = true
+	}
 	t, ok := s.spawnTask(ctx, machine, session)
 	if !ok {
 		return "", errors.New("task_spawn requires an active Agent on an open supervised task; ask your supervisor to assign one")
@@ -85,6 +91,9 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 			mode = firstNonEmpty(assignment.StartPermission, assignment.Permission, mode)
 		}
 	}
+	if roleReadonly {
+		mode = "plan"
+	}
 	project := t.Project
 	if project == "" {
 		if _, d, ok := s.directionForTodo(ctx, t); ok {
@@ -114,12 +123,19 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if launcherDefault {
 		parentDefaults.Model = ""
 	}
-	caller := assistantwire.LaunchCallerInput{Ceiling: mode, ParentMachine: machine, ParentSession: session, Outbound: "allowed"}
+	ceiling := mode
+	if roleReadonly {
+		ceiling = "readonly"
+	}
+	caller := assistantwire.LaunchCallerInput{Ceiling: ceiling, ParentMachine: machine, ParentSession: session, Outbound: "allowed"}
 	child := PlanTask{TodoID: t.ID, Project: project, Supervisor: t.Supervision.Supervisor,
 		Title: a.Title, Prompt: a.Prompt, Machine: machine, Cwd: parent.Cwd,
 		Launcher: parent.Launcher, Model: parentDefaults.Model, Effort: parent.Effort,
 		Permission: mode, Readonly: mode == "plan", preservePermission: true,
 		LauncherDefaultModel: launcherDefault}
+	if roleReadonly {
+		child.Capability = "readonly"
+	}
 	child.Tier = a.Tier
 	override := a.OverridesExecution()
 	if override {

@@ -44,6 +44,15 @@ describe("the default layout", () => {
 });
 
 describe("an extension's group", () => {
+  it("omits entries after placement, without promoting other extensions out of More or hiding Settings", () => {
+    const pages = [...PAGES, { k: "p:x/a", group: WORK }, { k: "p:x/b", group: WORK }];
+    const omitted = new Set(["p:console/today", "p:notes/notes", "settings"]);
+    const { sections, more, keys } = arrangeSections(pages, NONE, omitted);
+    expect(sections[1].pages.map((page) => page.k)).toEqual(["p:console/calendar", "p:x/a"]);
+    expect(more.map((page) => page.k)).toEqual(["routines", "settings", "p:x/b"]);
+    expect(keys).toEqual(pages.map((page) => page.k).filter((key) => key === "settings" || !omitted.has(key)));
+  });
+
   it("places its pages in a group after Pages, titled as the manifest says", () => {
     expect(drawn(NONE)).toEqual([
       ["", "Pages", ["home", "inbox"]],

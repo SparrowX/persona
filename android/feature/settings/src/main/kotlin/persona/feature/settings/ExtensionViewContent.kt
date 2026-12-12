@@ -480,7 +480,7 @@ internal fun StandaloneItem(item: ExtensionViewItem, state: ExtensionViewState, 
             })
         "loading" -> JLoading(top, item.title?.takeIf { it.isNotBlank() })
         "html" -> LocalViewHtml.current?.invoke(item, top)
-        "header" -> CodeHeader(item, top)
+        "header" -> CodeHeader(item, handle, top)
         "breadcrumb" -> CodeBreadcrumb(item, state, handle, top)
         "file_tree" -> CodeFileTree(item, state, handle, top)
         "code" -> CodeFile(item, state, handle, top)

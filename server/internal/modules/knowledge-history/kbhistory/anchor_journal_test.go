@@ -400,7 +400,7 @@ func TestHistoryAnchorsFiftyPageWritesStayProportionalToNewData(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := d.gatherYear(context.Background(), loaded, &loaded.Years[0], time.UTC); err != nil {
+			if err := gatherTestAnchors(context.Background(), d, loaded); err != nil {
 				t.Fatal(err)
 			}
 			if len(rec.queries) != pages {

@@ -61,7 +61,7 @@ func TestRejectedWorkerReportDoesNotRepeatBlockedNotice(t *testing.T) {
 	now := time.Now().UTC()
 	a := todo.Agents[0]
 	args := map[string]any{
-		"kind": "progress", "text": "Waiting for publication", "delivery_pr": artifactPR,
+		"kind": "progress", "text": "Waiting for publication", "delivery_pr": "https://github.com/example/project/issues/42",
 		"phase": "waiting", "reported_at": now, "report_id": "00000000-0000-4000-8000-000000000001",
 		"wait_state": map[string]any{"waiting_on": "external", "wait_target": map[string]string{"ref": "Publisher"}, "reason": "Publisher is processing"},
 	}
@@ -71,7 +71,7 @@ func TestRejectedWorkerReportDoesNotRepeatBlockedNotice(t *testing.T) {
 			args["reported_at"] = now.Add(time.Second)
 		}
 		raw, _ := json.Marshal(args)
-		if _, err := s.reportToSupervisor(ctx, a.MachineID, a.SessionID, raw, now); err == nil || !strings.Contains(err.Error(), "external wait requires an explicit until") {
+		if _, err := s.reportToSupervisor(ctx, a.MachineID, a.SessionID, raw, now); err == nil || !strings.Contains(err.Error(), "delivery_pr must be a full pull request URL") {
 			t.Fatalf("attempt %d rejection: %v", i, err)
 		}
 		items, err := s.feedItems(ctx, todo.Supervision.Supervisor, time.Time{})
@@ -80,7 +80,7 @@ func TestRejectedWorkerReportDoesNotRepeatBlockedNotice(t *testing.T) {
 		}
 		n := 0
 		for _, item := range items {
-			if item.Kind == feedReport && item.Ref == todo.ID && strings.Contains(string(item.Body), "external wait requires an explicit until") {
+			if item.Kind == feedReport && item.Ref == todo.ID && strings.Contains(string(item.Body), "delivery_pr must be a full pull request URL") {
 				n++
 			}
 		}
@@ -118,7 +118,7 @@ func TestAlreadyQueuedSupervisionSignalIsNotReservedAgain(t *testing.T) {
 }
 
 func TestRuntimeRejectionKeepsActualErrorAfterPRBinding(t *testing.T) {
-	for _, reason := range []string{"time", "permission", "CI"} {
+	for _, reason := range []string{"permission", "CI"} {
 		t.Run(reason, func(t *testing.T) {
 			s, f := newQuietServiceOn(t, repositorystore.New(todoTestDB(t)))
 			todo := artifactTask(t, s, f)
@@ -131,11 +131,6 @@ func TestRuntimeRejectionKeepsActualErrorAfterPRBinding(t *testing.T) {
 			f.answerNode("git.pr", func(string, json.RawMessage) (any, error) { return nil, errors.New(nodeError) })
 			args := map[string]any{"kind": "progress", "text": "Waiting for checks", "delivery_pr": artifactPR}
 			want := nodeError
-			if reason == "time" {
-				want = "external wait requires an explicit until"
-				args["phase"] = "waiting"
-				args["wait_state"] = map[string]any{"waiting_on": "external", "wait_target": map[string]string{"ref": "Publisher"}, "reason": "Publisher is processing"}
-			}
 			raw, _ := json.Marshal(args)
 			if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now()); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("actual rejection: %v", err)

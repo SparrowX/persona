@@ -124,10 +124,11 @@ func mergeTasksDelta(base, target, fresh []Task) []Task {
 			} else {
 				merged := mergeJSONObject(bt, tt, ft)
 				// Never regress LastRun/status markers backwards if another writer already recorded a newer run.
-				if ft.LastRun.After(merged.LastRun) {
+				if ft.LastRun.After(merged.LastRun) || ft.StatusRun.Equal(merged.StatusRun) && phaseOvertaken(bt.LastPhase, tt.LastPhase, ft.LastPhase) {
 					merged.LastRun = ft.LastRun
 					merged.StatusRun = ft.StatusRun
 					merged.LastStatus = ft.LastStatus
+					merged.LastPhase = ft.LastPhase
 					merged.LastError = ft.LastError
 					if ft.LastSessionID != "" {
 						merged.LastSessionID = ft.LastSessionID
@@ -168,6 +169,10 @@ func mergeRunsDelta(base, target, fresh []ScheduleRun, tasks []Task) []ScheduleR
 		br, hadBase := baseByID[fr.ID]
 		tr, hasTarget := targetByID[fr.ID]
 		if hasTarget && hadBase && !settingJSONEqual(br, tr) {
+			if phaseOvertaken(br.Phase, tr.Phase, fr.Phase) {
+				out = append(out, fr)
+				continue
+			}
 			if settingJSONEqual(br, fr) {
 				out = append(out, tr)
 			} else {
@@ -244,11 +249,11 @@ func wrapScheduleSaveErr(err error) error {
 
 // saveTasksAndRunsCASLocked persists tasks (and optionally addedRuns atomically) via row-revision CAS,
 // re-reading and replaying the diff on revision conflict. Caller must hold sc.mu.
-func (c *Component) saveTasksAndRunsCASLocked(ctx context.Context, sc *Schedule, cas settingRevisionCAS, tasks []Task, addedRuns []ScheduleRun) error {
+func (c *Component) saveTasksAndRunsCASLocked(ctx context.Context, sc *Schedule, cas settingRevisionCAS, tasks []Task, addedRuns []ScheduleRun, includeRuns bool) error {
 	baseTasks := sc.persistedTasks
 	targetTasks := cloneTasks(tasks)
 	curTasks := targetTasks
-	if len(addedRuns) > 0 {
+	if includeRuns {
 		batch, ok := cas.(settingBatchRevisionCAS)
 		if !ok {
 			return ErrScheduleSave

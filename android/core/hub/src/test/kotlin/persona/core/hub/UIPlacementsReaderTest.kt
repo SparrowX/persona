@@ -37,6 +37,7 @@ import persona.core.contracts.SavedPromptsEvent
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.ServerEventSerializer
 import persona.core.contracts.UIPlacementAccess
+import persona.core.contracts.UIPlacementBatchEdit
 import persona.core.contracts.UIPlacementEditResult
 import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.UIPlacementVisibilityEdit
@@ -48,9 +49,12 @@ import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.SocketHello
 import persona.core.contracts.generated.UIPlacementAdoptRecommendation
+import persona.core.contracts.generated.UIPlacementClearOverride
+import persona.core.contracts.generated.UIPlacementEntryVariantID
 import persona.core.contracts.generated.UIPlacementID
 import persona.core.contracts.generated.UIPlacementInvalidation
 import persona.core.contracts.generated.UIPlacementLayout
+import persona.core.contracts.generated.UIPlacementLeaf
 import persona.core.contracts.generated.UIPlacementManagerID
 import persona.core.contracts.generated.UIPlacementOwnerKind
 import persona.core.contracts.generated.UIPlacementOwnerRef
@@ -60,6 +64,7 @@ import persona.core.contracts.generated.UIPlacementRecommendation
 import persona.core.contracts.generated.UIPlacementRegionID
 import persona.core.contracts.generated.UIPlacementRevision
 import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementSetEntryVariant
 import persona.core.contracts.generated.UIPlacementSetVisibility
 import persona.core.contracts.generated.UIPlacementTarget
 import persona.core.contracts.generated.UIPlacementVisibility
@@ -205,6 +210,51 @@ class UIPlacementsReaderTest {
         invalidate("updated")
         request("GET")
         assertEquals(layout(owner, "updated"), ready())
+    }
+
+    @Test fun publicPresentationUsesTheSameViewForReadsAndWrites() = withHub(presentation = true) {
+        val view = "?view=ui_placements_entry_presentation_v1"
+        request("GET", view)
+        val preview = ready()
+        assertTrue(preview.entryPresentation)
+        val operation = UIPlacementSetEntryVariant(target = model, variant = UIPlacementEntryVariantID("compact"))
+        patchReply.set(receipt("saved"))
+        assertEquals(UIPlacementEditResult.Saved, reader.edit(preview, UIPlacementBatchEdit(listOf(operation))))
+        val patch = JsonCodec.decodeFromString<UIPlacementPatch>(request("PATCH", view).body.readUtf8())
+        assertEquals(operation, patch.operations.single())
+        assertTrue(ready().entryPresentation)
+    }
+
+    @Test fun oldPublicViewRejectsPresentationBatchesBeforeSending() = withHub {
+        request("GET")
+        val preview = ready()
+        val reset = UIPlacementClearOverride(target = model, leaf = UIPlacementLeaf.EntryVariant)
+        val batch = UIPlacementBatchEdit(visibilityEdit().patch(preview).operations + reset)
+        assertEquals(UIPlacementEditResult.Unavailable, reader.edit(preview, batch))
+        assertEquals(preview, ready())
+        assertNoRequests()
+    }
+
+    @Test fun privateRequestsStayOnV1EvenWhenThePublicOwnerSupportsPresentation() =
+        withHub(privateManager = "work", presentation = true) {
+            request("GET")
+            val preview = ready()
+            assertEquals(false, preview.entryPresentation)
+            patchReply.set(MockResponse().setResponseCode(503))
+            assertEquals(UIPlacementEditResult.Unavailable, reader.edit(preview, promptEdit()))
+            request("PATCH")
+            assertNoRequests()
+        }
+
+    @Test fun presentationAloneCannotEnablePublicPlacements() = runTest {
+        val connection = TestConnection()
+        val reader = UIPlacementsReader(backgroundScope, connection, null, { _, _, _ -> error("Unexpected PATCH") }) { _, _ ->
+            error("Unexpected GET")
+        }
+        connection.currentHello.value = SocketHello(1, Hello(hubId = owner.hubScope, uiPlacementsOwner = owner,
+            features = listOf("ui_placements_entry_presentation_v1")))
+        runCurrent()
+        assertEquals(UIPlacementAccess.Unavailable, reader.state.value.access)
     }
 
     @Test fun writesThePreviewedOwnerAndRevisionThenUsesTheReceipt() = withHub {
@@ -405,6 +455,7 @@ class UIPlacementsReaderTest {
         capable: Boolean = true,
         privateManager: String? = null,
         announceOwner: Boolean = capable,
+        presentation: Boolean = false,
         block: suspend LiveHub.() -> Unit,
     ) = runBlocking(RequestManager("shown-assistant")) {
         val requests = Channel<RecordedRequest>(Channel.UNLIMITED)
@@ -413,7 +464,10 @@ class UIPlacementsReaderTest {
         val path = privateManager?.let { "/api/v1/managers/$it/navigation/placements" } ?: "/api/v1/navigation/placements"
         val getReply = AtomicReference(MockResponse().setBody(body(responseOwner, "initial")))
         val patchReply = AtomicReference(MockResponse().setResponseCode(500))
-        val features = if (capable) """["ui_placements_v1"]""" else "[]"
+        val features = JsonCodec.encodeToString(buildList {
+            if (capable) add("ui_placements_v1")
+            if (presentation) add("ui_placements_entry_presentation_v1")
+        })
         val ownerField = if (announceOwner) ""","ui_placements_owner":${ownerJson(owner)}""" else ""
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
@@ -463,9 +517,9 @@ class UIPlacementsReaderTest {
         private val path: String,
         val responseOwner: UIPlacementOwnerRef,
     ) {
-        suspend fun request(method: String): RecordedRequest = requests.receive().also {
+        suspend fun request(method: String, query: String = ""): RecordedRequest = requests.receive().also {
             assertEquals(method, it.method)
-            assertEquals(path, it.path)
+            assertEquals(path + query, it.path)
             assertNull(it.getHeader("X-Persona-Manager"))
         }
 
@@ -477,6 +531,8 @@ class UIPlacementsReaderTest {
 
         fun assertNoRequests() = assertTrue(requests.tryReceive().isFailure)
     }
+
+    private val model = UIPlacementTarget(UIPlacementScope("android:compact"), UIPlacementRegionID("core/composer.actions"), UIPlacementID("core/composer.model"))
 
     private fun visibilityEdit(adoptBinding: Boolean = false) = UIPlacementVisibilityEdit(
         UIPlacementTarget(UIPlacementScope("android:regular"), UIPlacementRegionID("core/conversation.header"), UIPlacementID("core/conversation.find")),

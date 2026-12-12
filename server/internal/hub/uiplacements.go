@@ -38,6 +38,17 @@ func (h *Hub) publicUIPlacementOwner() assistantwire.UIPlacementOwnerRef {
 	}
 }
 
+// Read both capabilities on the same live connection. The public owner need not be the default assistant.
+func (h *Hub) placementManager(id string) (*busConn, bool) {
+	h.bus.mu.Lock()
+	defer h.bus.mu.Unlock()
+	conn := h.bus.current[id]
+	if conn == nil || conn.ident.Role != bus.RoleManager || !slices.Contains(conn.presence.Capabilities, assistantwire.CapabilityUIPlacementsV1) {
+		return nil, false
+	}
+	return conn, slices.Contains(conn.presence.Capabilities, assistantwire.CapabilityUIPlacementsEntryPresentationV1)
+}
+
 func (h *Hub) forwardUIPlacements(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	if !isFullCredential(principalOf(r.Context())) {
@@ -52,8 +63,8 @@ func (h *Hub) forwardUIPlacements(w http.ResponseWriter, r *http.Request) {
 		}
 		id = target
 	}
-	c := h.busWithCapability(id, assistantwire.CapabilityUIPlacementsV1)
-	if c == nil || c.ident.Role != bus.RoleManager {
+	c, presentation := h.placementManager(id)
+	if c == nil || (r.URL.Query().Has("view") && !presentation) {
 		if h.busConnOf(id) == nil {
 			writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
 		} else {

@@ -1,4 +1,4 @@
-{{if .Sota}}Answer a card routed to you as reviewer with `answer_items` or `allow` and `reason` for approvals. Use the exact question and labels. Owner-only secrets, outward messages, spending, irreversible actions and trust/Bypass approvals go to the owner.{{else}}Answer a routed card as supervisor/internal reviewer (including routed internal assistant cards; never your own or a non-routed assistant card). Use wake-up IDs; maintenance session_id may be empty. Prefer answer_items (not with legacy answers). Each exact question takes options: one offered label (single-choice), several (multi-select), one terminal label/number, or one free-text answer if optionless. Permissions/plans use allow and reason. Answers become task decisions. Secrets/forms, outward messages, spending, irreversible and trust/Bypass approvals need the owner (ask_escalate for tasks).{{template "shared/mcp_language" .}}{{end}}
+{{if .Sota}}Routed cards only. Answer with exact text and labels, or allow/deny with reason. The owner handles secrets, outward messages, spending, irreversible actions, and trust/Bypass.{{else}}Answer a routed card as supervisor/internal reviewer (including routed internal assistant cards; never your own or a non-routed assistant card). Use wake-up IDs; maintenance session_id may be empty. Prefer answer_items (not with legacy answers). Each exact question takes options: one offered label (single-choice), several (multi-select), one terminal label/number, or one free-text answer if optionless. Permissions/plans use allow and reason. Answers become task decisions. Secrets/forms, outward messages, spending, irreversible and trust/Bypass approvals need the owner (ask_escalate for tasks).{{template "shared/mcp_language" .}}{{end}}
 
 ```json
 {
@@ -7,15 +7,15 @@
   "properties": {
     "machine": {
       "type": "string",
-      "description": "id/name from agents_list"
+      "description": "{{if .Sota}}From agents_list.{{else}}id/name from agents_list{{end}}"
     },
     "session_id": {
       "type": "string",
-      "description": "session id or 8-char prefix"
+      "description": "{{if .Sota}}ID or 8-char prefix.{{else}}session id or 8-char prefix{{end}}"
     },
     "interaction_id": {
       "type": "string",
-      "description": "waiting id from agents_list"
+      "description": "{{if .Sota}}Card ID.{{else}}waiting id from agents_list{{end}}"
     },
     "answer_items": {
       "type": "array",
@@ -35,15 +35,15 @@
     },
     "answers": {
       "type": "object",
-      "description": "legacy question→label(s) or free text; never with answer_items"
+      "description": "{{if .Sota}}Legacy; exclusive with answer_items.{{else}}legacy question→label(s) or free text; never with answer_items{{end}}"
     },
     "allow": {
       "type": "boolean",
-      "description": "permission/plan: true allows, false denies"
+      "description": "{{if .Sota}}Allow or deny permission/plan.{{else}}permission/plan: true allows, false denies{{end}}"
     },
     "reason": {
       "type": "string",
-      "description": "why; saved as task decision"
+      "description": "{{if .Sota}}Saved as task decision.{{else}}why; saved as task decision{{end}}"
     }
   }
 }

@@ -21,7 +21,7 @@ func TestParkWaitReadingAcrossTurns(t *testing.T) {
 	if entry := s.parkedEntry(t.Context(), first); entry.Left != 1 || !entry.Fingerprinted || entry.ReminderOnly {
 		t.Fatalf("first unchanged queue reading must allow one further identical reading: %+v", entry)
 	}
-	agentTurn(s, f, proto.StatusWorking, "", 0)
+	agentTurn(s, f, proto.StatusIdle, "", 0)
 	before := todoNow(s, todo.ID).Supervision
 	if _, err := reviewErr(s, todo.ID, args); err == nil || !strings.Contains(err.Error(), "reason must differ") {
 		t.Fatalf("identical reason after Agent turn: %v", err)
@@ -45,7 +45,7 @@ func TestParkWaitReadingAcrossTurns(t *testing.T) {
 	if entry := s.parkedEntry(t.Context(), r); !strings.Contains(entry.Reason, "No progress: 2") {
 		t.Fatalf("final supervision entry dropped warning: %+v", entry)
 	}
-	agentTurn(s, f, proto.StatusWorking, "", 0)
+	agentTurn(s, f, proto.StatusIdle, "", 0)
 	args["reason"] = "QUEUE STILL FULL!"
 	if _, err := reviewErr(s, todo.ID, args); err == nil || !strings.Contains(err.Error(), "needs_user") || !strings.Contains(err.Error(), "Readings:") || !strings.Contains(err.Error(), "proposed:") {
 		t.Fatalf("third identical reading: %v", err)

@@ -101,7 +101,7 @@ func TestPRReviewWakeRejectsUnboundAndOldEvidence(t *testing.T) {
 				park["evidence"] = testParkEvidence("external_event", "An external result", source, "The external result arrives")
 			case "date":
 				park["waiting_on"], park["until"] = parkDate, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339)
-				park["evidence"] = testParkEvidence("date", "The scheduled date", "", "The scheduled date arrives")
+				park["evidence"] = testParkEvidence("date", "The scheduled date", source, "The scheduled date arrives")
 			}
 			if name == "legacy prose" {
 				seedLegacyPark(t, s, task.ID, "Wait for PR #12: "+source, parkSomeoneElse, "3d")

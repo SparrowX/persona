@@ -51,7 +51,7 @@ func TestLedgerExternalWaitReadsWaiting(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := Facts{ID: "todo_release", Title: "Release check", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
-				WaitingKind: tc.kind, WaitingOn: tc.on, Canonical: tc.canonical, TodosV2: tc.canonical != nil}
+				WaitingKind: tc.kind, WaitingOn: tc.on, Canonical: tc.canonical}
 			if tc.edit != nil {
 				tc.edit(&f)
 			}

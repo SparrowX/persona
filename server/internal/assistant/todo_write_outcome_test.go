@@ -93,11 +93,11 @@ func (s *writeFailStore) AppendFeed(ctx context.Context, r db.FeedRow) error {
 	return s.DB.AppendFeed(ctx, r)
 }
 
-func (s *writeFailStore) InsertTodoDecision(ctx context.Context, r db.TodoDecisionRow) (bool, error) {
+func (s *writeFailStore) CommitTodoDecisionAnswer(ctx context.Context, r db.TodoDecisionRow, a any) (db.TodoDecisionRow, bool, error) {
 	if s.failDecision.Load() {
-		return false, db.ErrTodoNotFound
+		return r, false, db.ErrTodoNotFound
 	}
-	return s.DB.InsertTodoDecision(ctx, r)
+	return s.DB.CommitTodoDecisionAnswer(ctx, r, a)
 }
 
 // writeScene sets up what (spec/fixtures/todo-writes/README.md "Scenes") for a write on route, and posts it with
@@ -113,10 +113,7 @@ func writeScene(t *testing.T, route, what string, answer json.RawMessage) *httpt
 			Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: time.Now()})
 	}
 	if route == "answer" {
-		waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-		if _, err := reviewErr(s, todo.ID, ryokanDecision()); err != nil {
-			t.Fatal(err)
-		}
+		askRyokanDecision(t, s, f, todo.ID)
 		round := viewRound(t, s, todo.ID, askDecisionPrefix)
 		if what == "round_over" {
 			at, _ := time.Parse(timeKeyLayout, round)
@@ -255,10 +252,7 @@ func TestAcceptRouteSaysWhatItTyped(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, f, todo := newDecisionAnswerServiceOn(t, todoTestDB(t))
-			waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-			if _, err := reviewErr(s, todo.ID, ryokanDecision()); err != nil {
-				t.Fatal(err)
-			}
+			askRyokanDecision(t, s, f, todo.ID)
 			failSends(f, c.fail)
 			body := map[string]string{}
 			if c.option != "" {
@@ -350,10 +344,7 @@ func TestConversationRouteAnswerRecordedSaysPendingOrRefused(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			st := &writeFailStore{DB: todoTestDB(t)}
 			s, f, todo := newDecisionAnswerServiceOn(t, overrideDB(st.DB, st))
-			waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-			if _, err := reviewErr(s, todo.ID, ryokanDecision()); err != nil {
-				t.Fatal(err)
-			}
+			askRyokanDecision(t, s, f, todo.ID)
 			round := viewRound(t, s, todo.ID, askDecisionPrefix)
 			failSends(f, c.fail)
 			rec := httptest.NewRecorder()
@@ -382,10 +373,7 @@ func TestConversationRouteAnswerRecordedSaysPendingOrRefused(t *testing.T) {
 func TestConversationRouteAnswerInDoubtSaysAnAnswer(t *testing.T) {
 	st := &writeFailStore{DB: todoTestDB(t)}
 	s, f, todo := newDecisionAnswerServiceOn(t, overrideDB(st.DB, st))
-	waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-	if _, err := reviewErr(s, todo.ID, ryokanDecision()); err != nil {
-		t.Fatal(err)
-	}
+	askRyokanDecision(t, s, f, todo.ID)
 	round, sent := viewRound(t, s, todo.ID, askDecisionPrefix), len(sentToAgent(f))
 	st.failDecision.Store(true)
 	rec := httptest.NewRecorder()
@@ -458,8 +446,7 @@ func TestOwnerOKInDoubtTakesNoDefaultAtTheDeadline(t *testing.T) {
 // not an open owner question; repeating the same round resumes delivery and keeps the same stable message id.
 func TestAcceptRecommendationSettlesBeforeDeliveryAndRetriesTheReceipt(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
-	waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-	reviewTask(t, s, todo.ID, ryokanDecision())
+	askRyokanDecision(t, s, f, todo.ID)
 
 	inFlight := make(chan struct{})
 	release := make(chan struct{})
@@ -508,8 +495,7 @@ func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) 
 		for _, mode := range []string{"recommended_accept", "alternative_option"} {
 			t.Run(mode, func(t *testing.T) {
 				s, f, todo, _, _ := conclusionService(t, false)
-				waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-				reviewTask(t, s, todo.ID, ryokanDecision())
+				askRyokanDecision(t, s, f, todo.ID)
 
 				var sentIDs []string
 				failNext := true
@@ -562,8 +548,7 @@ func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) 
 
 	t.Run("echo_seen_reconciles_ambiguous_send", func(t *testing.T) {
 		s, f, todo, _, _ := conclusionService(t, false)
-		waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-		reviewTask(t, s, todo.ID, ryokanDecision())
+		askRyokanDecision(t, s, f, todo.ID)
 		failSends(f, context.DeadlineExceeded)
 
 		var echoCalls atomic.Int32
@@ -600,8 +585,7 @@ func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) 
 
 	t.Run("refusal_skips_echo_probe", func(t *testing.T) {
 		s, f, todo, _, _ := conclusionService(t, false)
-		waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-		reviewTask(t, s, todo.ID, ryokanDecision())
+		askRyokanDecision(t, s, f, todo.ID)
 		failSends(f, &rpc.Error{Code: "dialog_open", Message: "a dialog is open"})
 
 		var echoCalls atomic.Int32
@@ -647,10 +631,7 @@ func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) 
 	t.Run("free_text_route_db_reconciles_echo_seen", func(t *testing.T) {
 		st := todoTestDB(t)
 		s, f, todo := newDecisionAnswerServiceOn(t, st)
-		waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-		if _, err := reviewErr(s, todo.ID, ryokanDecision()); err != nil {
-			t.Fatal(err)
-		}
+		askRyokanDecision(t, s, f, todo.ID)
 		failSends(f, context.DeadlineExceeded)
 		f.answerNode(proto.MethodSessionEchoStatus, func(_ string, raw json.RawMessage) (any, error) {
 			var p proto.SessionEchoParams
@@ -678,8 +659,7 @@ func TestDecisionRelaySendsStableClientMsgIDAndReconcilesEchoSeen(t *testing.T) 
 
 	t.Run("switched_session_gets_distinct_client_msg_id", func(t *testing.T) {
 		s, f, todo, _, _ := conclusionService(t, false)
-		waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-		reviewTask(t, s, todo.ID, ryokanDecision())
+		askRyokanDecision(t, s, f, todo.ID)
 		if err := s.linkTodoAgent(context.Background(), todo.ID, "box", "s2", "Backup", "/code/app", "claude"); err != nil {
 			t.Fatal(err)
 		}

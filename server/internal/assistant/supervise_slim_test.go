@@ -31,7 +31,7 @@ func TestSuperviseQuotesTheStartOfALongRequest(t *testing.T) {
 	}
 	text := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{e}})
 	// The pointer is short: the task's link is in the entry's first line already, not repeated here.
-	if strings.Contains(text, long) || !strings.Contains(text, "…（只引了开头，全文见任务链接或 todo_get）") ||
+	if strings.Contains(text, long) || !strings.Contains(text, "…（只引了开头，全文见任务链接或 task_get）") ||
 		strings.Count(text, "https://hub.example/todos/"+todo.ID) != 1 {
 		t.Fatalf("message:\n%s", text)
 	}
@@ -45,7 +45,7 @@ func TestSuperviseQuotesTheStartOfALongRequest(t *testing.T) {
 	short := prompts.SuperviseEntry{ID: onlyTodo(s2).ID, Kind: sigIdle}
 	s2.briefEntry(context.Background(), short.ID, &short)
 	text = prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{short}})
-	if short.AskedCut || !strings.Contains(text, "用户原话）：please fix the login crash before Friday\n") || strings.Contains(text, "todo_get "+short.ID) {
+	if short.AskedCut || !strings.Contains(text, "用户原话）：please fix the login crash before Friday\n") || strings.Contains(text, "task_get "+short.ID) {
 		t.Fatalf("short request: cut %v\n%s", short.AskedCut, text)
 	}
 }

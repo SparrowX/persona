@@ -49,7 +49,10 @@ Every input that has not gone in is on the conversation's row
 (`undelivered` with `reason`, docs/protocol/protocol.md): queued, behind the
 unconfirmed one, waiting for a switch, awaiting its receipt with its deadline, or
 expired. A send that is queued answers `{"delivered":"later","undelivered":{…}}`
-with that entry, not a bare `ok`. The row is never `idle` while any is listed.
+with that entry. Only waiting inputs count as active work. An expired receipt stays
+visible for recovery and leaves the runtime's state intact. A confirmed startup
+refusal uses the same recovery controls immediately. Neither failure needs an
+owner action before a later message can arrive.
 
 The owner, not an operator, resolves an expired input from its bubble or the banner
 over the composer: Retry (`POST /api/v1/assistant/conversations/{id}/undelivered/{msg}/retry`)

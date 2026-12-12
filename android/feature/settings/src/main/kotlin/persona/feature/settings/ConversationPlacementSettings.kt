@@ -1,10 +1,14 @@
 package persona.feature.settings
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -12,10 +16,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -27,6 +34,7 @@ import persona.core.contracts.UIPlacementEdit
 import persona.core.contracts.UIPlacementEditResult
 import persona.core.contracts.UIPlacementEditor
 import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.api.SidebarNavigationStore
 import persona.core.contracts.generated.UIPlacementID
 import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.GroupPosition
@@ -34,24 +42,35 @@ import persona.core.designsystem.JAction
 import persona.core.designsystem.JActionSheet
 import persona.core.designsystem.JGroupItem
 import persona.core.designsystem.JIcon
+import persona.core.designsystem.JIconButton
+import persona.core.designsystem.JListPage
+import persona.core.designsystem.JModelPill
 import persona.core.designsystem.JNotice
+import persona.core.designsystem.JRadio
 import persona.core.designsystem.JRow
 import persona.core.designsystem.JSectionHeader
+import persona.core.designsystem.JToastHost
 import persona.core.designsystem.LocalWindowLayout
+import persona.core.designsystem.ModelPillContent
+import persona.core.designsystem.ModelPillWidth
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.designsystem.rememberToastState
 import persona.core.moduleapi.SecondaryPlacement
 import persona.core.moduleapi.SecondaryPlacementRegion
 import persona.core.moduleapi.secondaryPlacementSnapshot
+import persona.core.moduleapi.UIPlacementEntryVariantTarget
 import persona.core.moduleapi.UIPlacementFormFactor
 import persona.core.moduleapi.UIPlacementRegion
 import persona.core.moduleapi.UIPlacementVisibilityTarget
+import persona.core.moduleapi.entryVariantTarget
 import persona.core.moduleapi.moveBefore
 import persona.core.moduleapi.restoreRegion
 import persona.core.moduleapi.visibilityTarget
 import persona.feature.chat.ChatActionPlacement
+import persona.feature.chat.ComposerModelVariant
 import persona.feature.chat.ComposerTool
 import persona.feature.chat.ConversationHeaderAction
 import persona.feature.chat.ConversationHeaderPlacement
@@ -60,6 +79,71 @@ import persona.feature.chat.LocalSavedPrompts
 import persona.feature.chat.MessageFooterAction
 import persona.feature.chat.SavedPromptPlacement
 import persona.feature.chat.chatActionsSnapshot
+
+@Composable
+internal fun SettingsServices.hasInterfaceLayout() =
+    uiPlacements != null || sidebarNavigation != null || LocalSavedPromptPlacements.current != null
+
+@Composable
+internal fun InterfaceLayoutSettingsPage(
+    editor: UIPlacementEditor?,
+    assistantName: String,
+    sidebar: SidebarNavigationStore?,
+    pages: List<SidebarOrganizerPage>,
+    onBack: () -> Unit,
+    onSidebar: () -> Unit,
+) {
+    val toast = rememberToastState()
+    val visibility = sidebar?.let { store ->
+        LaunchedEffect(store) { store.refresh() }
+        val state by key(store) { store.state.collectAsStateWithLifecycle() }
+        rememberSidebarVisibility(store, state, pages, toast)
+    }
+    val hasPrompts = LocalSavedPromptPlacements.current != null
+    Box(Modifier.fillMaxSize()) {
+        JListPage(title = stringResource(R.string.settings_layout_title), onBack = onBack) {
+            if (editor != null || hasPrompts) {
+                item("chat") { LayoutSectionHeading(R.string.settings_layout_chat) }
+                if (editor != null) {
+                    item("composer-tools-placement") { ComposerPlacementSettings(editor) }
+                    item("conversation-header-placement") { ConversationHeaderPlacementSettings(editor, collapsible = true) }
+                    item("message-footer-placement") { MessagePlacementSettings(editor) }
+                }
+                if (hasPrompts) item("saved-prompt-placement") { SavedPromptPlacementSettings(assistantName, collapsible = true) }
+            }
+            if (visibility != null) {
+                item("sidebar") {
+                    JSectionHeader(stringResource(R.string.settings_layout_sidebar))
+                    if (visibility.editable) {
+                        Text(stringResource(R.string.settings_sidebar_pages_synced_footer),
+                            style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
+                        Spacer(Modifier.height(Tokens.Space.s))
+                    }
+                    JGroupItem(GroupPosition.Single) {
+                        JRow(stringResource(R.string.settings_sidebar_pages_title), titleLines = 2,
+                            subtitle = stringResource(R.string.settings_sidebar_pages_detail), subtitleLines = Int.MAX_VALUE,
+                            leadingIcon = PersonaIcons.sidebar, onClick = onSidebar)
+                    }
+                }
+                hiddenSidebarEntries(visibility)
+            }
+            if (editor != null) {
+                item("other") { LayoutSectionHeading(R.string.settings_layout_other) }
+                secondaryPlacementGroups.forEach { group ->
+                    item(key = group.title) { SecondaryPagePlacementSettings(editor, group) }
+                }
+            }
+        }
+        JToastHost(toast, Modifier.align(Alignment.TopCenter))
+    }
+}
+
+@Composable
+private fun LayoutSectionHeading(title: Int) {
+    JSectionHeader(stringResource(title))
+    Text(windowScope(placementForm()), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
+    Spacer(Modifier.height(Tokens.Space.s))
+}
 
 @Composable
 private fun placementForm() =
@@ -79,7 +163,8 @@ internal fun ConversationHeaderPlacementSettings(editor: UIPlacementEditor, coll
         PlacementRow(action.id, stringResource(action.label), layout.choice(action), layout.target(action))
     }
     key(form) {
-        val scopeHint = "${windowScope(form)}\n${stringResource(R.string.settings_layout_overflow)}"
+        val overflow = stringResource(R.string.settings_layout_overflow)
+        val scopeHint = if (collapsible) overflow else "${windowScope(form)}\n$overflow"
         PlacementSettingsSection(
             editor, state, stringResource(R.string.settings_layout_conversation_header), scopeHint, rows,
             collapsible = collapsible, restore = layout.restore(),
@@ -102,7 +187,7 @@ internal fun SavedPromptPlacementSettings(assistantName: String, collapsible: Bo
     val ownerHint = stringResource(R.string.settings_layout_prompt_hint, assistantName)
     key(source, form) {
         PlacementSettingsSection(source.editor, state.copy(snapshot = snapshot),
-            stringResource(R.string.settings_layout_prompt_title), "$ownerHint\n${windowScope(form)}", rows,
+            stringResource(R.string.settings_layout_prompt_title), if (collapsible) ownerHint else "$ownerHint\n${windowScope(form)}", rows,
             privatePrompts = true, collapsible = collapsible, restore = layout.restore())
     }
 }
@@ -130,11 +215,13 @@ private fun ChatToolPlacementSettings(
     val form = placementForm()
     val preview = state.chatActionsSnapshot()
     val layout = remember(preview, form, region) { ChatActionPlacement(preview, form, region) }
-    val rows = layout.order(actions(layout)) { it.id }
-        .map { it.copy(target = preview?.visibilityTarget(region, form, it.id)) }
+    val rows = layout.order(actions(layout)) { it.id }.map { row ->
+        val display = if (row.id == ComposerTool.Model.id) preview?.entryVariantTarget(region, form, row.id) else null
+        row.copy(target = preview?.visibilityTarget(region, form, row.id), modelDisplay = display?.let { ModelDisplay(it, layout.modelVariant) })
+    }
     key(form) {
         PlacementSettingsSection(
-            editor, state, title, windowScope(form), rows,
+            editor, state, title, if (collapsible) null else windowScope(form), rows,
             pinLabel = R.string.settings_layout_toolbar, collapsible = collapsible, restore = preview?.restoreRegion(region, form),
             moveBefore = { id, before, order -> preview?.moveBefore(region, form, id, before, order) },
         )
@@ -145,7 +232,6 @@ private fun ChatToolPlacementSettings(
 internal fun SecondaryPagePlacementSettings(editor: UIPlacementEditor, group: SecondaryPlacementGroup) {
     val state = key(editor) { editor.state.collectAsStateWithLifecycle().value }
     val form = placementForm()
-    val scopeHint = windowScope(form)
     val sections = group.sections
     val preview = state.secondaryPlacementSnapshot()
     val title = stringResource(group.title)
@@ -168,7 +254,7 @@ internal fun SecondaryPagePlacementSettings(editor: UIPlacementEditor, group: Se
                 preview?.visibilityTarget(region, form, action.id))
         }
         PlacementSettingsSection(
-            editor, state, stringResource(label), scopeHint, rows,
+            editor, state, stringResource(label), null, rows,
             pinLabel = R.string.settings_layout_show,
             moreLabel = R.string.settings_layout_move_to_more,
             collapsible = true,
@@ -189,7 +275,12 @@ private data class PlacementRow(
     val title: String,
     val choice: UIPlacementVisibility,
     val target: UIPlacementVisibilityTarget? = null,
+    val modelDisplay: ModelDisplay? = null,
 )
+
+private data class ModelDisplay(val target: UIPlacementEntryVariantTarget, val current: ComposerModelVariant?)
+
+private data class PlacementMoves(val up: (() -> Unit)?, val down: (() -> Unit)?)
 
 @Composable
 private fun PlacementSettingsSection(
@@ -241,6 +332,19 @@ private fun PlacementSettingsSection(
     }
     fun save(change: UIPlacementEdit?) = save(listOfNotNull(change))
 
+    val movable = rows.filter { it.target != null && it.choice != UIPlacementVisibility.Hidden }
+    fun moves(row: PlacementRow): PlacementMoves? {
+        if (moveBefore == null || row !in movable) return null
+        val peers = if (sharedMenu) movable else movable.filter { it.choice == row.choice }
+        if (peers.size < 2) return null
+        val order = peers.map { it.id }
+        val index = order.indexOf(row.id)
+        return PlacementMoves(
+            up = order.getOrNull(index - 1)?.let { before -> { save(moveBefore(row.id, before, order)) } },
+            down = order.getOrNull(index + 1)?.let { after -> { save(moveBefore(after, row.id, order)) } },
+        )
+    }
+
     Column {
         if (!collapsible && groupReset.isEmpty()) JSectionHeader(title)
         if (scopeHint != null) Text(scopeHint, style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
@@ -270,10 +374,16 @@ private fun PlacementSettingsSection(
         val stacked = LocalDensity.current.fontScale >= 1.3f
         val groupSize = rows.size + if (restore != null || groupReset.isNotEmpty()) 1 else 0
         rows.forEachIndexed { index, row ->
-            JGroupItem(GroupPosition.of(index, groupSize)) {
-                val value = labels.getValue(row.choice)
-                JRow(row.title, value = value.takeUnless { stacked }, subtitle = value.takeIf { stacked },
-                    titleLines = 2, enabled = ready && row.target != null, onClick = { editing = row.id })
+            key(row.id) {
+                JGroupItem(GroupPosition.of(index, groupSize)) {
+                    val value = labels.getValue(row.choice)
+                    val actions = moves(row)
+                    val useSubtitle = stacked || actions != null
+                    JRow(row.title, value = value.takeUnless { useSubtitle }, subtitle = value.takeIf { useSubtitle },
+                        titleLines = Int.MAX_VALUE, enabled = ready && row.target != null, onClick = { editing = row.id },
+                        trailing = actions?.let { { PlacementMoveButtons(row.title, it, ready) } })
+                    row.modelDisplay?.let { ModelDisplayOptions(it, ready, ::save) }
+                }
             }
         }
         if (restore != null || groupReset.isNotEmpty()) JGroupItem(GroupPosition.of(rows.size, groupSize)) {
@@ -284,11 +394,7 @@ private fun PlacementSettingsSection(
         }
     }
     if (picked != null && target != null && ready) {
-        val peers = rows.filter { it.target != null && (it.choice == picked.choice || sharedMenu && it.choice != UIPlacementVisibility.Hidden) }
-        val peerOrder = peers.map { it.id }
-        val at = peers.indexOf(picked)
-        val earlier = peers.getOrNull(at - 1)
-        val later = peers.getOrNull(at + 1)
+        val actions = moves(picked)
         JActionSheet(
             title = picked.title,
             onDismiss = { editing = null },
@@ -298,16 +404,56 @@ private fun PlacementSettingsSection(
                     add(JAction(labels.getValue(choice), checked = picked.choice == choice,
                         enabled = picked.choice != choice || !target.hasOverride, onClick = { save(target.change(choice)) }))
                 }
-                if (moveBefore != null && picked.choice != UIPlacementVisibility.Hidden) {
-                    if (earlier != null) add(JAction(stringResource(R.string.settings_layout_move_up),
-                        separatorBefore = true, onClick = { save(moveBefore(picked.id, earlier.id, peerOrder)) }))
-                    if (later != null) add(JAction(stringResource(R.string.settings_layout_move_down),
-                        separatorBefore = earlier == null, onClick = { save(moveBefore(later.id, picked.id, peerOrder)) }))
+                actions?.up?.let {
+                    add(JAction(stringResource(R.string.settings_layout_move_up), separatorBefore = true, onClick = it))
+                }
+                actions?.down?.let {
+                    add(JAction(stringResource(R.string.settings_layout_move_down), separatorBefore = actions.up == null, onClick = it))
                 }
                 add(JAction(stringResource(R.string.settings_layout_restore),
                     enabled = target.hasOverride, separatorBefore = true, onClick = { save(target.change(null)) }))
             },
         )
+    }
+}
+
+@Composable
+private fun PlacementMoveButtons(title: String, moves: PlacementMoves, ready: Boolean) {
+    Row {
+        JIconButton(PersonaIcons.queueUp, stringResource(R.string.settings_sidebar_pages_move_up, title),
+            onClick = { moves.up?.invoke() }, enabled = ready && moves.up != null, raised = false)
+        JIconButton(PersonaIcons.down, stringResource(R.string.settings_sidebar_pages_move_down, title),
+            onClick = { moves.down?.invoke() }, enabled = ready && moves.down != null, raised = false)
+    }
+}
+
+@Composable
+private fun ModelDisplayOptions(display: ModelDisplay, ready: Boolean, save: (UIPlacementEdit?) -> Unit) {
+    val (target, current) = display
+    val example = stringResource(R.string.settings_layout_model_example)
+    val provider = stringResource(R.string.settings_layout_model_provider_example)
+    for (variant in ComposerModelVariant.entries) {
+        if (variant.id !in target.variants) continue
+        val label = stringResource(when (variant) {
+            ComposerModelVariant.Full -> R.string.settings_layout_model_full
+            ComposerModelVariant.Compact -> R.string.settings_layout_model_compact
+        })
+        val selected = variant == (current ?: ComposerModelVariant.Full)
+        val sample = when (variant) {
+            ComposerModelVariant.Full -> stringResource(R.string.settings_layout_model_preview_full, example)
+            ComposerModelVariant.Compact -> stringResource(R.string.settings_layout_model_preview_compact)
+        }
+        JRow(label, Modifier.semantics { stateDescription = sample }, titleLines = Int.MAX_VALUE, enabled = ready, role = Role.RadioButton,
+            leading = { JRadio(selected, onClick = null) },
+            trailing = {
+                JModelPill(ModelPillContent(provider, example), label, onClick = null, modifier = Modifier.clearAndSetSemantics {},
+                    width = variant.width(ModelPillWidth.AgentComposer))
+            },
+            onClick = { if (!selected || !target.hasOverride) save(target.change(variant.id)) })
+    }
+    if (target.hasOverride) {
+        JRow(stringResource(R.string.settings_layout_model_restore), titleLines = Int.MAX_VALUE, enabled = ready,
+            chevron = false, onClick = { save(target.change(null)) })
     }
 }
 

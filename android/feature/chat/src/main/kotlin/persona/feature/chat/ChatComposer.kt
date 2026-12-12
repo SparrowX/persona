@@ -545,7 +545,7 @@ fun ChatComposer(
         canAttach = service != null, hasModel = modelPill != null, showModel = expanded && (enabled || keepToolbar),
         hasCommands = !useMainCommands || extensionPrompts.isNotEmpty())
     val accessModel: @Composable (Boolean) -> Unit = { show ->
-        if (modelPill != null) PlacedComposerModel(composerDp, compactShell, show, modelMenuRequest, modelPill) {
+        if (modelPill != null) PlacedComposerModel(composerDp, compactShell, show, modelMenuRequest, tools.placement.modelVariant, modelPill) {
             modelMenuRequest = false
         }
     }

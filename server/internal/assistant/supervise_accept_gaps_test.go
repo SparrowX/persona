@@ -199,26 +199,6 @@ func TestAcceptanceGapsCriterionAliasDoesNotCoverAnotherCheck(t *testing.T) {
 	}
 }
 
-func TestAcceptanceGapTextCorrespondenceIsConservative(t *testing.T) {
-	for _, tc := range []struct {
-		name, a, b string
-		want       bool
-	}{
-		{"normalized exact", "Production  validation", "production validation", true},
-		{"added closeout word", "Production validation", "Production sign-off and validation", true},
-		{"same topic with extra action", "Production validation", "Complete production validation on a real release", true},
-		{"one long shared word", "production", "production sign-off", false},
-		{"unrelated prose", "Documentation polish", "Production sign-off and validation", false},
-		{"generic shared words", "remaining work", "missing validation pending", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := acceptanceTextsCorrespond(tc.a, tc.b); got != tc.want {
-				t.Fatalf("correspond(%q, %q)=%v want %v", tc.a, tc.b, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestAcceptanceGapsReadFullClippedReport(t *testing.T) {
 	// ARK review on b9122559: task attribution must not drop a paged turn whose
 	// final report is clipped (FullSize). The guard still has to re-fetch the

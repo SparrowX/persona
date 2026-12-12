@@ -73,10 +73,11 @@ const MCPScopeDesktop = "desktop"
 const ReadonlyReportTokenEnv = "PERSONA_READONLY_REPORT_TOKEN"
 
 type Request struct {
-	CompactScheduleOnce bool                            `json:"compact_schedule_once,omitempty"`
-	WithSOTASurface     bool                            `json:"with_sota_surface,omitempty"`
-	SOTAClient          *assistantwire.SOTAClientBudget `json:"sota_client,omitempty"`
-	Kind                string                          `json:"kind"`
+	CompactScheduleOnce  bool                            `json:"compact_schedule_once,omitempty"`
+	WithSOTASurface      bool                            `json:"with_sota_surface,omitempty"`
+	WithSOTASurfaceScene bool                            `json:"with_sota_surface_scene,omitempty"`
+	SOTAClient           *assistantwire.SOTAClientBudget `json:"sota_client,omitempty"`
+	Kind                 string                          `json:"kind"`
 	// Locale is an optional display language for reports such as kind=preflight. Older nodes ignore it; absent keeps
 	// their legacy zh-Hans wording. Machine protocol fields never use it.
 	Locale    string          `json:"locale,omitempty"`

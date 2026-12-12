@@ -159,7 +159,7 @@ func TestPromiseCheckParkedActions(t *testing.T) {
 }
 
 func TestPromiseCheckActions(t *testing.T) {
-	for _, name := range []string{"todo_create", "task_plan", "schedule_followup", "schedule_routine", "ask_user", "task_spawn", "agent_start", "mcp__persona__todo_create", "agent_send"} {
+	for _, name := range []string{"task_create", "todo_create", "task_plan", "schedule_followup", "schedule_routine", "ask_user", "task_spawn", "agent_start", "mcp__persona__task_create", "mcp__persona__todo_create", "agent_send"} {
 		input := `{}`
 		if name == "agent_send" {
 			input = `{"task":{"title":"Follow up"}}`

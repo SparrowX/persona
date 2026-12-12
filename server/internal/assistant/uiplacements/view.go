@@ -29,7 +29,7 @@ func Project(layout Layout, recommendation Recommendation, scope Scope) (out out
 			bucket := layout.effective(where)
 			active := combine(where, recommendation.baseline.layers(where))
 			bucket.entries = slices.DeleteFunc(bucket.entries, func(entry Entry) bool {
-				return !visibilityOf(entry.visibility).editable() ||
+				return !visibilityOf(entry.presentation.visibility).editable() ||
 					entry.binding.IsNone() || active.entry(entry.key).binding.IsNone()
 			})
 			for i, entry := range bucket.entries {
@@ -67,9 +67,7 @@ func combine(where Location, layers []Bucket) Bucket {
 			if !entry.binding.IsNone() {
 				result.entries[i].binding = entry.binding
 			}
-			if !entry.visibility.IsNone() {
-				result.entries[i].visibility = entry.visibility
-			}
+			result.entries[i].presentation = result.entries[i].presentation.overlay(entry.presentation)
 		}
 		if !layer.style.limit.IsNone() {
 			result.style.limit = layer.style.limit

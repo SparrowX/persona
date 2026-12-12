@@ -278,6 +278,12 @@ func (s *Service) commitChannelAdmission(ctx context.Context, binding threadBind
 		run = &stagedRun
 		state = c.st
 		state.Runs, folded = c.foldChannelRun(run)
+		if turn != nil {
+			state.ChannelAnchor = state.ChannelAnchor.With(s.canonical(run.MachineID), run.SessionID, assistantwire.ChannelAnchor{
+				Contribution: run.Channel, ReplyTo: turn.Run.ReplyTo, ChatID: assistantwire.ChannelChatID(turn.Run.Ext["chat_id"]),
+				TopicID: assistantwire.ChannelTopicID(turn.Run.Ext["topic_id"]), Sequence: next.Seq,
+			})
+		}
 		settings = map[string]any{channelsStateKey: state}
 		if binding.isThread() {
 			p, _ := c.refreshedThreadPrefs(binding, run.MachineID, run.SessionID)
@@ -318,7 +324,11 @@ func (s *Service) commitChannelAdmission(ctx context.Context, binding threadBind
 	}
 	var gone map[string]*chanLive
 	if run != nil {
+		newConversation := len(state.ChannelAnchor) > len(c.st.ChannelAnchor)
 		c.st = state
+		if newConversation {
+			s.mcpChanges.Notify()
+		}
 		gone = c.detachFoldedChannelRuns(folded)
 	}
 	if prefs != nil {

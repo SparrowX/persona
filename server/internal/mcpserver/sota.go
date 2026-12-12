@@ -27,8 +27,8 @@ func definitionSize(tool map[string]any) int {
 	return toolfold.WeightedDefinitionBytes(tool["name"].(string), tool["description"].(string), tool["inputSchema"].(json.RawMessage))
 }
 
-func sotaCatalog(ctx context.Context, snapshot toolSnapshot, tools []map[string]any, loading []assistantwire.SOTALoadingHint) toolSnapshot {
-	catalog := &sotaCatalogState{meta: sotaMetaTools(snapshot.ToolLanguage)}
+func sotaCatalog(ctx context.Context, snapshot toolSnapshot, scene toolfold.Scene, tools []map[string]any, loading []assistantwire.SOTALoadingHint) toolSnapshot {
+	catalog := &sotaCatalogState{scene: scene, meta: sotaMetaTools(snapshot.ToolLanguage)}
 	for _, tool := range catalog.meta {
 		catalog.reserved += definitionSize(tool)
 	}
@@ -52,6 +52,7 @@ func sotaCatalog(ctx context.Context, snapshot toolSnapshot, tools []map[string]
 }
 
 type sotaCatalogState struct {
+	scene      toolfold.Scene
 	tools      []map[string]any
 	candidates []toolfold.SOTACandidate
 	meta       []map[string]any
@@ -62,7 +63,7 @@ func (s toolSnapshot) withPromotion(clientBytes int, requested []string) toolSna
 	if s.SOTA == nil {
 		return s
 	}
-	plan := toolfold.SelectMainSurface(s.SOTA.candidates, clientBytes, s.SOTA.reserved, requested)
+	plan := toolfold.SelectSurface(s.SOTA.scene, s.SOTA.candidates, clientBytes, s.SOTA.reserved, requested)
 	s.Promoted = plan.PromotedNames()
 	s.Tools = []map[string]any{}
 	var folded []toolfold.Entry

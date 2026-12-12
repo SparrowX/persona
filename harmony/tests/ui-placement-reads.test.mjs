@@ -18,6 +18,7 @@ const fixture = JSON.parse(readFileSync(new URL('../../spec/fixtures/ui-placemen
 const { layout, recommendation } = fixture.input;
 const { owner } = layout;
 const feature = 'ui_placements_v1';
+const presentation = 'ui_placements_entry_presentation_v1';
 const hello = (identity = owner, features = [feature]) => ({
   hub_id: identity.hub_scope, ui_placements_owner: identity, features,
 });
@@ -41,6 +42,33 @@ test('first paint uses bundled defaults while the first read is pending', async 
   resolveRead(response());
   await reading;
   assert.deepEqual(current, response());
+});
+
+test('the negotiated view follows reads and receipts, and never leaks into a downgraded connection', async () => {
+  let current;
+  const requests = [];
+  const reads = new UIPlacementReads(value => { current = value; });
+  const get = async view => { requests.push(['GET', view]); return response(); };
+  const write = async (request, view) => { requests.push(['PATCH', view]); return response(owner, 'saved'); };
+  const target = { scope: 'harmony:compact', region_id: 'core/composer.actions', id: 'core/composer.model' };
+  const set = { op: 'set_entry_variant', target, variant: 'compact' };
+  await reads.connect(hello(owner, [presentation]), owner.hub_scope, get, write);
+  assert.deepEqual(requests, []);
+  await reads.connect(hello(owner, [feature, presentation]), owner.hub_scope, get, write);
+  assert.equal(current.entryPresentation, true);
+  assert.ok(await reads.patch({ ...patch(), operations: [set] }));
+  assert.equal(current.entryPresentation, true);
+  assert.equal(current.layout.revision, 'saved');
+  await reads.invalidate(event);
+  await reads.connect(hello(), owner.hub_scope, unavailable, write);
+  assert.ok(!current?.entryPresentation);
+  await reads.connect(hello(), owner.hub_scope, get, write);
+  for (const operation of [set, { op: 'set_slot', target, slot: 'in-composer' },
+    { op: 'clear_override', target, leaf: 'entry_variant' }, { op: 'clear_override', target, leaf: 'slot' }]) {
+    assert.equal(await reads.patch({ ...patch(), operations: [...patch().operations, operation] }), false);
+  }
+  assert.ok(await reads.patch(patch()));
+  assert.deepEqual(requests, [['GET', presentation], ['PATCH', presentation], ['GET', presentation], ['GET', ''], ['PATCH', '']]);
 });
 
 test('older and unverified Hubs do not probe the route or reuse a snapshot', async () => {

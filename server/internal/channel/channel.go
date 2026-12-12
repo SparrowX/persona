@@ -450,6 +450,7 @@ type Message struct {
 	Topic       string   `json:"topic,omitempty"`
 	ChatID      string   `json:"chat_id,omitempty"`
 	ChatKind    ChatKind `json:"chat_kind,omitempty"`
+	ChatMembers int      `json:"chat_members,omitempty"` // the chat's members, the owner included; 0 unknown
 	TopicID     string   `json:"topic_id,omitempty"`
 	Context     string   `json:"context,omitempty"`
 	Owner       *bool    `json:"owner,omitempty"`

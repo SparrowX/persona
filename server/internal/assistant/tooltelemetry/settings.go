@@ -101,7 +101,7 @@ func (c *Component) CommitPinEdit(ctx context.Context, edit PinEdit, sensitivity
 	return after, err
 }
 
-func (c *Component) usageReport(ctx context.Context, reply assistantwire.CapabilityUsage, scene toolfold.Scene,
+func (c *Component) usageReport(ctx context.Context, reply assistantwire.CapabilityUsage, scope capabilityScope,
 	catalog func() Catalog, sensitivity func() func(string) toolfold.Sensitivity, now time.Time) (assistantwire.CapabilityUsage, error) {
 	p, err := c.readPins(ctx)
 	if err != nil {
@@ -111,14 +111,16 @@ func (c *Component) usageReport(ctx context.Context, reply assistantwire.Capabil
 	if err != nil {
 		return reply, err
 	}
-	return summarizeUsage(reply, scene, rows, catalog(), p, sensitivity(), now), nil
+	return summarizeUsage(reply, scope, rows, catalog(), p, sensitivity(), now), nil
 }
 
-// WeeklyUsageForSettings uses the dashboard's budget and recommendations, omitting unused, unremarkable rows.
+// WeeklyUsageForSettings is the report Settings opens on, the editable Main scene's (#30305): its calls, budget,
+// loading states and pin or fold recommendations, omitting unused, unremarkable rows. The all-scenes aggregate has
+// no budget and recommends nothing, so it cannot answer what this setting is asked.
 func (c *Component) WeeklyUsageForSettings(ctx context.Context, catalog func() Catalog, sensitivity func() func(string) toolfold.Sensitivity) (string, error) {
 	now := time.Now()
-	window, scene, _ := usageWindow("7d", "all", now)
-	report, err := c.usageReport(ctx, window, scene, catalog, sensitivity, now)
+	window, scope, _ := usageWindow("7d", toolfold.SceneMain.Name(), now)
+	report, err := c.usageReport(ctx, window, scope, catalog, sensitivity, now)
 	if err != nil {
 		return "", err
 	}

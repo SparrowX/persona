@@ -38,6 +38,12 @@ class HttpMachineManagement internal constructor(
         (call(api("machines", machineId, "launchers"), "GET")["launchers"] as? JsonArray).orEmpty()
             .map { JsonCodec.decodeFromJsonElement<AgentLauncher>(it) }
 
+    /** The manager groups launchers sharing a key and probes all gateways within one 45-second deadline. */
+    suspend fun gatewayQuotas(): List<LauncherQuotaAnswer> {
+        val gateways = call(api("launchers", "quotas"), "GET", timeout = 50).getValue("gateways")
+        return JsonCodec.decodeFromJsonElement(gateways)
+    }
+
     override suspend fun launcherQuota(machineId: String, name: String, refresh: Boolean): LauncherQuotaAnswer {
         require(name.isNotBlank())
         val path = HttpUrl.Builder().scheme("https").host("example.com").addPathSegments("api/v1/launchers").addPathSegment(name)

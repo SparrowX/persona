@@ -32,12 +32,18 @@ const (
 const SecretFillPurpose = "fill"
 
 // BrowserSecretFill is browser.call's secrets: the one-time ticket the values were staged under, the site the user
-// approved (an exact HTTPS origin: every fill must land in a document of it), and the references in the order their
-// values were staged, each with its kind. A node without nodeproto.BrowserSecretFill does not know it.
+// approved (an exact HTTPS origin: the top document must be it), and the references in the order their values were
+// staged, each with its kind. A node without nodeproto.BrowserSecretFill does not know it.
+//
+// FrameWebsites are the websites saved on each reference's item, in the order of Items, as the provider described
+// them before the card (the lists the manager matched Site against). A field inside a frame of another origin is
+// filled only when that frame's own origin is on every list, as Site is (extension.FillSiteMatches). Without them
+// (an older manager), such a field is refused; an older node ignores them and refuses it too.
 type BrowserSecretFill struct {
-	Ticket string              `json:"ticket"`
-	Site   string              `json:"site"`
-	Items  []BrowserSecretItem `json:"items"`
+	Ticket        string              `json:"ticket"`
+	Site          string              `json:"site"`
+	Items         []BrowserSecretItem `json:"items"`
+	FrameWebsites [][]string          `json:"frame_websites,omitempty"`
 }
 
 // ComputerSecretFill is computer.call's secrets, for run_steps only

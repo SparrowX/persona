@@ -67,7 +67,6 @@ internal class PushGradingHost(
     val requestManager: String?,
     val pushGradingApi: PushGradingApi?,
     val labsApi: LabsAssistantApi?,
-    val todosV2Enabled: Boolean,
     val scope: CoroutineScope,
     val onOpenHeld: () -> Unit,
     val onOpenTaskPrefs: () -> Unit,
@@ -92,8 +91,6 @@ internal fun rememberPushGradingHost(
             fallbackDeviceSettings = fallbackDeviceSettings,
         )
     }
-    val snapshot = assistantRepository?.assistant?.collectAsState()?.value
-    val todosV2Enabled = snapshot != null && snapshot.managerId == shownManagerId && snapshot.todosV2 == true
     val labsApi = remember(assistantManagement, shownManagerId) {
         assistantManagement?.forManager(shownManagerId)?.labsApi()
     }
@@ -144,14 +141,13 @@ internal fun rememberPushGradingHost(
         )
     }
 
-    return remember(controller, shownManagerId, requestManager, pushGradingApi, labsApi, todosV2Enabled, scope) {
+    return remember(controller, shownManagerId, requestManager, pushGradingApi, labsApi, scope) {
         PushGradingHost(
             controller = controller,
             shownManagerId = shownManagerId,
             requestManager = requestManager,
             pushGradingApi = pushGradingApi,
             labsApi = labsApi,
-            todosV2Enabled = todosV2Enabled,
             scope = scope,
             onOpenHeld = { heldOpen = true },
             onOpenTaskPrefs = { taskPrefsOpen = true },
@@ -198,7 +194,7 @@ internal fun LazyListScope.pushGradingItems(host: PushGradingHost, available: Bo
     item("attention-mode") {
         AttentionModeGroup(host)
     }
-    if (host.todosV2Enabled && host.labsApi != null) {
+    if (host.labsApi != null) {
         item("task-attention-prefs-entry") {
             Column(Modifier.padding(top = Tokens.Space.m)) {
                 JGroupItem(GroupPosition.Single) {

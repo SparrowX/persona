@@ -11,7 +11,7 @@ import (
 )
 
 // instructionsDigest is a digest of the complete instructions the agent reads in dir at start: the bounded
-// CLAUDE.md / AGENTS.md entry, generated native-rule parts and opt-in settings guide availability.
+// CLAUDE.md / AGENTS.md entry, generated native-rule parts and managed settings guide availability.
 func instructionsDigest(dir string) string {
 	if dir == "" {
 		return ""

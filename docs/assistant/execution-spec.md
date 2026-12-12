@@ -28,7 +28,10 @@ A channel has a kind (`proto.ChannelKind`):
 - `managed`: a gateway or API connection Persona keeps: one key, one set of headers, one proxy and one device scope,
   shared by every runtime that speaks one of its protocols. Kept in `execution.channels` (key and headers sealed,
   re-sealed by the key rotation). Every Persona-managed launcher of its own (not folded into a channel yet) is also
-  read as a managed channel of the same name and of that launcher's one runtime.
+  read as a managed channel of the same name and of that launcher's one runtime. When it lists models, that channel
+  also lists the ones the launcher names itself and the list leaves out (its default, small, subagent and custom
+  models and its tier slots, without case or a `[1m]` marker; not a Claude Code alias such as `opus`): the launcher
+  runs them and the pickers offer them, so a start that names one is not refused (#30337).
 - `external_shell`: a launcher a computer's own rc file defines. Named `shell:<launcher>`.
 
 Native sign-ins and gateway channels coexist on one computer; usage is pooled per (channel, sign-in), so a gateway

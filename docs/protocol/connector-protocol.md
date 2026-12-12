@@ -41,7 +41,7 @@ Manifest fields:
 
 | Field | Meaning |
 | --- | --- |
-| capabilities | status, tools, actions (writes below), events, inbox, archive, items (knowledge docs / meetings / events), login, options, threads (Inbox thread opens native chat), snapshot (unread chats / today's meetings for assistant), group (Inbox event grouping, requires inbox, “Event grouping” below), meta (connector tracks each event metadata; hub calls `group.append`, requires group / `meta_description`), fallback (every Inbox item promises `extra.rule_tier`, no method, requires inbox; `docs/extensions/extensions.md` “General rules for the Inbox (#1730)”), machines (depends on user's computer; `machines.online` on connection, #2830), recall (can take back what it sent: the hub calls `recall.can` / `recall.do` below, or legacy `recall` for an older program, only once the user agreed; shown at install, `docs/extensions/extensions.md` “Taking back what it sent: recall”), `outbound_send` (participates in hub-mediated outbound message sending with owner-selected sender options: `outbound.prepare` / `outbound.send` below), history (older history can be imported into the knowledge base: `history.chats` / `archive.history`, requires archive, “History” below), `history_anchors` (can search for the owner's messages: `history.anchors`, requires history), `catalog` (subscribable read-only sources, "Source catalog" below). Hub calls only declared capabilities |
+| capabilities | status, tools, actions (writes below), events, inbox, archive, items (knowledge docs / meetings / events), login, options, threads (Inbox thread opens native chat), snapshot (unread chats / today's meetings for assistant), group (Inbox event grouping, requires inbox, “Event grouping” below), meta (connector tracks each event metadata; hub calls `group.append`, requires group / `meta_description`), fallback (every Inbox item promises `extra.rule_tier`, no method, requires inbox; `docs/extensions/extensions.md` “General rules for the Inbox (#1730)”), machines (depends on user's computer; `machines.online` on connection, #2830), recall (can take back what it sent: the hub calls `recall.can` / `recall.do` below, or legacy `recall` for an older program, only once the user agreed; shown at install, `docs/extensions/extensions.md` “Taking back what it sent: recall”), `outbound_send` (participates in hub-mediated outbound message sending with owner-selected sender options: `outbound.prepare` / `outbound.send` below), history (older history can be imported into the knowledge base: `history.chats` / `archive.history`, requires archive, “History” below), `history_anchors` (can search for the owner's messages: `history.anchors`, requires history), `history_local_anchors` (declaration-only, requires `history_anchors`; promises a fast local-only anchor cache seed over `history.anchors` when called with `fill: "local"`), `catalog` (subscribable read-only sources, "Source catalog" below). Hub calls only declared capabilities |
 | hosts | Link hostnames for app recognition |
 | `agent_tools` | Tools exposed to coding Agents, name globs; omitted means assistant only |
 | unlisted | Tools / writes excluded from model tool list, name globs; connector's frontend calls by name, e.g. Telegram tg CLI. Not permissions: direct calls still work, writes still gated, Agent access still `agent_tools` |
@@ -51,6 +51,7 @@ Manifest fields:
 | kinds | Inbox item kinds; undeclared kind logs |
 | `meta_description` | Required iff meta declared; describes every event-meta field, inserted verbatim into association prompt, max 4000 characters |
 | `archive_sources` | Other archive source names besides own ID, max 4, ID format, not another connector ID. Separate one class of chats, e.g. user-related feed posts, or existing knowledge IDs before migration out of hub (“Knowledge base” below) |
+| `history_fill` | Optional current history read mode, e.g. `local` or `ephemeral`; runtime information reported at init, not a capability. The knowledge base uses a change to retry conversations it deferred under the previous mode |
 | cli | Connector CLI name on assistant PATH, lowercase letters / digits / hyphens, e.g. tg; “Command line” below; omit if absent |
 
 ## Hub calls the program
@@ -77,8 +78,8 @@ Manifest fields:
 | `archive.changes` | `{cursor, limit}` → `{batches: [{source?, chat: {id, name, kind, bot?, topic?, muted?, collapsed?, done?, updated_at?, state?, state_at?, source_url?}, messages}], next, more}` | Program-owned cursor, stored / returned unchanged, initial empty string. Chat flags and message fields below (“Chat flags and document signals”). Batches archive as `<source>-<chat.id>`; absent source uses connector ID, otherwise must be `archive_sources`; invalid source drops batch / logs |
 | `archive.media` | `{ref}` → `{mime, data}` | Base64 archive media, max 20 MB, stored in chat attachments. Optional; absent yields [Attachment] row |
 | `history.chats` | `{}` → `{chats: [{id, name, kind, muted?, collapsed?, done?, bot?, estimate?, source?}]}` | History declared only, read-only. The conversations whose older history can be imported (“History” below) |
-| `archive.history` | `{chat, before?, after?, around?, limit?}` → `{messages?, older?, newer?, more?, unreadable?, pace?}` | History declared only, read-only. One page of one conversation, oldest first (“History” below) |
-| `history.anchors` | `{chat?, since?, until?, cursor?, limit?}` → `{anchors?: [{chat, source?, position, at?, mine?, mention?, message?}], next?, more?, pace?}` | `history_anchors` declared only, read-only. The owner's messages over a window (“History” below) |
+| `archive.history` | `{chat, before?, after?, around?, limit?}` → `{messages?, older?, newer?, more?, unreadable?, deferred?, deferred_reason?, fill?, retry?, remaining?, proven_lo?, proven_hi?, pace?}` | History declared only, read-only. One page of one conversation, oldest first (“History” below) |
+| `history.anchors` | `{chat?, since?, until?, cursor?, limit?, fill?}` → `{anchors?: [{chat, source?, position, at?, mine?, mention?, message?}], next?, more?, fill?, pace?}` | `history_anchors` declared only, read-only. The owner's messages over a window (“History” below); `fill: "local"` is only sent when `history_local_anchors` is declared |
 | `items.list` | `{}` → `{items: [{kind, id, title, url?, at?, where?, signals?}]}` | Knowledge items, kind docs / meetings / events; only if items declared. `signals` below (“Chat flags and document signals”) |
 | `items.doc_title` | `{url}` → `{title}` | Chat document-link title; unreadable empty string |
 | `snapshot.get` | `{tz?}` → `{chats?: {at_me: [{name, unread, preview?}], other: [{name, unread}]}, meetings?: [{start, end, title}]}` | Snapshot declared only (#1520). Current user state for assistant live snapshot / Today card: unread chats awaiting user, mentions include latest-text prefix; today's meetings in tz, not ended / declined, start order. Fast: hub waits max 3 seconds, omits on timeout. Unknown portions omitted |
@@ -285,13 +286,23 @@ Messages have the `archive.changes` shape (see `mentioned` below) and are filed 
   - **`limit` is a hint, not a count.** The hub sends at most 200; 0 or absent is the program's own default. A program
     may answer more than the requested limit. The caller goes on
     from the cursors in the answer, never from how many it asked for.
-  - **The start of the conversation**: `more` false (or no messages) means there is nothing older, and `older` is empty.
-    A page with no messages never says `more`, and an unreadable one carries no `more`, `older` or `newer`.
-    Where positions are numbers, the oldest is 0. A paced or unreadable answer is empty with `more` false as well, so
-    the caller reads an answer in this order: `pace` first (never the start: wait or stop, then read the same place
-    again), then `unreadable`, and only then `more` false or no messages (`connectorwire.HistoryPage.AtStart`).
+  - Honor `pace` first. A deferral suppresses unreadable search recovery. An ordinary backward page reaches the
+    start when `more` is false or a legacy empty page has no `older`. A changed `older` with `more` advances even
+    across an empty deleted range. The forward equivalent is a changed `newer` for `after`. This also applies to
+    an empty `history_cursor_unknown` deferral without retry. Numeric positions begin at zero.
+  - A deferred range normally waits for a `history_fill` change or manual requeue. Page `fill` reports the current
+    mode. With `retry: true`, repeat the same query on a later turn. A positive `remaining` estimates unresolved
+    positions. An explicit `visibility_excluded` always blocks reading and invalidates cached positions on release.
+  - Chat message positions cannot establish coverage of topic sequence numbers. When the newest topic is unknown,
+    return `deferred: true` with `deferred_reason: "unknown-newest-topic"` and omit `retry`. Keep the original
+    query and buffered context, as for `local_gap`. Requeue after the source refreshes its metadata. Never substitute
+    a page of chat messages for the requested topic range.
+  - On an empty `around` response, `deferred: true` and `deferred_reason: "history_around_incomplete"` can carry
+    `proven_lo` and `proven_hi`. Together they certify that every position in this inclusive interval is deleted
+    or withdrawn, with no unresolved holes. Only the intersection with the pending gap containing the anchor counts.
+    Zero is a valid bound. Missing, reversed or unrelated bounds leave the gap deferred.
   - **Unreadable**: a conversation the account can no longer read (it left, the group was dissolved, the source answers
-    not found) is `{unreadable: true}` with no messages, not an error. It is permanent: the caller skips it and does not
+    not found) is `{unreadable: true}` with no messages. It is permanent and the caller does not
     count it as a failure. A search may still find messages in it (`history.anchors`, `message`).
 - **`history.anchors`** (optional, for a source that can search): the messages the owner sent (`mine`) or was mentioned
   in (`mention`) between `since` and `until`, in one conversation (`chat`) or all of them; `cursor` is the previous
@@ -300,6 +311,11 @@ Messages have the `archive.changes` shape (see `mentioned` below) and are filed 
   is the name its conversation is filed under, as in `history.chats` (one the account left is often missing there). A
   search hit may carry no `sender_id`. Say `mine` or `mention` for every hit: the caller reads the `mine` rule's context
   around the owner's own messages but only the message itself for a mention (a hit that says neither counts as mine).
+  - **Local anchor seed (`history_local_anchors`)**: a connector declaring `history_local_anchors` (requires `history_anchors`,
+    no additional RPC method) promises that when `history.anchors` is called with `fill: "local"` (omitting `chat`, `since`,
+    and `until`), it pages strictly through its local cache without making remote API calls and echoes `fill: "local"` on
+    every response. The hub only sends `fill: "local"` while the source's `history_fill` is `"local"`, and immediately
+    falls back to remote pacing if a response omits `fill: "local"`.
 - **`mentioned`** on a message (here and in `archive.changes`): the owner is mentioned by name in it. The program decides
   (an @-mention of the owner, or a match of the owner's display names); an @all alone is `mentioned_all`, not `mentioned`.
 - **Pace**: an answer may carry `pace: {retry_after_ms?, stop?, reason?}`. `retry_after_ms` asks the caller to wait that
@@ -373,7 +389,7 @@ Without Go implementation to compare, `conformance.CheckProgram(t, manifest, run
 | `thread.media` | `connector.Media` | Once only if page has ref |
 | `archive.changes` | `serve.ChangesResult` | Follow next until more false, then query final cursor again. With data next nonempty, never resets empty / stalls; no duplicate message IDs per chat; id / at / text or media (knowledge append-only, live replay dedup by source/chat/id, drops undated / empty); `sender_handles` kind / value |
 | `history.chats` | `serve.HistoryChatsResult` | History declared only. `chats` present (empty `[]`); each id once across sources, with a name, kind dm / group / bot / official / system, estimate not negative; the flags (`muted`, `collapsed`, `done`, `bot`) optional, no other field |
-| `archive.history` | `connectorwire.HistoryPage` | The first three conversations, from the newest page back up to four pages, going on from `older` (never from the count). Oldest first, unique nonempty IDs / at; `more` needs messages and a new `older`; no `more`, no `older`; unreadable has no messages, `more` or cursors; a `stop` pace has a reason; an older page does not start after the newer one (pages may overlap). Stops at the start, an unreadable conversation or any pace |
+| `archive.history` | `connectorwire.HistoryPage` | The first three conversations, from the newest page back up to four pages, going on from `older` (never from the count). Oldest first, unique nonempty IDs / at; `more` needs a new `older` even on an empty page; no `more`, no `older`; unreadable has no messages, `more` or cursors; a `stop` pace has a reason; an older page does not start after the newer one (pages may overlap). Stops at the start, an unreadable conversation or any pace |
 | `catalog.list` | `connector.CatalogResult` | `catalog` declared only: unique stable source ids and short tool names, read-only tools, object schemas, positive limits and valid recipe shapes/references. No catalog tool is executed |
 | `history.anchors` | `connectorwire.HistoryAnchors` | `history_anchors` declared only. No window (a fixture's dates stay put); each anchor chat / position, mine or mention, a `message` with an id; `more` needs `next`. Then `archive.history` around the first anchor |
 | `items.list` | `serve.ItemsResult` | Kind docs / meetings / events, id / title; `signals` optional, each a known one (mentions / comment_mentions / authored / viewed) at most once |
@@ -382,7 +398,7 @@ Without Go implementation to compare, `conformance.CheckProgram(t, manifest, run
 | `connector.changed` event | `serve.ChangedEvent` | Own contribution, events declared, known scope |
 | program `secrets.*` calls | `{contribution, data?}` | Own contribution present |
 
-Manifest also checked: capabilities implemented by `connector/proc.Conn` plus promise-only fallback; fallback means each nongroup-batch inbox item has known `extra.rule_tier` / tier (#1899). No duplicate capabilities; kinds only with inbox; history only with archive, `history_anchors` only with history; `kind_descriptions` keys declared. **Never call `actions.do`** (writes only after gate), `outbound.send` (writes only after owner approval), `recall` / `recall.do` (a recall deletes a message) or `inbox.reply` (user Send); a manifest may declare `recall` or `outbound_send`, which `CheckProgram` accepts without executing writes.
+Manifest also checked: capabilities implemented by `connector/proc.Conn` plus promise-only fallback; fallback means each nongroup-batch inbox item has known `extra.rule_tier` / tier (#1899). No duplicate capabilities; kinds only with inbox; history only with archive, `history_anchors` only with history, `history_local_anchors` only with `history_anchors`; `kind_descriptions` keys declared. **Never call `actions.do`** (writes only after gate), `outbound.send` (writes only after owner approval), `recall` / `recall.do` (a recall deletes a message) or `inbox.reply` (user Send); a manifest may declare `recall` or `outbound_send`, which `CheckProgram` accepts without executing writes.
 `WithLogin(values)` fills fields each step, requires ok afterward; fixture backends only, never real credentials; leaked supplied secret fails. `RequireData()` rejects empty `inbox.collect` / `thread.page` / `archive.changes` / `history.chats` / `history.anchors`, preventing empty implementations passing.
 
 For your program: first `extension/conformance` start / stop / handshake, then fresh process `CheckProgram`; internal packages cannot be imported by other repos, so tests live here:

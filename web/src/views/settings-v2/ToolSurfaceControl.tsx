@@ -38,6 +38,7 @@ export function ToolSurfaceControl({ manager, onChanged }: { manager: string; on
   if (error) return <RowFailed text={error} retry={t("settings-skills.retry")} onRetry={() => setReload((n) => n + 1)} />;
   if (!config || !isMode(config.configured_mode) || !isMode(config.effective_mode)) return null;
   const locked = Boolean(config.file_mode) || config.source === "manager_file";
+  const scope = t(config.includes_directions ? "settings-v2.cap_surface_scope_directions" : "settings-v2.cap_surface_scope_main");
   const apply = async () => {
     if (!pending || saving || locked) return;
     setSaving(true);
@@ -68,6 +69,7 @@ export function ToolSurfaceControl({ manager, onChanged }: { manager: string; on
         label={t("settings-v2.cap_surface_title")}
         hint={
           <>
+            {scope}{" "}
             {t("settings-v2.cap_surface_active", { mode: modeLabel(config.effective_mode) })}
             {" "}
             {config.source === "load_all_tools" ? t("settings-v2.cap_surface_paused") : t("settings-v2.cap_surface_hint")}
@@ -105,6 +107,7 @@ export function ToolSurfaceControl({ manager, onChanged }: { manager: string; on
         }
       >
         <p id={confirmation} className="text-meta leading-relaxed text-ink-2">
+          {scope}{" "}
           {t(pending === "compact" ? "settings-v2.cap_surface_confirm_compact" : "settings-v2.cap_surface_confirm_legacy")}
         </p>
       </Dialog>

@@ -95,7 +95,7 @@ func (s *Service) createOutsideDirection(ctx context.Context, in directionCreate
 			}
 			v.Leaders = append(slices.Clone(v.Leaders), id)
 			return nil
-		}, func(ctx context.Context, _ Store, v Settings) error {
+		}, func(ctx context.Context, _ Store, profile storedSettings) error {
 			b := &s.directions
 			b.mu.Lock()
 			defer b.mu.Unlock()
@@ -122,7 +122,7 @@ func (s *Service) createOutsideDirection(ctx context.Context, in directionCreate
 			d := &direction{Outside: &directionOutside{MachineID: ref.MachineID, SessionID: ref.SessionID}, Project: project,
 				By: directionByUser, At: now, Name: name, NameBy: directionByUser}
 			next[id] = d
-			if err := creator.CreateOutsideDirection(ctx, id, ref, map[string]any{settingsKey: v, directionsKey: next}); err != nil {
+			if err := creator.CreateOutsideDirection(ctx, id, ref, map[string]any{settingsKey: profile, directionsKey: next}); err != nil {
 				return err
 			}
 			b.m = next

@@ -13,7 +13,7 @@ import { machineLaunchers, type MachineLaunchers } from "../../lib/launcher-mode
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { isAutoConversation } from "../../lib/conversation-origins";
 import {
-  taskConversations, parseTime,
+  taskConversations, parseTime, historyRuns, type RunHistory,
   fromTemplate, hm, blankTask, dayLabel, lastRunText, nextText, ruleText, runDays, runsWith, splitTasks, taskBody, taskTitle, TEMPLATES,
   momentLabel, skipNextTarget, untilLabel, untilText, upcoming, type Run, type SkipNextTarget, type Task,
 } from "../../lib/routines";
@@ -152,9 +152,9 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
     }, (e) => {
       if (mine === seq.current && current()) setError(errorText(e));
     });
-    void api<{ runs: Run[] }>("/assistant/runs", readOptions).then((reply) => {
+    void api<RunHistory>("/assistant/runs", readOptions).then((reply) => {
       if (runRead !== runSeq.current || !current()) return;
-      const runs = reply.runs ?? [];
+      const runs = historyRuns(reply);
       runViews.keep(viewKey, runs);
       setRuns(runs);
       setRunsError("");
@@ -221,11 +221,11 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
     if (!current()) return;
     if (task.repeat === "once") setTasks((list) => list?.filter((x) => x.id !== task.id) ?? list); // a one-off runs once
     try {
-      const r = await api<{ session_id: string }>(`/assistant/tasks/${enc(task.id)}/run`, { ...readOptions, method: "POST", json: {} });
+      const r = await api<{ session_id: string; machine_id?: string }>(`/assistant/tasks/${enc(task.id)}/run`, { ...readOptions, method: "POST", json: {} });
       if (!current()) return;
       if (task.repeat === "once") updateConfirmedTasks((list) => list?.filter((x) => x.id !== task.id) ?? list);
-      toast(t("assistant-taskeditor.run_started", { title: taskTitle(task) }), "ok");
-      navigate(conversationPage(r.session_id, undefined, origin.manager));
+      toast(t("assistant-taskeditor.run_started", { title: taskTitle(task) }));
+      navigate(conversationPage(r.session_id, r.machine_id, origin.manager));
     } catch (e) {
       if (!current()) return;
       toast(e instanceof ApiError && e.status === 409 ? e.message || t("assistant-taskeditor.still_running") : errorText(e), "error");
@@ -560,7 +560,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
                       <div className="mb-1 px-1 text-[11px] font-medium text-ink-3">{d.day}</div>
                       <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
                         {d.runs.map((r) => (
-                          <RunLine key={r.id} run={r} now={now} showTitle onOpen={r.session_id ? () => navigate(conversationPage(r.session_id!, r.machine_id, shownManager())) : undefined} />
+                          <RunLine key={r.id} run={r} now={now} showTitle onOpen={(sid, mid) => navigate(conversationPage(sid, mid, origin.manager))} />
                         ))}
                       </div>
                     </div>
@@ -596,6 +596,8 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
         <TaskEditor
           key={editing.id || "new"}
           task={editing}
+          history={runs ?? undefined}
+          latest={tasks?.find((row) => row.id === editing.id)}
           onClose={() => setEditing(null)}
           onSaved={saved}
           onDeleted={deleted}
@@ -685,7 +687,7 @@ function TaskRow({
         )}
         {last && (
           <div className={cx("mt-0.5 flex items-center gap-1 text-[11.5px]", last.failed ? "text-red" : "text-ink-3")}>
-            <Icon name={last.failed ? "x" : "check"} size={11} stroke={2.4} className="shrink-0" />
+            <Icon name={last.failed ? "x" : task.last_phase === "succeeded" ? "check" : "clock"} size={11} stroke={2.4} className="shrink-0" />
             <span className="truncate tabular-nums">{last.failed && task.last_error ? t("assistant-routines.last_failed", { text: last.text, error: task.last_error }) : last.text}</span>
           </div>
         )}

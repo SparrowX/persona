@@ -50,7 +50,8 @@ type channelsState struct {
 	Runs []*channel.Run `json:"runs,omitempty"`
 	Asks []*channel.Ask `json:"asks,omitempty"`
 	// Seen are, by channel, the ids of the latest messages taken (the chat apps deliver some again).
-	Seen map[string][]string `json:"seen,omitempty"`
+	Seen          map[string][]string  `json:"seen,omitempty"`
+	ChannelAnchor channelroute.Anchors `json:"channel_anchor,omitempty"`
 }
 
 const channelSeenKeep = 300
@@ -221,10 +222,9 @@ func (s *Service) loadChannelStateLocked(ctx context.Context) {
 	if stored.Seen == nil {
 		stored.Seen = map[string][]string{}
 	}
-	var kept int
-	stored.Runs, kept = keepLive(stored.Runs, c.st.Runs, func(r *channel.Run) string { return r.ID })
-	var asks int
-	stored.Asks, asks = keepLive(stored.Asks, c.st.Asks, func(a *channel.Ask) string { return a.ID })
+	var kept, asks int
+	stored.Runs, kept = channelroute.RestoreRuns(stored.Runs, c.st.Runs)
+	stored.Asks, asks = channelroute.RestoreAsks(stored.Asks, c.st.Asks)
 	c.st = stored
 	c.stLoaded = true
 	if kept+asks > 0 {
@@ -236,28 +236,6 @@ func (s *Service) loadChannelStateLocked(ctx context.Context) {
 		s.saveChannelStateLocked()
 		s.logf("channels: %d waiting turns of the Feishu bot moved to the channels' runs", len(old))
 	}
-}
-
-// keepLive is stored with the items held in memory added: one with the id of a stored item takes its place (it is
-// the one being watched), the others are appended; n is how many came from memory.
-func keepLive[T any](stored, live []*T, id func(*T) string) (out []*T, n int) {
-	if len(live) == 0 {
-		return stored, 0
-	}
-	at := make(map[string]int, len(stored))
-	for i, x := range stored {
-		at[id(x)] = i
-	}
-	for _, x := range live {
-		if i, ok := at[id(x)]; ok {
-			stored[i] = x
-		} else {
-			at[id(x)] = len(stored)
-			stored = append(stored, x)
-		}
-		n++
-	}
-	return stored, n
 }
 
 // saveChannelStateLocked writes the runs, asks and seen messages, once they were read (the same as the settings).

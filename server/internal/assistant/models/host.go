@@ -39,7 +39,7 @@ type Host interface {
 	AssistantDefaultLauncher(ctx context.Context) string
 	// AssistantID is Service.id.
 	AssistantID() string
-	// BotmuxOwnerNodeCall is Service.botmuxOwnerNodeCall.
+	// BotmuxOwnerNodeCall is the botmuxowner component's NodeCall.
 	BotmuxOwnerNodeCall(ctx context.Context, machine string) (devicewire.NodeCall, bool)
 	// Canonical is Service.canonical.
 	Canonical(machine string) string
@@ -182,7 +182,9 @@ type Component struct {
 	health             healthBook
 	lastGood           lastGoodBook
 	modelPicks         ModelPickBook
-	follow             followBook // conversations Switch all models made follow the defaults (models_switch_follow_book.go)
+	follow             followBook  // conversations Switch all models made follow the defaults (models_switch_follow_book.go)
+	pickPinsBook       pickPinBook // conversations whose own model is pinned (model_pick_pins.go)
+	dirPins            dirPinCache // the direction pins as the snapshot reads them (model_pick_pins.go)
 	models             modelsState
 	gatewayModels      gatewayModelRefreshes
 	purposeHealth      PurposeHealthBook

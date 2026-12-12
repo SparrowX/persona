@@ -22,8 +22,8 @@ const (
 	usageLimitGrace            = 10 * time.Minute // a usage limit still holds this long past its reset
 	retryGrace                 = 5 * time.Minute  // a scheduled retry still counts this long past its wake_at (the hub's wakeGrace)
 	prFreshFor                 = 15 * time.Minute // PR facts count this long after they were checked
-	pendingReviewEscalateAfter = 24 * time.Hour   // todos_v2: pending_review stays in working this long, then surfaces to needs_you
-	canWaitEscalateAfter       = 48 * time.Hour   // todos_v2: non-critical can_wait decisions age into active needs_you after this long
+	pendingReviewEscalateAfter = 24 * time.Hour   // pending_review stays in working this long, then surfaces to needs_you
+	canWaitEscalateAfter       = 48 * time.Hour   // non-critical can_wait decisions age into active needs_you after this long
 	stoppedFollowupAfter       = time.Hour        // unfinished stops need follow-up only after a full hour
 )
 
@@ -231,7 +231,7 @@ func asksBefore(c, d *proto.Interaction) bool {
 }
 
 func externalRunActive(f *Facts) bool {
-	return f.TodosV2 && f.ExternalRun != nil &&
+	return f.ExternalRun != nil &&
 		(f.ExternalRun.Status == assistantwire.TodoExternalRunStatusRunning || f.ExternalRun.Status == assistantwire.TodoExternalRunStatusWaiting)
 }
 
@@ -242,7 +242,7 @@ func (r *reading) externalRunWorkLine(p *placement) {
 
 // externalRunWaits: the bound external run waits on the owner (a choice or permission card in the outside runner).
 func externalRunWaits(f *Facts) bool {
-	return f.TodosV2 && f.ExternalRun != nil && f.ExternalRun.Status == assistantwire.TodoExternalRunStatusWaiting
+	return f.ExternalRun != nil && f.ExternalRun.Status == assistantwire.TodoExternalRunStatusWaiting
 }
 
 // externalRunAsk files a waiting external run under Needs you as the asking Agent: reason and line agent_asks, with
@@ -258,7 +258,7 @@ func (r *reading) externalRunAsk(p *placement) {
 // externalRunEndLine: a failed or cancelled external run's line names the run and, when the runner gave one, why
 // (its summary, e.g. a usage limit or an offline computer) as reason.
 func (r *reading) externalRunEndLine(p *placement) {
-	if run := r.f.ExternalRun; r.f.TodosV2 && run != nil &&
+	if run := r.f.ExternalRun; run != nil &&
 		(run.Status == assistantwire.TodoExternalRunStatusFailed || run.Status == assistantwire.TodoExternalRunStatusCancelled) {
 		p.Line = line(assistantwire.TodoLineKeyFinished, assistantwire.TodoLineArgRun, run.Source,
 			assistantwire.TodoLineArgReason, run.Summary)
@@ -519,7 +519,7 @@ func lastActivity(f *Facts, now time.Time) time.Time {
 	if f.Ask != nil {
 		last = later(last, &f.Ask.AskedAt)
 	}
-	if f.TodosV2 && f.ExternalRun != nil {
+	if f.ExternalRun != nil {
 		last = later(last, &f.ExternalRun.UpdatedAt)
 	}
 	last = later(last, f.RestoredAt)
@@ -580,7 +580,7 @@ func pendingReviewSince(f *Facts) time.Time {
 	return f.Supervision.UpdatedAt
 }
 
-// pendingReviewSLADuration returns the effective pending_review quiet window under todos_v2=true.
+// pendingReviewSLADuration returns the effective pending_review quiet window.
 // ok is false when quiet sinking is disabled (surfaces immediately to needs_you).
 func pendingReviewSLADuration(f *Facts) (time.Duration, bool) {
 	if f.PendingReviewSLADisabled {
@@ -592,7 +592,7 @@ func pendingReviewSLADuration(f *Facts) (time.Duration, bool) {
 	return pendingReviewEscalateAfter, true
 }
 
-// canWaitSLADuration returns the effective can_wait auto-escalation window under todos_v2=true.
+// canWaitSLADuration returns the effective can_wait auto-escalation window.
 // ok is false when auto-escalation is disabled (can_wait never ages into active needs_you).
 func canWaitSLADuration(f *Facts) (time.Duration, bool) {
 	if f.CanWaitSLADisabled {

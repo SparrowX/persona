@@ -11,6 +11,7 @@ import { cx } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { useEscapeClose } from "../ui/overlay";
 import { lazyDialog } from "./LazyOverlay";
+import type { SidebarUsageVariant } from "./sidebar-placements";
 import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
 
 const UsagePopover = lazyDialog<{ open: boolean; accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; anchor?: HTMLElement | null; fitAnchor?: boolean; onClose: () => void }>(
@@ -96,7 +97,7 @@ function StripRing({
 const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 
 /** Adaptive bottom usage strip (#19559, #20073, #21634); unconnected items render only when no live, notice, or historical rows exist. */
-export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now(), attentionOnly = false }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number; attentionOnly?: boolean }) {
+export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now(), attentionOnly = false, variant = "summary" }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number; attentionOnly?: boolean; variant?: SidebarUsageVariant }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   useEscapeClose(open, () => setOpen(false));
@@ -211,6 +212,145 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
     ]);
   }
 
+  if (variant === "compact" || variant === "icon") {
+    const primary = items[0];
+    const primaryNotice = !primary ? notices[0] : undefined;
+    let triggerLabel = unconnectedTip ?? tr("usage.title");
+    let compactBody: ReactNode;
+    let iconBody: ReactNode;
+
+    if (primary) {
+      const { agent } = resolvedAgents[0];
+      if (primary.kind === "balance") {
+        const a = primary.account;
+        const amount = a.balance ? `${a.balance.currency} ${a.balance.amount}`.trim() : "—";
+        const warn = !a.balance || Number(a.balance.amount) === 0;
+        triggerLabel = `${tr("usage.title")} · ${a.name} · ${amount}`;
+        compactBody = (
+          <span data-usage-item="balance" className={cx("flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden", a.stale && "opacity-60")}>
+            <AgentMark agent={agent} label={a.name} size={12} decorative className="text-ink" />
+            <span className={cx(ITEM_VALUE, "font-medium", warn ? "text-orange" : "text-ink-2")}>{amount}</span>
+            {warn && <Icon name="warning" size={11} stroke={2.1} className="shrink-0 text-orange" aria-hidden="true" />}
+          </span>
+        );
+        iconBody = (
+          <span className={cx("relative inline-flex items-center justify-center", a.stale && "opacity-60")}>
+            <AgentMark agent={agent} label={a.name} size={14} decorative className="text-ink" />
+            {warn && !a.stale && <span aria-hidden="true" data-usage-alert="orange" className="absolute -top-1 -right-1 size-1.5 rounded-full bg-orange ring-1 ring-surface" />}
+          </span>
+        );
+      } else {
+        const a = primary.account;
+        const w = primary.kind === "window" ? primary.window : undefined;
+        const tightestWin = w ?? (a.windows.length > 0
+          ? a.windows.reduce((best, cur) => {
+              const curHeadroom = remainingPercent(cur.used_percent) - (protectReserve(cur.protect_percent) ?? 0);
+              const bestHeadroom = remainingPercent(best.used_percent) - (protectReserve(best.protect_percent) ?? 0);
+              return curHeadroom < bestHeadroom ? cur : best;
+            })
+          : undefined);
+        const { remaining, reserve } = w ? { remaining: remainingPercent(w.used_percent), reserve: protectReserve(w.protect_percent) ?? 0 } : tightestRemaining(a);
+        const used = w ? usedPercent(w.used_percent) : usedPercent(100 - remaining);
+        const displayValue = percentScale === "used" ? used : remaining;
+        const tone = remainingTone(remaining, reserve);
+        const name = w ? sidebarWindowTitle(a, w) : a.name;
+        const fullName = w ? `${name} ${w.label}` : tightestWin ? `${a.name} ${tightestWin.label}` : a.name;
+        const metricText = percentScale === "used" ? tr("usage.used_short", { percent: shown(used) }) : tr("usage.left_short", { percent: shown(remaining) });
+        const ringLabel = percentScale === "used" ? tr("usage.used_label", { name: fullName, percent: shown(used) }) : tr("usage.remaining_label", { name: fullName, percent: shown(remaining) });
+        const alertTone = !a.stale && (tone === "red" || tone === "orange") ? tone : undefined;
+        triggerLabel = [tr("usage.title"), fullName, metricText, a.stale ? tr("usage.stale_title") : ""].filter(Boolean).join(" · ");
+        compactBody = (
+          <span data-usage-item="quota" data-usage-window={w ? primary.key : undefined} className={cx("flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden", a.stale && "opacity-60")}>
+            <StripRing value={displayValue} tone={tone} stale={a.stale} label={ringLabel} agent={agent} markLabel={a.name} compact />
+            {tightestWin?.label && <span className="shrink-0 whitespace-nowrap text-submeta text-ink-3">{tightestWin.label}</span>}
+            <span className={cx(ITEM_VALUE, "font-medium", a.stale ? "text-ink-2" : TONE_TEXT[tone])}>{shown(displayValue)}</span>
+            {alertTone && (
+              <span aria-hidden="true" data-usage-alert={alertTone} className={cx("inline-flex shrink-0", TONE_TEXT[alertTone])}>
+                <Icon name={alertTone === "red" ? "alertCircle" : "warning"} size={11} stroke={2.1} />
+              </span>
+            )}
+          </span>
+        );
+        iconBody = (
+          <span className={cx("relative inline-flex items-center justify-center", a.stale && "opacity-60")}>
+            <StripRing value={displayValue} tone={tone} stale={a.stale} label={ringLabel} agent={agent} markLabel={a.name} compact />
+            {alertTone && (
+              <span
+                aria-hidden="true"
+                data-usage-alert={alertTone}
+                className={cx("absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-1 ring-surface", TONE_BG[alertTone])}
+              />
+            )}
+          </span>
+        );
+      }
+    } else if (primaryNotice) {
+      const text = primaryNotice.notice?.trim() || primaryNotice.headline?.trim() || "";
+      triggerLabel = `${tr("usage.title")} · ${primaryNotice.name} · ${text}`;
+      compactBody = (
+        <span data-usage-notice-strip={primaryNotice.id} className={cx("flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden", primaryNotice.stale && "opacity-60")}>
+          <Icon name="warning" size={12} stroke={2.1} className="shrink-0 text-orange" aria-hidden="true" />
+          <span className="min-w-0 truncate text-submeta text-ink-2">{primaryNotice.name}</span>
+        </span>
+      );
+      iconBody = <Icon name="warning" size={14} stroke={2} className="text-orange" aria-hidden="true" />;
+    } else if (showHistorical) {
+      triggerLabel = `${tr("usage.title")} · ${tr("usage.codex_local_reading")}`;
+      compactBody = (
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          <StripRing />
+          <span className={ITEM_NAME}>{tr("usage.codex_local_reading")}</span>
+        </span>
+      );
+      iconBody = <Icon name="gauge" size={14} stroke={1.8} className="text-ink-2" aria-hidden="true" />;
+    } else {
+      compactBody = (
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          <StripRing />
+          <span data-usage-unconnected={unconnected[0]?.id} className={ITEM_NAME}>{tr("usage.sidebar_unconnected")}</span>
+        </span>
+      );
+      iconBody = <Icon name="gauge" size={14} stroke={1.8} className="text-ink-2" aria-hidden="true" />;
+    }
+
+    const extraCount = totalCount > 1 ? totalCount - 1 : 0;
+    return (
+      <div
+        className={cx("relative shrink-0 px-2.5 pb-2 pt-1", variant === "icon" && "flex items-center")}
+        data-usage-bars
+        data-usage-variant={variant}
+        data-ui-placement="core/navigation.sidebar-usage"
+      >
+        <UsagePopover open={open} accounts={live} unconnected={unconnected} anchor={triggerRef.current} fitAnchor onClose={() => setOpen(false)} />
+        <button
+          ref={triggerRef}
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={triggerLabel}
+          title={triggerLabel}
+          className={cx(
+            "touch-hit flex items-center rounded-control shadow-hairline transition-colors hover:bg-hover",
+            variant === "icon"
+              ? "size-7 shrink-0 justify-center"
+              : "w-full flex-nowrap gap-1.5 overflow-hidden whitespace-nowrap px-2 py-1 text-left",
+            open ? "bg-hover/80 ring-1 ring-accent" : "bg-surface",
+          )}
+        >
+          {variant === "icon" ? (
+            iconBody
+          ) : (
+            <>
+              {compactBody}
+              {extraCount > 0 && <span className="shrink-0 text-submeta text-ink-3 tabular-nums">+{extraCount}</span>}
+            </>
+          )}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="relative shrink-0 px-2.5 pb-2 pt-1" data-usage-bars data-ui-placement="core/navigation.sidebar-usage">
       <UsagePopover open={open} accounts={live} unconnected={unconnected} anchor={triggerRef.current} fitAnchor onClose={() => setOpen(false)} />
@@ -262,14 +402,14 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
 }
 
 /** The sidebar mounts. */
-export function SidebarUsage() {
+export function SidebarUsage({ variant }: { variant?: SidebarUsageVariant }) {
   // Off in Settings (lib/sidebar-usage.ts): nothing mounts, so the usage windows are not even read.
   const mode = useSidebarUsageMode();
-  return mode === "off" ? null : <SidebarUsageShown always={mode === "always"} />;
+  return mode === "off" ? null : <SidebarUsageShown always={mode === "always"} variant={variant} />;
 }
 
 /** `always`: the card shows the tightest accounts whenever there is a reading, not only once one needs attention. */
-function SidebarUsageShown({ always }: { always: boolean }) {
+function SidebarUsageShown({ always, variant }: { always: boolean; variant?: SidebarUsageVariant }) {
   useUsageAlertAt(); // draws again when the alert level changes: it decides the tones and whether the card shows
   const accounts = useUsageWindows();
   const pinned = usePinnedUsageAccounts();
@@ -279,7 +419,7 @@ function SidebarUsageShown({ always }: { always: boolean }) {
   return (
     <>
       <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />
-      {shown && <UsageBars accounts={accounts} unconnected={unconnected} attentionOnly={!always} />}
+      {shown && <UsageBars accounts={accounts} unconnected={unconnected} attentionOnly={!always} variant={variant} />}
     </>
   );
 }

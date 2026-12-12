@@ -270,7 +270,7 @@ export function PersonaRunning({ routines, now }: { routines: Task[] | null; now
         return (
           <a key={r.id} href={href({ name: "routines" })} onClick={(e) => onLinkClick(e, { name: "routines" })} className="flex items-center gap-2.5 py-1.5 hover:underline">
             <span aria-hidden className="flex w-3.5 shrink-0 justify-center">
-              {!r.enabled ? <span className="size-2 rounded-full border border-line-strong" /> : <Icon name={failed ? "x" : "check"} size={13} stroke={2.6} className={failed ? "text-red" : "text-green"} />}
+              {!r.enabled ? <span className="size-2 rounded-full border border-line-strong" /> : <Icon name={failed ? "x" : r.last_phase === "succeeded" ? "check" : "clock"} size={13} stroke={2.6} className={failed ? "text-red" : r.last_phase === "succeeded" ? "text-green" : "text-ink-3"} />}
             </span>
             <span className={cx("min-w-0 flex-1 truncate text-meta", r.enabled ? "text-ink" : "text-ink-3")}>{r.title}</span>
             <span className={cx("shrink-0 truncate text-label", failed ? "text-red" : "text-ink-3")}>{last?.text ?? nextText(r, now)}</span>

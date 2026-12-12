@@ -65,14 +65,21 @@ func (s *Service) followAcrossAgents(ctx context.Context) bool {
 	return v != nil && *v
 }
 
+// followHandoffOn: a conversation on another kind of agent can be handed off to its defaults' launcher, which takes
+// both the setting and conversation segments (a handoff is a segment switch). Switch all models and followHandoff ask
+// the same question, so a conversation is never made to follow defaults it could not be handed off to (#30176 review).
+func (s *Service) followHandoffOn(ctx context.Context) bool {
+	return s.followAcrossAgents(ctx) && s.segmentsEnabled(ctx)
+}
+
 // FollowAcrossAgents tells Switch all models whether a conversation on another kind of agent can follow the defaults.
-func (h modelsHost) FollowAcrossAgents(ctx context.Context) bool { return h.s.followAcrossAgents(ctx) }
+func (h modelsHost) FollowAcrossAgents(ctx context.Context) bool { return h.s.followHandoffOn(ctx) }
 
 // followHandoff hands conversation sid on machine off to its defaults' launcher when they run another kind of agent
 // than it does, and says whether it began; the message in p then waits in the switch's queue. It is only asked for a
 // message that picked no model, in a conversation that follows the setting.
 func (s *Service) followHandoff(ctx context.Context, machine, sid string, p map[string]any) bool {
-	if !s.followAcrossAgents(ctx) || !s.segmentsEnabled(ctx) {
+	if !s.followHandoffOn(ctx) {
 		return false
 	}
 	row, known := s.session(ctx, machine, sid)

@@ -125,7 +125,7 @@ func (r *pageRequest) versionPreview(ctx context.Context, p *db.AssistantPageRow
 	// Each stored page has a plain-text fallback, except watch-only dashboards whose readings are live.
 	// Construct a fresh View so links, actions, fields, and nested pages from old content stay inert.
 	if !emptyPageView(version.View) {
-		saved, err := wire.ParseAgentPage(version.View)
+		saved, err := wire.ParseStoredAgentPage(version.View)
 		if err != nil {
 			return extension.ActionResult{}, err
 		}

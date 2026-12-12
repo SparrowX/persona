@@ -17,6 +17,7 @@ import persona.core.contracts.ImageLimits
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ExtensionQuickPrompt
 import persona.core.contracts.api.ChatComposerService
+import persona.core.contracts.generated.UIPlacementEntryVariantID
 import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.ComposerModelPillSlot
 import persona.core.designsystem.ModelPillWidth
@@ -44,6 +45,16 @@ internal fun ComposerMentions.forReference(reference: ComposerReference): Compos
     ComposerReference.File -> copy(sessions = emptyList(), roles = null, tasks = null)
     ComposerReference.Session -> copy(files = emptyList(), folders = null, roles = null, tasks = null)
     ComposerReference.Other -> copy(files = emptyList(), folders = null, sessions = emptyList())
+}
+
+enum class ComposerModelVariant(val id: UIPlacementEntryVariantID) {
+    Full(UIPlacementEntryVariantID("full")),
+    Compact(UIPlacementEntryVariantID("compact"));
+
+    fun width(native: ModelPillWidth) = when (this) {
+        Full -> if (native == ModelPillWidth.Compact) ModelPillWidth.AgentComposer else native
+        Compact -> ModelPillWidth.Compact
+    }
 }
 
 internal data class ComposerModelAccess(val show: Boolean, val openRequested: Boolean, val onOpenHandled: () -> Unit)
@@ -126,10 +137,10 @@ internal fun composerToolLayout(
 @Composable
 internal fun PlacedComposerModel(
     composerDp: Float, compactShell: Boolean, show: Boolean, openRequested: Boolean,
-    content: @Composable (ModelPillWidth) -> Unit, onOpenHandled: () -> Unit,
+    variant: ComposerModelVariant?, content: @Composable (ModelPillWidth) -> Unit, onOpenHandled: () -> Unit,
 ) {
     CompositionLocalProvider(LocalComposerModelAccess provides ComposerModelAccess(show, openRequested, onOpenHandled)) {
-        if (show) ComposerModelPillSlot(composerDp, compactShell, content = content)
+        if (show) ComposerModelPillSlot(composerDp, compactShell) { content(variant?.width(it) ?: it) }
         else content(ModelPillWidth.Compact)
     }
 }

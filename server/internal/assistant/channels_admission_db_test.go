@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
@@ -44,6 +45,68 @@ func TestPluginChannelRecoversCommittedAdmission(t *testing.T) {
 		t.Fatalf("recovered receipt state %q, sent %d", row.State, f.sent())
 	}
 	requireChannelTags(t, after, boundThread(after, "topic"), "recovered")
+}
+
+func TestPluginChannelReplyRecoversLatestAnchorPostgres(t *testing.T) {
+	dsn := newMigratedDatabase(t, db.ManagerSet)
+	store := openChannelDB(t, dsn)
+	before, _, node := admissionChannelService(t, true, store)
+	close(node.release)
+	first := channel.Message{ID: "first", ChatID: "group", TopicID: "first", Thread: "topic", Text: "Start."}
+	receiveDBAdmission(t, before, first)
+	waitAdmissionDrained(t, before)
+	session := boundThread(before, first.Thread)
+	latest := channel.Message{ID: "second", ChatID: first.ChatID, TopicID: first.ID, Thread: first.Thread, Text: "Continue."}
+	receiveDBAdmission(t, before, latest)
+	waitAdmissionDrained(t, before)
+	for _, group := range []string{"group-a", "group-b"} {
+		receiveDBAdmission(t, before, channel.Message{ID: "request-" + group, ChatID: group, ChatKind: channel.ChatKindGroup, Text: "Start."})
+	}
+	waitAdmissionDrained(t, before)
+	store.Close()
+
+	store = openChannelDB(t, dsn)
+	after, hub, _ := admissionChannelService(t, true, store)
+	registerAssistantSession(hub, session)
+	after.channelsReconnected(t.Context())
+	var state channelsState
+	if _, err := store.Setting(t.Context(), channelsStateKey, &state); err != nil {
+		t.Fatal(err)
+	}
+	anchor, found := state.ChannelAnchor.Lookup("server", session)
+	if !found || anchor.Contribution != "examplechat" || anchor.ReplyTo != latest.ID || string(anchor.TopicID) != first.ID || string(anchor.ChatID) != first.ChatID {
+		t.Fatalf("recovered channel anchor: %+v", anchor)
+	}
+	sent := map[string]channel.SendParams{}
+	hub.answerApp(AppChannels, ChannelsSend, func(raw json.RawMessage) (any, error) {
+		var reply channel.SendParams
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			return nil, err
+		}
+		sent[reply.Text] = reply
+		return struct{}{}, nil
+	})
+	result := after.mcpCall(t.Context(), "server", session, channelroute.ReplyTool, json.RawMessage(`{"text":"Result after restart"}`), true)
+	if reply := sent["Result after restart"]; result.IsError || reply.ReplyTo != latest.ID || reply.Ref == "" {
+		t.Fatalf("reply after restart: %+v, send: %+v", result, sent)
+	}
+	if result := after.mcpCall(t.Context(), "server", "m1", channelroute.ReplyTool, json.RawMessage(`{"text":"Ambiguous"}`), true); !result.IsError || len(sent) != 1 {
+		t.Fatalf("unscoped reply escaped after restart: %+v, send: %+v", result, sent)
+	}
+	var calls sync.WaitGroup
+	for _, message := range []string{"request-group-a", "request-group-b"} {
+		calls.Go(func() {
+			args, _ := json.Marshal(map[string]string{"text": message, "anchor": channelroute.AnchorID("examplechat", message), "ref": "final"})
+			if result := after.mcpCall(t.Context(), "server", "m1", channelroute.ReplyTool, args, true); result.IsError {
+				t.Errorf("reply for %s after restart: %+v", message, result)
+			}
+		})
+	}
+	calls.Wait()
+	firstGroup, secondGroup := sent["request-group-a"], sent["request-group-b"]
+	if firstGroup.ReplyTo != "request-group-a" || secondGroup.ReplyTo != "request-group-b" || firstGroup.Ref == secondGroup.Ref {
+		t.Fatalf("cross-chat replies after restart: %+v", sent)
+	}
 }
 
 func TestPluginChannelCrashReplaysTopicInOrder(t *testing.T) {
@@ -270,6 +333,12 @@ func TestPluginChannelReplaysDeliveryCheckpoint(t *testing.T) {
 			}
 			if runs := after.channelRuns("examplechat"); len(runs) != 1 || runs[0].SessionID != want || runs[0].ReplyTo != m.ID {
 				t.Fatalf("recovered run: %+v", runs)
+			}
+			after.chans.mu.Lock()
+			anchor, found := after.chans.st.ChannelAnchor.Lookup("server", want)
+			after.chans.mu.Unlock()
+			if !found || anchor.ReplyTo != m.ID || anchor.TopicID != "" {
+				t.Fatalf("recovered checkpoint anchor: %+v", anchor)
 			}
 			receiveDBAdmission(t, after, m)
 			waitAdmissionDrained(t, after)

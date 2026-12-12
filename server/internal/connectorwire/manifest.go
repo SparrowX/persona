@@ -45,9 +45,10 @@ const (
 	// authorize remain refused.
 	CapInboxVisibility Capability = "inbox_visibility" // (none)
 	// History import (docs/protocol/connector-protocol.md "History"): CapHistory needs CapArchive, CapHistoryAnchors
-	// needs CapHistory.
-	CapHistory        Capability = "history"         // History
-	CapHistoryAnchors Capability = "history_anchors" // HistoryAnchorsReader
+	// needs CapHistory, and CapHistoryLocalAnchors needs CapHistoryAnchors.
+	CapHistory             Capability = "history"               // History
+	CapHistoryAnchors      Capability = "history_anchors"       // HistoryAnchorsReader
+	CapHistoryLocalAnchors Capability = "history_local_anchors" // (none: promises fill="local" local-only anchor seed over history.anchors)
 	// CapOutboundSend declares that a connector participates in owner-approved outbound sends
 	// (connector.outbound.prepare + connector.outbound.send).
 	CapOutboundSend Capability = "outbound_send" // OutboundSender
@@ -88,6 +89,10 @@ type Manifest struct {
 	// one kind of conversation kept apart from the rest (a feed's posts the user is in, besides the chats), or ids
 	// the knowledge base had before a connector moved (docs/protocol/connector-protocol.md "Knowledge base"). Same pattern as an id.
 	ArchiveSources []string
+	// HistoryFill is the read mode its history import currently uses, when it reports one. It is runtime
+	// information rather than a capability: the hub passes it to the knowledge base so a change can release
+	// conversations deferred under an earlier mode. Empty: the source reports no mode.
+	HistoryFill string
 	// MetaDescription says what its events' meta is, for the model that relates new messages to them: required with
 	// CapMeta, refused without it.
 	MetaDescription string

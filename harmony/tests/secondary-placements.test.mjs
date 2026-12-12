@@ -17,6 +17,7 @@ const {
   secondaryAction, secondaryActionKey, secondaryActions, secondaryPlacementLayout, secondaryPlacementPatch,
   secondaryPlacementReset, secondaryPlacementRows, secondaryPlacementSections, secondarySectionLabel,
 } = await import('../entry/src/main/ets/core/SecondaryPlacements.ts');
+const { placementMovePatch } = await import('../entry/src/main/ets/core/UIPlacementProjection.ts');
 
 const owner = { kind: 'hub_public', hub_scope: 'example-hub', manager_id: 'example-manager' };
 const groups = ['inbox', 'tasks', 'agents', 'terminal', 'files'];
@@ -101,6 +102,15 @@ test('every migrated region uses accepted order and drops hidden, unavailable an
     }];
     const compact = secondaryPlacementLayout(read(overrides), 'compact', section);
     assert.deepEqual(secondaryActions(compact, 'pinned', local).map(item => item.id), visible.slice().reverse(), section);
+    const rows = secondaryPlacementRows(read(overrides), 'compact', 'ready', section);
+    const shown = rows.filter(row => row.visibility === 'pinned');
+    assert.deepEqual(shown.map(row => row.id), visible.slice().reverse());
+    assert.ok(rows.filter(row => row.visibility === 'hidden').every(row => !row.moveUp && !row.moveDown));
+    if (shown.length === 2) {
+      assert.deepEqual(placementMovePatch(read(overrides), 'compact', shown[0], 1).operations, [
+        { op: 'move_before', target: { scope, region_id: region, id: shown[1].id }, before_id: shown[0].id }
+      ]);
+    }
     assert.deepEqual(secondaryActions(compact, 'more', local), [], section);
     const regular = secondaryPlacementLayout(read(overrides), 'regular', section);
     assert.deepEqual(regular.visibility, new Map(windowDefaults(region, pinned, more, 'regular')), section);

@@ -30,6 +30,7 @@ import persona.core.contracts.UIPlacementEdit
 import persona.core.contracts.UIPlacementEditResult
 import persona.core.contracts.UIPlacementEditor
 import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementEntryPresentationFeature
 import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.UIPlacementsChangedEvent
 import persona.core.contracts.UIPlacementsFeature
@@ -37,6 +38,9 @@ import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.SocketHello
+import persona.core.contracts.generated.UIPlacementAdoptRecommendation
+import persona.core.contracts.generated.UIPlacementClearOverride
+import persona.core.contracts.generated.UIPlacementLeaf
 import persona.core.contracts.generated.UIPlacementManagerID
 import persona.core.contracts.generated.UIPlacementOwnerKind
 import persona.core.contracts.generated.UIPlacementOwnerRef
@@ -45,6 +49,8 @@ import persona.core.contracts.generated.UIPlacementReceipt
 import persona.core.contracts.generated.UIPlacementRejectCode
 import persona.core.contracts.generated.UIPlacementRejection
 import persona.core.contracts.generated.UIPlacementRevision
+import persona.core.contracts.generated.UIPlacementSetEntryVariant
+import persona.core.contracts.generated.UIPlacementSetSlot
 
 /** One pairing's public or assistant-private layout. Each reader owns its own state, invalidations and writes. */
 class UIPlacementsReader internal constructor(
@@ -174,9 +180,11 @@ class UIPlacementsReader internal constructor(
             val shown = state.value
             if (!current || shown.access != UIPlacementAccess.Ready) return@withLock UIPlacementEditResult.Unavailable
             if (shown.snapshot !== preview) return@withLock UIPlacementEditResult.Conflict
+            val patch = change.patch(preview)
+            if (!preview.entryPresentation && patch.requiresEntryPresentation()) return@withLock UIPlacementEditResult.Unavailable
             editor.value = shown.copy(access = UIPlacementAccess.Saving)
             val result = try {
-                val receipt = write(socket, owner, change.patch(preview))
+                val receipt = write(socket, owner, patch)
                 if (accept(preview.copy(layout = receipt.layout))) UIPlacementEditResult.Saved else UIPlacementEditResult.Failed
             } catch (failure: IOException) {
                 (failure as? HubFailure).layoutEditResult()
@@ -195,7 +203,7 @@ class UIPlacementsReader internal constructor(
 
         private suspend fun readLatest() {
             val loaded = try {
-                read(socket, owner)
+                read(socket, owner)?.copy(entryPresentation = socket.entryPresentation(owner))
             } catch (failure: IOException) {
                 if ((failure as? HubFailure)?.status == 404 && current) {
                     editor.value = UIPlacementEditorState(access = UIPlacementAccess.Unsupported, assistant = source.assistant)
@@ -233,6 +241,20 @@ private fun HubFailure?.layoutEditResult(): UIPlacementEditResult {
     }
 }
 
+private fun SocketHello.entryPresentation(owner: UIPlacementOwnerRef) =
+    owner.kind == UIPlacementOwnerKind.HubPublic && UIPlacementsFeature in hello.features && UIPlacementEntryPresentationFeature in hello.features
+
+private fun UIPlacementPatch.requiresEntryPresentation() = operations.any { operation ->
+    when (operation) {
+        is UIPlacementSetSlot, is UIPlacementSetEntryVariant -> true
+        is UIPlacementClearOverride -> operation.leaf.isPresentation()
+        is UIPlacementAdoptRecommendation -> operation.confirmed.any { it.leaf.isPresentation() }
+        else -> false
+    }
+}
+
+private fun UIPlacementLeaf.isPresentation() = this == UIPlacementLeaf.Slot || this == UIPlacementLeaf.EntryVariant
+
 private suspend inline fun <reified T> OkHttpHubConnection.placementRequest(
     socket: SocketHello,
     owner: UIPlacementOwnerRef,
@@ -244,6 +266,8 @@ private suspend inline fun <reified T> OkHttpHubConnection.placementRequest(
     val path = if (owner.kind == UIPlacementOwnerKind.AssistantPrivate) {
         HttpUrl.Builder().scheme("https").host("example.com").addPathSegments("api/v1/managers")
             .addPathSegment(owner.managerId.raw).addPathSegments("navigation/placements").build().encodedPath
+    } else if (socket.entryPresentation(owner)) {
+        "/api/v1/navigation/placements?view=$UIPlacementEntryPresentationFeature"
     } else "/api/v1/navigation/placements"
     request(
         path,

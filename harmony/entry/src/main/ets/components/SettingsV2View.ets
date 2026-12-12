@@ -381,10 +381,6 @@ function entrySubtitle(
         ? 'phone_hub_connected_ssh'
         : 'phone_hub_connected');
   }
-  if (id === 'labs') {
-    const unseenTodos = model.labsSeen !== null && !model.labsSeen.includes('todos_v2');
-    return unseenTodos ? tr('labs_new_badge') : '';
-  }
   if (id === 'hub_update') {
     const message = phoneHubUpdateMessage(
       Wire.text(hubUpdateRaw, 'state'),

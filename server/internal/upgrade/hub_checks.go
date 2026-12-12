@@ -209,11 +209,49 @@ func (p HubPolicy) checkExtensions(s hubSnapshotWire) []proto.HubUpgradeCheck {
 	return results
 }
 
+type ClientCompatibility struct{ reason string }
+
+func ClientCompatible() ClientCompatibility { return ClientCompatibility{"compatible"} }
+func ClientTooOld() ClientCompatibility     { return ClientCompatibility{"app_too_old"} }
+func HubTooOld() ClientCompatibility        { return ClientCompatibility{"hub_too_old"} }
+
+func (p HubPolicy) CheckClient(hubProtocol, build, clientProtocol, minHubProtocol int) ClientCompatibility {
+	floors := p.rules.Client
+	switch {
+	case floors.MinClientProtocol > 0 && clientProtocol < floors.MinClientProtocol,
+		floors.MinAppBuild > 0 && build < floors.MinAppBuild:
+		return ClientTooOld()
+	case hubProtocol < minHubProtocol:
+		return HubTooOld()
+	default:
+		return ClientCompatible()
+	}
+}
+
+func IsClientIncompatibility(check proto.HubUpgradeCheck) bool {
+	return check.Category == proto.HubUpgradeCategoryClient && check.Code == proto.HubUpgradeCodeClientIncompatible
+}
+
+func DecideHubUpgrade(checks []proto.HubUpgradeCheck, attempt *proto.HubUpgradeAttempt) proto.HubUpgradeRisk {
+	if attempt != nil && attempt.Phase == proto.HubUpgradePhaseRecoveryBlocked {
+		return proto.HubUpgradeRiskHardBlock
+	}
+	var risk proto.HubUpgradeRisk
+	for _, check := range checks {
+		switch {
+		case IsClientIncompatibility(check):
+			risk = proto.HubUpgradeRiskClientCompatWarning
+		case check.Severity == proto.HubUpgradeSeverityBlocking:
+			return proto.HubUpgradeRiskHardBlock
+		}
+	}
+	return risk
+}
+
 func (p HubPolicy) checkClients(s hubSnapshotWire) []proto.HubUpgradeCheck {
 	var initiating, active, offline bool
 	for _, client := range s.Clients {
-		if client.Build >= p.rules.Client.MinAppBuild && client.Protocol >= p.rules.Client.MinClientProtocol &&
-			client.MinHubProtocol <= s.Protocol {
+		if p.CheckClient(s.Protocol, client.Build, client.Protocol, client.MinHubProtocol) == ClientCompatible() {
 			continue
 		}
 		switch {
@@ -227,15 +265,15 @@ func (p HubPolicy) checkClients(s hubSnapshotWire) []proto.HubUpgradeCheck {
 	}
 	var results []proto.HubUpgradeCheck
 	for _, group := range []struct {
-		found, warn bool
-		kind        proto.HubUpgradeAffected
+		found bool
+		kind  proto.HubUpgradeAffected
 	}{
-		{initiating, false, proto.HubUpgradeAffectedInitiatingClient},
-		{active, false, proto.HubUpgradeAffectedActiveClients},
-		{offline, true, proto.HubUpgradeAffectedOfflineClients},
+		{initiating, proto.HubUpgradeAffectedInitiatingClient},
+		{active, proto.HubUpgradeAffectedActiveClients},
+		{offline, proto.HubUpgradeAffectedOfflineClients},
 	} {
 		if group.found {
-			results = append(results, finding(ClientCategory(), group.warn, proto.HubUpgradeCodeClientIncompatible,
+			results = append(results, finding(ClientCategory(), false, proto.HubUpgradeCodeClientIncompatible,
 				group.kind, proto.HubUpgradeNextStepUpdateClient))
 		}
 	}

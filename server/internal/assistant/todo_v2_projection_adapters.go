@@ -8,11 +8,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// Unexported adapters for todos_v2 projection unification (#16432):
-//   - map projection.Views output (assistantwire.TodoSummary) to legacy todoTriage / open membership
-//     so direction_tree, leader_reports, and tasks_snapshot share one source of truth when todos_v2=true;
-//   - compute read-only direct-child rollup summaries for parent goals without ever auto-closing parents.
-
 func projectionViewCountsAsOpen(v assistantwire.TodoSummary) bool {
 	return workspace.ViewCountsAsOpen(v)
 }
@@ -32,7 +27,7 @@ func todoCarriedByParent(t Todo, parentUnclosed bool) bool {
 }
 
 // todoTriageFromProjectionView maps a projection TodoSummary into todoTriage so server consumers
-// (direction_tree, leader_reports, tasks_snapshot) follow todo/projection under todos_v2=true.
+// (direction_tree, leader_reports, tasks_snapshot) follow todo/projection.
 func todoTriageFromProjectionView(t listedTodo, v assistantwire.TodoSummary, look triageLookup) todoTriage {
 	last := triageLastActivity(t, look, time.Time{}, true)
 	if last.IsZero() && !v.Since.IsZero() {
@@ -101,8 +96,7 @@ func todoTriageFromProjectionView(t listedTodo, v assistantwire.TodoSummary, loo
 }
 
 // populateTodoChildSummaries computes read-only direct-child rollups from already-projected views
-// and attaches ChildSummary only to parents with at least one direct child. Callers must invoke
-// this only when todos_v2 is enabled.
+// and attaches ChildSummary only to parents with at least one direct child.
 func populateTodoChildSummaries(list []listedTodo, views []assistantwire.TodoSummary) {
 	if len(list) == 0 || len(views) == 0 {
 		return

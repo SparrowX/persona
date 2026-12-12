@@ -12,6 +12,7 @@ export const assistantEngineId = (raw: string | undefined | null): string => {
  * nor another runtime's session. Different connection identity needs staging. */
 export function assistantSwitchNeeded(session: Session, target: Launcher, engine: string): boolean {
   if (session.launcher === target.name) return false;
+  if (session.launcher?.startsWith("agy@") || target.name.startsWith("agy@")) return true;
   if (assistantEngineId(sessionAgent(session).agent || "claude") !== assistantEngineId(engine)) return true;
   if (session.launcher?.startsWith("persona_ext_") || target.name.startsWith("persona_ext_")) return true;
   const runtimeTarget = !managedProvider(target.source) && !["", "zshrc", "path", "builtin"].includes(target.source ?? "");

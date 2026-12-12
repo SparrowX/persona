@@ -62,7 +62,7 @@ func (h modelsHost) AssistantDefaultLauncher(ctx context.Context) string {
 func (h modelsHost) AssistantID() string { return h.s.id }
 
 func (h modelsHost) BotmuxOwnerNodeCall(ctx context.Context, machine string) (devicewire.NodeCall, bool) {
-	return h.s.botmuxOwnerNodeCall(ctx, machine)
+	return h.s.botmuxOwner().NodeCall(ctx, machine)
 }
 
 func (h modelsHost) Canonical(machine string) string { return h.s.canonical(machine) }

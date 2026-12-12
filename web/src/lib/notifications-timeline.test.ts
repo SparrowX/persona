@@ -378,6 +378,8 @@ describe("runsToFallbackNotifications", () => {
     const mapped = runsToFallbackNotifications(runs);
     expect(mapped.map((n) => n.id)).toEqual(["run:r-ok", "run:r-fail"]);
     expect(mapped[0].kind).toBe("routine_push");
+    expect(mapped[0].run_status).toBeUndefined();
+    expect(runsToFallbackNotifications([{ ...runs[0], phase: "succeeded" }])[0].run_status).toBe("ok");
     expect(mapped[1].body).toBe("machine offline");
   });
 });

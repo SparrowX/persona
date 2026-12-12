@@ -34,7 +34,7 @@ class Socket {
 const manager = "assistant";
 const happyView: AssistantInfo = {
   manager, machine_id: "example", conversations: [],
-  todos_v2: false, tasks_kernel: false, integrations_v2: true, timeline_highlights: false, collaboration_roles: false, agents_highlights: false, settings_v2: false, labs_seen: [],
+  todos_v2: false, tasks_kernel: false, integrations_v2: true, timeline_highlights: false, collaboration_roles: false, agents_highlights: false, labs_seen: [],
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const noop = () => {};

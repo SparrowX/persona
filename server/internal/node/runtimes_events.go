@@ -137,11 +137,11 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 
 // normalizeRuntimeSessions prepares a live row update, using the preceding snapshot from this connection.
 func normalizeRuntimeSessions(h *runtimeConn, list []proto.Session) []proto.Session {
-	return normalizeRuntimeRowsWithForkDenied(h, list, h.runtimePreviews(), nil)
+	return normalizeRuntimeRows(h, list, h.runtimePreviews())
 }
 
-func normalizeRuntimeSessionsWithForkDenied(h *runtimeConn, list []proto.Session, forkDenied map[string]bool) []proto.Session {
-	return normalizeRuntimeRowsWithForkDenied(h, list, h.runtimePreviews(), forkDenied)
+func (n *Node) normalizeRuntimeSessionsWithForkDenied(h *runtimeConn, list []proto.Session, forkDenied map[string]bool) []proto.Session {
+	return n.normalizeRuntimeRowsWithForkDenied(h, list, h.runtimePreviews(), forkDenied)
 }
 
 // runtimeForkDenied extracts session IDs whose runtime row explicitly set capabilities.fork=false.
@@ -178,10 +178,10 @@ func runtimeForkDenied(raw json.RawMessage) map[string]bool {
 // the agent and its label, the space kind (the runtime's id). It works in place: the rows kept are list's first ones,
 // in list's own array, the rest cleared, so list is the caller's to give up. Rows share read-only capabilities when equal.
 func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id, text string) string) []proto.Session {
-	return normalizeRuntimeRowsWithForkDenied(h, list, preview, nil)
+	return (*Node)(nil).normalizeRuntimeRowsWithForkDenied(h, list, preview, nil)
 }
 
-func normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.Session, preview func(id, text string) string, forkDenied map[string]bool) []proto.Session {
+func (n *Node) normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.Session, preview func(id, text string) string, forkDenied map[string]bool) []proto.Session {
 	h.mu.Lock()
 	rt, agent, label, caps, daemon := h.hello.Runtime, h.hello.Agent, h.hello.Name, h.hello.Caps, h.daemon != ""
 	h.mu.Unlock()
@@ -268,9 +268,15 @@ func normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.Session, pr
 		// What a runtime declared, never more: no terminal, no attach, cards always answerable (they are its own asks).
 		s.SourceKind, s.SourceInstanceID, s.SourceThreadID, s.ParentThreadID = proto.SourceRuntime, rt, "", ""
 		s.SetQuotaScope("") // this node owns the scope it publishes
-		if s.TurnErrorKind == proto.TurnErrorUsageLimit && !daemon && s.Launcher != "" {
-			scope := runtimeQuotaScope(rt, s.Launcher)
-			s.SetQuotaScope(scope)
+		if agy && n != nil && n.state != nil {
+			if state, ok := n.state.personaStart(s.SessionID); ok && state.Launcher != "" {
+				s.Launcher = state.Launcher
+			}
+		}
+		if agy && strings.HasPrefix(s.Launcher, agyProfilePrefix) {
+			s.SetQuotaScope(proto.AgyAccountScope(s.Launcher, ""))
+		} else if s.TurnErrorKind == proto.TurnErrorUsageLimit && !daemon && s.Launcher != "" {
+			s.SetQuotaScope(runtimeQuotaScope(rt, s.Launcher))
 		}
 		if rt == paseoRuntimeID || rt == cindyRuntimeID || rt == t3codeRuntimeID || rt == orcaRuntimeID && !daemon {
 			// An engine host, though no terminal (#2576). Orca's chats (orcabridge.go) are its engine's too: the apps ask

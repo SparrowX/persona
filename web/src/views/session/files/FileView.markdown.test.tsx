@@ -119,6 +119,12 @@ describe("FileView Markdown links", () => {
     expect(link.hasAttribute("href")).toBe(false);
   });
 
+  it("opens a local POSIX file URI from a Markdown preview", async () => {
+    const onOpenPath = await renderMarkdown("[Open](file:///tmp/Project%20notes.md)");
+    await act(async () => markdownLink().click());
+    expect(onOpenPath).toHaveBeenCalledExactlyOnceWith("/tmp/Project notes.md");
+  });
+
   it("opens a Windows relative link written with a backslash", async () => {
     const onOpenPath = await renderMarkdown(String.raw`[Open](..\x.md)`, { path: String.raw`C:\work\guide\README.md`, cwd: String.raw`C:\work` });
     await act(async () => markdownLink().click());

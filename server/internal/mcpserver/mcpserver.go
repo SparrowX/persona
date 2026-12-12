@@ -706,6 +706,7 @@ func fetchToolDirectory(ctx context.Context, previous toolSnapshot) (toolSnapsho
 		"pane": nodeclient.HookPane(os.Getenv), "input": map[string]string{"revision": previous.Revision, "session": previous.Session}}
 	if !foldAliasMode() && isAssistant() {
 		req["with_sota_surface"] = true
+		req["with_sota_surface_scene"] = true
 		if budget := sotaState(ctx).clientBudget(); budget != nil {
 			req["sota_client"] = budget
 		}
@@ -750,6 +751,11 @@ func fetchToolDirectory(ctx context.Context, previous toolSnapshot) (toolSnapsho
 	// search and persona_tool_call dispatch by the original name still work.
 	aliasMode := foldAliasMode()
 	compact := res.Folding && res.SOTASurface && !aliasMode
+	scene := toolfold.SceneMain // Compact replies from older managers were main-only.
+	if res.SOTAScene != "" {
+		scene, _ = toolfold.ParseScene(res.SOTAScene)
+		compact = compact && scene.SupportsSOTASurface()
+	}
 	var languageSuffix string
 	if state, ok := ctx.Value(mcpLanguageKey{}).(*atomic.Pointer[string]); ok {
 		if lang := state.Load(); lang != nil && *lang == res.ToolLanguage {
@@ -835,7 +841,7 @@ func fetchToolDirectory(ctx context.Context, previous toolSnapshot) (toolSnapsho
 	if res.Folding && (len(tools) > 0 || len(foldEntries) > 0) {
 		if compact {
 			return sotaCatalog(ctx, toolSnapshot{Revision: res.Revision, Session: res.Session.String(),
-				OpIDDedup: res.OpIDDedup, ToolLanguage: res.ToolLanguage}, tools, res.SOTALoading), nil
+				OpIDDedup: res.OpIDDedup, ToolLanguage: res.ToolLanguage}, scene, tools, res.SOTALoading), nil
 		}
 		sortTools()
 		tools = append(tools, foldMetaTool(foldSearchTool), foldMetaTool(foldCallTool))

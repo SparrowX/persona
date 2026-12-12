@@ -172,14 +172,27 @@ func TestResumePrecheckAndHelperRefusals(t *testing.T) {
 		t.Fatalf("full non-compactable err = %v", err)
 	}
 
-	if err := taskapp.NoOpenTaskResumeRefusal("wrk1", false, "todo_1"); !strings.Contains(err.Error(), "only the main conversation") {
-		t.Fatalf("non-supervisor refusal = %v", err)
+	// Every variant gives the call that works (#30252). A closed to-do of the caller's comes first, whether or not the
+	// caller supervises agents: a conversation that opened or supervised that to-do can reopen it with todo_id.
+	adopt := `"resume": true, "resume_why": "…", "task": {"title": "…", "done_when": ["…"]}`
+	for _, supervises := range []bool{true, false} {
+		err := taskapp.NoOpenTaskResumeRefusal("wrk1", supervises, "todo_1")
+		for _, want := range []string{`"resume": true, "resume_why": "…", "todo_id": "todo_1"`, `todo_reopen with id "todo_1"`, adopt,
+			`task_plan with a task that has "continues": "todo_1" and "continues_why"`, "agent_send_advanced", "Nothing was started or sent"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("closed-todo refusal (supervises %t) lacks %q: %v", supervises, want, err)
+			}
+		}
+		if strings.Contains(err.Error(), "only the main conversation") {
+			t.Errorf("closed-todo refusal (supervises %t) says only the main conversation supervises: %v", supervises, err)
+		}
 	}
-	if err := taskapp.NoOpenTaskResumeRefusal("wrk1", true, "todo_1"); !strings.Contains(err.Error(), `todo_id "todo_1"`) || !strings.Contains(err.Error(), `continues "todo_1"`) {
-		t.Fatalf("closed-todo refusal = %v", err)
-	}
-	if err := taskapp.NoOpenTaskResumeRefusal("wrk1", true, ""); !strings.Contains(err.Error(), "Give task") {
-		t.Fatalf("plain refusal = %v", err)
+	for _, supervises := range []bool{true, false} {
+		err := taskapp.NoOpenTaskResumeRefusal("wrk1", supervises, "")
+		if !strings.Contains(err.Error(), "Give task") || !strings.Contains(err.Error(), adopt) || !strings.Contains(err.Error(), "Nothing was started or sent") ||
+			strings.Contains(err.Error(), `"todo_id":`) || strings.Contains(err.Error(), "only the main conversation") {
+			t.Errorf("plain refusal (supervises %t) = %v", supervises, err)
+		}
 	}
 	if !strings.Contains(taskapp.StoppedRefusal("wrk1").Error(), "reopen-and-resume") {
 		t.Fatalf("StoppedRefusal missing reopen-and-resume hint")
@@ -985,7 +998,7 @@ func TestPlainResumeWithoutTodoIDStillRefusesClosedTodo(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected refusal when resuming without todo_id on a closed todo")
 	}
-	for _, want := range []string{"on no open task of yours", "todo_id", "todo_reopen", "task_plan with continues"} {
+	for _, want := range []string{"on no open task of yours", `"todo_id": "` + env.todoID + `"`, "todo_reopen", `"continues": "` + env.todoID + `"`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("err %q missing %q", err.Error(), want)
 		}

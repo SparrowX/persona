@@ -9,22 +9,22 @@ func TestOf(t *testing.T) {
 	tests := []struct {
 		name string
 		f    Facts
-		want Level
+		want level
 	}{
-		{name: "empty open", f: Facts{}, want: None},
-		{name: "supervisor accepted user check", f: Facts{UserCheck: true}, want: Delivered},
-		{name: "closed wins over stale user check", f: Facts{Done: true, UserCheck: true}, want: Satisfied},
-		{name: "done only", f: Facts{Done: true}, want: Satisfied},
-		{name: "cancelled excluded", f: Facts{UserCheck: true, Cancelled: true}, want: None},
-		{name: "start error excluded", f: Facts{UserCheck: true, StartError: "boom"}, want: None},
-		{name: "cancelled done", f: Facts{Done: true, Cancelled: true}, want: None},
+		{name: "empty open", f: Facts{}, want: levelNone},
+		{name: "supervisor accepted user check", f: Facts{userCheck: true}, want: levelDelivered},
+		{name: "closed wins over stale user check", f: Facts{done: true, userCheck: true}, want: levelSatisfied},
+		{name: "done only", f: Facts{done: true}, want: levelSatisfied},
+		{name: "cancelled excluded", f: Facts{userCheck: true, cancelled: true}, want: levelNone},
+		{name: "start error excluded", f: Facts{userCheck: true, startError: "boom"}, want: levelNone},
+		{name: "cancelled done", f: Facts{done: true, cancelled: true}, want: levelNone},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Of(tc.f); got != tc.want {
-				t.Fatalf("Of() = %v, want %v", got, tc.want)
+			if got := of(tc.f); got != tc.want {
+				t.Fatalf("of() = %v, want %v", got, tc.want)
 			}
-			if want := tc.want == Delivered; PendingOwnerCheck(tc.f) != want {
+			if want := tc.want == levelDelivered; PendingOwnerCheck(tc.f) != want {
 				t.Fatalf("PendingOwnerCheck() = %v, want %v for %+v", PendingOwnerCheck(tc.f), want, tc.f)
 			}
 		})
@@ -43,9 +43,9 @@ func TestRoundStampTruncatesMicrosecondsAndZero(t *testing.T) {
 
 func TestAdvisory(t *testing.T) {
 	checkAt := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
-	open := Edge{ID: "open", Title: "Open work", Facts: Facts{}}
-	done := Edge{ID: "done", Title: "Closed", Facts: Facts{Done: true}}
-	uc := Edge{ID: "uc", Title: "Owner check", Facts: Facts{UserCheck: true}, CheckAt: checkAt}
+	open := Edge{id: "open", title: "Open work", facts: Facts{}}
+	done := Edge{id: "done", title: "Closed", facts: Facts{done: true}}
+	uc := Edge{id: "uc", title: "Owner check", facts: Facts{userCheck: true}, checkAt: checkAt}
 
 	t.Run("all terminal stays silent", func(t *testing.T) {
 		if _, _, ok := Advisory([]Edge{done}, time.Time{}); ok {
@@ -54,7 +54,7 @@ func TestAdvisory(t *testing.T) {
 	})
 	t.Run("one user check plus done emits stable key", func(t *testing.T) {
 		prereqs, key, ok := Advisory([]Edge{uc, done}, time.Time{})
-		if !ok || len(prereqs) != 1 || prereqs[0].ID != "uc" {
+		if !ok || len(prereqs) != 1 || prereqs[0].ID() != "uc" {
 			t.Fatalf("Advisory() = %+v %q %v", prereqs, key, ok)
 		}
 		want := KeyPrefix + "done,uc@uc:uc@2026-12-12T02:00:00Z"
@@ -72,8 +72,8 @@ func TestAdvisory(t *testing.T) {
 		}
 	})
 	t.Run("cancelled and failed edges block", func(t *testing.T) {
-		cancelled := Edge{ID: "c", Facts: Facts{UserCheck: true, Cancelled: true}}
-		failed := Edge{ID: "f", Facts: Facts{UserCheck: true, StartError: "boom"}}
+		cancelled := Edge{id: "c", facts: Facts{userCheck: true, cancelled: true}}
+		failed := Edge{id: "f", facts: Facts{userCheck: true, startError: "boom"}}
 		if _, _, ok := Advisory([]Edge{uc, cancelled}, time.Time{}); ok {
 			t.Fatal("cancelled edge must block")
 		}

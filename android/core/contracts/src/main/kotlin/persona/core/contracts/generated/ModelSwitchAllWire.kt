@@ -311,12 +311,13 @@ sealed interface ModelSwitchSkipCode {
     data object BalancedKept : ModelSwitchSkipCode { override val raw: String = "balanced_kept" }
     data object KeepsItsAgent : ModelSwitchSkipCode { override val raw: String = "keeps_its_agent" }
     data object PinnedDirection : ModelSwitchSkipCode { override val raw: String = "pinned_direction" }
+    data object PinnedConversation : ModelSwitchSkipCode { override val raw: String = "pinned_conversation" }
 
     /** A value this app does not know, kept as it came. */
     data class Unknown(override val raw: String) : ModelSwitchSkipCode
 
     companion object {
-        val ALL: List<ModelSwitchSkipCode> = listOf(ModelSwitchSkipCode.AlreadyMatches, ModelSwitchSkipCode.Incompatible, ModelSwitchSkipCode.ReadOnly, ModelSwitchSkipCode.TriageInUse, ModelSwitchSkipCode.LauncherRequired, ModelSwitchSkipCode.InvalidModel, ModelSwitchSkipCode.NoActiveProfile, ModelSwitchSkipCode.BalancedKept, ModelSwitchSkipCode.KeepsItsAgent, ModelSwitchSkipCode.PinnedDirection)
+        val ALL: List<ModelSwitchSkipCode> = listOf(ModelSwitchSkipCode.AlreadyMatches, ModelSwitchSkipCode.Incompatible, ModelSwitchSkipCode.ReadOnly, ModelSwitchSkipCode.TriageInUse, ModelSwitchSkipCode.LauncherRequired, ModelSwitchSkipCode.InvalidModel, ModelSwitchSkipCode.NoActiveProfile, ModelSwitchSkipCode.BalancedKept, ModelSwitchSkipCode.KeepsItsAgent, ModelSwitchSkipCode.PinnedDirection, ModelSwitchSkipCode.PinnedConversation)
 
         fun of(raw: String): ModelSwitchSkipCode = when (raw) {
             "already_matches" -> ModelSwitchSkipCode.AlreadyMatches
@@ -329,6 +330,7 @@ sealed interface ModelSwitchSkipCode {
             "balanced_kept" -> ModelSwitchSkipCode.BalancedKept
             "keeps_its_agent" -> ModelSwitchSkipCode.KeepsItsAgent
             "pinned_direction" -> ModelSwitchSkipCode.PinnedDirection
+            "pinned_conversation" -> ModelSwitchSkipCode.PinnedConversation
             else -> ModelSwitchSkipCode.Unknown(raw)
         }
     }
@@ -421,6 +423,11 @@ data class ModelConversationPick(
      * is turned on.
      */
     @SerialName("other_engine") val otherEngine: Boolean? = null,
+    /**
+     * Its own model is pinned: following the defaults skips it (pinned_conversation, or pinned_direction for a
+     * direction lead).
+     */
+    val pinned: Boolean? = null,
 )
 
 @Serializable
@@ -481,6 +488,29 @@ data class ModelDirectionPin(
 @Serializable
 data class ModelDirectionPins(
     val pins: List<ModelDirectionPin>,
+    /**
+     * Every direction lead, pinned or not, so a client can offer to pin one. Absent from an older server.
+     */
+    val leads: List<ModelDirectionLead>? = null,
+)
+
+/**
+ * A direction lead the pins can name.
+ */
+@Serializable
+data class ModelDirectionLead(
+    /**
+     * The direction lead's conversation.
+     */
+    @SerialName("direction_id") val directionId: SessionID,
+    /**
+     * The conversation's title, else its short id.
+     */
+    val title: String,
+    /**
+     * It has a pin (listed in pins).
+     */
+    val pinned: Boolean? = null,
 )
 
 /**

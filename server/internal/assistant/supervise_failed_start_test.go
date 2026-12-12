@@ -153,6 +153,10 @@ func TestCancelledFailedStartWithParkedContinuation(t *testing.T) {
 			if err := s.linkTodoAgent(context.Background(), second.ID, "box", "legacy-agent", title, "/code/app", "claude"); err != nil {
 				t.Fatal(err)
 			}
+			stoppedAt := time.Now().Add(-time.Minute)
+			s.todos.mu.Lock()
+			s.todos.todos[second.ID].Agents[0].ReleasedAt = &stoppedAt
+			s.todos.mu.Unlock()
 			s.superviseTodo(context.Background(), second.ID, "conv1", brief.Criteria, brief.ExpectNow)
 
 			raw, err := s.todoView(context.Background(), second.ID)

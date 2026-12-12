@@ -41,12 +41,12 @@ func TestExternalReviewParkPollsConfiguredGitLab(t *testing.T) {
 	}
 }
 
-func TestUnobservedExternalParkRequiresWatchOrExplicitRecheck(t *testing.T) {
+func TestUnobservedExternalParkDefaultsRecheck(t *testing.T) {
 	now := time.Now()
 	for _, address := range []string{"https://forge.example.test/team/app/merge_requests/7", "https://gitlab.example.test/team/app/-/merge_requests/7", "https://build.example.test/jobs/7"} {
 		e := &ParkEvidence{Kind: "external_event", NextActor: nextActorExternal, Target: "External job", URL: address, Wake: "The external result changes"}
-		if _, err := readPark("Waiting for the external result", "", parkExternalEvent, e, now); err == nil || !strings.Contains(err.Error(), "explicit recheck") {
-			t.Fatalf("unobserved wait admitted: %s %v", address, err)
+		if p, err := readPark("Waiting for the external result", "", parkExternalEvent, e, now); err != nil || !p.Until.Equal(now.Add(2*time.Hour)) {
+			t.Fatalf("unobserved wait default: %s %+v %v", address, p, err)
 		}
 		if _, err := readPark("Waiting for the external result", "1h", parkExternalEvent, e, now); err != nil {
 			t.Fatal(err)
@@ -62,18 +62,19 @@ func TestUnobservedExternalParkRequiresWatchOrExplicitRecheck(t *testing.T) {
 	}
 }
 
-func TestProgressExternalWaitRequiresExplicitDeadline(t *testing.T) {
+func TestProgressExternalWaitDefaultsDeadline(t *testing.T) {
 	for _, kind := range []string{"progress", "blocked"} {
 		t.Run(kind, func(t *testing.T) {
 			s, _, task := newSupervisedService(t)
 			a := task.Agents[0]
 			report := map[string]any{"kind": kind, "phase": "waiting", "text": "Waiting for build and deployment", "wait_state": map[string]any{"waiting_on": "external", "wait_target": map[string]any{"ref": "build and deployment"}, "reason": "The build and deployment must finish"}}
 			raw, _ := json.Marshal(report)
-			if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now()); err == nil {
-				t.Fatalf("unobserved runtime wait accepted: %v", err)
+			now := time.Now().UTC()
+			if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, now); err != nil {
+				t.Fatal(err)
 			}
-			if got := todoNow(s, task.ID); got.WaitState != nil {
-				t.Fatal("refused report changed runtime wait")
+			if got := todoNow(s, task.ID); got.WaitState == nil || !got.WaitState.Until.Equal(now.Add(2*time.Hour)) {
+				t.Fatalf("missing two-hour default: %+v", got.WaitState)
 			}
 			report["wait_state"].(map[string]any)["until"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 			raw, _ = json.Marshal(report)

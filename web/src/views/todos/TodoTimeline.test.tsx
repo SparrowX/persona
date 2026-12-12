@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TodoRound, TodoTimelineEntry } from "../../lib/todo-view-wire";
+import type { TodoRound, TodoRunRef, TodoTimelineEntry } from "../../lib/todo-view-wire";
 
 const apiMock = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/api", async (original) => ({
@@ -252,6 +252,30 @@ describe("TodoTimeline", () => {
     expect(section()?.textContent).toContain("Persona server");
     expect(section()?.textContent).toContain("Lead");
     expect(rows()).toHaveLength(2);
+  });
+
+  it("names a run once on its own start line and never squeezes the text beside a long actor (#30201)", async () => {
+    const title = "A long release helper run title";
+    const run = { machine_id: "m1", session_id: "s1", title } as TodoRunRef;
+    const byRun = (e: TodoTimelineEntry) => ({ ...e, actor: { kind: "run" as const, run }, run });
+    const started = byRun(entry("1", "run_started", undefined, { key: "run_started" }));
+    const other = byRun(entry("2", "run_started", undefined, { key: "run_started", args: { run: "Another run" } }));
+    const summary = byRun(entry("3", "run", "Writing the summary"));
+    apiMock.mockResolvedValueOnce({ rounds: [round("runs", "start", [started, other, summary])] });
+
+    await draw();
+    const [first, second, third] = rows();
+    expect(first.querySelector("[data-testid=todo-timeline-actor]")).toBeNull();
+    expect(first.textContent).toContain(t("todo-timeline.run_started", { run: title }));
+    expect(second.querySelector("[data-testid=todo-timeline-actor]")?.textContent).toBe(title);
+    const actor = third.querySelector<HTMLElement>("[data-testid=todo-timeline-actor]")!;
+    expect(actor.textContent).toBe(title);
+    expect(actor.title).toBe(title);
+    // The layout itself is checked in screenshots; here, the classes that hold it: the actor may shrink and truncate,
+    // and the text keeps 12rem before it wraps onto its own line.
+    expect(actor.classList).toContain("truncate");
+    expect(actor.classList).not.toContain("shrink-0");
+    expect(actor.nextElementSibling?.classList).toContain("basis-48");
   });
 
   it("has a localized fallback for a closed entry without a line key", async () => {

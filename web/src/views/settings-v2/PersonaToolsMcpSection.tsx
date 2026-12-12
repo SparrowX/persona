@@ -40,7 +40,6 @@ const TRANSPORTS: readonly MCPTransport[] = ["stdio", "http"];
 
 export interface PersonaToolsMcpSectionProps {
   scene: CapabilityScene;
-  loadingScene: string;
   usageLoading: boolean;
   usageError: string;
   usageUnsupported: boolean;
@@ -57,6 +56,8 @@ export interface PersonaToolsMcpSectionProps {
   onInspectTool?: (toolName: string) => void;
   onRetryUsage: () => void;
   onRetryMcp: () => void;
+  /** Switches the page from the read-only all-scenes overview back to an editable scene. */
+  onSelectEditableScene?: () => void;
 }
 
 export function defaultStateLabel(state: CapabilityLoadingState): string {
@@ -65,6 +66,8 @@ export function defaultStateLabel(state: CapabilityLoadingState): string {
       return t("settings-v2.cap_default_eager");
     case "folded":
       return t("settings-v2.cap_default_folded");
+    case "aggregate":
+      return t("settings-v2.cap_default_aggregate");
     case "excluded":
     default:
       return t("settings-v2.cap_default_excluded");
@@ -77,6 +80,8 @@ function defaultStateShort(state: CapabilityLoadingState): string {
       return t("settings-v2.cap_state_eager");
     case "folded":
       return t("settings-v2.cap_state_folded");
+    case "aggregate":
+      return t("settings-v2.cap_state_aggregate");
     case "excluded":
     default:
       return t("settings-v2.cap_state_excluded");
@@ -98,7 +103,6 @@ function sourceLabel(source: string): string {
 
 export function PersonaToolsMcpSection({
   scene,
-  loadingScene,
   usageLoading,
   usageError,
   usageUnsupported,
@@ -115,7 +119,9 @@ export function PersonaToolsMcpSection({
   onInspectTool,
   onRetryUsage,
   onRetryMcp,
+  onSelectEditableScene,
 }: PersonaToolsMcpSectionProps) {
+  const readOnly = scene === "all";
   const tabBase = useId();
   const [activeTab, setActiveTab] = useState<InnerTab>("tools");
   const [toolQuery, setToolQuery] = useState("");
@@ -133,10 +139,13 @@ export function PersonaToolsMcpSection({
 
   const filteredTools = useMemo(() => {
     const q = toolQuery.trim().toLowerCase();
+    // The aggregate view has no single-scene states to filter on; never carry a hidden
+    // scene-specific filter into it.
+    const filter = readOnly ? "all" : toolFilter;
     const list = toolEntries.filter((entry) => {
-      if (toolFilter === "eager" && entry.effective_state !== "eager") return false;
-      if (toolFilter === "recommended" && entry.recommendation === "none") return false;
-      if (toolFilter === "disabled" && entry.visibility !== "disabled") return false;
+      if (filter === "eager" && entry.effective_state !== "eager") return false;
+      if (filter === "recommended" && entry.recommendation === "none") return false;
+      if (filter === "disabled" && entry.visibility !== "disabled") return false;
       if (!q) return true;
       const hay = `${entry.name} ${entry.source} ${entry.description ?? ""}`.toLowerCase();
       return hay.includes(q);
@@ -154,7 +163,7 @@ export function PersonaToolsMcpSection({
           return (b.calls_total - a.calls_total) || (b.schema_bytes - a.schema_bytes) || a.name.localeCompare(b.name);
       }
     });
-  }, [toolEntries, toolFilter, toolQuery, toolSort]);
+  }, [readOnly, toolEntries, toolFilter, toolQuery, toolSort]);
 
   const mcpServers = mcpState?.mcp_servers ?? [];
   const filteredMcp = useMemo(() => {
@@ -178,7 +187,7 @@ export function PersonaToolsMcpSection({
         title={t("settings-v2.cap_tools_mcp_title")}
         footer={
           activeTab === "tools"
-            ? t("settings-v2.cap_tools_footer")
+            ? t(readOnly ? "settings-v2.cap_tools_aggregate_footer" : "settings-v2.cap_tools_footer")
             : t("settings-v2.cap_mcp_footer")
         }
       >
@@ -217,6 +226,17 @@ export function PersonaToolsMcpSection({
               <RowFailed text={usageError} retry={t("settings-skills.retry")} onRetry={onRetryUsage} />
             ) : (
               <div className="sv2-cap-scroll-box" data-cap-tools-scroll="">
+                {readOnly && (
+                  <div className="sv2-cap-readonly-note" data-cap-aggregate-note="" role="status">
+                    <Icon name="info" size={14} className="shrink-0 text-ink-3" />
+                    <span className="min-w-0 flex-1">{t("settings-v2.cap_tools_aggregate_hint")}</span>
+                    {onSelectEditableScene && (
+                      <Button tone="secondary" size="sm" testId="cap-aggregate-edit-tools" onClick={onSelectEditableScene}>
+                        {t("settings-v2.cap_aggregate_edit_short")}
+                      </Button>
+                    )}
+                  </div>
+                )}
                 <div className="sv2-cap-sticky-toolbar">
                   <div className="sv2-cap-toolbar-row">
                     <SearchField
@@ -244,40 +264,42 @@ export function PersonaToolsMcpSection({
                   </div>
 
                   <div className="sv2-cap-filter-row">
-                    <SegmentedTrack
-                      role="radiogroup"
-                      label={t("settings-v2.cap_filter_label")}
-                      className="sv2-cap-seg sv2-cap-seg-scroll"
-                      thumbClassName="sv2-cap-seg-thumb"
-                    >
-                      {TOOL_FILTERS.map((f, idx) => {
-                        const selected = toolFilter === f;
-                        return (
-                          <button
-                            key={f}
-                            type="button"
-                            role="radio"
-                            aria-checked={selected}
-                            data-selected={selected ? "true" : undefined}
-                            data-cap-filter={f}
-                            tabIndex={selected ? 0 : -1}
-                            onClick={() => setToolFilter(f)}
-                            onKeyDown={(e) =>
-                              onSegmentKey(e, idx, TOOL_FILTERS.length, (j) => setToolFilter(TOOL_FILTERS[j]))
-                            }
-                            className="sv2-cap-seg-btn"
-                          >
-                            {f === "all"
-                              ? t("settings-v2.cap_filter_all")
-                              : f === "eager"
-                                ? t("settings-v2.cap_filter_eager")
-                                : f === "recommended"
-                                  ? t("settings-v2.cap_filter_recommended")
-                                  : t("settings-v2.cap_filter_disabled")}
-                          </button>
-                        );
-                      })}
-                    </SegmentedTrack>
+                    {!readOnly && (
+                      <SegmentedTrack
+                        role="radiogroup"
+                        label={t("settings-v2.cap_filter_label")}
+                        className="sv2-cap-seg sv2-cap-seg-scroll"
+                        thumbClassName="sv2-cap-seg-thumb"
+                      >
+                        {TOOL_FILTERS.map((f, idx) => {
+                          const selected = toolFilter === f;
+                          return (
+                            <button
+                              key={f}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              data-selected={selected ? "true" : undefined}
+                              data-cap-filter={f}
+                              tabIndex={selected ? 0 : -1}
+                              onClick={() => setToolFilter(f)}
+                              onKeyDown={(e) =>
+                                onSegmentKey(e, idx, TOOL_FILTERS.length, (j) => setToolFilter(TOOL_FILTERS[j]))
+                              }
+                              className="sv2-cap-seg-btn"
+                            >
+                              {f === "all"
+                                ? t("settings-v2.cap_filter_all")
+                                : f === "eager"
+                                  ? t("settings-v2.cap_filter_eager")
+                                  : f === "recommended"
+                                    ? t("settings-v2.cap_filter_recommended")
+                                    : t("settings-v2.cap_filter_disabled")}
+                            </button>
+                          );
+                        })}
+                      </SegmentedTrack>
+                    )}
                     <span className="sv2-cap-count-label tabular-nums">
                       {t("settings-v2.cap_showing_count", {
                         shown: filteredTools.length,
@@ -296,13 +318,16 @@ export function PersonaToolsMcpSection({
                       const isDisabled = entry.visibility === "disabled";
                       const pinBusy = busyKey === `pin:tool:${entry.name}`;
                       const visBusy = busyKey === `vis:${entry.name}`;
-                      const stateBadgeText = entry.loading_reason
-                        ? defaultStateShort(entry.effective_state)
-                        : entry.pin_override === "default"
-                          ? defaultStateLabel(entry.default_state)
-                          : entry.pin_override === "pinned"
-                            ? t("settings-v2.cap_manual_pinned")
-                            : t("settings-v2.cap_manual_folded");
+                      const stateBadgeText =
+                        entry.effective_state === "aggregate"
+                          ? defaultStateShort(entry.effective_state)
+                          : entry.loading_reason
+                            ? defaultStateShort(entry.effective_state)
+                            : entry.pin_override === "default"
+                              ? defaultStateLabel(entry.default_state)
+                              : entry.pin_override === "pinned"
+                                ? t("settings-v2.cap_manual_pinned")
+                                : t("settings-v2.cap_manual_folded");
                       const stateTone =
                         entry.effective_state === "eager"
                           ? "accent"
@@ -405,28 +430,28 @@ export function PersonaToolsMcpSection({
                                   onClick={() => onInspectTool(entry.name)}
                                 />
                               )}
-                              {entry.visibility !== undefined && (
+                              {!readOnly && entry.visibility !== undefined && (
                                 <div className="sv2-cap-switch-wrap">
                                   <Switch
                                     on={!isDisabled}
                                     disabled={visBusy}
                                     label={t("settings-v2.cap_tool_toggle_aria", { name: entry.name })}
-                                    title={t("settings-v2.cap_tool_toggle_hint", {
-                                      scene: scene === "all" ? loadingScene : scene,
-                                    })}
+                                    title={t("settings-v2.cap_tool_toggle_hint", { scene })}
                                     onChange={(nextOn) => void onToggleToolVisibility(entry.name, nextOn)}
                                   />
                                 </div>
                               )}
 
-                              <PinModeControl
-                                itemName={entry.name}
-                                value={entry.pin_override}
-                                defaultState={entry.default_state}
-                                sensitiveLocked={entry.sensitive_locked}
-                                disabled={pinBusy}
-                                onChange={(nextMode) => void onSetToolPin(entry.name, nextMode)}
-                              />
+                              {!readOnly && (
+                                <PinModeControl
+                                  itemName={entry.name}
+                                  value={entry.pin_override}
+                                  defaultState={entry.default_state}
+                                  sensitiveLocked={entry.sensitive_locked}
+                                  disabled={pinBusy}
+                                  onChange={(nextMode) => void onSetToolPin(entry.name, nextMode)}
+                                />
+                              )}
                             </div>
                           </div>
 
@@ -509,15 +534,17 @@ export function PersonaToolsMcpSection({
                       tone="inset"
                       className="min-w-0 flex-1"
                     />
-                    <Button
-                      tone="secondary"
-                      size="sm"
-                      icon="plus"
-                      testId="cap-mcp-add"
-                      onClick={openAddMcp}
-                    >
-                      {t("settings-v2.cap_mcp_add")}
-                    </Button>
+                    {!readOnly && (
+                      <Button
+                        tone="secondary"
+                        size="sm"
+                        icon="plus"
+                        testId="cap-mcp-add"
+                        onClick={openAddMcp}
+                      >
+                        {t("settings-v2.cap_mcp_add")}
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -593,6 +620,7 @@ export function PersonaToolsMcpSection({
                               )}
                             </div>
 
+                            {!readOnly && (
                             <div className="sv2-cap-row-actions">
                               <PinModeControl
                                 itemName={srv.name}
@@ -666,6 +694,7 @@ export function PersonaToolsMcpSection({
                                 </>
                               )}
                             </div>
+                            )}
                           </div>
                         </div>
                       );

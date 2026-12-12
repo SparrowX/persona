@@ -22,7 +22,6 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -75,11 +74,21 @@ var launcherModelsCache = struct {
 // machine config); empty: what it runs. A launcher whose agent has no list to ask for (a compatible CLI, a runtime's) answers
 // with its agent and no models.
 func (n *Node) launcherModels(ctx context.Context, name, agentType string, refresh bool) (proto.LauncherModels, error) {
-	if name != "claude" && !shellcmd.NameRe.MatchString(name) {
+	if name != "claude" && !validNodeLauncherName(name) {
 		return proto.LauncherModels{}, fmt.Errorf("invalid launcher %q", name)
 	}
 	if proto.IsExternalLauncher(name) {
 		return n.externalLauncherModels(ctx, name, refresh)
+	}
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		if _, err := n.agyChannelFor(ctx, name); err != nil {
+			return proto.LauncherModels{}, err
+		}
+		result := proto.LauncherModels{Agent: agyAgent, Models: []proto.AgentModel{}}
+		if h := n.runtimeOf(name); h != nil {
+			return n.liveRuntimeModels(ctx, h, agyAgent, name, refresh, result)
+		}
+		return result, nil
 	}
 	if isDesktopLauncher(name) {
 		return n.claudeDesktopLauncherModels(ctx, refresh)
@@ -271,6 +280,10 @@ func (n *Node) withLocalModelsOverlay(ctx context.Context, name string, res prot
 // a login shell as `( name … )`, so it is asked only of a launcher this machine offers (knownLauncher) or one the hub's
 // hub.json names (configured). Any other word would run as a command: `reboot` (#1185).
 func (n *Node) runnableLauncher(ctx context.Context, name string, configured bool) error {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		_, err := n.agyChannelFor(ctx, name)
+		return err
+	}
 	if proto.IsExternalLauncher(name) {
 		_, err := n.externalInventoryTarget(ctx, name, false)
 		return err
@@ -413,11 +426,10 @@ func (n *Node) agentModelsCommand(ctx context.Context, name, agent, dir string, 
 		}
 	case "codex":
 		if managed {
-			// `personad launch` runs codex itself, not the shell's codex codexShell wraps: without the subcommand
-			// here the provider's codex started its TUI ("stdin is not a terminal") and listed nothing.
 			launcher += " app-server"
+		} else {
+			launcher = n.codexAppServerScript(name)
 		}
-		launcher = codexShell(launcher)
 	default:
 		launcher += ` "$@"`
 	}
@@ -910,6 +922,7 @@ func agyModelListWithWindows(r io.Reader) ([]proto.AgentModel, map[string]int, e
 						windows = map[string]int{}
 					}
 					windows[strings.ToLower(id)] = w
+					models[len(models)-1].ContextWindow = w
 					break
 				}
 			}

@@ -1,4 +1,6 @@
 {
+  "app_too_old": "请更新 Persona 应用后再连接此服务器。",
+  "hub_too_old": "请更新 Persona 服务器后再使用此应用连接。",
   "broadcast_busy": "正在进行的工作",
   "broadcast_error": "Persona 服务器未能完成更新。请打开更新设置查看详情。",
   "broadcast_held": "Persona 服务器在更新前等待人工确认。",
@@ -46,6 +48,9 @@
   "reason_no_start_other": "新版本启动了 {count} 次都没起来",
   "reason_marker_unsaved": "更新标记写不进去，没法发现新版本反复崩溃",
   "rolled_back": "更新到 {to} 没成功，已回到 {from}：{reason}",
+  "compatibility_after_build": "构建后检查设备兼容性。",
+  "push_clients_title": "服务器自动更新已暂停",
+  "push_clients_body": "部分设备可能无法继续连接。请查看受影响的设备，先更新这些设备上的 App，或确认更新服务器。",
   "push_failed_title": "Persona 服务器更新没成功",
   "push_failed_body": "{why}。这一版不会再自动装。",
   "reason_no_database": "连不上数据库",

@@ -60,8 +60,6 @@ function digestWindowLabel(m: TodosV2DigestWindowMinutes): string {
 
 export interface TodosV2AttentionPrefsProps {
   manager: string;
-  /** Render even when the `todos_v2` Labs snapshot is not cached locally (used inside Task Workspace settings). */
-  alwaysShow?: boolean;
   /** Authoritative resolved preferences loaded by the host (e.g. merged with `/attention-prefs`). */
   prefsOverride?: ResolvedTodosV2AttentionPrefs;
   /** Optional custom saver for `todos_v2_digest_window_minutes` (routes to `/api/v1/modules/task-workspace/attention-prefs`). */
@@ -74,7 +72,6 @@ export interface TodosV2AttentionPrefsProps {
 
 export function TodosV2AttentionPrefs({
   manager,
-  alwaysShow = false,
   prefsOverride,
   onSaveDigestWindow,
   onPrefsSaved,
@@ -87,7 +84,6 @@ export function TodosV2AttentionPrefs({
   );
   const storeAssistant = useStore((s) => s.assistant);
   const fallbackMatches = storeAssistant !== null && sameManager(storeAssistant.manager ?? shownManager(), manager);
-  const enabled = alwaysShow || (snapshot ? snapshot.enabled : fallbackMatches && storeAssistant.todos_v2 === true);
   const [localPatch, setLocalPatch] = useState<TodosV2AttentionPrefsPatch>({});
   const basePrefs = prefsOverride
     ?? (snapshot ? snapshot.prefs : resolveTodosV2AttentionPrefs(fallbackMatches ? storeAssistant : null));
@@ -140,8 +136,6 @@ export function TodosV2AttentionPrefs({
   const quietHoursHintId = useId();
   const digestWindowHintId = useId();
   const foldHintId = useId();
-
-  if (!enabled) return null;
 
   const commit = async (patch: TodosV2AttentionPrefsPatch) => {
     if (savingRef.current) return;

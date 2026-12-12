@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -25,17 +24,6 @@ func acceptIntegrationsV2Write(w http.ResponseWriter, requested, expected *bool)
 		return false
 	}
 	return true
-}
-
-func legacyChannelSettingsURL(v channel.View) string {
-	switch {
-	case v.ID == channel.Feishu:
-		return "settings/connectors/feishu-bot"
-	case v.ID != channel.App && v.Source == channel.SourcePlugin && v.Plugin != "":
-		return "settings/plugins/" + v.Plugin
-	default:
-		return ""
-	}
 }
 
 func channelExpectedRevision(raw json.RawMessage, snapshot string) (string, error) {

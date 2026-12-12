@@ -266,7 +266,7 @@ func (b *relayBook) frontLocked(to string, i int) {
 // owner-turn gate (#6394): from now until the round is seen over, nothing of the queue goes into that conversation.
 // A gate already armed keeps its working mark, since the owner may have spoken into a round already running (the
 // interject case), and the new message refreshes the safety limits.
-func (b *relayBook) ownerSpokeLocked(id string, now time.Time) {
+func (b *relayBook) ownerSpokeLocked(id string, now time.Time, clientMsgID ...string) {
 	if b.st.Spoke == nil {
 		b.st.Spoke = map[string]time.Time{}
 	}
@@ -276,6 +276,7 @@ func (b *relayBook) ownerSpokeLocked(id string, now time.Time) {
 	}
 	turn := b.ownerTurns[id]
 	turn.at = now.UTC()
+	turn.clientMsgID = cmp.Or(clientMsgID...)
 	turn.workingSinceInput = false
 	turn.agyStatusUnknown = false
 	b.ownerTurns[id] = turn

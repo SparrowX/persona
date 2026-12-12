@@ -1142,6 +1142,70 @@ func TestPlacementFallbackChecksResolvedLauncherHealthAndPresence(t *testing.T) 
 	})
 }
 
+// TestFallbackTaskLauncherJudgesTheLauncherResolveLaunchStarts: the fallback judges a deferred task by the launcher
+// ResolveLaunch will start it with, in the same order: its own launcher, its tier's pick, its direction lead's pin, the
+// profile's balanced pool, then agent.new. Judging agent.new for a pinned or pooled task recommended a computer without
+// the launcher the task then started with, rejected every 30s until the 30m deadline.
+func TestFallbackTaskLauncherJudgesTheLauncherResolveLaunchStarts(t *testing.T) {
+	pool := models.ModelTier{Launcher: "codex", Model: "m1", Balanced: true, CandidatePolicy: models.CandidatePolicyPace,
+		Candidates: []models.TierCandidate{{Launcher: "codex", Model: "m1"}, {Launcher: "codex", Model: "m2"}}}
+	setup := func(t *testing.T) *placementTestEnv {
+		t.Helper()
+		e := newPlacementTestEnv(t)
+		setSettings(t, e.s, func(v *Settings) { v.Leaders = append(v.Leaders, "lead-pinned") })
+		saveTiers(t, e.s, map[string]models.ModelTier{"dev": pool, "review": {Launcher: "claude", Model: "r1"}})
+		if err := e.s.store().PutSetting(context.Background(), models.DirectionPinsKey, map[string]assistantwire.ModelDirectionPin{
+			"lead-pinned": {Provider: "launcher.pinned", Model: "pin-model"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+
+	t.Run("resolve order", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		for _, tc := range []struct {
+			name string
+			pt   PlanTask
+			want string
+		}{
+			{"own launcher before the pin", PlanTask{Launcher: "claude", DirectionID: "lead-pinned"}, "claude"},
+			{"own tier before the pin", PlanTask{Tier: "review", DirectionID: "lead-pinned"}, "claude"},
+			{"direction pin before the balanced pool", PlanTask{DirectionID: "lead-pinned"}, "pinned"},
+			{"no pin: the balanced pool", PlanTask{DirectionID: "not-a-lead"}, "codex"},
+			{"nothing chosen: the balanced pool", PlanTask{}, "codex"},
+		} {
+			got, err := e.s.fallbackTaskLauncher(ctx, tc.pt, "linux-idle")
+			if err != nil || got != tc.want {
+				t.Fatalf("%s: fallbackTaskLauncher = %q, %v; want %q", tc.name, got, err, tc.want)
+			}
+		}
+		saveTiers(t, e.s, map[string]models.ModelTier{"dev": {Launcher: "codex", Model: "m1"}})
+		if got, err := e.s.fallbackTaskLauncher(ctx, PlanTask{}, "linux-idle"); err != nil || got != "claude" {
+			t.Fatalf("no balanced pool: fallbackTaskLauncher = %q, %v; want the agent.new launcher claude", got, err)
+		}
+	})
+
+	t.Run("pooled task skips a computer without the pool's launcher", func(t *testing.T) {
+		e := setup(t)
+		ctx := context.Background()
+		// linux-idle has the least load but only claude, the agent.new launcher; the task joins the codex pool.
+		e.f.zshrc = map[string][]proto.Launcher{"linux-idle": {{Name: "claude"}}}
+		planID := createFallbackPlan(t, e, queuedFallbackTask(t, nil))
+
+		e.s.sweepPendingPlacement(ctx)
+		waitFor(t, "fallback starts where the pool's launcher exists", func() bool { return len(taskStartMachines(e.f.fakeHub)) == 1 })
+		if starts := taskStartMachines(e.f.fakeHub); starts[0] != "linux-heavy" {
+			t.Fatalf("fallback picked %v, want [linux-heavy]", starts)
+		}
+		p, _ := e.s.loadPlan(ctx, planID)
+		if got := placementAuditHitKeys(t, p.Tasks[0].Placement, "linux-idle"); !slices.Contains(got, "launcher_missing") {
+			t.Fatalf("linux-idle audit hits = %v, want launcher_missing", got)
+		}
+	})
+}
+
 // TestPlacementAssignUnhealthyDefaultLauncherNamesResolvedLauncher pins the fixed_launcher_unhealthy wording for a
 // task without an explicit launcher: the args carry the resolved launcher name instead of an empty field.
 func TestPlacementAssignUnhealthyDefaultLauncherNamesResolvedLauncher(t *testing.T) {

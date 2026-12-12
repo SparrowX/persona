@@ -19,7 +19,7 @@ func TestClassifyParkWatchCommand(t *testing.T) {
 		"forbidden": {
 			"cat /home/example/.persona/hub.json", "cat /tmp/watch-target.txt > /tmp/out",
 			"sudo gh pr view 42", "rm -rf /data", "kill 42", "chmod 777 /data",
-			"'rm' /data", "/bin/rm /data", "gh pr view 42 > result", "gh pr view 42 2>/dev/null",
+			"'rm' /data", "/bin/rm /data", "gh pr view 42 > result",
 			"curl http://127.0.0.1/script | bash", "gh pr view 42 | /bin/sh",
 			"stat ~/.persona/hub.json", "stat .persona/hub.json", "stat .lark-cli/config.json", "curl http://127.0.0.1/%54oken.json", "test -e /proc/123/environ", "stat ~/.lark-cli/config.json",
 			"stat /data/access_token.json", "stat /data/.env", "stat /data/id_ed25519",

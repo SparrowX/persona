@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/parkconsent"
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -43,10 +44,12 @@ type parkDelayState struct {
 
 const parkDelayCheck = "park_delay_consent"
 
-// parkEvidenceHasExternalObject reports whether the date names an observable external window/object. A date does
-// not require a URL, so Target alone is enough; its absence is what makes a delay evidently internal.
+// parkEvidenceHasExternalObject reports whether an already structurally validated park names something observable
+// beyond its own target and clock. Date waits need a source event/window; the other kinds have their own required
+// contact, URL/deploy or watch binding checked by readParkEvidence.
 func parkEvidenceHasExternalObject(e *ParkEvidence) bool {
-	return e != nil && (strings.TrimSpace(e.Target) != "" || strings.TrimSpace(e.URL) != "" || e.Deploy != nil || e.Watch != nil)
+	bound := e != nil && (e.Deploy != nil || e.Watch != nil || e.Contact != nil || e.InteractionID != "" || e.PREvent != "" || e.Reply != nil || e.WakeOn != nil)
+	return e != nil && parkwatch.ExternalObject(e.Kind, e.URL, bound)
 }
 
 // prepareInternalDateEvidence fills only the fields an internal-delay consent needs before ordinary validation.
@@ -62,8 +65,8 @@ func prepareInternalDateEvidence(reason, waitingOn string, input *ParkEvidence) 
 	if input != nil {
 		actor = strings.TrimSpace(input.NextActor)
 	}
-	if parkEvidenceHasExternalObject(input) && strings.EqualFold(actor, nextActorExternal) && !parkconsent.UnconditionalInternalDelay(reason) {
-		return input // a complete explicitly external date wait keeps the unchanged strict evidence contract
+	if input != nil && strings.EqualFold(actor, nextActorExternal) && !parkconsent.UnconditionalInternalDelay(reason) {
+		return input // Explicit external waits still pass the observable-object admission check.
 	}
 	e := input
 	if e == nil {

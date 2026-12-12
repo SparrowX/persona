@@ -35,7 +35,7 @@ func (s *Service) tonecards() *tonecards.Component {
 	if c := s.rulebooksComponent.tone.Load(); c != nil {
 		return c
 	}
-	s.rulebooksComponent.tone.CompareAndSwap(nil, tonecards.New(tonecardsHost{s}))
+	s.rulebooksComponent.tone.CompareAndSwap(nil, tonecards.New(tonecardsHost{s}).SetChats(tonecardsHost{s}))
 	return s.rulebooksComponent.tone.Load()
 }
 
@@ -185,6 +185,15 @@ func (h tonecardsHost) Lang(ctx context.Context) assistantwire.ToneLang {
 	return assistantwire.ToneLang(h.s.lang(ctx))
 }
 
+// InternalSources and OwnerDays are its Chats: what the extensions here say (extmgr) and the owner style's count.
+func (h tonecardsHost) InternalSources(ctx context.Context) []string {
+	return tonecards.ExtensionSources(ctx, h.s.ext)
+}
+
+func (h tonecardsHost) OwnerDays(ctx context.Context, sources []string, chat string, shape assistantwire.ToneChatShape) *int {
+	return h.s.ownerstyle().ChatDays(ctx, sources, chat, shape)
+}
+
 // Changed: every send resolves from the component's cache, which Commit already refreshed.
 func (h tonecardsHost) Changed(context.Context, assistantwire.ToneRevision) {}
 
@@ -238,19 +247,7 @@ func (h tonecardsHost) Proposal(ctx context.Context, id assistantwire.ToneApprov
 	if rec == nil || ask.By() != assistantwire.ToneCaller(ctx) {
 		return assistantwire.ToneProposalStatus{}, &rpc.Error{Code: proto.CodeNotFound, Message: "no such tone card proposal"}
 	}
-	out := assistantwire.ToneProposalStatus{Approval: id, State: assistantwire.ToneProposalDeclined}
-	rev, applied := h.s.tonecards().Applied(ctx, id)
-	switch late := !time.Now().Before(rec.Interaction.ExpiresAt); {
-	case applied: // this card saved it, whatever the card says (a late Allow, a failed finish)
-		out.State, out.Revision = assistantwire.ToneProposalApplied, rev
-	case rec.Status == "pending" && !late:
-		out.State = assistantwire.ToneProposalPending
-	case rec.Status == "pending" || rec.Status == "expired" || rec.Status == "cancelled":
-		out.State = assistantwire.ToneProposalExpired
-	case rec.Status == "failed":
-		out.State, out.Reason = assistantwire.ToneProposalFailed, "the tone cards changed before the owner allowed this proposal"
-	}
-	return out, nil
+	return h.s.tonecards().ProposalStatus(ctx, id, rec.Status, rec.Interaction.ExpiresAt), nil
 }
 
 // commit is the end status and answer the card ix finishes with, answered with answer (outbound_settings_approval.go).

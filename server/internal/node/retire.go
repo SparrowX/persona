@@ -817,6 +817,8 @@ func (n *Node) fillResume(id string, asked resumed) resumed {
 	if out.launcher == r.launcher {
 		out.execution.ConfigDir = r.execution.ConfigDir
 	}
+	// Plain claude the start did not ask for is resumeLauncher's guess; the sign-in gate says so if it refuses.
+	out.execution.launcherGuessed = asked.launcher == "" && r.execution.launcherGuessed
 	out.cwd = cmp.Or(asked.cwd, r.cwd)
 	out.mode = cmp.Or(asked.mode, r.mode)
 	out.effort = cmp.Or(asked.effort, r.effort)

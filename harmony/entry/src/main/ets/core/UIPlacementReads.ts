@@ -1,10 +1,10 @@
 import { decodePlacementLayout, decodePlacementRead, placementOwner, publicPlacementAccess,
   samePlacementOwner } from './UIPlacementsLegacyCompat';
 import type { UIPlacementAccess, UIPlacementRead } from './UIPlacementsLegacyCompat';
-import type { UIPlacementOwnerRef, UIPlacementPatch } from '../models/UIPlacementsWire';
+import type { UIPlacementConfirmation, UIPlacementOp, UIPlacementPatch } from '../models/UIPlacementsWire';
 
-type FetchPlacement = () => Promise<Record<string, Object> | undefined>;
-type PatchPlacement = (patch: UIPlacementPatch) => Promise<Record<string, Object> | undefined>;
+type FetchPlacement = (view: string) => Promise<Record<string, Object> | undefined>;
+type PatchPlacement = (patch: UIPlacementPatch, view: string) => Promise<Record<string, Object> | undefined>;
 type PlacementWriteOutcome = 'ready' | 'conflict' | 'failed';
 export type UIPlacementEditorStatus = PlacementWriteOutcome | 'legacy' | 'offline' | 'loading' | 'unavailable' | 'saving';
 
@@ -15,9 +15,7 @@ interface PlacementFailure {
 
 const conflictCodes: readonly string[] = ['revision_conflict', 'recommendation_conflict', 'anchor_unavailable', 'owner_mismatch'];
 
-interface PlacementConnection {
-  owner: UIPlacementOwnerRef;
-  available: boolean;
+interface PlacementConnection extends UIPlacementAccess {
   read: FetchPlacement;
   write?: PatchPlacement;
   current?: UIPlacementRead;
@@ -26,8 +24,19 @@ interface PlacementConnection {
   invalidated: boolean;
 }
 
-function ownerKey(owner: UIPlacementOwnerRef): string {
-  return JSON.stringify([owner.hub_scope, owner.manager_id]);
+function cacheKey(access: UIPlacementAccess): string {
+  return JSON.stringify([access.owner.hub_scope, access.owner.manager_id, access.view ?? '']);
+}
+
+function requiresPresentation(operation: UIPlacementOp): boolean {
+  switch (operation.op) {
+    case 'set_slot':
+    case 'set_entry_variant': return true;
+    case 'clear_override': return operation.leaf === 'slot' || operation.leaf === 'entry_variant';
+    case 'adopt_recommendation': return operation.confirmed.some((item: UIPlacementConfirmation) =>
+      item.leaf === 'slot' || item.leaf === 'entry_variant');
+    default: return false;
+  }
 }
 
 export class UIPlacementReads {
@@ -48,12 +57,13 @@ export class UIPlacementReads {
 
   async connectOwner(access: UIPlacementAccess | undefined, read: FetchPlacement, write?: PatchPlacement): Promise<void> {
     this.active = undefined;
-    this.publish(access?.owner.kind === 'hub_public' ? this.publicCache.get(ownerKey(access.owner)) : undefined);
+    this.publish(access?.owner.kind === 'hub_public' ? this.publicCache.get(cacheKey(access)) : undefined);
     if (!access) {
       this.publishStatus('legacy');
       return;
     }
     const connection: PlacementConnection = { owner: access.owner, available: access.available, read, write,
+      view: access.owner.kind === 'hub_public' ? access.view : '',
       reading: false, writing: false, invalidated: false };
     this.active = connection;
     if (connection.available) await this.refresh(connection);
@@ -80,6 +90,7 @@ export class UIPlacementReads {
     const connection = this.active;
     if (!connection || connection.owner.manager_id !== manager || connection.available === available) return;
     const replacement: PlacementConnection = { owner: connection.owner, available, read: connection.read, write: connection.write,
+      view: connection.view,
       reading: false, writing: false, invalidated: false };
     this.active = replacement;
     if (available) await this.refresh(replacement);
@@ -102,13 +113,13 @@ export class UIPlacementReads {
     const read = connection?.current;
     if (!connection?.available || !connection.write || !read || connection.reading || connection.writing ||
       !samePlacementOwner(read.layout.owner, request.owner) ||
-      read.layout.revision !== request.revision) return false;
+      read.layout.revision !== request.revision || (!connection.view && request.operations.some(requiresPresentation))) return false;
 
     connection.writing = true;
     this.publishStatus('saving');
     let outcome: PlacementWriteOutcome = 'ready';
     try {
-      const receipt = await connection.write(request);
+      const receipt = await connection.write(request, connection.view ?? '');
       if (this.active !== connection || !connection.available) return false;
       const layout = decodePlacementLayout(receipt, connection.owner);
       if (layout && layout.revision !== request.revision) {
@@ -135,8 +146,9 @@ export class UIPlacementReads {
   }
 
   private accept(connection: PlacementConnection, value: UIPlacementRead): void {
+    if (connection.view) value.entryPresentation = true;
     connection.current = value;
-    if (connection.owner.kind === 'hub_public') this.publicCache.set(ownerKey(connection.owner), value);
+    if (connection.owner.kind === 'hub_public') this.publicCache.set(cacheKey(connection), value);
     this.publish(value);
   }
 
@@ -153,7 +165,7 @@ export class UIPlacementReads {
         let value: UIPlacementRead | undefined;
         let fallback: UIPlacementEditorStatus = 'unavailable';
         try {
-          value = decodePlacementRead(await connection.read(), connection.owner);
+          value = decodePlacementRead(await connection.read(connection.view ?? ''), connection.owner);
         } catch (error) {
           const status = (error as PlacementFailure | undefined)?.status;
           if (status === 404 || status === 405 || status === 501) fallback = 'legacy';

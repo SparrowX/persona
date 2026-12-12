@@ -65,5 +65,11 @@
   "err_live_role_not_found": "No collaboration role uses {tier}. Available roles: {tiers}.",
   "err_role_taken": "The handle {tier} already belongs to a role.",
   "err_roles_disabled": "Turn on Collaboration roles in Settings › Labs to use this feature.",
-  "candidate_policy_balanced": "balanced pool: every family competes by quota headroom"
+  "candidate_policy_balanced": "balanced pool: every family competes by quota headroom",
+  "err_role_delegation_mode": "Invalid delegation mode {mode} in role {tier}. Use prefer or always.",
+  "err_role_system_constraint": "The background supervisor role cannot be read-only or always delegate work.",
+  "err_role_readonly_permission": "Role {tier} is read-only, so its permission mode must be plan or read-only (or empty), not {mode}.",
+  "err_role_readonly_write": "Role @{tier} is read-only and cannot start with {request}. Dispatch it read-only (plan), or choose a role that may write. Nothing was started.",
+  "role_readonly": "read-only role",
+  "role_always_delegate": "always delegate"
 }

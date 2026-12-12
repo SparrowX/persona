@@ -1,8 +1,9 @@
-import { conversationPlacementReset, conversationPlacementRows } from '../core/ConversationPlacements';
-import type { ConversationHeaderAction, ConversationPlacementSection } from '../core/ConversationPlacements';
+import { composerModelEditor, conversationPlacementReset, conversationPlacementRows, modelID } from '../core/ConversationPlacements';
+import type { ComposerModelChoice, ComposerModelEditor, ComposerModelVariant, ConversationHeaderAction, ConversationPlacementSection } from '../core/ConversationPlacements';
 import { savedPromptPlacementReset, savedPromptPlacementRows } from '../core/SavedPromptPlacements';
 import { secondaryPlacementReset, secondaryPlacementRows, secondaryPlacementSections, secondarySectionLabel } from '../core/SecondaryPlacements';
 import type { SecondaryPlacementGroup, SecondaryPlacementSection } from '../core/SecondaryPlacements';
+import { placementEditorWritable, placementMovePatch } from '../core/UIPlacementProjection';
 import type { UIPlacementChoice, UIPlacementFormFactor, UIPlacementRow } from '../core/UIPlacementProjection';
 import type { UIPlacementEditorStatus } from '../core/UIPlacementReads';
 import { Colors } from '../design/Colors';
@@ -13,6 +14,10 @@ import { tr } from '../design/Strings';
 import { ClientModel } from '../models/ClientModel';
 import { savedPromptsFor, SavedPromptsStore } from '../models/SavedPromptsStore';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
+import { nativeSheetInset } from '../platform/NativeInsets';
+import { ComposerModelLabel } from './ComposerModelLabel';
+import { SidebarLayoutSettings } from './SidebarLayoutSettings';
+import { LayoutMoveButtons } from './LayoutMoveButtons';
 
 type LayoutSection = ConversationPlacementSection | SecondaryPlacementSection | 'prompts';
 const secondaryGroups: SecondaryPlacementGroup[] = ['inbox', 'tasks', 'agents', 'terminal', 'files'];
@@ -27,6 +32,10 @@ export struct ConversationLayoutSettings {
   @Require @Param active: boolean;
   @Local private environment: NativeEnvironment = nativeEnvironment;
   @Local private expandedGroup: SecondaryPlacementGroup | undefined = undefined;
+  @Local private styleOpen: boolean = false;
+  @Local private pendingStyle: ComposerModelVariant | undefined = undefined;
+  @Local private styleInset: number = 0;
+  private styleOwner: string = '';
   private get promptStore(): SavedPromptsStore { return savedPromptsFor(this.model); }
 
   private rows(section: LayoutSection): UIPlacementRow[] {
@@ -87,6 +96,48 @@ export struct ConversationLayoutSettings {
     return JSON.stringify([this.model.scope(), this.model.connectionGeneration(), this.formFactor]);
   }
 
+  @Computed get modelStyle(): ComposerModelEditor | undefined {
+    return composerModelEditor(this.model.publicPlacementRead, this.formFactor);
+  }
+
+  @Computed get modelRow(): UIPlacementRow | undefined {
+    return this.rows('composer').find((row: UIPlacementRow) => row.id === modelID);
+  }
+
+  @Monitor('active', 'model', 'model.profile', 'model.connected', 'model.publicPlacementRead', 'formFactor')
+  closeStaleStyle(): void {
+    if (!this.active || !this.model.connected || this.styleOwner !== this.editorKey() || !this.modelStyle) {
+      this.styleOpen = false;
+      this.pendingStyle = undefined;
+    }
+  }
+
+  @Monitor('environment.safeBottomPx')
+  measureStyleSheet(): void {
+    if (this.styleOpen) this.styleInset = nativeSheetInset(this.getUIContext(), 'settings.model.sheet', this.environment.safeBottomPx);
+  }
+
+  private modelStyleLabel(choice: ComposerModelVariant): string {
+    return tr(choice === 'full' ? 'conversation_layout_model_full' : 'conversation_layout_model_compact');
+  }
+
+  private canEditStyle(): boolean {
+    return this.active && this.model.connected && this.model.viewerRole === 'full' &&
+      placementEditorWritable(this.model.publicPlacementEditorStatus);
+  }
+
+  private async editModelStyle(choice: ComposerModelChoice): Promise<void> {
+    const key = this.editorKey();
+    if (!this.styleOpen || key !== this.styleOwner || !this.canEditStyle() ||
+      !this.modelStyle?.choices.includes(choice) || choice === this.modelStyle.variant) return;
+    this.pendingStyle = choice === 'restore' ? undefined : choice;
+    try {
+      await this.model.editComposerModelVariant(this.formFactor, choice);
+    } finally {
+      if (this.styleOwner === key) this.pendingStyle = undefined;
+    }
+  }
+
   private edit(row: UIPlacementRow, index: number, key: string, section: LayoutSection): void {
     const choice = this.choices(row)[index];
     if (!this.active || key !== this.editorKey() || !choice || choice === row.visibility) return;
@@ -97,6 +148,16 @@ export struct ConversationLayoutSettings {
       else if (section === 'messages' || section === 'composer') void this.model.editConversationActions(this.formFactor, section, row.id, choice);
       else void this.model.editSecondaryPlacement(this.formFactor, section, row.id, choice);
     }
+  }
+
+  private move(row: UIPlacementRow, delta: -1 | 1, key: string, section: LayoutSection): void {
+    if (!this.active || key !== this.editorKey()) return;
+    const read = section === 'prompts' ? this.model.activePrivatePlacements() : this.model.publicPlacementRead;
+    const current = this.rows(section).find((entry: UIPlacementRow) => entry.id === row.id);
+    if (!read || !current || current.visibility !== row.visibility ||
+      current.moveUp !== row.moveUp || current.moveDown !== row.moveDown) return;
+    const patch = placementMovePatch(read, this.formFactor, current, delta);
+    if (patch) void this.model.movePlacement(patch);
   }
 
   private canReset(section: ConversationPlacementSection | 'prompts'): boolean {
@@ -139,23 +200,96 @@ export struct ConversationLayoutSettings {
       .width('100%')
   }
 
+  @Builder rowTitle(label: string) {
+    Text(label)
+      .fontSize(Tokens.typeSize('cardTitle', this.environment.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('cardTitle'))
+      .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+      .fontColor(Colors.ink)
+      .constraintSize({ maxWidth: '100%' })
+      .padding({ right: Tokens.inset, top: Tokens.fine, bottom: Tokens.fine })
+  }
+
+  @Builder modelSample(variant: ComposerModelVariant) {
+    ComposerModelLabel({ compact: variant === 'compact', name: tr('conversation_layout_sample_model'), effort: tr('medium') })
+      .padding(Tokens.gap).backgroundColor(Colors.control).borderRadius(Tokens.capsule).accessibilityLevel('no')
+  }
+
+  @Builder modelStyleRow(row: UIPlacementRow) {
+    Button({ type: ButtonType.Normal }) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
+        this.rowTitle(tr('model') + ' · ' + this.positionLabel(row.visibility, 'composer'))
+        Row({ space: Tokens.gap }) {
+          this.modelSample(this.modelStyle?.variant ?? 'full')
+          SymbolGlyph(Symbols.expand).fontSize(Tokens.symbolFont).fontColor([Colors.secondary]).accessibilityLevel('no')
+        }
+      }.width('100%')
+    }.attributeModifier(ButtonStyles.quiet).width('100%').enabled(this.active && this.model.connected)
+      .accessibilityText(tr('conversation_layout_model_style') + ' · ' + this.positionLabel(row.visibility, 'composer') +
+        ' · ' + this.modelStyleLabel(this.modelStyle?.variant ?? 'full'))
+      .accessibilityDescription(tr('conversation_layout_model_hint'))
+      .onClick(() => { this.styleOwner = this.editorKey(); this.styleOpen = true; })
+      .id('settings.conversation-layout.model-style')
+  }
+
+  @Builder styleChoice(variant: ComposerModelVariant) {
+    Button({ type: ButtonType.Normal }) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
+        Row({ space: Tokens.gap }) {
+          this.rowTitle(this.modelStyleLabel(variant))
+          if ((this.pendingStyle ?? this.modelStyle?.variant) === variant) {
+            SymbolGlyph(Symbols.check).fontSize(Tokens.symbolFont).fontColor([Colors.link]).accessibilityLevel('no')
+          }
+        }
+        this.modelSample(variant)
+      }.width('100%')
+    }.attributeModifier(ButtonStyles.quiet).width('100%').enabled(this.canEditStyle())
+      .accessibilityText(this.modelStyleLabel(variant))
+      .accessibilityDescription(tr(variant === 'compact' ? 'conversation_layout_compact_hint' : 'conversation_layout_full_hint'))
+      .accessibilitySelected((this.pendingStyle ?? this.modelStyle?.variant) === variant)
+      .onClick(() => { void this.editModelStyle(variant); })
+      .id('settings.model.style.' + variant)
+  }
+
+  @Builder styleSheet() {
+    Scroll() {
+      Column({ space: Tokens.gap }) {
+        if (this.noticeKey(this.model.publicPlacementEditorStatus)) this.detail(this.noticeKey(this.model.publicPlacementEditorStatus))
+        if (this.modelStyle && this.modelRow) {
+          this.modelSample(this.pendingStyle ?? this.modelStyle.variant)
+          this.detail('conversation_layout_model_hint')
+          this.positionRow(this.modelRow, tr('model'), this.styleOwner, 'composer')
+          Divider().strokeWidth(Tokens.divider).color(Colors.divider)
+          if (this.modelStyle.choices.includes('full')) this.styleChoice('full')
+          if (this.modelStyle.choices.includes('compact')) this.styleChoice('compact')
+          if (this.modelStyle.choices.includes('restore')) {
+            Button(tr('conversation_layout_restore_style')).attributeModifier(ButtonStyles.quiet)
+              .enabled(this.canEditStyle()).onClick(() => { void this.editModelStyle('restore'); })
+              .id('settings.model.style.restore')
+          }
+        }
+      }.width('100%').padding({ left: Tokens.page, right: Tokens.page, bottom: Tokens.page + this.styleInset })
+    }.width('100%').id('settings.model.sheet').onAreaChange(() => this.measureStyleSheet())
+  }
+
   @Builder positionRow(row: UIPlacementRow, label: string, key: string, section: LayoutSection) {
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
-      Text(label)
-        .fontSize(Tokens.typeSize('cardTitle', this.environment.isCompactSlab))
-        .minFontScale(Tokens.typeMinScale('cardTitle'))
-        .maxFontScale(Tokens.typeMaxScale('cardTitle'))
-        .fontColor(Colors.ink)
-        .constraintSize({ maxWidth: '100%' })
-        .padding({ right: Tokens.inset, top: Tokens.fine, bottom: Tokens.fine })
+      this.rowTitle(label)
       Select(this.choices(row).map((choice: UIPlacementChoice): SelectOption => ({ value: this.positionLabel(choice, section) })))
         .attributeModifier(SelectStyles.inline)
         .selected(this.choices(row).indexOf(row.visibility))
         .value(this.positionLabel(row.visibility, section))
         .enabled(this.active && row.canEdit)
         .accessibilityText(label + ' · ' + this.positionLabel(row.visibility, section))
+        .accessibilityDescription(tr('conversation_layout_position_hint'))
         .onSelect((index: number) => this.edit(row, index, key, section))
         .id('settings.conversation-layout.' + row.id)
+      if (row.moveUp || row.moveDown) {
+        LayoutMoveButtons({ label: label + ' · ' + this.positionLabel(row.visibility, section),
+          identity: 'settings.conversation-layout.' + row.id,
+          canMoveUp: this.active && row.canEdit && !!row.moveUp, canMoveDown: this.active && row.canEdit && !!row.moveDown,
+          onMove: (delta: -1 | 1) => this.move(row, delta, key, section) })
+      }
     }.width('100%').padding(Tokens.inset)
   }
 
@@ -163,10 +297,15 @@ export struct ConversationLayoutSettings {
     Column() {
       ForEach(this.rows(section), (row: UIPlacementRow, index: number) => {
         if (index > 0) Divider().strokeWidth(Tokens.divider).color(Colors.divider)
-        this.positionRow(row, section === 'prompts' ? row.label : tr(row.label), this.editorKey(), section)
+        if (section === 'composer' && row.id === modelID && this.modelStyle) {
+          this.modelStyleRow(row)
+        } else {
+          this.positionRow(row, section === 'prompts' ? row.label : tr(row.label), this.editorKey(), section)
+        }
       }, (row: UIPlacementRow, index: number) => this.editorKey() + ':' + row.id + ':' +
         (section === 'prompts' ? row.label : tr(row.label)) + ':' + this.positionLabel(row.visibility, section) +
-        ':' + String(row.canEdit) + ':' + String(row.canRestore) + ':' + String(index === 0))
+        ':' + String(row.canEdit) + ':' + String(row.canRestore) + ':' + String(index === 0) + ':' +
+        JSON.stringify([row.moveUp, row.moveDown]))
     }.backgroundColor(Colors.surface).borderRadius(Tokens.card).width('100%')
   }
 
@@ -177,6 +316,12 @@ export struct ConversationLayoutSettings {
       .maxFontScale(Tokens.typeMaxScale('cardTitle'))
       .fontColor(Colors.ink)
       .accessibilityGroup(true)
+  }
+
+  @Builder areaHeading(key: string) {
+    Text(tr(key)).fontSize(Tokens.typeSize('pageTitle', this.environment.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('pageTitle')).maxFontScale(Tokens.typeMaxScale('pageTitle'))
+      .fontWeight(FontWeight.Bold).fontColor(Colors.ink).accessibilityGroup(true)
   }
 
   @Builder restoreSection(section: ConversationPlacementSection | 'prompts', title: string, key: string) {
@@ -264,6 +409,9 @@ export struct ConversationLayoutSettings {
   build() {
     Scroll() {
       Column({ space: Tokens.inset }) {
+        this.areaHeading('conversation_layout_sidebar')
+        SidebarLayoutSettings({ model: this.model, active: this.active, collapsible: true })
+        this.areaHeading('conversation_layout_chat')
         this.detail(this.formFactor === 'compact' ? 'conversation_layout_scope_compact' : 'conversation_layout_scope_regular')
         if (this.noticeKey(this.model.publicPlacementEditorStatus)) this.detail(this.noticeKey(this.model.publicPlacementEditorStatus))
         if (this.model.publicPlacementEditorStatus === 'unavailable') {
@@ -273,10 +421,11 @@ export struct ConversationLayoutSettings {
             .onClick(() => { if (this.active) void this.model.retryPublicPlacements(); })
             .id('settings.conversation-layout.retry')
         }
+        this.publicSection('composer', 'conversation_layout_composer')
         this.publicSection('header', 'conversation_layout_header')
         this.publicSection('messages', 'conversation_layout_messages')
-        this.publicSection('composer', 'conversation_layout_composer')
         this.promptSection()
+        this.areaHeading('conversation_layout_other')
         ForEach(secondaryGroups, (group: SecondaryPlacementGroup) => {
           this.secondaryGroup(group, this.editorKey())
         }, (group: SecondaryPlacementGroup) => this.editorKey() + ':' + group)
@@ -284,5 +433,9 @@ export struct ConversationLayoutSettings {
     }.width('100%').height('100%').align(Alignment.TopStart)
       .backgroundColor(Colors.sheetBackground)
       .id('settings.conversation-layout')
+      .bindSheet($$this.styleOpen, this.styleSheet(), {
+        title: { title: tr('conversation_layout_model_style') }, height: SheetSize.MEDIUM, showClose: true,
+        onAppear: () => this.measureStyleSheet()
+      })
   }
 }

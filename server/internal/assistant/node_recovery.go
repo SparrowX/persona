@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/noderecovery"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -77,6 +78,7 @@ type nodeRecoveryResult struct {
 	Released   int
 	Conflicts  int
 	Woken      int
+	WakeQueued int // wakes the node may have taken but did not confirm (sendUnknown): not sent again
 	Signalled  int
 	WokenTodos []string
 }
@@ -481,6 +483,7 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 			unresumable    []string
 			unresumableRef TodoAgent
 			allGone        = true
+			report         = noderecovery.NewReport(ev.rebooted)
 			orphanReason   = orphanClosed
 		)
 		for _, a := range plan.active {
@@ -501,11 +504,19 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 					res.Woken++
 					continue
 				}
+				if sendUnknown(err) { // queued, not failed: never sent twice (noderecovery.Report.Queued)
+					wokenAny = true
+					res.WakeQueued++
+					report.Queued(item.step)
+					continue
+				}
 				unresumableRef = item.agent
+				report.Unresumable(false, true)
 				unresumable = append(unresumable, fmt.Sprintf("%s (auto-wake failed: %v)", item.step, err))
 				continue
 			}
 			unresumableRef = item.agent
+			report.Unresumable(noderecovery.CutOff(ev.rebooted, item.listed, item.session), item.listed)
 			why := unresumableReason(item.listed, item.session, ev.rebooted)
 			if item.listed && item.session.TurnError != "" && !proto.SilentTurnKind(item.session.TurnErrorKind) {
 				orphanReason = orphanError
@@ -516,11 +527,14 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 			res.WokenTodos = append(res.WokenTodos, t.ID)
 		}
 		if len(unresumable) == 0 {
+			if len(report.QueuedNotes()) > 0 {
+				s.logf("node recovery sweep %s: task %s: %s", ev.machine, t.ID, strings.Join(report.QueuedNotes(), "; "))
+			}
 			continue
 		}
-		detail := formatRecoverySignalDetail(ev, outageMin, unresumable)
+		detail, rebootCut := report.Detail(formatRecoverySignalDetail(ev, outageMin, append(unresumable, report.QueuedNotes()...)))
 		kind := sigRecovered
-		if allGone {
+		if allGone && !rebootCut {
 			kind = sigOrphaned
 		}
 		sig := superviseSignal{
@@ -538,8 +552,8 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 		s.signal(sig)
 		res.Signalled++
 	}
-	s.logf("node recovery sweep %s (rebooted=%v, outage=%s): checked=%d frozen=%d released=%d conflicts=%d woken=%d signalled=%d",
-		ev.machine, ev.rebooted, ev.outage.Round(time.Second), res.Checked, res.Frozen, res.Released, res.Conflicts, res.Woken, res.Signalled)
+	s.logf("node recovery sweep %s (rebooted=%v, outage=%s): checked=%d frozen=%d released=%d conflicts=%d woken=%d wake_queued=%d signalled=%d",
+		ev.machine, ev.rebooted, ev.outage.Round(time.Second), res.Checked, res.Frozen, res.Released, res.Conflicts, res.Woken, res.WakeQueued, res.Signalled)
 	return res
 }
 

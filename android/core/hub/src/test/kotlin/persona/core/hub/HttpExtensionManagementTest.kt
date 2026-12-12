@@ -198,8 +198,8 @@ class HttpExtensionManagementTest {
 
     // What the phone says of itself in every view's context; a fixed one so the bodies are exact.
     private val device = ExtensionUiContext(tz = "Asia/Shanghai", locale = "zh-Hans-CN", platform = "android",
-        uiVersion = 15)
-    private val deviceJson = """"tz":"Asia/Shanghai","locale":"zh-Hans-CN","platform":"android","ui_version":15"""
+        uiVersion = 16)
+    private val deviceJson = """"tz":"Asia/Shanghai","locale":"zh-Hans-CN","platform":"android","ui_version":16"""
 
     private val detail = """{"id":"example-notes","name":"Example Notes","kind":"connectors","status":"needs_setup","version":"1.2.0",
         "source":"installed","enabled":true,"description":"同步笔记","contributes":{"connectors":["examplenotes"]},
@@ -454,7 +454,7 @@ class HttpExtensionManagementTest {
     @Test fun theDeviceContextIsThePhones() {
         val context = HttpExtensionManagement.deviceContext()
         assertEquals("android", (context.platform).zhAny())
-        assertEquals(15, context.uiVersion)
+        assertEquals(16, context.uiVersion)
         assertTrue(context.unsupported.isNullOrEmpty())
         assertEquals(java.util.TimeZone.getDefault().id, context.tz)
         assertFalse(context.locale.isNullOrEmpty())

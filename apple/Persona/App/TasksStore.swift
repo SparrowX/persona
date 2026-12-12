@@ -347,12 +347,24 @@ final class TasksStore {
             }
         }
         // As a `todos` push: spaced, and only when the hub's revision moved (`TodoStore.pushed`).
-        if item.kind == .task || item.kind == .receipt || item.kind == .review || item.kind == .report { todoStore.pushed() }
+        if item.kind == .plan || item.kind == .task || item.kind == .receipt || item.kind == .review || item.kind == .report {
+            todoStore.pushed()
+        }
+        if item.kind == .task, let id = item.ref, todoStore.byID[id] == nil {
+            todoStore.ensureTodo(id, writeSeq: item.todoWriteSeq)
+        }
+        if item.kind == .plan, let plan = item.plan { received(plan) }
     }
 
     func received(_ plan: TaskPlan) {
         if plans[plan.id] != plan { plans[plan.id] = plan }
         if plan.state != .open { planOverlaps[plan.id] = nil }
+        // A plan can name a to-do whose `todos` notification is still in the delayed/backoff path: fetch it now.
+        for task in plan.tasks {
+            if let id = task.todoID, todoStore.byID[id] == nil {
+                todoStore.ensureTodo(id, writeSeq: task.todoWriteSeq)
+            }
+        }
     }
 
     /// A suggested rule was answered, or is no longer offered (#5802): the plans held here drop it. The hub sends no

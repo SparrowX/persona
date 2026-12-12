@@ -30,8 +30,6 @@
   "today_empty": "Nothing scheduled today.",
   "all_day": "All day",
   "now": "Now",
-  "ran_ok": "Ran",
-  "ran_failed": "Didn't run",
   "meeting_until": "until {time}",
   "computers": "Computers",
   "monitor": "Monitor",

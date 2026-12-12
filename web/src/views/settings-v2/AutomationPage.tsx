@@ -43,7 +43,6 @@ const WorkspaceNaming = lazyPage(() => import("../../ui/WorkspaceNaming").then((
 
 interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, TodosV2AttentionPrefs, SupervisionDigestState, PromptSlimInfo {
   manager?: string;
-  todos_v2?: boolean;
   main_tasks_quiet?: boolean;
   main_background_folded?: boolean;
   interject_background?: boolean;

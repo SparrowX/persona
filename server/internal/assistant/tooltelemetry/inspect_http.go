@@ -27,13 +27,17 @@ func (c *Component) inspectRoute(handle func(string, http.HandlerFunc), catalog 
 		}
 		switch assistantwire.CapabilityUsageKind(query.Get("kind")) {
 		case assistantwire.CapabilityTool:
-			scene, err := capabilityLoadingScene(query.Get("scene"))
+			scope, err := capabilityScopeFor(query.Get("scene"))
 			if err != nil {
 				apierr.Write(w, http.StatusBadRequest, err)
 				return
 			}
 			current := catalog(ctx)
-			c.serveToolInspection(w, ctx, current, name, scene, sensitivity())
+			if scope.all {
+				c.serveAggregateToolInspection(w, current, name, sensitivity())
+				return
+			}
+			c.serveToolInspection(w, ctx, current, name, scope.scene, sensitivity())
 		case assistantwire.CapabilitySkill:
 			inventory.serveSkillInspection(w, ctx, name, query)
 		default:
@@ -42,8 +46,23 @@ func (c *Component) inspectRoute(handle func(string, http.HandlerFunc), catalog 
 	}))
 }
 
+// serveAggregateToolInspection answers the read-only cross-scene view. It never reads or implies a
+// concrete scene's pins, budget or loading state.
+func (c *Component) serveAggregateToolInspection(w http.ResponseWriter, catalog Catalog, name string, declared func(string) toolfold.Sensitivity) {
+	out, ok, err := catalog.inspectAggregateTool(name, declared, time.Now())
+	if err != nil {
+		c.unavailable(w, err)
+		return
+	}
+	if !ok {
+		apierr.WriteCode(w, http.StatusNotFound, "capability_tool_unknown", i18n.Err("assistant-capabilities.inspect_tool_not_found"))
+		return
+	}
+	apierr.WriteJSON(w, out)
+}
+
 func (c *Component) serveToolInspection(w http.ResponseWriter, ctx context.Context, catalog Catalog, name string, scene toolfold.Scene, declared func(string) toolfold.Sensitivity) {
-	compact := scene == toolfold.SceneMain && catalog.sotaMain
+	compact := catalog.compactSurface(scene)
 	tool, ok := catalog.tool(name)
 	if !compact && !ok {
 		apierr.WriteCode(w, http.StatusNotFound, "capability_tool_unknown", i18n.Err("assistant-capabilities.inspect_tool_not_found"))
@@ -56,7 +75,7 @@ func (c *Component) serveToolInspection(w http.ResponseWriter, ctx context.Conte
 	}
 	var out assistantwire.CapabilityToolInspection
 	if compact {
-		out, ok, err = catalog.inspectCompactTool(name, p, declared, time.Now())
+		out, ok, err = catalog.inspectCompactTool(name, scene, p, declared, time.Now())
 	} else {
 		out, err = catalog.inspectTool(tool, scene, p, declared, time.Now())
 	}

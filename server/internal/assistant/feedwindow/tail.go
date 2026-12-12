@@ -18,6 +18,20 @@ import (
 const PendingLimit = 100
 const tailLimit = 500
 
+// FeedItemOfRow maps a stored feed row explicitly; FeedItem has live-only fields that are not stored as columns.
+func FeedItemOfRow(row db.FeedRow) assistantwire.FeedItem {
+	return assistantwire.FeedItem{
+		ID: row.ID, Conversation: row.Conversation, At: row.At, Kind: row.Kind, Ref: row.Ref, Body: row.Body,
+	}
+}
+
+// FeedRowOfItem is the inverse for a live item that a review persists before broadcasting.
+func FeedRowOfItem(item assistantwire.FeedItem) db.FeedRow {
+	return db.FeedRow{
+		ID: item.ID, Conversation: item.Conversation, At: item.At, Kind: item.Kind, Ref: item.Ref, Body: item.Body,
+	}
+}
+
 type tailRequest struct {
 	now   time.Time
 	limit int
@@ -147,7 +161,7 @@ func LoadTail(ctx context.Context, store any, conversation string, read Read, fl
 		}
 		slices.Reverse(rows)
 		for _, row := range rows {
-			p.items = append(p.items, assistantwire.FeedItem(row))
+			p.items = append(p.items, FeedItemOfRow(row))
 			p.timeline[row.ID] = true
 		}
 	}
@@ -176,7 +190,7 @@ func LoadTail(ctx context.Context, store any, conversation string, read Read, fl
 			}
 			for _, row := range unit.Items {
 				if !p.timeline[row.ID] && !seen[row.ID] {
-					p.items = append(p.items, assistantwire.FeedItem(row))
+					p.items = append(p.items, FeedItemOfRow(row))
 					seen[row.ID] = true
 				}
 			}

@@ -770,7 +770,7 @@ func (e *Engine) List(kind, tag string) []Entry {
 			fold = e.meetingFold(items)
 		}
 		for _, it := range items {
-			if has(it.Tags) && it.Title != "" && (fold == nil || fold[SafeID(it.ID)] == nil) {
+			if has(it.Tags) && it.Title != "" && !fold.folds(it.ID) {
 				out = append(out, itemEntry(kind, it))
 			}
 		}

@@ -172,16 +172,28 @@ const (
 	GatedCommandUnknown GatedCommandRisk = "unknown"
 )
 
+// ApprovalMessageTargetID is the chat an outward message goes to: a conversation_id or a receive_id.
+type ApprovalMessageTargetID string
+
+// ApprovalMessageTargetKind is what kind of chat an outward message goes to. The empty kind is not known.
+type ApprovalMessageTargetKind string
+
+const (
+	ApprovalMessageTargetGroup ApprovalMessageTargetKind = "group"
+	ApprovalMessageTargetDM    ApprovalMessageTargetKind = "dm"
+	ApprovalMessageTargetTopic ApprovalMessageTargetKind = "topic"
+)
+
 // ApprovalMessagePreview is the human-readable content of one outward message a permission card asks to send.
 // Every field is optional; a nil preview means the call could not be parsed unambiguously and the card keeps its
 // ordinary detail rendering. It never carries or changes a gate decision.
 type ApprovalMessagePreview struct {
-	TargetName string   `json:"target_name,omitempty"` // resolved chat/group/DM name when available
-	TargetID   string   `json:"target_id,omitempty"`   // conversation_id / receive_id
-	TargetKind string   `json:"target_kind,omitempty"` // "group" | "dm" | "topic" | ""
-	Mentions   []string `json:"mentions,omitempty"`    // extracted @mentions when present
-	Body       string   `json:"body,omitempty"`        // message body preserving newlines
-	Truncated  bool     `json:"truncated,omitempty"`   // true only if body exceeded the transport cap
+	TargetName string                    `json:"target_name,omitempty"` // resolved chat/group/DM name when available
+	TargetID   ApprovalMessageTargetID   `json:"target_id,omitempty"`
+	TargetKind ApprovalMessageTargetKind `json:"target_kind,omitempty"`
+	Mentions   []string                  `json:"mentions,omitempty"`  // extracted @mentions when present
+	Body       string                    `json:"body,omitempty"`      // message body preserving newlines
+	Truncated  bool                      `json:"truncated,omitempty"` // true only if body exceeded the transport cap
 }
 
 // GatedCommandSummary describes the command text examined by a node's command gate. References are clues from

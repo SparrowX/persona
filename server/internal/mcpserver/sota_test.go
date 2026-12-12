@@ -29,11 +29,15 @@ func TestSOTAProxyHarness(t *testing.T) {
 		return
 	}
 	lang := os.Getenv("PERSONA_TEST_SOTA_PROXY_LANGUAGE")
-	names := append(slices.DeleteFunc(toolfold.SOTACore(), func(name string) bool { return name == toolfold.DispatchTool }),
+	scene, ok := toolfold.ParseScene(os.Getenv("PERSONA_TEST_SOTA_PROXY_SCENE"))
+	if !ok {
+		t.Fatal("fixture requires a scene")
+	}
+	names := append(slices.DeleteFunc(toolfold.SOTACoreForScene(scene), func(name string) bool { return name == toolfold.DispatchTool }),
 		"task_plan", "schedule_routine", "conversation_new", "ask_escalate")
 	base := prompts.LocalizeWireTools(prompts.WireTools(names, true), lang)
 	var tools []foldNodeTool
-	for _, tool := range foldadapt.MainSurface(base, lang) {
+	for _, tool := range foldadapt.Surface(scene, base, lang) {
 		tools = append(tools, foldNodeTool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema, DeferLoading: tool.DeferLoading})
 	}
 	var loading []assistantwire.SOTALoadingHint
@@ -42,7 +46,9 @@ func TestSOTAProxyHarness(t *testing.T) {
 			InputSchema: json.RawMessage(`{"type":"object","properties":{}}`), DeferLoading: true})
 		loading = []assistantwire.SOTALoadingHint{{Name: "fixture_oversized_pin", Requested: assistantwire.CapabilityPinned}}
 	}
-	encoded, err := json.Marshal(map[string]any{"folding": true, "sota_surface": true, "sota_loading": loading, "tools": tools, "tool_language": lang, "session": "main"})
+	reply := map[string]any{"folding": true, "sota_surface": true, "sota_scene": scene.Name(), "sota_loading": loading,
+		"tools": tools, "tool_language": lang, "session": scene.Name()}
+	encoded, err := json.Marshal(reply)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +56,7 @@ func TestSOTAProxyHarness(t *testing.T) {
 		m := req.(map[string]any)
 		switch m["kind"] {
 		case "mcp.tools":
-			if m["with_sota_surface"] != true {
+			if m["with_sota_surface"] != true || m["with_sota_surface_scene"] != true {
 				return nil, errors.New("missing SOTA opts from the MCP server")
 			}
 			if client, ok := m["sota_client"].(*assistantwire.SOTAClientBudget); !ok || client.Client != assistantwire.CapabilityBudgetAntigravity || client.BudgetBytes != 26_000 {
@@ -102,13 +108,15 @@ type sotaMCPReply struct {
 }
 
 func TestSOTAThroughAntigravityProxy(t *testing.T) {
-	for _, lang := range []string{"en", "zh-Hans", "ja"} {
-		t.Run(lang, func(t *testing.T) { testSOTAThroughAntigravityProxy(t, lang, false) })
+	for _, scene := range []toolfold.Scene{toolfold.SceneMain, toolfold.SceneLeader} {
+		for _, lang := range []string{"en", "zh-Hans", "ja"} {
+			t.Run(scene.Name()+"/"+lang, func(t *testing.T) { testSOTAThroughAntigravityProxy(t, scene, lang, false) })
+		}
 	}
-	t.Run("oversized manual pin", func(t *testing.T) { testSOTAThroughAntigravityProxy(t, "en", true) })
+	t.Run("oversized manual pin", func(t *testing.T) { testSOTAThroughAntigravityProxy(t, toolfold.SceneMain, "en", true) })
 }
 
-func testSOTAThroughAntigravityProxy(t *testing.T, lang string, oversizedPin bool) {
+func testSOTAThroughAntigravityProxy(t *testing.T, scene toolfold.Scene, lang string, oversizedPin bool) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node.js is required for the Antigravity proxy")
@@ -124,7 +132,8 @@ func testSOTAThroughAntigravityProxy(t *testing.T, lang string, oversizedPin boo
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, node, proxy, "--agent", self, "-test.run=^TestSOTAProxyHarness$")
-	cmd.Env = append(os.Environ(), "PERSONA_TEST_SOTA_PROXY_CHILD=1", "PERSONA_TEST_SOTA_PROXY_LANGUAGE="+lang, "PERSONA_ASSISTANT=1")
+	cmd.Env = append(os.Environ(), "PERSONA_TEST_SOTA_PROXY_CHILD=1", "PERSONA_TEST_SOTA_PROXY_LANGUAGE="+lang,
+		"PERSONA_TEST_SOTA_PROXY_SCENE="+scene.Name(), "PERSONA_ASSISTANT=1")
 	if oversizedPin {
 		cmd.Env = append(cmd.Env, "PERSONA_TEST_SOTA_OVERSIZED_PIN=1")
 	}
@@ -177,11 +186,12 @@ func testSOTAThroughAntigravityProxy(t *testing.T, lang string, oversizedPin boo
 		total += len(data) + toolfold.DeclarationOverhead
 		names = append(names, tool.Name)
 	}
+	core := toolfold.SOTACoreForScene(scene)
 	if total > toolfold.MainSOTABudget || !list.Result.Meta["persona/toolBudgetApplied"] ||
-		len(names) != len(toolfold.SOTACore())+2 || slices.Contains(names, "task_plan") {
+		len(names) != len(core)+2 || slices.Contains(names, "task_plan") {
 		t.Fatalf("initial budget/list: %d B, %v", total, names)
 	}
-	for _, name := range toolfold.SOTACore() {
+	for _, name := range core {
 		if !slices.Contains(names, name) {
 			t.Fatalf("proxy lost core declaration %q", name)
 		}
@@ -191,7 +201,7 @@ func testSOTAThroughAntigravityProxy(t *testing.T, lang string, oversizedPin boo
 			t.Fatalf("default list eagerly loaded %q", name)
 		}
 	}
-	t.Logf("Antigravity startup %d weighted B, %d core + 2 meta, zero proxy evictions", total, len(toolfold.SOTACore()))
+	t.Logf("Antigravity startup %d weighted B, %d core + 2 meta, zero proxy evictions", total, len(core))
 	if oversizedPin {
 		send(`{"jsonrpc":"2.0","method":"tools/call","id":9,"params":{"name":"persona_tools_search","arguments":{"names":["fixture_oversized_pin"],"compact":true}}}`)
 		result := read()
@@ -398,7 +408,7 @@ func TestSOTACatalogChargesAndAdvertisesOneDefinitionPerName(t *testing.T) {
 		return map[string]any{"name": "ask_user", "description": description, "inputSchema": json.RawMessage(`{"type":"object"}`)}
 	}
 	first, duplicate := definition("permitted definition"), definition(strings.Repeat("x", toolfold.MainSOTABudget))
-	snap := sotaCatalog(t.Context(), toolSnapshot{}, []map[string]any{first, duplicate}, nil)
+	snap := sotaCatalog(t.Context(), toolSnapshot{}, toolfold.SceneMain, []map[string]any{first, duplicate}, nil)
 	if len(snap.Tools) != 3 || snap.Tools[0]["description"] != first["description"] || !snap.Fold.core["ask_user"] {
 		t.Fatalf("expected the first definition and two meta-tools, got %d: %v", len(snap.Tools), snap.Fold.core)
 	}

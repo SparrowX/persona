@@ -269,10 +269,7 @@ func TestSnapshotCutNamesOnlyRegisteredTools(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatalf("no underscored tool names found in %q", cut)
 	}
-	declared := map[string]bool{}
-	for _, name := range toolNames {
-		declared[name] = true
-	}
+	declared := reservedCoreToolNames()
 	offered := map[string]bool{}
 	for _, tool := range withKnowledge(&Service{}).Tools(context.Background()) {
 		offered[tool.Name] = true

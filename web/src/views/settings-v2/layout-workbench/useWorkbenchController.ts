@@ -1,7 +1,7 @@
-import { useCallback } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { t } from "../../../i18n";
 import { getOverviewPrefs, saveOverview } from "../../../lib/overview-cards";
-import { resetSidebarPrefs } from "../../../lib/sidebar-pages";
+import { getSidebarPrefs, resetSidebarPrefs, restoreSidebarPrefs } from "../../../lib/sidebar-pages";
 import {
   uIPlacementID,
   uIPlacementRegionID,
@@ -9,60 +9,120 @@ import {
   type UIPlacementVisibility,
 } from "../../../lib/ui-placements-wire";
 import { toast } from "../../../ui/atoms";
+import { COMPOSER_ACTIONS_REGION } from "../../chat/composer-actions-placements";
 import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-placements";
 import { OVERVIEW_SECTION_BY_PLACEMENT_ID, type WorkbenchRegionDef } from "../interface-layout-catalog";
+import { captureTargetBeforeCopy, layoutHistoryStore } from "../interface-layout-history";
 import {
   buildAdoptAndReorderOps,
   buildAdoptEntryOps,
-  buildCopyScopeBatch,
+  buildEntryDestinationOps,
+  buildEntryVariantOps,
   buildOverviewMovePrefs,
   buildOverviewResetPrefs,
   buildOverviewStepPrefs,
   buildOverviewVisibilityPrefs,
   buildReorderOps,
+  buildResetEntryOps,
   buildResetRegionOps,
   buildSetVariantOp,
+  type ComposerDestination,
   type ResolvedSavedPromptPlacement,
   type ResolvedWorkbenchItem,
   type ResolvedWorkbenchRegion,
 } from "../interface-layout-model";
 import { reorderableOrderOf } from "./projection";
-import { useWorkbenchLayout } from "./useWorkbenchLayout";
+import { planCopyScopeDiff, type CopyScopeDiffPlan } from "./scope-diff";
+import {
+  buildCanvasComposerDropOps,
+  type CanvasComposerDropRequest,
+  type ComposerDropZone,
+} from "./useCanvasDrag";
+import { useWorkbenchLayout, type PendingPublicPreview } from "./useWorkbenchLayout";
 import { scopeLabelFor, useWorkbenchNavigation, type InterfaceLayoutPageProps } from "./useWorkbenchNavigation";
 import { useWorkbenchPersistence } from "./useWorkbenchPersistence";
 import { useWorkbenchRestore } from "./useWorkbenchRestore";
 import { useWorkbenchSidebar } from "./useWorkbenchSidebar";
 
 export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
+  const [pendingPreview, setPendingPreview] = useState<PendingPublicPreview | null>(null);
   const navigation = useWorkbenchNavigation(props);
-  const layout = useWorkbenchLayout(navigation);
-  const persistence = useWorkbenchPersistence(layout);
+  const layout = useWorkbenchLayout(navigation, pendingPreview);
+  const persistence = useWorkbenchPersistence(layout, setPendingPreview);
   const sidebar = useWorkbenchSidebar(layout.sidebarPrefs, persistence.applyLocalEdit);
   const restore = useWorkbenchRestore(layout, persistence, navigation.toolbar);
   const {
-    snapshot, privateSnapshot, effectiveScope, resolvedRegions, privateResolved, publicWritable, privateWritable,
+    snapshot, displaySnapshot, privateSnapshot, sidebarPrefs, overviewPrefs, shownManagerId,
+    effectiveScope, resolvedRegions, regionsById, privateResolved, publicWritable, privateWritable,
   } = layout;
   const { runPlacementPatch, runPrivatePlacementPatch, applyLocalEdit, saving, privateSaving } = persistence;
-  const { restoringAll, restoringHistoryId } = restore;
+  const { restoringAll, restoringHistoryId, retryingSource } = restore;
   const { closeMenu, setConfirmClearHistory } = navigation.toolbar;
-  const restoring = restoringAll || restoringHistoryId !== null;
+  const { pendingCopyTarget, setPendingCopyTarget } = navigation;
+  const restoring = restoringAll || restoringHistoryId !== null || retryingSource !== null;
   const canWritePlacements = publicWritable && !saving && !restoring;
   const canWritePrivate = privateWritable && !privateSaving && !restoring;
   const canResetRegion = ({ region, modified }: ResolvedWorkbenchRegion) =>
     modified && (region.owner === "navigation" || canWritePlacements);
+  const canResetEntry = (region: WorkbenchRegionDef, entry: ResolvedWorkbenchItem) =>
+    Boolean(
+      canWritePlacements &&
+      displaySnapshot &&
+      entry.overridden &&
+      buildResetEntryOps(uIPlacementRegionID(region.id), uIPlacementID(entry.item.id), displaySnapshot, effectiveScope).length > 0,
+    );
 
   const handleVisibilityChange = useCallback(
     (region: WorkbenchRegionDef, entry: ResolvedWorkbenchItem, visibility: UIPlacementVisibility) => {
       if (entry.source === "protected" || entry.source === "bundled" || entry.item.visibilityLocked || !snapshot) return;
       const region_id = uIPlacementRegionID(region.id);
       const id = uIPlacementID(entry.item.id);
+      const undoLabel = t("settings-ui-layout.undo_saved_item", { item: t(entry.item.titleKey) });
       if (entry.source === "adoptable") {
-        void runPlacementPatch(buildAdoptEntryOps(snapshot, region_id, id, visibility));
+        void runPlacementPatch(buildAdoptEntryOps(snapshot, region_id, id, visibility), { undoLabel });
         return;
       }
-      void runPlacementPatch([{ op: "set_visibility", target: { region_id, id }, visibility }]);
+      void runPlacementPatch([{ op: "set_visibility", target: { region_id, id }, visibility }], { undoLabel });
     },
     [runPlacementPatch, snapshot],
+  );
+
+  const handleEntryDestinationChange = useCallback(
+    (region: WorkbenchRegionDef, entry: ResolvedWorkbenchItem, destination: ComposerDestination) => {
+      if (!snapshot) return;
+      const ops = buildEntryDestinationOps(snapshot, uIPlacementRegionID(region.id), entry, destination, effectiveScope);
+      if (!ops.length) return;
+      void runPlacementPatch(ops, {
+        undoLabel: t("settings-ui-layout.undo_saved_item", { item: t(entry.item.titleKey) }),
+      });
+    },
+    [effectiveScope, runPlacementPatch, snapshot],
+  );
+
+  const handleEntryVariantChange = useCallback(
+    (region: WorkbenchRegionDef, entry: ResolvedWorkbenchItem, variantId: string) => {
+      if (!snapshot) return;
+      const ops = buildEntryVariantOps(snapshot, uIPlacementRegionID(region.id), entry, variantId);
+      if (!ops.length) return;
+      void runPlacementPatch(ops, {
+        undoLabel: t("settings-ui-layout.undo_saved_item", { item: t(entry.item.titleKey) }),
+      });
+    },
+    [runPlacementPatch, snapshot],
+  );
+
+  const handleResetEntry = useCallback(
+    (region: WorkbenchRegionDef, entry: ResolvedWorkbenchItem) => {
+      if (!snapshot) return;
+      const ops = buildResetEntryOps(uIPlacementRegionID(region.id), uIPlacementID(entry.item.id), snapshot, effectiveScope);
+      if (!ops.length) return;
+      const label = t("settings-ui-layout.reset_entry_done", { item: t(entry.item.titleKey) });
+      void runPlacementPatch(ops, {
+        successToast: label,
+        undoLabel: label,
+      });
+    },
+    [effectiveScope, runPlacementPatch, snapshot],
   );
 
   const handleReorder = useCallback(
@@ -70,13 +130,17 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       const regionId = uIPlacementRegionID(resolved.region.id);
       const targetId = uIPlacementID(itemId);
       const pos = direction > 0 ? "after" : "before";
+      const entry = resolved.items.find((row) => row.item.id === itemId);
+      const undoLabel = entry
+        ? t("settings-ui-layout.undo_reordered_item", { item: t(entry.item.titleKey) })
+        : t("settings-ui-layout.undo_saved_generic");
       const liveIds = resolved.liveEntryIds;
       const liveIdx = liveIds.indexOf(targetId);
       const liveNextIdx = liveIdx + direction;
       // When moving a live entry within live entries, emit pure move_before without adopting unrelated entries.
       if (liveIdx >= 0 && liveNextIdx >= 0 && liveNextIdx < liveIds.length) {
         const ops = buildReorderOps(regionId, liveIds, liveIds[liveIdx]!, liveIds[liveNextIdx]!, pos);
-        if (ops.length) void runPlacementPatch(ops);
+        if (ops.length) void runPlacementPatch(ops, { undoLabel });
         return;
       }
       const { order, adoptable } = reorderableOrderOf(resolved);
@@ -84,7 +148,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       const nextIdx = idx + direction;
       if (idx < 0 || nextIdx < 0 || nextIdx >= order.length || !snapshot) return;
       const ops = buildAdoptAndReorderOps(snapshot, regionId, order, adoptable, order[idx]!, order[nextIdx]!, pos);
-      if (ops.length) void runPlacementPatch(ops);
+      if (ops.length) void runPlacementPatch(ops, { undoLabel });
     },
     [runPlacementPatch, snapshot],
   );
@@ -94,29 +158,93 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       const regionId = uIPlacementRegionID(resolved.region.id);
       const fromPid = uIPlacementID(fromId);
       const toPid = uIPlacementID(toId);
+      const entry = resolved.items.find((row) => row.item.id === fromId);
+      const undoLabel = entry
+        ? t("settings-ui-layout.undo_reordered_item", { item: t(entry.item.titleKey) })
+        : t("settings-ui-layout.undo_saved_generic");
       if (resolved.liveEntryIds.includes(fromPid) && resolved.liveEntryIds.includes(toPid)) {
         const ops = buildReorderOps(regionId, resolved.liveEntryIds, fromPid, toPid, pos);
-        if (ops.length) void runPlacementPatch(ops);
+        if (ops.length) void runPlacementPatch(ops, { undoLabel });
         return;
       }
       const { order, adoptable } = reorderableOrderOf(resolved);
       if (!snapshot) return;
       const ops = buildAdoptAndReorderOps(snapshot, regionId, order, adoptable, fromPid, toPid, pos);
-      if (ops.length) void runPlacementPatch(ops);
+      if (ops.length) void runPlacementPatch(ops, { undoLabel });
     },
     [runPlacementPatch, snapshot],
   );
 
+  // Canvas cross-slot drag & drop commit: one atomic PATCH for set_visibility + set_slot + move_before (#28869 Phase 12-2).
+  const handleCanvasComposerDrop = useCallback(
+    (request: CanvasComposerDropRequest) => {
+      if (!snapshot || !canWritePlacements) return;
+      const regionId = request.subject.kind === "placement" ? request.subject.regionId : COMPOSER_ACTIONS_REGION;
+      const resolved = regionsById.get(regionId);
+      if (!resolved) return;
+      const ops = buildCanvasComposerDropOps(snapshot, resolved, effectiveScope, request);
+      if (!ops.length) return;
+      const entryId = request.subject.kind === "placement" ? request.subject.entryId : "";
+      const entry = resolved.items.find((row) => row.item.id === entryId);
+      const undoLabel = entry
+        ? t("settings-ui-layout.undo_moved_item", { item: t(entry.item.titleKey) })
+        : t("settings-ui-layout.undo_saved_generic");
+      void runPlacementPatch(ops, { undoLabel });
+    },
+    [canWritePlacements, effectiveScope, regionsById, runPlacementPatch, snapshot],
+  );
+
+  // Keyboard & button non-drag alternative: reorder a Composer item within its current slot (#28869 Phase 12-2).
+  const handleComposerStepOrder = useCallback(
+    (entryId: string, direction: -1 | 1) => {
+      if (!snapshot || !canWritePlacements) return;
+      const composerResolved = regionsById.get(COMPOSER_ACTIONS_REGION);
+      if (!composerResolved) return;
+      const entry = composerResolved.items.find((row) => row.item.id === entryId);
+      if (!entry || entry.source === "protected" || entry.source === "bundled") return;
+      const slotPeers = composerResolved.items.filter(
+        (row) =>
+          !row.item.hostProtected &&
+          (row.source === "live" || row.source === "adoptable") &&
+          row.item.id !== "core/composer.open-attachments" &&
+          row.visibility === entry.visibility &&
+          (row.visibility !== "pinned" || row.slot === entry.slot),
+      );
+      const idx = slotPeers.findIndex((row) => row.item.id === entryId);
+      const neighbor = slotPeers[idx + direction];
+      if (idx < 0 || !neighbor) return;
+      handleMoveItem(composerResolved, entryId, neighbor.item.id, direction > 0 ? "after" : "before");
+    },
+    [canWritePlacements, handleMoveItem, regionsById, snapshot],
+  );
+
+  // Keyboard & button non-drag alternative: switch a Composer item between in-composer and bottom-bar (#28869 Phase 12-2).
+  const handleComposerSwitchSlot = useCallback(
+    (entryId: string, destination: ComposerDropZone) => {
+      if (!snapshot || !canWritePlacements) return;
+      const composerResolved = regionsById.get(COMPOSER_ACTIONS_REGION);
+      if (!composerResolved) return;
+      const entry = composerResolved.items.find((row) => row.item.id === entryId);
+      if (!entry) return;
+      handleEntryDestinationChange(composerResolved.region, entry, destination);
+    },
+    [canWritePlacements, handleEntryDestinationChange, regionsById, snapshot],
+  );
+
   const handleLimitChange = useCallback(
     (region: WorkbenchRegionDef, limit: number) => {
-      void runPlacementPatch([{ op: "set_limit", target: { region_id: uIPlacementRegionID(region.id) }, limit }]);
+      void runPlacementPatch([{ op: "set_limit", target: { region_id: uIPlacementRegionID(region.id) }, limit }], {
+        undoLabel: t("settings-ui-layout.undo_saved_area", { area: t(region.titleKey) }),
+      });
     },
     [runPlacementPatch],
   );
 
   const handleVariantChange = useCallback(
     (region: WorkbenchRegionDef, variantId: string) => {
-      void runPlacementPatch([buildSetVariantOp(uIPlacementRegionID(region.id), variantId)]);
+      void runPlacementPatch([buildSetVariantOp(uIPlacementRegionID(region.id), variantId)], {
+        undoLabel: t("settings-ui-layout.undo_saved_area", { area: t(region.titleKey) }),
+      });
     },
     [runPlacementPatch],
   );
@@ -126,7 +254,14 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     (itemId: string, visibility: UIPlacementVisibility) => {
       const section = OVERVIEW_SECTION_BY_PLACEMENT_ID[itemId];
       if (!section) return;
-      applyLocalEdit(() => saveOverview(buildOverviewVisibilityPrefs(getOverviewPrefs(), section, visibility === "hidden")));
+      const before = [...getOverviewPrefs()];
+      applyLocalEdit(
+        () => saveOverview(buildOverviewVisibilityPrefs(before, section, visibility === "hidden")),
+        {
+          label: t("settings-ui-layout.undo_saved_area", { area: t("settings-ui-layout.slot_overview_cards") }),
+          undo: () => saveOverview(before),
+        },
+      );
     },
     [applyLocalEdit],
   );
@@ -135,7 +270,14 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     (itemId: string, direction: -1 | 1) => {
       const section = OVERVIEW_SECTION_BY_PLACEMENT_ID[itemId];
       if (!section) return;
-      applyLocalEdit(() => saveOverview(buildOverviewStepPrefs(getOverviewPrefs(), section, direction)));
+      const before = [...getOverviewPrefs()];
+      applyLocalEdit(
+        () => saveOverview(buildOverviewStepPrefs(before, section, direction)),
+        {
+          label: t("settings-ui-layout.undo_saved_area", { area: t("settings-ui-layout.slot_overview_cards") }),
+          undo: () => saveOverview(before),
+        },
+      );
     },
     [applyLocalEdit],
   );
@@ -145,7 +287,14 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       const fromSection = OVERVIEW_SECTION_BY_PLACEMENT_ID[fromId];
       const toSection = OVERVIEW_SECTION_BY_PLACEMENT_ID[toId];
       if (!fromSection || !toSection || fromSection === toSection) return;
-      applyLocalEdit(() => saveOverview(buildOverviewMovePrefs(getOverviewPrefs(), fromSection, toSection, pos)));
+      const before = [...getOverviewPrefs()];
+      applyLocalEdit(
+        () => saveOverview(buildOverviewMovePrefs(before, fromSection, toSection, pos)),
+        {
+          label: t("settings-ui-layout.undo_saved_area", { area: t("settings-ui-layout.slot_overview_cards") }),
+          undo: () => saveOverview(before),
+        },
+      );
     },
     [applyLocalEdit],
   );
@@ -154,12 +303,26 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     (resolved: ResolvedWorkbenchRegion) => {
       const { region } = resolved;
       if (region.id === "core/navigation.sidebar-pages") {
-        applyLocalEdit(() => resetSidebarPrefs());
+        const before = getSidebarPrefs();
+        applyLocalEdit(
+          () => resetSidebarPrefs(),
+          {
+            label: t("settings-ui-layout.reset_slot_done", { area: t(region.titleKey) }),
+            undo: () => restoreSidebarPrefs(before),
+          },
+        );
         toast(t("settings-ui-layout.reset_slot_done", { area: t(region.titleKey) }), "ok");
         return;
       }
       if (region.id === "core/overview.cards-and-sections") {
-        applyLocalEdit(() => saveOverview(buildOverviewResetPrefs(getOverviewPrefs())));
+        const before = [...getOverviewPrefs()];
+        applyLocalEdit(
+          () => saveOverview(buildOverviewResetPrefs(before)),
+          {
+            label: t("settings-ui-layout.reset_slot_done", { area: t(region.titleKey) }),
+            undo: () => saveOverview(before),
+          },
+        );
         toast(t("settings-ui-layout.reset_slot_done", { area: t(region.titleKey) }), "ok");
         return;
       }
@@ -167,42 +330,93 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       const recognized = new Set(region.items.filter((i) => !i.hostProtected).map((i) => i.id as string));
       const ops = buildResetRegionOps(uIPlacementRegionID(region.id), snapshot, effectiveScope, recognized);
       if (!ops.length) return;
+      const label = t("settings-ui-layout.reset_slot_done", { area: t(region.titleKey) });
       void runPlacementPatch(ops, {
-        successToast: t("settings-ui-layout.reset_slot_done", { area: t(region.titleKey) }),
+        successToast: label,
+        undoLabel: label,
       });
     },
     [effectiveScope, applyLocalEdit, runPlacementPatch, snapshot],
   );
 
-  const handleCopyToScope = useCallback(
+  const copyDiffPlan = useMemo<CopyScopeDiffPlan | null>(() => {
+    if (!pendingCopyTarget || !snapshot) return null;
+    return planCopyScopeDiff(snapshot, resolvedRegions, effectiveScope, pendingCopyTarget);
+  }, [effectiveScope, pendingCopyTarget, resolvedRegions, snapshot]);
+
+  const handleRequestCopyToScope = useCallback(
     (targetScope: UIPlacementScope) => {
       closeMenu("copy");
-      if (!snapshot) return;
-      const batch = buildCopyScopeBatch(snapshot, resolvedRegions, effectiveScope, targetScope);
-      if (!batch.operations.length) {
-        toast(t("settings-ui-layout.copy_scope_noop", { target: scopeLabelFor(targetScope) }), "info");
-        return;
-      }
-      void runPlacementPatch(batch.operations, {
-        scope: batch.scope,
-        successToast: t("settings-ui-layout.copy_scope_done", { target: scopeLabelFor(targetScope) }),
-      });
+      if (!snapshot || targetScope === effectiveScope) return;
+      setPendingCopyTarget(targetScope);
     },
-    [closeMenu, effectiveScope, resolvedRegions, runPlacementPatch, snapshot],
+    [closeMenu, effectiveScope, setPendingCopyTarget, snapshot],
   );
+
+  const handleCancelCopyToScope = useCallback(() => {
+    setPendingCopyTarget(null);
+  }, [setPendingCopyTarget]);
+
+  const handleConfirmCopyToScope = useCallback(async () => {
+    if (!copyDiffPlan || !snapshot) return;
+    const { targetScope, operations } = copyDiffPlan;
+    if (!operations.length) {
+      setPendingCopyTarget(null);
+      toast(t("settings-ui-layout.copy_scope_noop", { target: scopeLabelFor(targetScope) }), "info");
+      return;
+    }
+    // Capture a pre-copy snapshot of the destination scope before committing (Phase 12-6 / design §6.2).
+    const beforeCopy = captureTargetBeforeCopy({
+      targetScope,
+      publicSnapshot: snapshot,
+      privateSnapshot,
+      managerId: shownManagerId,
+      sidebarPrefs,
+      overviewPrefs,
+    });
+    layoutHistoryStore.captureBeforeAction(beforeCopy.scope, beforeCopy.payload, "pre_edit");
+
+    const doneLabel = t("settings-ui-layout.copy_scope_done", { target: scopeLabelFor(targetScope) });
+    const result = await runPlacementPatch(operations, {
+      scope: targetScope,
+      skipHistory: true,
+      successToast: doneLabel,
+      undoLabel: doneLabel,
+    });
+    if (result?.status === "saved") {
+      setPendingCopyTarget(null);
+    }
+  }, [
+    copyDiffPlan,
+    overviewPrefs,
+    privateSnapshot,
+    runPlacementPatch,
+    setPendingCopyTarget,
+    shownManagerId,
+    sidebarPrefs,
+    snapshot,
+  ]);
+
+  // Alias kept for direct controller callers; opens confirmation diff dialog first (#28869 Phase 12-5).
+  const handleCopyToScope = handleRequestCopyToScope;
 
   const handlePrivateVisibilityChange = useCallback(
     (entry: ResolvedSavedPromptPlacement, visibility: UIPlacementVisibility) => {
       if (!privateSnapshot) return;
+      const undoLabel = entry.name
+        ? t("settings-ui-layout.undo_saved_item", { item: `/${entry.name}` })
+        : t("settings-ui-layout.undo_saved_generic");
       if (entry.source === "adoptable") {
         void runPrivatePlacementPatch(
           buildAdoptEntryOps(privateSnapshot, COMPOSER_SAVED_PROMPTS_REGION, entry.id, visibility),
+          { undoLabel },
         );
         return;
       }
-      void runPrivatePlacementPatch([
-        { op: "set_visibility", target: { region_id: COMPOSER_SAVED_PROMPTS_REGION, id: entry.id }, visibility },
-      ]);
+      void runPrivatePlacementPatch(
+        [{ op: "set_visibility", target: { region_id: COMPOSER_SAVED_PROMPTS_REGION, id: entry.id }, visibility }],
+        { undoLabel },
+      );
     },
     [privateSnapshot, runPrivatePlacementPatch],
   );
@@ -220,7 +434,11 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         liveIds[nextIdx]!,
         direction > 0 ? "after" : "before",
       );
-      if (ops.length) void runPrivatePlacementPatch(ops);
+      if (ops.length) {
+        void runPrivatePlacementPatch(ops, {
+          undoLabel: t("settings-ui-layout.undo_saved_area", { area: t("settings-ui-layout.slot_composer_saved_prompts") }),
+        });
+      }
     },
     [privateResolved.liveEntryIds, runPrivatePlacementPatch],
   );
@@ -234,7 +452,11 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         uIPlacementID(toId),
         pos,
       );
-      if (ops.length) void runPrivatePlacementPatch(ops);
+      if (ops.length) {
+        void runPrivatePlacementPatch(ops, {
+          undoLabel: t("settings-ui-layout.undo_saved_area", { area: t("settings-ui-layout.slot_composer_saved_prompts") }),
+        });
+      }
     },
     [privateResolved.liveEntryIds, runPrivatePlacementPatch],
   );
@@ -244,23 +466,31 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     const recognized = new Set(privateResolved.items.map((item) => item.id as string));
     const ops = buildResetRegionOps(COMPOSER_SAVED_PROMPTS_REGION, privateSnapshot, effectiveScope, recognized);
     if (!ops.length) return;
+    const label = t("settings-ui-layout.reset_slot_done", {
+      area: t("settings-ui-layout.slot_composer_saved_prompts"),
+    });
     void runPrivatePlacementPatch(ops, {
-      successToast: t("settings-ui-layout.reset_slot_done", {
-        area: t("settings-ui-layout.slot_composer_saved_prompts"),
-      }),
+      successToast: label,
+      undoLabel: label,
     });
   }, [effectiveScope, privateResolved.items, privateSnapshot, runPrivatePlacementPatch]);
 
   return {
     navigation, layout, sidebar, restore,
     status: {
-      canWritePlacements, canWritePrivate, canResetRegion,
+      canWritePlacements, canWritePrivate, canResetRegion, canResetEntry,
       canResetPrivate: canWritePrivate && privateResolved.modified,
-      busy: saving || privateSaving || restoring,
+      busy: saving || privateSaving || restoring || persistence.undoing,
       conflictNotice: persistence.conflictNotice,
       dismissConflict: () => persistence.setConflictNotice(null),
       privateConflictNotice: persistence.privateConflictNotice,
       dismissPrivateConflict: () => persistence.setPrivateConflictNotice(null),
+    },
+    undo: {
+      pending: persistence.pendingUndo,
+      undoing: persistence.undoing,
+      execute: persistence.executeSingleEditUndo,
+      dismiss: persistence.dismissUndo,
     },
     history: {
       historyEntries: persistence.historyEntries,
@@ -271,8 +501,16 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         setConfirmClearHistory(false);
       },
     },
+    copyDiff: {
+      plan: copyDiffPlan,
+      requestCopy: handleRequestCopyToScope,
+      cancelCopy: handleCancelCopyToScope,
+      confirmCopy: handleConfirmCopyToScope,
+    },
     edits: {
-      handleVisibilityChange, handleReorder, handleMoveItem, handleLimitChange, handleVariantChange,
+      handleVisibilityChange, handleEntryDestinationChange, handleEntryVariantChange, handleResetEntry,
+      handleReorder, handleMoveItem, handleCanvasComposerDrop, handleComposerStepOrder, handleComposerSwitchSlot,
+      handleLimitChange, handleVariantChange,
       handleOverviewVisibilityChange, handleOverviewReorder, handleOverviewMoveItem, handleResetRegion, handleCopyToScope,
       handlePrivateVisibilityChange, handlePrivateReorder, handlePrivateMoveItem, handleResetPrivateSavedPrompts,
     },

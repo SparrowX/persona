@@ -23,8 +23,6 @@
   "today_empty": "今天没有安排。",
   "all_day": "全天",
   "now": "现在",
-  "ran_ok": "已运行",
-  "ran_failed": "没跑成",
   "meeting_until": "到 {time}",
   "computers": "电脑",
   "monitor": "监控",

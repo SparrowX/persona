@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
+	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -106,7 +107,7 @@ func (s *Service) findPlanParents(ctx context.Context, machine, self string, tas
 			if refs[i] == nil || slices.Contains(cleanIDs(task.After), root) {
 				continue
 			}
-			similar, sameDir := similarPlanTodoTitle(task, todo, isHost)
+			similar, sameDir := duphints.SimilarTodoTitle(dupTask(task), dupTodo(&todo), isHost)
 			evidence := dispatchmatch.ParentSignals(source, links, refs[i], todo.DoneAt == nil && similar, sameDir)
 			if len(evidence) == 0 {
 				continue

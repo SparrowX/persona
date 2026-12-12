@@ -77,6 +77,25 @@ func TestDiscoveredToolDemandSurvivesFlushAndPreservesPathCounts(t *testing.T) {
 	}
 }
 
+func TestDiscoveryCountsByScene(t *testing.T) {
+	recorder := New("owner", func() Database { return nil }, t.Logf)
+	at := time.Now().UTC()
+	for _, tc := range []struct {
+		scene      toolfold.Scene
+		discovered int64
+	}{
+		{toolfold.SceneMain, 1},
+		{toolfold.SceneLeader, 1},
+		{toolfold.SceneOrdinary, 0},
+	} {
+		recorder.record(assistantwire.CapabilityTool, "task_plan", tc.scene, assistantwire.MCPCallViaDiscovered, false, time.Millisecond, at)
+		counts := usageCounts(recorder.pending[bucketKey{at.Truncate(24 * time.Hour), assistantwire.CapabilityTool, "task_plan", tc.scene.Name()}])
+		if counts.CallsTotal != 1 || counts.CallsDirect != 1 || counts.CallsDiscovered != tc.discovered {
+			t.Errorf("%s: incorrect discovery attribution: %+v", tc.scene, counts)
+		}
+	}
+}
+
 func TestDailyUsageUpsertAndFinalFlush(t *testing.T) {
 	store := testDatabase(t)
 	newRecorder := func(manager string) *Component {

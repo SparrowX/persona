@@ -82,6 +82,38 @@ func TestFakeCodexLockingAppServer(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestPreparedCodexSessionSendReusesWriter(t *testing.T) {
+	n, trace, cwd := lockingCodexAssistant(t)
+	id := prepareClearSegment(t, n, "codex", cwd, "gpt-5")
+	n.mu.Lock()
+	prepared := n.procs[id]
+	n.mu.Unlock()
+	if prepared == nil || !prepared.alive() {
+		t.Fatal("preparation did not leave a live writer")
+	}
+	_, err := nodeCall(t, n, "session.send", map[string]any{
+		"session_id": id, "launcher": "codex", "segment_epoch": 2, "text": "First real input.",
+		"model": "gpt-5", "model_source": map[string]string{"role": "main", "session": "public-chat"},
+		"claude_interactive": true, "cache_keepalive": map[string]any{"enabled": true, "interval_minutes": 5, "max_requests": 2},
+		"supervision_instructions": "Follow this direction's policy.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.mu.Lock()
+	current := n.procs[id]
+	n.mu.Unlock()
+	if current != prepared || !prepared.alive() {
+		t.Fatal("the first input replaced the prepared writer")
+	}
+	if _, err := os.Stat(filepath.Join(trace, "thread-resume")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected thread resume: %v", err)
+	}
+	if turn, err := os.ReadFile(filepath.Join(trace, "turn-start")); err != nil || !strings.Contains(string(turn), "First real input.") {
+		t.Fatalf("missing first turn: %s, %v", turn, err)
+	}
+}
+
 func TestCodexAssistantRestartWaitsForWriter(t *testing.T) {
 	n, trace, cwd := lockingCodexAssistant(t)
 	release := filepath.Join(trace, "release")
@@ -150,6 +182,13 @@ func TestCodexAssistantRestartWaitsForWriter(t *testing.T) {
 }
 
 func TestCodexAssistantExternalWriterIsRefused(t *testing.T) {
+	for _, method := range []string{"assistant.send", "session.send"} {
+		t.Run(method, func(t *testing.T) { testCodexAssistantExternalWriterIsRefused(t, method) })
+	}
+}
+
+func testCodexAssistantExternalWriterIsRefused(t *testing.T, method string) {
+	t.Helper()
 	n, trace, cwd := lockingCodexAssistant(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -175,8 +214,13 @@ func TestCodexAssistantExternalWriterIsRefused(t *testing.T) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
+	params := map[string]any{"session_id": id, "client_msg_id": "writer-refused", "launcher": "codex", "origin_known": true, "text": "An undelivered turn"}
+	if method == "session.send" {
+		params["owner_input"] = true
+		params["images"] = []proto.Image{{Mime: "image/png", Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB9sAAAAASUVORK5CYII="}}
+	}
 	start := time.Now()
-	_, err = n.assistantSend(ctx, id, cwd, "codex", "undelivered turn", nil, "", "")
+	_, err = requestCtx(t, ctx, n, method, params)
 	elapsed := time.Since(start)
 	if elapsed >= 5*time.Second {
 		t.Fatalf("external writer refusal took %v", elapsed)

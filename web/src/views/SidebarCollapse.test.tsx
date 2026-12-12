@@ -13,6 +13,9 @@ vi.hoisted(() => {
 });
 import { COLLAPSED_KEY, getLayout, setSidebarCollapsed, useLayout } from "../lib/layout";
 import { setAllFolded } from "../lib/sidebar-api";
+import { getHiddenNavPages, setNavPageHidden } from "../lib/sidebar-display";
+import { addPageGroup, adoptSidebarOmitted, getSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
+import { startRoute } from "../lib/start-page";
 import { refresh, reset } from "../lib/store";
 import type { AssistantInfo, Session } from "../lib/types";
 import { eventChord, getBindings, matchShortcut } from "../lib/shortcuts";
@@ -71,6 +74,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   reset();
+  adoptSidebarOmitted([]);
   vi.unstubAllGlobals();
 });
 
@@ -190,6 +194,44 @@ describe("localized page names in the drawer and desktop sidebar (#3579)", { tim
   }
 
   afterEach(() => initI18n("zh-Hans"), 30_000);
+
+  it("masks entries in the list, groups and More without changing routes, modules or saved destinations", async () => {
+    const group = addPageGroup([""], "Work");
+    setPageGroup("kb", group);
+    setPageShown("routines", false);
+    setNavPageHidden("home", true);
+    const original = getSidebarPrefs();
+    const moduleRoute = startRoute("health");
+    if (HEALTH) expect(moduleRoute).not.toBeNull();
+    history.replaceState(null, "", "/inbox");
+    act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    const more = host.querySelector<HTMLButtonElement>('[data-page-group="more"] button')!;
+    act(() => more.click());
+    await flush();
+    expect(pageLink("/inbox").getAttribute("aria-current")).toBe("page");
+    expect(pageLink("/kb").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe(group);
+    expect(pageLink("/routines").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe("more");
+    act(() => adoptSidebarOmitted(["inbox", "knowledge", "schedules", "token_usage", "health", "settings"]));
+    await flush();
+    for (const path of paths) expect(pageLink(path)).toBeNull();
+    expect(pageLink("/settings")).not.toBeNull();
+    expect(location.pathname).toBe("/inbox");
+    expect(startRoute("inbox")).toEqual({ name: "inbox" });
+    expect(startRoute("health")).toEqual(moduleRoute);
+    expect(getSidebarPrefs()).toBe(original);
+    expect([...getHiddenNavPages()]).toEqual(["home"]);
+    act(() => root.render(<DrawerPages />));
+    await flush();
+    for (const path of paths) expect(pageLink(path)).not.toBeNull();
+    act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    act(() => adoptSidebarOmitted([]));
+    await flush();
+    expect(pageLink("/overview")).toBeNull();
+    expect(pageLink("/inbox").getAttribute("aria-current")).toBe("page");
+    expect(pageLink("/kb").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe(group);
+    expect(pageLink("/routines").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe("more");
+  });
 
   it.each(locales)("uses short visible names and full accessible names in $lang", async ({ lang, full, short }) => {
     await initI18n(lang);

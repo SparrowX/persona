@@ -1,7 +1,7 @@
 {
   "todo_id": {
     "type": "string",
-    "description": "Optional. Persona to-do id (from todo_list) this personal Agent run works for. Persona links the run to the to-do and wakes you when it replies or waits for a confirmation. \"none\" opts out of tracking."
+    "description": "Optional. Persona to-do id (from task_list) this personal Agent run works for. Persona links the run to the to-do and wakes you when it replies or waits for a confirmation. \"none\" opts out of tracking."
   },
   "todo_title": {
     "type": "string",

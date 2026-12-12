@@ -7,6 +7,24 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestAgyProfileRuntimeScopeSurvivesUpdatesHistoryAndReconnect(t *testing.T) {
+	host := &runtimeConn{hello: runtimeHello{Runtime: agyRuntimeID, Agent: agyAgent}}
+	node := &Node{state: newState()}
+	row := proto.Session{SessionID: "agy-limited", Launcher: "agy", TurnErrorKind: proto.TurnErrorUsageLimit}
+	offline := normalizeRuntimeSessions(host, []proto.Session{row})[0]
+	node.state.merge(map[string]sessionState{row.SessionID: {Launcher: "agy@work"}})
+	node.decorateState(&offline, false)
+	live := node.normalizeRuntimeSessionsWithForkDenied(host, []proto.Session{row}, nil)[0]
+	history := node.normalizeRuntimeRowsWithForkDenied(host, []proto.Session{row}, func(_, text string) string { return text }, nil)[0]
+	row.Launcher, row.TurnErrorKind = "", ""
+	recovered := node.normalizeRuntimeSessionsWithForkDenied(host, []proto.Session{row}, nil)[0]
+	for _, session := range []proto.Session{offline, live, history, recovered} {
+		if session.Launcher != "agy@work" || session.QuotaScope() != "agy-profile:work" {
+			t.Fatalf("launcher %q, scope %q", session.Launcher, session.QuotaScope())
+		}
+	}
+}
+
 func TestLauncherQuotaScopesUseConfiguredAccountInstances(t *testing.T) {
 	dir := t.TempDir()
 	first, second := filepath.Join(dir, "one"), filepath.Join(dir, "two")

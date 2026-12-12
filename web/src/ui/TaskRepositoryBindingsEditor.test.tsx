@@ -894,7 +894,7 @@ it("displays a node adapter repository with its computer mark, source name, cust
   expect(link.getAttribute("aria-label")).toBe("Review #42 · team/app");
 });
 
-it("keeps repository detail DOM 100% pixel-identical when todosV2 is false or omitted", async () => {
+it("keeps saved repository order without grouping by role or showing quick paste", async () => {
   const multiRepoSet: TaskRepositorySet = {
     schema_version: 1,
     manager: "assistant",
@@ -920,152 +920,11 @@ it("keeps repository detail DOM 100% pixel-identical when todosV2 is false or om
 
   await act(async () => root.render(<TodoRepositoryBindings manager="assistant" owner={credentialOwner()} todoId="todo_example" />));
   await answer(calls[0], multiRepoSet);
-  const legacyHtml = host.querySelector("[data-todo-repositories]")!.innerHTML;
   expect(host.querySelector("[data-repo-matrix]")).toBeNull();
+  expect(host.querySelector("[data-testid=todo-repo-quick-paste-form]")).toBeNull();
   expect(host.querySelector("[data-repo-role-badge]")).toBeNull();
   expect(host.querySelector("[data-repo-ref]")).toBeNull();
-  // Original order preserved when todosV2 is omitted
   expect([...host.querySelectorAll("[data-repository-row] a")].map((a) => a.getAttribute("href"))).toEqual([other.canonical_url, identity.canonical_url]);
-
-  await act(async () => root.render(<TodoRepositoryBindings manager="assistant" owner={credentialOwner()} todoId="todo_example" todosV2={false} />));
-  expect(host.querySelector("[data-todo-repositories]")!.innerHTML).toBe(legacyHtml);
-});
-
-it("renders Target Repo and Reference Repo matrix under todosV2, marks mixed reference links, keeps editing, and reverts immediately when turned off", async () => {
-  const apiIdentity = { provider: "github" as const, instance_url: "https://github.com", path: "example/api", canonical_url: "https://github.com/example/api" };
-  const multiRepoSet: TaskRepositorySet = {
-    schema_version: 1,
-    manager: "assistant",
-    todo_id: "todo_example",
-    revision: 2,
-    repositories: [
-      {
-        repo_id: "docs",
-        requested_ref: { kind: "branch", value: "docs/spec" },
-        source_snapshot: { identity: other, clone_url: other.canonical_url, catalog_revision: 4, transport_origin: "canonical_default" },
-        links: [{ kind: "issue", number: "3", canonical_url: other.canonical_url + "/issues/3", title: "Architecture spec", role: "reference" }],
-        catalog_state: "current",
-      },
-      {
-        repo_id: "web",
-        requested_ref: { kind: "tag", value: "v2.0" },
-        source_snapshot: { identity, clone_url: identity.canonical_url, catalog_revision: 4, transport_origin: "canonical_default" },
-        links: [
-          { kind: "pull_request", number: "7", canonical_url: identity.canonical_url + "/pull/7", title: "Ship UI", role: "delivery" },
-          { kind: "issue", number: "11", canonical_url: identity.canonical_url + "/issues/11", title: "Background note", role: "reference" },
-        ],
-        catalog_state: "current",
-      },
-      {
-        repo_id: "api",
-        requested_ref: { kind: "default" },
-        source_snapshot: { identity: apiIdentity, clone_url: apiIdentity.canonical_url, catalog_revision: 4, transport_origin: "canonical_default" },
-        links: [],
-        catalog_state: "current",
-      },
-    ],
-  };
-
-  await act(async () => root.render(<><TodoRepositoryBindings manager="assistant" owner={credentialOwner()} todoId="todo_example" todosV2={true} /><Toasts /></>));
-  await answer(calls[0], multiRepoSet);
-
-  const matrix = host.querySelector("[data-repo-matrix]")!;
-  expect(matrix).toBeTruthy();
-
-  // Target Repos (web, api) appear before Reference Repos (docs), keeping intra-group order stable
-  const rows = [...matrix.querySelectorAll<HTMLElement>("[data-repository-row]")];
-  expect(rows.map((r) => `${r.dataset.repoRole}:${r.querySelector("a")?.getAttribute("href")}`)).toEqual([
-    `target:${identity.canonical_url}`,
-    `target:${apiIdentity.canonical_url}`,
-    `reference:${other.canonical_url}`,
-  ]);
-
-  // Role badges and non-blocking Reference Repo hint are shown, never colliding with "Delivered"
-  expect(matrix.querySelector('[data-repo-matrix-group="target"]')?.textContent).toContain("Target Repo (2)");
-  expect(matrix.querySelector('[data-repo-matrix-group="reference"]')?.textContent).toContain("Reference Repo (1)");
-  expect(matrix.querySelector('[data-repo-matrix-group="reference"]')?.textContent).toContain("Read-only context, does not block closure");
-  expect(rows[0].querySelector('[data-repo-role-badge="target"]')?.textContent).toBe("Target Repo");
-  expect(rows[2].querySelector('[data-repo-role-badge="reference"]')?.textContent).toBe("Reference Repo");
-  expect(matrix.textContent).not.toContain("Delivered");
-
-  // Non-default requested_ref is displayed compactly; default branch stays clean
-  expect(rows[0].querySelector('[data-repo-ref="v2.0"]')?.textContent).toContain("v2.0");
-  expect(rows[1].querySelector("[data-repo-ref]")).toBeNull();
-  expect(rows[2].querySelector('[data-repo-ref="docs/spec"]')?.textContent).toContain("docs/spec");
-
-  // Mixed links in Target Repo keep reference badge on the reference link only
-  const links = [...matrix.querySelectorAll("[data-repository-link]")];
-  expect(links).toHaveLength(3);
-  expect(links[0].querySelector('[data-link-role="reference"]')).toBeNull();
-  expect(links[1].querySelector('[data-link-role="reference"]')?.textContent).toBe("Reference");
-  expect(links[2].querySelector('[data-link-role="reference"]')).toBeNull();
-
-  // Existing "Manage links" edit flow still opens cleanly
-  await click("Manage links");
-  await answerEditor(twoCatalog, multiRepoSet);
-  await settle();
-  expect(document.querySelector('[role="dialog"]')).toBeTruthy();
-  await click("Cancel");
-
-  // Switching todosV2 off reverts immediately to legacy DOM
-  await act(async () => root.render(<><TodoRepositoryBindings manager="assistant" owner={credentialOwner()} todoId="todo_example" todosV2={false} /><Toasts /></>));
-  expect(host.querySelector("[data-repo-matrix]")).toBeNull();
-  expect(host.querySelector("[data-repo-role-badge]")).toBeNull();
-  expect([...host.querySelectorAll("[data-repository-row] a")].map((a) => a.getAttribute("href"))).toEqual([
-    other.canonical_url,
-    identity.canonical_url,
-    apiIdentity.canonical_url,
-  ]);
-});
-
-it("compacts empty repositories under todosV2 and attaches a pasted PR URL in one step (#18345)", async () => {
-  await act(async () =>
-    root.render(
-      <>
-        <TodoRepositoryBindings manager="assistant" owner={credentialOwner()} todoId="todo_example" todosV2 compactEmpty />
-        <Toasts />
-      </>,
-    ),
-  );
-  await answer(pendingCall("/todos/todo_example/repositories")!, emptySet);
-  await settle();
-
-  // Empty state collapses to single-line compact strip with quick-paste input
-  expect(host.querySelector("[data-testid=todo-repo-compact-empty]")).toBeTruthy();
-  const pasteInput = host.querySelector<HTMLInputElement>("[data-testid=todo-repo-quick-paste-input]")!;
-  expect(pasteInput).toBeTruthy();
-
-  // Invalid URL shows inline error without PUT
-  await typeInto(pasteInput, "https://example.com/not-a-repo/pull/1");
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=todo-repo-quick-paste-submit]")!.click());
-  await answerEditor(catalog, emptySet, "/assistant/repositories");
-  await settle();
-  expect(host.querySelector("[data-testid=todo-repo-quick-paste-error]")?.textContent).toBeTruthy();
-
-  // Valid catalog PR URL attaches the repository + PR link in one PUT
-  await typeInto(pasteInput, `${identity.canonical_url}/pull/7`);
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=todo-repo-quick-paste-submit]")!.click());
-  await answerEditor(catalog, emptySet, "/assistant/repositories");
-  await settle();
-
-  const put = pendingCall("/todos/todo_example/repositories")!;
-  expect(put).toBeTruthy();
-  expect(put.init.method).toBe("PUT");
-  expect(JSON.parse(String(put.init.body))).toEqual({
-    expected_revision: emptySet.revision,
-    expected_catalog_revision: catalog.catalog_revision,
-    repositories: [
-      {
-        repo_id: catalog.repositories[0]!.id,
-        requested_ref: { kind: "default" },
-        links: [{ url: `${identity.canonical_url}/pull/7` }],
-      },
-    ],
-  });
-  await answer(put, { ...set, revision: emptySet.revision + 1 });
-  await settle();
-  expect(host.querySelector("[data-testid=todo-repo-compact-empty]")).toBeNull();
-  expect(host.querySelector("[data-repository-link]")?.textContent).toContain("#7");
 });
 
 // The classic to-do page (D-6): nothing linked draws no section, only what the page asked for in its place (its "+"

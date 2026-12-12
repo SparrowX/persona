@@ -69,7 +69,6 @@ func TestCancelledFailedStartReadsCancelled(t *testing.T) {
 
 	t.Run("canonical start_failed", func(t *testing.T) {
 		f := failed(cancelAfter)
-		f.TodosV2 = true
 		f.Canonical = &assistantwire.TodoDisplayState{Section: "needs_you", Lifecycle: "open", ExecutionState: "start_failed"}
 		if !f.closed() {
 			t.Fatal("canonical cancelled failed start is not closed")

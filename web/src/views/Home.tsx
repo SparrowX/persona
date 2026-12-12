@@ -32,8 +32,9 @@ import { OverviewArrangeButton } from "./extensions/ExtensionPlaces";
 import { OVERVIEW_FOLLOW_ALL, projectOverviewHeader } from "./overview-header-placements";
 import { OverviewBody, type OverviewSections } from "./OverviewBody";
 import { Rule } from "./overview/MorningParts";
-import { FollowUps, Today, Yesterday } from "./overview/MorningStory";
+// Keep the existing routines chunk in its original position in the first-screen preload map.
 import { Computers, Knowledge, PersonaRunning, Tokens } from "./overview/MorningSystem";
+import { FollowUps, Today, Yesterday } from "./overview/MorningStory";
 import { AttentionCard } from "./overview/attention/AttentionCard.lazy";
 import { OverviewDigest } from "./overview/digest/OverviewDigest";
 

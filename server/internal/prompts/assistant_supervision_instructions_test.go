@@ -156,6 +156,29 @@ func TestSupervisionPolicyVersionHeaderAndLanguageBoundary(t *testing.T) {
 	}
 }
 
+func TestGuidedSupervisionUsesOfferedToolSchemas(t *testing.T) {
+	const sendFallback = "`agent_send` if it takes `task`, else find `agent_send_advanced`"
+	leader := RenderSupervisionInstructionsFor(SupervisionParts{Leader: true, StartRemedies: true})
+	for _, want := range []string{
+		"in the direction tree with result-oriented `task_create` titles. Private notes hold details",
+		"Use `task_dispatch` for one item if it takes `todo_id`. Otherwise find `task_plan`, also for splits, continuations and approvals. Reuse the ID.",
+		"with `schedule_followup` if it offers `every`, else find `schedule_routine`",
+		"Unrequested or cross-turn recurrence needs phone confirmation",
+		sendFallback,
+	} {
+		if !strings.Contains(leader, want) {
+			t.Errorf("leader policy is missing %q", want)
+		}
+	}
+	main := RenderSupervisionInstructionsFor(SupervisionParts{Main: true, StartRemedies: true})
+	if !strings.Contains(main, sendFallback) {
+		t.Fatal("main policy is missing the advanced send fallback")
+	}
+	if strings.Contains(main, "`task_dispatch`") || strings.Contains(main, "`schedule_routine`") {
+		t.Fatal("direction-specific dispatch or scheduling guidance leaked into the main policy")
+	}
+}
+
 // The retired model_led template's leader acceptance rules live on in the autonomous one (#24701), and a policy that
 // still says ModelLed without Autonomous renders the guided policy byte for byte.
 func TestAutonomousSupervisionLeaderAcceptance(t *testing.T) {

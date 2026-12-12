@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -87,6 +88,50 @@ func TestSidebarVisibilityManagerRelay(t *testing.T) {
 		code, out := call(t, mux, step.method, path, hub.cfg.Token, step.body)
 		if keys, _ := out["sidebar_omitted"].([]any); code != http.StatusOK || len(keys) != 1 || keys[0] != "inbox" {
 			t.Fatalf("relayed %s: %d %v", step.method, code, out)
+		}
+	}
+}
+
+func TestEntryPresentationFollowsPublicPlacementOwner(t *testing.T) {
+	const feature = "ui_placements_entry_presentation_v1"
+	hub := newTestHub(t)
+	hub.cfg.UIPlacementsOwner = "layouts"
+	hub.keepExtReport("extension", &extwire.Report{Features: []string{feature}})
+	owner := &busConn{presence: busPresence{ID: "layouts"}}
+	owner.ident.Role = bus.RoleManager
+	both := []string{assistantwire.CapabilityUIPlacementsV1, feature}
+	hub.bus.current = map[string]*busConn{
+		"layouts":                 owner,
+		assistantwire.AssistantID: {presence: busPresence{ID: assistantwire.AssistantID, Capabilities: both, Features: []string{feature}}},
+	}
+	for _, capabilities := range [][]string{nil, {feature}, both, {assistantwire.CapabilityUIPlacementsV1}} {
+		owner.presence.Capabilities = capabilities
+		if got := slices.Contains(hub.hello().Features, feature); got != (len(capabilities) == 2) {
+			t.Fatalf("public owner capabilities %v: entry presentation %v", capabilities, got)
+		}
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPatch} {
+		code, body := call(t, hub.routes(), method, assistantwire.UIPlacementsPath+"?view="+feature, hub.cfg.Token, "{}")
+		if code != http.StatusServiceUnavailable || body["code"] != assistantwire.CodeUIPlacementsUnavailable {
+			t.Fatalf("%s silently fell back to a downgraded Manager: %d %v", method, code, body)
+		}
+	}
+}
+
+func TestEntryPresentationManagerRelay(t *testing.T) {
+	hub := newTestHub(t)
+	connectAssistant(t, hub, &platformtest.MemStore{})
+	const feature = "ui_placements_entry_presentation_v1"
+	if !slices.Contains(hub.hello().Features, feature) {
+		t.Fatal("the connected placement owner did not offer entry presentation")
+	}
+	mux := hub.routes()
+	for _, query := range []string{"", "?view=" + feature} {
+		code, out := call(t, mux, http.MethodGet, assistantwire.UIPlacementsPath+query, hub.cfg.Token, "")
+		rec, _ := out["recommendation"].(map[string]any)
+		_, choices := rec["entry_choices"]
+		if code != http.StatusOK || choices != (query != "") {
+			t.Fatalf("GET %q: status %d, choices %t", query, code, choices)
 		}
 	}
 }

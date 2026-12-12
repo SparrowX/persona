@@ -421,7 +421,6 @@ export class DemoRepository extends HubRepository {
   private interactionsData: DemoRecord[] = [];
   private todoDecisionsData: Map<string, DemoRecord[]> = new Map();
   private nextSuggestionsEnabled: boolean = true;
-  private todosV2Flag: boolean = true;
   private timelineHighlightsFlag: boolean = false;
   private tasksKernelFlag: boolean = false;
   private intelligentUIV1Flag: boolean = false;
@@ -554,7 +553,6 @@ export class DemoRepository extends HubRepository {
   reset(): void {
     this.defaultChatPermission='default';this.inboxModelBinding={};this.inboxModelRevision=0;
     this.nextSuggestionsEnabled = true; this.settledRuleSuggestions = new Set(); this.todoDecisionsData = new Map();
-    this.todosV2Flag = true;
     this.timelineHighlightsFlag = false;
     this.tasksKernelFlag = false;
     this.intelligentUIV1Flag = false;
@@ -1808,7 +1806,6 @@ export class DemoRepository extends HubRepository {
     return this.history(row);
   }
 
-  todosV2Enabled(): boolean { return this.todosV2Flag; }
   timelineHighlightsEnabled(): boolean { return this.timelineHighlightsFlag; }
   tasksKernelEnabled(): boolean { return this.tasksKernelFlag; }
   intelligentUIV1Enabled(): boolean { return this.intelligentUIV1Flag; }
@@ -2213,8 +2210,6 @@ export class DemoRepository extends HubRepository {
         'owner_reply_approval',
         'persistent_owner_action_cards',
         'owner_reply_approval_phrases',
-        'todos_v2',
-        'expected_todos_v2',
         'timeline_highlights',
         'expected_timeline_highlights',
         'tasks_kernel',
@@ -2238,14 +2233,6 @@ export class DemoRepository extends HubRepository {
       const keys = Object.keys(body);
       if (!keys.length || keys.some((k: string) => !allowed.includes(k))) {
         throw new HttpFailure(400, 'demo_invalid_input');
-      }
-      if (Wire.has(body, 'expected_todos_v2')) {
-        if (typeof body['expected_todos_v2'] !== 'boolean') throw new HttpFailure(400, 'demo_invalid_input');
-        if (body['expected_todos_v2'] !== this.todosV2Flag) throw new HttpFailure(409, 'configuration_conflict');
-      }
-      if (Wire.has(body, 'todos_v2')) {
-        if (typeof body['todos_v2'] !== 'boolean') throw new HttpFailure(400, 'demo_invalid_input');
-        this.todosV2Flag = body['todos_v2'] === true;
       }
       if (Wire.has(body, 'expected_timeline_highlights')) {
         if (typeof body['expected_timeline_highlights'] !== 'boolean') throw new HttpFailure(400, 'demo_invalid_input');
@@ -2431,7 +2418,7 @@ export class DemoRepository extends HubRepository {
           this.ownerReplyApproval,
           this.persistentOwnerActionCards,
           this.ownerReplyApprovalPhrases.slice(),
-          this.todosV2Flag,
+          true,
           this.timelineHighlightsFlag,
           this.tasksKernelFlag,
           this.intelligentUIV1Flag,

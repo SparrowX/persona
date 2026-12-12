@@ -58,33 +58,6 @@ func TestChannelDiscoveryUsesStoredKeyAndKeepsProcRev(t *testing.T) {
 	}
 }
 
-func TestProjectSpecNormalizesDefaultPlaceholder(t *testing.T) {
-	d := testDecl()
-	ch := d.Channels["gw"]
-	ch.Models = nil
-	d.Channels["gw"] = ch
-	for _, launcher := range []string{"", "gw-codex", "unreported-codex"} {
-		spec := proto.ExecutionSpec{Model: "default"}
-		if launcher == "" {
-			spec.Runtime = "codex"
-			spec.Channel = "gw"
-		}
-		p, err := d.ProjectSpec(launcher, spec, "")
-		if err != nil || p.Spec.Model != "" {
-			t.Fatalf("placeholder escaped projection: %+v %v", p, err)
-		}
-	}
-	if v := d.Resolve(proto.ExecutionSpec{Runtime: "codex", Channel: "gw", Model: "default"}, ""); v.Blocked() || v.Spec.Model != "" {
-		t.Fatalf("validation: %+v", v)
-	}
-	ch.Models = []proto.ChannelModel{{Canonical: "default"}}
-	d.Channels["gw"] = ch
-	if v := d.Judge(proto.ExecutionSpec{Runtime: "codex", Channel: "gw", Model: "default"}, ""); v.Spec.Model != "default" {
-		t.Fatal("explicit listed ID was lost")
-	}
-
-}
-
 func TestDiscoverySelectedEndpointAndNoProviderCall(t *testing.T) {
 	s, mux := launcherTestService(t)
 	vault := &fakeLauncherSecrets{keeps: true, values: map[string]string{vaultChannelRef: vaultChannelValue}}

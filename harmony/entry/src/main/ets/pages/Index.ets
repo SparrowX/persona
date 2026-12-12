@@ -3410,13 +3410,26 @@ struct Index {
     while (this.defaultMainPending && current()) await new Promise<void>((resolve) => this.mainReadWaiters.push(resolve));
     if (current()) await this.resolveMainDestination();
   }
-  private newConversation(machineId: string = ''): void {
+  private async newConversation(machineId: string = '', draftText: string = ''): Promise<void> {
     this.navigationIntent++;
-    const scope = this.model.scope(), generation = this.model.connectionGeneration(), ownerKey = JSON.stringify([scope, generation]);
+    const owner = this.model, scope = owner.scope(), generation = owner.connectionGeneration(), ownerKey = JSON.stringify([scope, generation]);
     this.creatingConversations.set(ownerKey, (this.creatingConversations.get(ownerKey) || 0) + 1);
-    this.model.newConversation(machineId).then((row: ResourceRow) => { if (this.model.owns(generation, scope)) this.pushChat(row); })
-      .catch((error: Error) => { if (this.model.owns(generation, scope)) this.model.reportError(error); })
-      .finally(() => { const remaining = (this.creatingConversations.get(ownerKey) || 1) - 1; if (remaining) this.creatingConversations.set(ownerKey, remaining); else this.creatingConversations.delete(ownerKey); });
+    try {
+      const row = await owner.newConversation(machineId);
+      if (this.model !== owner || !owner.owns(generation, scope)) return;
+      if (draftText) {
+        if (owner.selected.key() !== row.key() || row.id === owner.mainId) return;
+        owner.updateDraft(draftText);
+        this.stack.clear();
+      }
+      this.pushChat(row);
+    } catch (error) {
+      if (this.model === owner && owner.owns(generation, scope)) owner.reportError(error as Error);
+    } finally {
+      const remaining = (this.creatingConversations.get(ownerKey) || 1) - 1;
+      if (remaining) this.creatingConversations.set(ownerKey, remaining);
+      else this.creatingConversations.delete(ownerKey);
+    }
   }
   private openResources(kind: string): void { this.resourceKind = kind; this.model.listResources(kind); this.stack.pushPath({ name: 'resources', param: kind }); this.savePath(); }
   private normalizeSettingsPage(page: string): string { return resolveSettingsRouteTarget(page); }
@@ -3511,49 +3524,18 @@ struct Index {
   }
   private async handoffComposeToAssistant(owner: ClientModel, draftText: string): Promise<void> {
     if (!draftText.trim() || Array.from(draftText).length > 8000) return;
-    if (owner.profile.id && (this.model.profile.id !== owner.profile.id || this.model.profile.manager !== owner.profile.manager)) {
-      await this.model.selectListedManager(owner.profile.manager, this.model.scope()).catch(() => {});
+    if (owner.profile.id && owner.scope() !== this.model.scope()) {
+      await this.model.selectListedManager(owner.profile.manager, this.model.scope());
+      if (owner.scope() !== this.model.scope()) return;
     }
-    const targetOwner = this.model, scope = targetOwner.scope(), generation = targetOwner.connectionGeneration();
-    const profileScope = targetOwner.demo ? 'demo' : targetOwner.profile.id;
-    // Arm pendingComposeDraft before routing so ClientModel.select() applies Replace mode
-    // deterministically once draftLoading completes without spawning secondary chats.
-    targetOwner.setPendingComposeDraft(profileScope, draftText);
     this.spacesShown = false;
     this.phoneSettingsShown = false;
-    if (this.model.section !== 0) {
-      this.changeSection(0);
-    } else {
-      this.stack.clear();
-      this.savePath();
+    if (this.model.section !== 0) this.changeSection(0);
+    if (this.shownName === 'conversation' && this.detailModel === this.model && this.model.isNewConversation()) {
+      this.model.updateDraft(draftText);
+      return;
     }
-    if (this.model !== targetOwner || !targetOwner.owns(generation, scope)) return;
-    try {
-      if (targetOwner.connected) {
-        const mainRow = await targetOwner.openMain();
-        if (this.model !== targetOwner || !targetOwner.owns(generation, scope)) return;
-        this.pushChat(mainRow);
-      } else {
-        const cachedMain = targetOwner.conversations.find((item: ResourceRow) =>
-          item.id === targetOwner.mainId && (!targetOwner.mainMachineId || item.machine === targetOwner.mainMachineId));
-        if (cachedMain) {
-          await targetOwner.select(cachedMain);
-          if (this.model === targetOwner && targetOwner.owns(generation, scope)) {
-            this.pushChat(cachedMain);
-          }
-        }
-      }
-      if (this.model === targetOwner && targetOwner.owns(generation, scope) && targetOwner.hasPendingComposeDraft() && !targetOwner.draftLoading) {
-        targetOwner.consumePendingComposeDraftNow();
-      }
-    } catch (_) {
-      if (this.model === targetOwner && targetOwner.owns(generation, scope)) {
-        await this.openMain();
-        if (this.model === targetOwner && targetOwner.owns(generation, scope) && targetOwner.hasPendingComposeDraft() && !targetOwner.draftLoading) {
-          targetOwner.consumePendingComposeDraftNow();
-        }
-      }
-    }
+    await this.newConversation('', draftText);
   }
   private extensionMenus(name: string, param: Object): NavigationMenuItem[] { return [{ value: tr('refresh'), symbolIcon: new SymbolGlyphModifier($r('sys.symbol.arrow_clockwise')), action: () => { if (this.activeChild === this.childKey(name, param)) this.extensionRefreshRevision++; } }]; }
   private settingsKind(param: Object): string { return NavigationContext.from('settings', param as string).page; }

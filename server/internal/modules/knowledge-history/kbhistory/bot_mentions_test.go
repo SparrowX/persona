@@ -216,7 +216,7 @@ func TestHistoryPositionalDroppedBotAnchorDoesNotCoverOverlappingHumanGap(t *tes
 	}
 	ht.d.source = testSource
 	ht.d.info = src.info
-	ht.d.pacer = newHistoryPacer(PaceFor(ht.cfg.Sources[0]), ht.d.rng, time.UTC, ht.clock.Now(), time.Time{})
+	ht.d.remotePacer = newHistoryPacer(PaceFor(ht.cfg.Sources[0]), ht.d.rng, time.UTC, ht.clock.Now(), time.Time{})
 
 	ctx := context.Background()
 	st := &kb.HistoryState{
@@ -323,7 +323,7 @@ func TestHistoryPositionalCoexistingBotAndHumanAnchorsNarrowBotPage(t *testing.T
 	}
 	ht.d.source = testSource
 	ht.d.info = src.info
-	ht.d.pacer = newHistoryPacer(PaceFor(ht.cfg.Sources[0]), ht.d.rng, time.UTC, ht.clock.Now(), time.Time{})
+	ht.d.remotePacer = newHistoryPacer(PaceFor(ht.cfg.Sources[0]), ht.d.rng, time.UTC, ht.clock.Now(), time.Time{})
 
 	ctx := context.Background()
 	// Order the human anchor first so the reverse-indexed Around selection picks pos 100 for the
@@ -472,7 +472,7 @@ func TestHistoryPositionalDroppedAtAllAnchorPreservesOverlappingNamedMention(t *
 	}
 	ht.d.source = testSource
 	ht.d.info = src.info
-	ht.d.pacer = newHistoryPacer(PaceFor(ht.cfg.Sources[0]), ht.d.rng, time.UTC, ht.clock.Now(), time.Time{})
+	ht.d.remotePacer = newHistoryPacer(PaceFor(ht.cfg.Sources[0]), ht.d.rng, time.UTC, ht.clock.Now(), time.Time{})
 
 	ctx := context.Background()
 	st := &kb.HistoryState{

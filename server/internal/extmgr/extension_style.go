@@ -41,3 +41,17 @@ func (ps *extensions) extensionStyleCall(ctx context.Context, id, method string,
 	}
 	return out, nil
 }
+
+// ToneInternalSources are the sources the owner marked internal for the tone cards (docs/assistant/tone-cards.md,
+// "Internal sources"): the internal_sources setting of every enabled extension they granted style.write by name, the
+// extensions that write their cards. The assistant reads it in this process when it resolves a place; none without
+// extensions.
+func (h *Manager) ToneInternalSources(context.Context) []string {
+	if h == nil || h.extensions == nil || h.extensions.reg == nil {
+		return nil
+	}
+	return h.extensions.reg.GrantedSettingStrings(extension.ScopeStyleWrite, toneInternalSourcesKey)
+}
+
+// toneInternalSourcesKey is the setting that lists them.
+const toneInternalSourcesKey = "internal_sources"

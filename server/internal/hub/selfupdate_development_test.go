@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -301,12 +302,9 @@ func TestDevelopmentAppliesOlderProgramBackupThroughSharedInstaller(t *testing.T
 				return json.Unmarshal(encoded, result)
 			}
 			setSessions(machine, proto.Session{SessionID: "busy", Status: proto.StatusWorking})
-			api := http.NewServeMux()
-			u.routes(api)
+			api := h.routes()
 			request := func(path string) *httptest.ResponseRecorder {
-				w := httptest.NewRecorder()
-				api.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, nil))
-				return w
+				return admissionRequest(api, http.MethodPost, path, h.cfg.Token, nil)
 			}
 			if w := request("/api/v1/hub/update/backups/missing/apply"); w.Code != 409 {
 				t.Fatal(w.Code)
@@ -918,6 +916,11 @@ func TestDevelopmentUsesSharedInstallAndPreservesRecovery(t *testing.T) {
 					}
 					artifacts := t.TempDir()
 					script := []byte(fmt.Sprintf("#!/bin/sh\necho %s\necho 'channel release, build %d'\n", input["version"], input["build"]))
+					if failure != "upgrade_policy" {
+						script = bytes.Replace(script, []byte("#!/bin/sh\n"), []byte(`#!/bin/sh
+if [ "$1" = hub ]; then echo '{"format":1,"checks":[]}'; exit; fi
+`), 1)
+					}
 					os.WriteFile(filepath.Join(artifacts, "personad-"+runtime.GOOS+"-"+runtime.GOARCH+".gz"), gz(script), 0600)
 					// The prepared feed can include another registered computer's platform.
 					// It must come from this build even when fleet auto-update is off.
@@ -929,6 +932,7 @@ func TestDevelopmentUsesSharedInstallAndPreservesRecovery(t *testing.T) {
 					if err != nil {
 						return err
 					}
+					manifest.Protocol, manifest.HubPreflight = proto.Protocol, json.RawMessage(`{"format":1}`)
 					if failure == "upgrade_policy" {
 						manifest.HubPreflight = json.RawMessage(`{"format":1,"client":{"min_app_build":1}}`)
 					}
@@ -970,7 +974,7 @@ func TestDevelopmentUsesSharedInstallAndPreservesRecovery(t *testing.T) {
 				}
 			}
 			if failure == "upgrade_policy" {
-				if err := u.beginTarget(t.Context(), true, "latest"); err != nil {
+				if err := u.beginTarget(t.Context(), true, "latest", ""); err != nil {
 					t.Fatal(err)
 				}
 				waitForUpdate(t, u, "latest preflight refusal", func() bool { return u.view().State == "failed" })

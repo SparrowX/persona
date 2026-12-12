@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +12,17 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/upgrade"
 )
+
+func TestReleaseManifestRefusesMinAppOverride(t *testing.T) {
+	err := runRelease([]string{"manifest", "--min-app", "50"})
+	if err == nil || !strings.Contains(err.Error(), "min-app") {
+		t.Fatalf("--min-app is still accepted: %v", err)
+	}
+}
 
 // release manifest no longer takes --min-node: it wrote a key nothing read, so a release could ask for a node order
 // that never happened (docs/operations/hub-update.md, #3226).
@@ -136,6 +147,51 @@ func TestReleaseManifestBetaChannel(t *testing.T) {
 	}
 	if err := runRelease([]string{"verify", "--dir", dir, "--manifest", out}); err != nil {
 		t.Fatal(err)
+	}
+	t.Run("compiled compatibility", func(t *testing.T) {
+		checkReleaseCompatibility(t, dir, out, body)
+	})
+}
+
+func checkReleaseCompatibility(t *testing.T, dir, out string, body []byte) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]int{"protocol": proto.Protocol, "min_app_build": proto.MinAppBuild, "min_client_protocol": proto.MinClientProtocol} {
+		if string(fields[key]) != fmt.Sprint(want) {
+			t.Errorf("%s = %s, want %d", key, fields[key], want)
+		}
+	}
+	declaration, err := upgrade.PublishedHubPolicy()
+	var compact bytes.Buffer
+	if err != nil || json.Compact(&compact, fields["hub_preflight"]) != nil || !bytes.Equal(compact.Bytes(), declaration) {
+		t.Fatalf("release declaration %s, want %s: %v", fields["hub_preflight"], declaration, err)
+	}
+	for _, test := range []struct{ key, value string }{
+		{"protocol", fmt.Sprint(proto.Protocol + 1)}, {"min_app_build", fmt.Sprint(proto.MinAppBuild + 1)},
+		{"min_client_protocol", fmt.Sprint(proto.MinClientProtocol + 1)},
+		{"hub_preflight", fmt.Sprintf(`{"format":1,"client":{"min_client_protocol":%d}}`, proto.MinClientProtocol+1)},
+		{"hub_preflight", `{}`}, {"hub_preflight", ""}, {"protocol", ""}, {"min_app_build", ""}, {"min_client_protocol", ""},
+	} {
+		original := fields[test.key]
+		if test.value == "" {
+			delete(fields, test.key)
+		} else {
+			fields[test.key] = json.RawMessage(test.value)
+		}
+		changed, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(out, changed, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runRelease([]string{"verify", "--dir", dir}); err == nil {
+			t.Errorf("verify accepted %s = %q", test.key, test.value)
+		}
+		fields[test.key] = original
 	}
 }
 

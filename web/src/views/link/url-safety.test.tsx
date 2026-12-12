@@ -293,7 +293,7 @@ describe("Lark media, LarkExtras, profile, OAuth leaveFor, extension homepage, a
     expect(host.querySelector("a")?.getAttribute("href")).toBe("https://example.com/ext");
   });
 
-  it("omits unsafe blocking_pr and repository URLs in TodoRepositoryBindings", async () => {
+  it("omits unsafe repository URLs in TodoRepositoryBindings", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
       revision: 1,
       repositories: [
@@ -315,20 +315,10 @@ describe("Lark media, LarkExtras, profile, OAuth leaveFor, extension homepage, a
             owner="o1"
             todoId="t-1"
             version={1}
-            todosV2
-            repoGate={{
-              state: "blocked",
-              ready_count: 0,
-              target_count: 1,
-              reference_count: 0,
-              blocking_repo: "org/repo",
-              blocking_pr: "javascript:alert(1)",
-            }}
           />,
         ),
       );
       for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
-      expect(host.querySelector('[data-testid="todo-detail-repo-gate-pr"]')).toBeNull();
       expect(host.querySelector('a[href^="javascript:"]')).toBeNull();
     } finally {
       vi.unstubAllGlobals();

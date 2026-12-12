@@ -1,4 +1,6 @@
 {
+  "app_too_old": "このサーバーに接続するには、Persona アプリを更新してください。",
+  "hub_too_old": "このアプリから接続するには、Persona サーバーを更新してください。",
   "broadcast_busy": "進行中の作業",
   "broadcast_error": "Persona サーバーの更新を完了できませんでした。詳細は更新設定を開いて確認してください。",
   "broadcast_held": "Persona サーバーは更新前の手動確認を待っています。",
@@ -46,6 +48,9 @@
   "reason_no_start_other": "新しいバージョンが{count}回起動に失敗しました",
   "reason_marker_unsaved": "更新の起動回数を保存できず、起動失敗の繰り返しを検知できません",
   "rolled_back": "{to}への更新に失敗したため、{from}に戻しました：{reason}",
+  "compatibility_after_build": "ビルド後に端末の互換性を確認します。",
+  "push_clients_title": "サーバーの自動更新を一時停止しました",
+  "push_clients_body": "一部の端末が接続できなくなる可能性があります。対象の端末を確認し、先にアプリを更新するか、サーバーの更新を承認してください。",
   "push_failed_title": "Persona サーバーの更新に失敗しました",
   "push_failed_body": "{why}。このバージョンは今後自動でインストールされません。",
   "reason_no_database": "データベースに接続できません",

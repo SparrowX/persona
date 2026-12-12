@@ -37,6 +37,8 @@ type todosList struct {
 	assistantwire.TodoClosedWindow
 	Todos  []listedTodo             `json:"todos"`
 	Counts assistantwire.TodoCounts `json:"counts"`
+	// TodoWriteSeq is the write high-water mark this list was read at; clients use it before calling a missing task gone.
+	TodoWriteSeq uint64 `json:"todo_write_seq,omitempty"`
 	// Partial: an extension's list left out a to-do it cannot be told about yet (todoUntold), which is not one that
 	// was deleted: read the list again later (#12216). Never on a device's list.
 	Partial bool `json:"partial,omitempty"`

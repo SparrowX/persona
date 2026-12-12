@@ -52,6 +52,7 @@ type Node struct {
 	pollDirNames             pollDirNamesCache
 	agyOutside               agyOutsideCache // the agy processes in terminals no engine runs (agyoutside.go)
 	agyModelPool             *agyModelRunPool
+	agyProfileCalls          map[string]map[chan struct{}]context.CancelFunc
 	segmentStarts            segmentStarts
 	segmentInputs            segmentInputs
 	segmentAuth              segmentAuthLocks
@@ -172,6 +173,8 @@ type Node struct {
 	external *externalAdapterRegistry
 	// repoAdapters holds the machine-local repository registrations read at startup.
 	repoAdapters *repoAdapterRegistry
+	// deliveryVerifiers holds optional fixed gate-status commands read from the node-local trusted config.
+	deliveryVerifiers *deliveryVerifierRegistry
 	// externalStarts contains cancelable initialization only, never the lifetime of an established conversation.
 	externalStarts externalStarts
 	// startOps tracks in-flight and completed op_ids for new-Agent starts (start_op.go, #10674).
@@ -690,6 +693,9 @@ func New(version string) (*Node, error) {
 	if n.repoAdapters, err = loadRepoAdapterRegistry(dir); err != nil {
 		n.logger.Printf("repository adapter configuration rejected: %v", err)
 	}
+	if n.deliveryVerifiers, err = loadDeliveryVerifierRegistryFromEnv(); err != nil {
+		n.logger.Printf("delivery verifier configuration rejected: %v", err)
+	}
 	if n.uid, err = LoadMachineUID(dir); err != nil {
 		n.logger.Printf("machine uid: %v", err) // the hubs then treat this computer as theirs alone
 	}
@@ -737,13 +743,20 @@ func serveStandalone(ctx context.Context, n *Node, config LocalConfig, in io.Rea
 	rh.autoCompanions = n.autoCompanions
 	services, stopLocal := owner.startLocal(ctx, config, rh, nil, n.logf)
 	defer stopLocal()
-	if n.ResidentSocket != "" {
-		n.onPeer = func(p *rpc.Peer) { go n.moveToResident(ctx, p, func() { end(errMovedToResident) }) }
+	// A hub that pings and then falls silent is gone (a half-open link, #30255): the connection ends so that this
+	// process exits and frees the sockets the hub's next node needs (hubWatch, stdio_stop.go).
+	hub, moves := newHubWatch(in, time.Now), n.ResidentSocket != ""
+	n.onPeer = func(p *rpc.Peer) {
+		p.ObserveFrame = hub.observe
+		if moves {
+			go n.moveToResident(ctx, p, func() { end(errMovedToResident) })
+		}
 	}
-	r, release := readUntilDone(ctx, in)
+	go n.watchHub(ctx, hub, hubSilence, end)
+	r, release := readUntilDone(ctx, hub)
 	defer release()
 	err := n.Serve(ctx, r, out, services)
-	if errors.Is(context.Cause(ctx), errMovedToResident) {
+	if cause := context.Cause(ctx); errors.Is(cause, errMovedToResident) || errors.Is(cause, errHubSilent) {
 		return nil
 	}
 	return err
@@ -2194,7 +2207,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// What a start in that host can run (the manager's New Agent and its starts, #8140): where it is an engine
 			// runtime that runs only its own launchers, its providers and what starts elsewhere whatever the host.
 			if h := n.exclusiveRuntime(withStartHost(ctx, p.Host)); h != nil {
-				ls := n.engineHostLaunchers(h)
+				ls := n.withAgyProfileLaunchers(n.engineHostLaunchers(h))
 				if withDesktop, added := n.withDesktopLauncher(ls); added {
 					ls = withDesktop
 				}
@@ -2212,8 +2225,12 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			launcherCache.Lock()
 			ls = launcherCache.list
 			launcherCache.Unlock()
+			ls = n.withAgyProfileLaunchers(ls)
 		} else {
 			ls, err = n.launchers(ctx, forced)
+		}
+		if !forced && slices.ContainsFunc(ls, func(l proto.Launcher) bool { return l.Source == agyProfileSource }) {
+			err = nil
 		}
 		bl := n.runtimes.launchers()
 		if len(bl) > 0 {
@@ -2453,7 +2470,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err := n.startHealthRefusal(ctx, p.Cwd); err != nil {
 			return nil, err
 		}
-		if p.ResumeSessionID == "" {
+		// A launcher may append rules to the first message. Machine rules alone must never start a turn.
+		hasInput := strings.TrimSpace(p.Prompt) != "" || strings.TrimSpace(p.TaskInstructions) != "" ||
+			strings.TrimSpace(p.TaskAttachments) != "" || len(p.Images) > 0
+		if p.ResumeSessionID == "" && hasInput {
 			p.TaskInstructions = n.agentStartRules(p.TaskInstructions)
 		}
 		speed, err := n.prepareSessionStartSpeed(ctx, p.Speed, p.Launcher, p.AgentType, p.Host, p.ResumeSessionID)
@@ -3934,7 +3954,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			WorkGuideMD       string                             `json:"work_guide_md"`
 			WorkGuideFeatures nodeproto.WorkGuideFeatures        `json:"work_guide_features"`
 			ViewsGuideMD      string                             `json:"views_guide_md"`
-			SettingsV2        bool                               `json:"settings_v2"`
+			SettingsV2        *bool                              `json:"settings_v2"`
 			// NonClaude carries runtime-neutral instructions.
 			NonClaude nodeproto.AssistantInstructionVariants `json:"non_claude_instructions"`
 			// ExtensionInstructionsIndex carries opt-in indexed extension instructions and managed reference files.
@@ -4017,7 +4037,8 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			n.assistantPrepared = map[string]assistantPrepareState{}
 		}
 		n.assistantPrepared[key] = assistantPrepareState{connectors: a.Connectors, clis: a.CLIs, workGuide: a.WorkGuideMD != "", workGuideFeatures: a.WorkGuideFeatures,
-			settingsV2: a.SettingsV2, trackKind: trackKindValue(a.TrackKind), categories: prepCats, categoriesKnown: prepCatsKnown, mcpMounts: a.MCPMounts,
+			settingsSkill: a.SettingsV2 == nil || *a.SettingsV2,
+			trackKind:     trackKindValue(a.TrackKind), categories: prepCats, categoriesKnown: prepCatsKnown, mcpMounts: a.MCPMounts,
 			direct: a.Space == nil && a.PromptProfile == promptProfileDirect}
 		n.mu.Unlock()
 		var need []string

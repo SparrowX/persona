@@ -181,11 +181,11 @@ func (s *Service) todoVerdictsWithCopies(ctx context.Context, ids []string, gone
 		if cp, ok := copied[id]; ok {
 			mergeEvidence(ev[id], &cp)
 		}
-		if cs := briefs.convs[briefs.of[id]]; len(cs) > 0 {
+		if cs := briefs.Convs[briefs.Of[id]]; len(cs) > 0 {
 			ev[id].conversations = append(ev[id].conversations, cs...)
 		}
 		queue = append(queue, steps[id]...)
-		for mate := range briefs.on[briefs.of[id]] {
+		for mate := range briefs.On[briefs.Of[id]] {
 			queue = append(queue, mate)
 		}
 	}
@@ -310,7 +310,7 @@ func (s *Service) todoVerdictsWithCopies(ctx context.Context, ids []string, gone
 			for _, c := range steps[id] {
 				v = max(v, verdicts[c])
 			}
-			for mate := range briefs.on[briefs.of[id]] {
+			for mate := range briefs.On[briefs.Of[id]] {
 				v = max(v, verdicts[mate])
 			}
 			if v != verdicts[id] {

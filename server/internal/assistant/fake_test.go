@@ -6,18 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"runtime"
-	"slices"
-	"strings"
-	"sync"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
@@ -33,6 +21,17 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 )
 
 type fakeHub struct {
@@ -74,60 +73,57 @@ type fakeHub struct {
 	modelsLocked       map[string]string                  // launchers.models's locked, by launcher
 	managed            map[string][]proto.ManagedLauncher // what each node was given (launchers.managed)
 	// catalogNodes: the nodes take launchers.catalog (a node from before it answers unknown method); catalog is what each got.
-	catalogNodes bool
-	catalog      map[string][]proto.ManagedLauncher
-	ownServices  map[string]proto.OwnServiceState // launchers.own_service by machine/agent (none: unknown method)
-	presets      []assistantwire.LauncherPreset
-	voice        []assistantwire.VoicePlugin
-	modelExts    []assistantwire.ModelExtension // plugins.models: the extensions granted models (model_rpc.go)
-	needTriage   []string
-	ownModels    bool // the test sets hello.Models itself: no fake model
-
-	dispatchMatch  string                       // optional response from the dispatch overlap judge
-	infoTagModel   bool                         // the service tags with information categories (Service.noInfoTag off)
-	devices        []Device                     // devices.list answers these when set (else one per machine with sessions)
-	devicesFull    bool                         // devices.list says its list is complete (a machine not in it was removed)
-	devicesOther   []string                     // devices.list's ids kept out of it (pending, leaving, absorbed)
-	sessions       map[string][]proto.Session   // by machine: the machines there are
-	sessionsFail   map[string]int               // by machine: sessions.list fails offline this many more times (then recovers)
-	itemsFail      int                          // session.items fails this many more times (then recovers)
-	itemsFailPlain int                          // one-turn completion reads without lazy_images fail this many times
-	items          []proto.Item                 // session.items answers this
-	sentItems      map[string][]proto.Item      // user transcript items written by successful assistant.send calls, by session_id
-	omitSentItems  bool                         // suppress sentItems writes to simulate RPC success without a transcript item
-	page           func(turns int) []proto.Item // when set, session.items answers with this instead (a real transcript's PageTurns)
-	pageTurns      bool                         // and only the last n turns of it to "turns": n, as the node does (else all of it)
-	itemsPage      int                          // > 0: session.items with after_seq pages them by seq, this many a page
-	calls          []DeviceCall
-	known          map[string]bool  // conversations the nodes have
-	made           int              // conversations started, for the next id
-	sends          []map[string]any // assistant.send params, and {"rename": params}
-	prepared       []map[string]any // assistant.prepare params
-	guestPrepared  []map[string]any // assistant.guest_prepare params
-	noGuest        bool             // the node is older than guest conversations: assistant.guest_prepare is unknown
-	larkCLI        bool
-	slowSnapshots  time.Duration // the connectors' live states come this late (nothing: there are none)
-	liveStates     []any         // the connectors' live states (connectors.snapshots), when they come at once
-	liveDelay      time.Duration // liveStates come this late instead (the ask's deadline still holds)
-	snapshotAsks   int           // connectors.snapshots calls
-	hungChannel    string        // the channel whose program never answers a send (hangChannel)
-	replies        []string      // the model's answers, in turn (the last one again when they run out)
-	answers        []fakeAnswer  // how each of those answers comes, in turn (none: at once and whole)
-	modelDown      bool          // the model's gateway answers 502 to the calls replies would answer: asked, never answering
-	modelRequests  int           // every model HTTP request, across all purposes
-	noModel        bool
-	asked          []modelCall
-	pushes         []Notification
-	failNotify     int              // notify.request fails this many more times as when the hub is away and nothing was kept
-	refuseNotify   error            // notify.request is the hub's refusal (answered) while set
-	notifyResult   NotifyResult     // the held/reason answer notify.request returns once it succeeds
-	events         []string         // the type of each event the apps were sent
-	onBroadcast    func()           // runs once an event is recorded, while Broadcast has not returned yet
-	liveEvents     []map[string]any // the meeting_live events as sent
-	snaps          []Snapshot
-
+	catalogNodes         bool
+	catalog              map[string][]proto.ManagedLauncher
+	ownServices          map[string]proto.OwnServiceState // launchers.own_service by machine/agent (none: unknown method)
+	presets              []assistantwire.LauncherPreset
+	voice                []assistantwire.VoicePlugin
+	modelExts            []assistantwire.ModelExtension // plugins.models: the extensions granted models (model_rpc.go)
+	needTriage           []string
+	ownModels            bool                         // the test sets hello.Models itself: no fake model
+	dispatchMatch        string                       // optional response from the dispatch overlap judge
+	infoTagModel         bool                         // the service tags with information categories (Service.noInfoTag off)
+	devices              []Device                     // devices.list answers these when set (else one per machine with sessions)
+	devicesFull          bool                         // devices.list says its list is complete (a machine not in it was removed)
+	devicesOther         []string                     // devices.list's ids kept out of it (pending, leaving, absorbed)
+	sessions             map[string][]proto.Session   // by machine: the machines there are
+	sessionsFail         map[string]int               // by machine: sessions.list fails offline this many more times (then recovers)
+	itemsFail            int                          // session.items fails this many more times (then recovers)
+	itemsFailPlain       int                          // one-turn completion reads without lazy_images fail this many times
+	items                []proto.Item                 // session.items answers this
+	sentItems            map[string][]proto.Item      // user transcript items written by successful assistant.send calls, by session_id
+	omitSentItems        bool                         // suppress sentItems writes to simulate RPC success without a transcript item
+	page                 func(turns int) []proto.Item // when set, session.items answers with this instead (a real transcript's PageTurns)
+	pageTurns            bool                         // and only the last n turns of it to "turns": n, as the node does (else all of it)
+	itemsPage            int                          // > 0: session.items with after_seq pages them by seq, this many a page
+	calls                []DeviceCall
+	known                map[string]bool  // conversations the nodes have
+	made                 int              // conversations started, for the next id
+	sends                []map[string]any // assistant.send params, and {"rename": params}
+	prepared             []map[string]any // assistant.prepare params
+	guestPrepared        []map[string]any // assistant.guest_prepare params
+	noGuest              bool             // the node is older than guest conversations: assistant.guest_prepare is unknown
+	larkCLI              bool
+	slowSnapshots        time.Duration // the connectors' live states come this late (nothing: there are none)
+	liveStates           []any         // the connectors' live states (connectors.snapshots), when they come at once
+	liveDelay            time.Duration // liveStates come this late instead (the ask's deadline still holds)
+	snapshotAsks         int           // connectors.snapshots calls
+	hungChannel          string        // the channel whose program never answers a send (hangChannel)
+	replies              []string      // the model's answers, in turn (the last one again when they run out)
+	answers              []fakeAnswer  // how each of those answers comes, in turn (none: at once and whole)
+	modelDown            bool          // the model's gateway answers 502 to the calls replies would answer: asked, never answering
+	modelRequests        int           // every model HTTP request, across all purposes
+	noModel              bool
+	asked                []modelCall
+	pushes               []Notification
+	failNotify           int              // notify.request fails this many more times as when the hub is away and nothing was kept
+	refuseNotify         error            // notify.request is the hub's refusal (answered) while set
+	notifyResult         NotifyResult     // the held/reason answer notify.request returns once it succeeds
+	events               []string         // the type of each event the apps were sent
+	onBroadcast          func()           // runs once an event is recorded, while Broadcast has not returned yet
+	liveEvents           []map[string]any // the meeting_live events as sent
+	snaps                []Snapshot
 	sessionsContextCheck bool // sessions.list rejects an expired caller context, as a real RPC does
-
 	// Agents a task starts (session.start a1, a2…) and what was sent to them; a machine offline, a node refusing.
 	starts       []map[string]any
 	agentSent    []map[string]any
@@ -159,13 +155,11 @@ type fakeHub struct {
 	stopped      []string         // session.stop's session ids without retire (a cancelled task's agent)
 	retireErr    error
 	tokens       map[string][]map[string]map[string]string // todo.sync_session_tokens, by machine, in order
-
 	// The hub's other apps as a test answers them (answerApp), and the calls they got.
 	apps     map[string]appAnswer
 	blocking map[string]bool // app methods whose answer runs outside the lock (answerAppBlocking)
 	appCalls []AppCall
-
-	inbox *fakeInbox // the inbox's sources (testkit_inbox_test.go); nil: the hub has none
+	inbox    *fakeInbox // the inbox's sources (testkit_inbox_test.go); nil: the hub has none
 	// The Agents business's models (agents_*.go): the triage's answer ("": it fails) and the tab names', what they
 	// were asked; the sessions whose pushes are off, by machine.
 	triage      string
@@ -208,7 +202,6 @@ type fakeHub struct {
 	// elsewhere: the conversations in another profile than meetingProfile, by id: a resume that asks for a config_dir
 	// fails, as the node refuses to move a conversation to another profile
 	elsewhere map[string]bool
-
 	// The launchers' health (launcher_health.go): launchers.check's answers by "machine/launcher" (none: it works),
 	// the checks and repairs asked for, launchers.repair's answer (nil: the node has no such method) and what a repair
 	// does to the checks.
@@ -221,21 +214,19 @@ type fakeHub struct {
 	// context: a check that takes its time; its error is the call's.
 	checkWait func(ctx context.Context) error
 	checkedAt []time.Time
-
 	// checkParams are the launchers.check params in order; oldCheck: the node runs the plain check whatever it is asked
 	// (no assistant_turn in its answer), as one without launcher_check_assistant_turn
 	checkParams []map[string]any
 	oldCheck    bool
-
-	repairs    []map[string]any
-	repairRes  *proto.LauncherRepair
-	onRepair   func(f *fakeHub)
-	onSend     func(f *fakeHub, p map[string]any) // runs (under the fake's lock) after each session.send
-	onSendOnce func(f *fakeHub, p map[string]any) // runs under the fake's lock when a once-only send is accepted
-	onStart    func(f *fakeHub, p map[string]any) // runs (under the fake's lock) when session.start arrives, before slowStart blocks
-	down       map[string]bool                    // machines listed as not connected (devices.list) while f.devices is nil
-	downLists  map[string]int                     // and for how many more devices.list answers a machine is listed so
-	onList     func(f *fakeHub, machine string)   // runs (under the fake's lock) before a sessions.list is answered, which then sends the list as it left it
+	repairs     []map[string]any
+	repairRes   *proto.LauncherRepair
+	onRepair    func(f *fakeHub)
+	onSend      func(f *fakeHub, p map[string]any) // runs (under the fake's lock) after each session.send
+	onSendOnce  func(f *fakeHub, p map[string]any) // runs under the fake's lock when a once-only send is accepted
+	onStart     func(f *fakeHub, p map[string]any) // runs (under the fake's lock) when session.start arrives, before slowStart blocks
+	down        map[string]bool                    // machines listed as not connected (devices.list) while f.devices is nil
+	downLists   map[string]int                     // and for how many more devices.list answers a machine is listed so
+	onList      func(f *fakeHub, machine string)   // runs (under the fake's lock) before a sessions.list is answered, which then sends the list as it left it
 	// onAssistantSend runs (under the fake's lock) when assistant.send arrives, before it is answered
 	onAssistantSend func(f *fakeHub, p map[string]any)
 	// assistantAnswer adds to assistant.send's answer (under the fake's lock): what a node says of a supervision round
@@ -267,7 +258,6 @@ func (f *fakeHub) withMachine() *fakeHub {
 	f.hello.Assistant.MachineID = "server"
 	return f
 }
-
 func (f *fakeHub) Hello(context.Context) (Hello, error) {
 	f.mu.Lock()
 	h, in := f.hello, f.inbox
@@ -312,7 +302,6 @@ type afterListCall struct{}
 func listHooked(ctx context.Context) context.Context {
 	return context.WithValue(ctx, afterListCall{}, true)
 }
-
 func (f *fakeHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == assistantwire.DeviceChannelStart {
 		var request assistantwire.ChannelStartRequest
@@ -449,7 +438,6 @@ func (f *fakeHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 	}
 	return result, err
 }
-
 func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == assistantwire.DeviceLaunchersCheck {
 		f.mu.Lock()
@@ -533,6 +521,8 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 	var a map[string]any
 	_ = json.Unmarshal(p.Params, &a)
 	switch p.Method {
+	case proto.MethodWatchCheck:
+		return json.Marshal(proto.RoutineCheckResult{ExitCode: 0, OutputHash: strings.Repeat("0", 64)})
 	case "fs.stat":
 		var stats []map[string]string
 		for _, path := range a["paths"].([]any) {
@@ -900,7 +890,6 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 	}
 	return json.RawMessage(`{}`), nil
 }
-
 func (f *fakeHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
 	if err := f.hungAppCall(ctx, p); err != nil {
 		return nil, err
@@ -984,7 +973,6 @@ func (f *fakeHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, erro
 	}
 	return nil, fmt.Errorf("unexpected %s %s", p.AppID, p.Method)
 }
-
 func (f *fakeHub) NotifyRequest(_ context.Context, p NotifyRequest) (NotifyResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1003,7 +991,6 @@ func (f *fakeHub) NotifyRequest(_ context.Context, p NotifyRequest) (NotifyResul
 	f.pushes = append(f.pushes, p.Notification)
 	return f.notifyResult, nil
 }
-
 func (f *fakeHub) Broadcast(_ context.Context, b Broadcast) {
 	var ev struct {
 		Type string   `json:"type"`
@@ -1224,17 +1211,12 @@ func (f *fakeHub) eventTypes() string {
 
 var overrideDB, overrideRepos = platformtest.OverrideDB, platformtest.OverrideRepos // store fakes' replacements (#24085)
 
-// memStore is platformtest.MemStore (settings kept as JSON, like Postgres does; no plans or feed, as a hub without a
-// database keeps those in memory, as Service does with no store) with the tables only the root package's tests need:
-// outside directions and channel admissions (testkit_channels_ext_test.go), written with the settings they come with.
+// memStore adds the root package's outside directions to the shared in-memory settings and channel admissions.
 type memStore struct {
-	platformtest.MemStore
+	platformtest.ChannelStore
 	noPlanHistory
-	// mu guards outside and channelAdmissions; it is taken before the embedded store's lock, never after. Stores
-	// that wrap memStore guard state of their own with it too.
-	mu                sync.Mutex
-	outside           map[string]db.OutsideDirection
-	channelAdmissions map[int64]db.ChannelAdmission
+	mu      sync.Mutex
+	outside map[string]db.OutsideDirection
 }
 
 // memStoreOf is a store holding vals, raw.
@@ -1475,17 +1457,14 @@ func newServiceOnOpts(t testing.TB, f *fakeHub, st Store, opts Options) *Service
 func withSettings(t testing.TB, f *fakeHub, s *Service) *Service {
 	t.Helper()
 	t.Cleanup(func() { s.stopReceiptRechecks(); s.waitInboxTaskTerminal(); todosFlush.Delete(s) })
-	s.tpush.mu.Lock()
-	if s.tpush.after == nil { // todosPushSoon's own time.AfterFunc(d, send); a cleanup's todosTold sends it sooner
-		last := new(sync.Map) // under 0, the push still settling: todosPushSoon arms one at a time
+	last := new(sync.Map)                                         // under 0, the push still settling: todosPushSoon arms one at a time
+	if s.tpush.SetAfterIfNil(func(d time.Duration, send func()) { // a cleanup's todosTold sends it sooner
+		run := sync.OnceFunc(send) // once: at d, or from todosTold if sooner
+		last.Store(0, run)
+		time.AfterFunc(d, run)
+	}) {
 		todosFlush.Store(s, last)
-		s.tpush.after = func(d time.Duration, send func()) {
-			run := sync.OnceFunc(send) // once: at d, or from todosTold if sooner
-			last.Store(0, run)
-			time.AfterFunc(d, run)
-		}
 	}
-	s.tpush.mu.Unlock()
 	s.handoffs = newFailingHandoffStore(nil, nil, nil)
 	installTestTrackKinds(s)
 	f.fakeModel(t)
@@ -1934,9 +1913,7 @@ func todosTold(t testing.TB, s *Service) {
 		if last, ok := todosFlush.Load(s); ok && t.Context().Err() != nil { // a cleanup's: t.Context() ends before them
 			last.(*sync.Map).Range(func(k, run any) bool { last.(*sync.Map).Delete(k); go run.(func())(); return true }) // not here: the 5 s below bounds a stuck send
 		}
-		s.tpush.mu.Lock()
-		n := s.tpush.sending
-		s.tpush.mu.Unlock()
+		n := s.tpush.Sending()
 		if n == 0 {
 			return
 		}

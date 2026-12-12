@@ -191,7 +191,7 @@ func managerSentTypes(t *testing.T) []string {
 		}
 		return "", false
 	}
-	for _, pkg := range []string{"assistant", "assistant/saved", "assistant/knowledge", "assistant/settings", "assistant/models", "assistant/views", "assistant/schedule", "assistant/urgentcall", "assistant/topics", "modules/recording", "modules/health", "extmgr", "devices"} {
+	for _, pkg := range []string{"assistant", "assistant/saved", "assistant/knowledge", "assistant/settings", "assistant/models", "assistant/views", "assistant/schedule", "assistant/urgentcall", "assistant/topics", "assistant/sharedresources", "modules/recording", "modules/health", "extmgr", "devices"} {
 		for name, f := range goFiles(t, filepath.Join("..", pkg)) {
 			for _, d := range f.Decls {
 				fn, ok := d.(*ast.FuncDecl)
@@ -233,7 +233,8 @@ func managerSentTypes(t *testing.T) []string {
 						pkg == "assistant" && recv != nil && recv.Name == "s" && sel.Sel.Name == "Event" && len(call.Args) == 2,
 						// a package moved out of assistant sends through the Host's Event, with the same two arguments
 						(pkg == "assistant/saved" || pkg == "assistant/knowledge" || pkg == "assistant/models" || pkg == "assistant/views" ||
-							pkg == "assistant/schedule" || pkg == "assistant/urgentcall") && sel.Sel.Name == "Event" && len(call.Args) == 2,
+							pkg == "assistant/schedule" || pkg == "assistant/urgentcall" || pkg == "assistant/sharedresources") &&
+							sel.Sel.Name == "Event" && len(call.Args) == 2,
 						// the views and topics components send a conversation's events through their Host's
 						// ConversationEvent (#23800, #28116)
 						(pkg == "assistant/views" || pkg == "assistant/topics") && sel.Sel.Name == "ConversationEvent" && len(call.Args) == 3,

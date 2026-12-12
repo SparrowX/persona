@@ -15,6 +15,7 @@ export interface MediaPlayerProps {
   path: string;
   cwd?: string;
   kind: MediaKind;
+  videoRef?: React.Ref<HTMLVideoElement>;
   className?: string;
   compact?: boolean;
   /** The file's real length once the browser has read its header (seconds). */
@@ -28,6 +29,7 @@ export function MediaPlayer({
   path,
   cwd,
   kind,
+  videoRef,
   className,
   compact,
   onDuration,
@@ -94,7 +96,7 @@ export function MediaPlayer({
     );
   if (isHubApiURL(rawInline) && !src) return null;
   return kind === "video" ? (
-    <video src={src} controls preload="metadata" playsInline onError={(e) => onMediaError(e.currentTarget)} onLoadedMetadata={(e) => onLoaded(e.currentTarget)} className={cx("block rounded-[10px] bg-black", className)} />
+    <video ref={videoRef} src={src} controls preload="metadata" playsInline onError={(e) => onMediaError(e.currentTarget)} onLoadedMetadata={(e) => onLoaded(e.currentTarget)} className={cx("block rounded-[10px] bg-black", className)} />
   ) : (
     <audio src={src} controls preload="metadata" onError={(e) => onMediaError(e.currentTarget)} onLoadedMetadata={(e) => onLoaded(e.currentTarget)} className={cx(compact ? "h-9 w-full" : "w-full max-w-[560px]", className)} />
   );

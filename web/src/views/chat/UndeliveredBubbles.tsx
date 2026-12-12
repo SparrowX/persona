@@ -88,7 +88,7 @@ function backgroundBlockerLine(m: UndeliveredMessage): string {
 /** The line under a kept message's bubble. */
 function keptLine(m: UndeliveredMessage, failed: boolean, now: number): string {
   if (m.reason) {
-    const line = m.error || t("lib-outbox.delivery_unknown");
+    const line = m.error || t(m.reason === "queued" ? "chat-undeliveredbubbles.queued_default" : "lib-outbox.delivery_unknown");
     const left = m.reason === "awaiting_receipt" ? secondsLeft(m.deadline, now) : undefined;
     return left === undefined ? line : `${line} · ${t("chat-undeliveredbubbles.time_left", { seconds: left })}`;
   }
@@ -211,29 +211,8 @@ function BackgroundBlockedLine({ mid, sid, m }: { mid: string; sid: string; m: U
   );
 }
 
-/** One expired input in the banner: its words, Resend and Ignore. */
-function ExpiredLine({ mid, sid, m }: { mid: string; sid: string; m: UndeliveredMessage }) {
-  const [busy, run] = useOnce();
-  const words = m.text.trim() || (m.images ? t("chat-undeliveredbubbles.images", { count: m.images }) : "");
-  return (
-    <li data-delivery-expired={m.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-      <span className="min-w-0 flex-1 truncate text-ink-2" title={m.text}>{words}</span>
-      <button type="button" disabled={busy} aria-busy={busy} onClick={() => void run(() => retryUndelivered(mid, sid, m))} className="whitespace-nowrap font-medium text-accent-ink hover:underline [@media(pointer:coarse)]:min-h-11">
-        {t("chat-undeliveredbubbles.resend")}
-      </button>
-      <button type="button" disabled={busy} onClick={() => void run(() => deleteUndelivered(mid, sid, m))} className="whitespace-nowrap text-ink-3 hover:text-ink-2 [@media(pointer:coarse)]:min-h-11">
-        {t("chat-undeliveredbubbles.ignore")}
-      </button>
-    </li>
-  );
-}
-
-/** At most this many expired inputs get their own line in the banner; the rest are counted (their bubbles have it all). */
-const BANNER_EXPIRED_LINES = 3;
-
-/** Over the composer while a logical conversation holds input that has not gone in (#17431): which one waits for its
- *  receipt and how long it still waits, how many wait behind it, and the expired ones with Resend / Ignore. Never an
- *  idle-looking chat that swallowed the message. Nothing for kept or held messages: their bubbles say it. */
+/** Summarize delivery over the composer. Only the original bubble shows the failure and recovery actions,
+ *  so even a long list of expired messages has one set of controls per message. */
 export function DeliveryBanner({ mid, sid, list, compacting }: { mid: string; sid: string; list: readonly UndeliveredMessage[]; compacting?: boolean }) {
   const summary = deliverySummary(list);
   const bgBlocked = list.find(isBackgroundBlocked);
@@ -246,8 +225,6 @@ export function DeliveryBanner({ mid, sid, list, compacting }: { mid: string; si
       behind > 0 ? t("chat-undeliveredbubbles.banner_behind", { count: behind }) : ""].filter(Boolean).join(" ")
     : !compacting && summary.waiting ? t("chat-undeliveredbubbles.banner_queued", { count: summary.waiting }) : "";
   if (!status && !bgBlocked && !summary.expired.length) return null;
-  const shown = summary.expired.slice(0, BANNER_EXPIRED_LINES);
-  const more = summary.expired.length - shown.length;
   return (
     <div data-delivery-banner="" className="flex flex-col gap-1.5 rounded-card border border-line bg-inset px-3 py-2 text-xs">
       {status && (
@@ -257,13 +234,9 @@ export function DeliveryBanner({ mid, sid, list, compacting }: { mid: string; si
       )}
       {bgBlocked && <BackgroundBlockedLine mid={mid} sid={sid} m={bgBlocked} />}
       {summary.expired.length > 0 && (
-        <div role="alert" className="flex min-w-0 flex-col gap-1">
-          <p className="min-w-0 break-words font-medium text-red">{t("chat-undeliveredbubbles.banner_expired", { count: summary.expired.length })}</p>
-          <ul className="flex min-w-0 flex-col gap-1">
-            {shown.map((m) => <ExpiredLine key={m.id} mid={mid} sid={sid} m={m} />)}
-          </ul>
-          {more > 0 && <p className="text-ink-3">{t("chat-undeliveredbubbles.banner_expired_more", { count: more })}</p>}
-        </div>
+        <p data-delivery-status="expired" className="min-w-0 break-words text-ink-2">
+          {t("chat-undeliveredbubbles.banner_expired", { count: summary.expired.length })}
+        </p>
       )}
     </div>
   );

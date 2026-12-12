@@ -72,7 +72,7 @@ func (s *Service) channelRoutes() {
 		s.chans.routingMu.Lock()
 		err := s.appCall(ctx, AppChannels, ChannelsUnbind, map[string]any{"channel": v.ID}, nil)
 		if err == nil {
-			s.forgetChannelTurns(v.ID)
+			err = s.forgetChannelTurns(v.ID)
 			if v.ID == channel.Feishu {
 				s.larkModule().Unpaired()
 			}

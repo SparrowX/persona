@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/larkhost"
@@ -45,23 +46,23 @@ func (s *Service) askTodoQuestions(ctx context.Context, a askTodo) []proto.Quest
 
 func (s *Service) addExpiredQuestionAsks(ctx context.Context, ids map[string]bool, out map[string]todoAsk) {
 	b := &s.askTodos
-	b.mu.Lock()
+	b.Lock()
 	if !s.loadAskTodosLocked(ctx) {
-		b.mu.Unlock()
+		b.Unlock()
 		rejectTodoListCache(ctx)
 		return
 	}
 	var records []askTodo
-	for _, a := range b.list {
+	for _, a := range b.List() {
 		if ids == nil || ids[a.TodoID] {
 			records = append(records, a)
 		}
 	}
-	b.mu.Unlock()
+	b.Unlock()
 	for _, a := range records {
 		t, exists := s.todoNow(a.TodoID)
 		// A default reserves the answer even after its sending claim expires; DueAt alone may only mean a reminder.
-		if !exists || t.DoneAt != nil || a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.held(time.Now()) || len(a.Questions) == 0 {
+		if !exists || t.DoneAt != nil || a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.Held(time.Now()) || len(a.Questions) == 0 {
 			continue
 		}
 		if _, has := out[a.TodoID]; has {
@@ -113,9 +114,9 @@ func (s *Service) openExpiredQuestion(ctx context.Context, id, asked string) (as
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return askTodo{}, Todo{}, false, errAcceptStore
 	}
-	s.askTodos.mu.Lock()
+	s.askTodos.Lock()
 	loaded := s.loadAskTodosLocked(ctx)
-	s.askTodos.mu.Unlock()
+	s.askTodos.Unlock()
 	if !loaded {
 		return askTodo{}, Todo{}, false, errAcceptStore
 	}
@@ -123,7 +124,7 @@ func (s *Service) openExpiredQuestion(ctx context.Context, id, asked string) (as
 	t, open := s.todoNow(id)
 	at, err := time.Parse(time.RFC3339Nano, asked)
 	if !exists || !open || t.DoneAt != nil || err != nil || !at.Equal(a.AskedAt) ||
-		a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.held(time.Now()) {
+		a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.Held(time.Now()) {
 		return askTodo{}, Todo{}, false, nil
 	}
 	return a, t, true, nil
@@ -222,10 +223,10 @@ func (s *Service) chooseExpiredQuestion(ctx context.Context, id, asked, option s
 			// answer already committed in the database cannot be overwritten with an unanswered record.
 			recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			s.askTodos.mu.Lock()
-			s.askTodos.loaded = false
+			s.askTodos.Lock()
+			s.askTodos.SetLoaded(false)
 			loaded := s.loadAskTodosLocked(recoverCtx)
-			s.askTodos.mu.Unlock()
+			s.askTodos.Unlock()
 			if loaded {
 				s.settleAskClaim(recoverCtx, id, false)
 			}
@@ -257,7 +258,7 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 			Source: db.DecisionManual, CreatedAt: now.Add(time.Duration(i) * time.Microsecond)})
 	}
 	msg := relayMsg{From: a.TodoID, FromTitle: "待办「" + title + "」", Tool: askAnswerTool, // i18n-ignore: existing relay label
-		Text: renderAskAnswer(a, s.location(ctx), choices, false, false), At: now, QueuedAt: now}
+		Text: askround.AnswerTo(a, s.location(ctx), choices, false, false, false), At: now, QueuedAt: now}
 	var inserted []db.TodoDecisionRow
 	var doneKeys [][2]string
 	err = func() error {
@@ -265,14 +266,14 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 		// lock order, then guard both settings against concurrent saves until memory follows the commit.
 		s.todos.writing.Lock()
 		defer s.todos.writing.Unlock()
-		s.askTodos.mu.Lock()
-		defer s.askTodos.mu.Unlock()
+		s.askTodos.Lock()
+		defer s.askTodos.Unlock()
 		s.relays.mu.Lock()
 		defer s.relays.mu.Unlock()
 		if !s.relayLocked(ctx) {
 			return errAcceptStore
 		}
-		records := slices.Clone(s.askTodos.list)
+		records := slices.Clone(s.askTodos.List())
 		i := slices.IndexFunc(records, func(r askTodo) bool { return r.TodoID == a.TodoID })
 		if i < 0 {
 			return errAcceptStore
@@ -295,7 +296,8 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 			s.todos.mu.Unlock()
 			return errors.Join(errAcceptStore, err)
 		}
-		s.askTodos.list, s.relays.st = records, relay
+		s.askTodos.SetList(records)
+		s.relays.st = relay
 		s.relays.persisted = cloneRelayState(relay)
 		s.relays.rev++
 		inserted = added

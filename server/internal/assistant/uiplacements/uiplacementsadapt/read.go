@@ -8,7 +8,7 @@ import (
 
 // Read prepares the canonical layout and its effective buckets from one committed setting.
 func Read(current Record, recommendation assistantwire.UIPlacementRecommendation) (assistantwire.UIPlacementState, error) {
-	row, layout, err := decodeRow(current.Stored)
+	row, layout, err := decodeRow(current)
 	if err != nil {
 		return assistantwire.UIPlacementState{}, err
 	}
@@ -17,7 +17,7 @@ func Read(current Record, recommendation assistantwire.UIPlacementRecommendation
 		return assistantwire.UIPlacementState{}, err
 	}
 	state := assistantwire.UIPlacementState{
-		Layout: row.Value().wire(), Recommendation: recommendation, Effective: []assistantwire.UIPlacementBucket{},
+		Layout: row.Value().receipt(current.EntryPresentation), Recommendation: recommendation, Effective: []assistantwire.UIPlacementBucket{},
 	}
 	for _, scope := range projectionScopes(state.Layout, recommendation) {
 		view, failure := outcome.Unpack(uiplacements.Project(layout, rec, uiplacements.ParseScope(string(scope))))
@@ -26,7 +26,17 @@ func Read(current Record, recommendation assistantwire.UIPlacementRecommendation
 		}
 		// Scopes this domain version cannot project remain in the accepted layout and stored row.
 	}
+	row.Value().effectiveComposer(state.Effective, current.EntryPresentation)
 	return state, nil
+}
+
+func (row storedLayout) receipt(unified bool) assistantwire.UIPlacementLayout {
+	layout := row.layout(unified)
+	if !unified {
+		legacyPresentation(layout.Baseline)
+		legacyPresentation(layout.Overrides)
+	}
+	return layout
 }
 
 func projectionScopes(layout assistantwire.UIPlacementLayout, recommendation assistantwire.UIPlacementRecommendation) []assistantwire.UIPlacementScope {
@@ -49,6 +59,9 @@ func projectionScopes(layout assistantwire.UIPlacementLayout, recommendation ass
 		}
 	}
 	for _, choice := range recommendation.VariantChoices {
+		add(choice.Scope)
+	}
+	for _, choice := range recommendation.EntryChoices {
 		add(choice.Scope)
 	}
 	return scopes

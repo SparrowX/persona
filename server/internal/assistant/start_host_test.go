@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
@@ -105,8 +106,8 @@ func TestTaskPlanStartHost(t *testing.T) {
 	}
 }
 
-// A host no Agent starts in is refused when the task is planned, and the companion runs nothing but agy: nothing is
-// started either way.
+// A host no Agent starts in is refused when the task is planned, and so is a launcher the companion cannot run, since
+// the companion runs nothing but agy (#30253): no task is created and nothing is started either way.
 func TestTaskPlanRefusesHostsItCannotStartIn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f := readonlyTaskService(t)
@@ -119,16 +120,12 @@ func TestTaskPlanRefusesHostsItCannotStartIn(t *testing.T) {
 			t.Fatalf("unknown host: %v", err)
 		}
 		task.Launcher, task.Host = "claude", proto.HostAgy
-		if _, err := s.toolTaskPlan(ctx, "host-chat", readonlyTaskArgs(t, task)); err != nil {
-			t.Fatal(err)
+		if _, err := s.toolTaskPlan(ctx, "host-chat", readonlyTaskArgs(t, task)); err == nil ||
+			!strings.Contains(err.Error(), "runs only the Antigravity CLI") || !strings.Contains(err.Error(), "launcher claude") {
+			t.Fatalf("claude on the companion: %v", err)
 		}
-		p := readonlyFeedPlan(t, s, "host-chat")
-		if _, err := s.startPlan(ctx, p.ID, nil, false); err != nil {
-			t.Fatal(err)
-		}
-		synctest.Wait()
-		if got := readonlyFeedPlan(t, s, "host-chat").Tasks[0]; !strings.Contains(got.Error, "runs only the Antigravity CLI") {
-			t.Fatalf("claude on the companion = %+v", got)
+		if _, plans, _ := s.feed(ctx, "host-chat", time.Time{}); len(plans) != 0 {
+			t.Fatalf("a refused task_plan left plans %v", plans)
 		}
 		if hosts := startHosts(f); len(hosts) != 0 {
 			t.Fatalf("a start went to the node: %q", hosts)

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 func prepareAssistantForTest(t *testing.T, n *Node, dir string, connectors []string, clis map[string]string) string {
@@ -161,6 +162,15 @@ func TestAssistantPrepareScopesSkillConsumers(t *testing.T) {
 	}
 }
 
+func TestAssistantSettingsSkillDefaultCapability(t *testing.T) {
+	node, _ := testNode(t)
+	info := node.info(t.Context())
+	const capability = "assistant_settings_skill_default"
+	if !slices.Contains(info.Capabilities, capability) || slices.Contains(nodeproto.Required, capability) {
+		t.Fatalf("node.info must advertise %q as optional", capability)
+	}
+}
+
 func TestAssistantPrepareSettingsSkill(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
 	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
@@ -169,6 +179,16 @@ func TestAssistantPrepareSettingsSkill(t *testing.T) {
 	const mainDir, otherDir = ".persona/assistant", ".persona/managers/other/assistant"
 	main := prepareAssistantForTest(t, n, mainDir, nil, nil)
 	other := prepareAssistantForTest(t, n, otherDir, nil, nil)
+	prepareMain := func(flag any) {
+		t.Helper()
+		params, err := json.Marshal(map[string]any{"dir": mainDir, "claude_md": "# Example", "settings_v2": flag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.handle(t.Context(), "assistant.prepare", params); err != nil {
+			t.Fatal(err)
+		}
+	}
 	check := func(cwd string, want bool) {
 		t.Helper()
 		for _, root := range []string{".claude", ".agents"} {
@@ -184,22 +204,23 @@ func TestAssistantPrepareSettingsSkill(t *testing.T) {
 			}
 		}
 	}
-	check(main, false)
-	old := &assistantProc{agent: "claude", cwd: main, instructions: instructionsDigest(main)}
-	if _, err := n.handle(t.Context(), "assistant.prepare", json.RawMessage(`{"dir":".persona/assistant","claude_md":"# Example","settings_v2":true}`)); err != nil {
-		t.Fatal(err)
-	}
 	check(main, true)
-	check(other, false)
-	if !old.instructionsStale() {
-		t.Fatal("a warm Claude process did not see the newly installed guide")
-	}
 	enabled := &assistantProc{agent: "claude", cwd: main, instructions: instructionsDigest(main)}
-	prepareAssistantForTest(t, n, mainDir, nil, nil) // an omitted flag means off
+	prepareMain(false)
 	check(main, false)
-	if !enabled.instructionsStale() || old.instructionsStale() {
-		t.Fatal("rollback must invalidate the enabled process and restore the legacy instruction digest")
+	check(other, true)
+	if !enabled.instructionsStale() {
+		t.Fatal("disabling the guide did not invalidate the warm process")
 	}
+	disabled := &assistantProc{agent: "claude", cwd: main, instructions: instructionsDigest(main)}
+	prepareMain(true)
+	check(main, true)
+	if !disabled.instructionsStale() || enabled.instructionsStale() {
+		t.Fatal("explicit true must restore the same instructions as an omitted flag")
+	}
+	prepareMain(false)
+	prepareMain(nil)
+	check(main, true)
 }
 
 func TestSkillsListPreparedDirectoryFallback(t *testing.T) {

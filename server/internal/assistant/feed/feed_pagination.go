@@ -48,7 +48,7 @@ func (s *Component) Page(ctx context.Context, conversation string, since time.Ti
 			return nil, "", err
 		}
 		for _, row := range rows {
-			items = append(items, assistantwire.FeedItem(row))
+			items = append(items, feedwindow.FeedItemOfRow(row))
 		}
 	} else {
 		items = s.host.KeptFeed(conversation, func(it assistantwire.FeedItem, planAt *time.Time, _ bool) bool {
@@ -79,7 +79,7 @@ func (s *Component) OpenFeed(ctx context.Context, conversation string, before ti
 			return nil, err
 		}
 		for _, row := range rows {
-			items = append(items, assistantwire.FeedItem(row))
+			items = append(items, feedwindow.FeedItemOfRow(row))
 		}
 	} else {
 		openPlans := map[string]bool{}

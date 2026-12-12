@@ -102,6 +102,39 @@ func TestRunDrainsRestartEventAndClose(t *testing.T) {
 	requireNoError(t, te.err)
 }
 
+func TestSwitchClosesOldSocketAndReapsSlotBeforeServing(t *testing.T) {
+	edge := startEdge(t, "v1", nil)
+	old, err := Status(edge.control)
+	requireNoError(t, err)
+	if old.PID <= 0 {
+		t.Fatal("no running slot")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, edge.url+"/restart-events", nil)
+	requireNoError(t, err)
+	defer conn.CloseNow()
+	result := make(chan error, 1)
+	go func() {
+		var event proto.HubRestartingEvent
+		if err := wsjson.Read(ctx, conn, &event); err != nil {
+			result <- err
+			return
+		}
+		_, _, err := conn.Read(ctx)
+		result <- err
+	}()
+	next, err := Switch(edge.control, edge.binary("v2"), edge.binary("v1"), 10*time.Second, nil)
+	requireNoError(t, err)
+	if next.Build != 2 || !errors.Is(syscall.Kill(old.PID, 0), syscall.ESRCH) {
+		t.Fatal("new slot served before the old process exited")
+	}
+	if err := <-result; websocket.CloseStatus(err) != websocket.StatusGoingAway {
+		t.Fatalf("old connection did not close on handover: %v", err)
+	}
+	edge.waitFor("v2")
+}
+
 func TestRunRestartsOnlySlotWithBrokenControl(t *testing.T) {
 	for _, mode := range []string{"reply", "eof"} {
 		t.Run(mode, func(t *testing.T) {

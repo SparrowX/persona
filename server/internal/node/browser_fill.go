@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +34,9 @@ import (
 //
 //   - The script's page.fill(target, {secret}) marks the target and asks this node over a socket of the call's own
 //     (browserSecretModeJS). The node fills the field from an ego process with a script of its own (fillScript): the
-//     field's document must be of the approved site, and the field an <input> whose type fits the value's kind.
+//     field's document must be of the approved site, and the field an <input> whose type fits the value's kind. A
+//     field inside a frame of another origin is filled only when that frame's own origin is on every item's websites
+//     (browser_fill_frame.go).
 //   - While the call runs, its page and task offer navigation, waits, clicks, plain typing and snapshots only: no
 //     page JavaScript, CDP, screenshots or clipboard (browserSecretModeJS).
 //   - When it ends, another ego process of the node's empties every field a secret went into and takes the screenshot
@@ -153,6 +156,8 @@ type sessionFills struct {
 	until time.Time
 	// unclear: a call's clearing did not finish; the next call clears first and runs restricted until it has.
 	unclear bool
+	// frames: a call filled inside a frame of another origin; clearings reach into frames too until one finishes.
+	frames bool
 }
 
 var browserFillMemory = &fillMemory{m: map[string]*sessionFills{}}
@@ -212,6 +217,21 @@ func (f *fillMemory) setUnclear(session string, unclear bool) {
 	}
 }
 
+func (f *fillMemory) setFrames(session string, frames bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s := f.sessionLocked(session, time.Now()); s != nil {
+		s.frames = frames
+	}
+}
+
+func (f *fillMemory) hasFrames(session string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sessionLocked(session, time.Now())
+	return s != nil && s.frames
+}
+
 func (f *fillMemory) isUnclear(session string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -240,11 +260,12 @@ func scrubText(scrub *secretScrubber, text string) string {
 
 // ---- one call's fills ----
 
-// browserFill is one browser call's fills: its values by reference, the site they may go to, and the socket its
-// script asks on.
+// browserFill is one browser call's fills: its values by reference, the site they may go to, each item's websites (a
+// frame of another origin must be on every list; none from an older manager), and the socket its script asks on.
 type browserFill struct {
 	bin, session, site, sock string
 	items                    []proto.BrowserSecretItem
+	frameSites               [][]string
 	values                   [][]byte
 	ln                       net.Listener
 	mu                       sync.Mutex // one fill at a time
@@ -276,6 +297,9 @@ func startBrowserFill(bin, dir, session string, sec proto.BrowserSecretFill) (*b
 			return nil, errors.New("browser.call: a secret item is not a reference")
 		}
 	}
+	if n := len(sec.FrameWebsites); n != 0 && n != len(sec.Items) {
+		return nil, errors.New("browser.call: secrets need one list of frame websites per reference")
+	}
 	values := fillStage().takeFill(sec.Ticket)
 	if values == nil {
 		return nil, &fillGone{}
@@ -298,7 +322,8 @@ func startBrowserFill(bin, dir, session string, sec proto.BrowserSecretFill) (*b
 		clearValues(values)
 		return nil, fmt.Errorf("browser.call: open the fill socket: %w", err)
 	}
-	f := &browserFill{bin: bin, session: session, site: site, sock: sock, items: sec.Items, values: values, ln: ln, done: make(chan struct{})}
+	f := &browserFill{bin: bin, session: session, site: site, sock: sock, items: sec.Items, frameSites: sec.FrameWebsites, values: values,
+		ln: ln, done: make(chan struct{})}
 	browserFillMemory.remember(session, values...) // handed over: hidden from now on, the call's own output included
 	return f, nil
 }
@@ -323,12 +348,14 @@ func (f *browserFill) serve(ctx context.Context) {
 }
 
 // fillRequest is one line a script sends: fill the field it marked (nonce) on page label with ref's value, as the
-// current one-time code when otp.
+// current one-time code when otp. With frame, the mark is on the element of a frame of another origin, and the field
+// is the one focused inside it (fillInFrame).
 type fillRequest struct {
 	Label string `json:"label"`
 	Nonce string `json:"nonce"`
 	Ref   string `json:"ref"`
 	OTP   bool   `json:"otp"`
+	Frame bool   `json:"frame"`
 }
 
 // fillReply is the node's answer: never a value.
@@ -380,11 +407,17 @@ func (f *browserFill) fill(ctx context.Context, req fillRequest) fillReply {
 		defer clear(value)
 	}
 	types := fillTypes(kind, otp)
-	script := fillScript(f.session, req.Label, req.Nonce, f.site, value, types)
-	defer clear(script)
 	cctx, cancel := context.WithTimeout(ctx, fillStepTimeout)
 	defer cancel()
-	outcome, err := runFillScript(cctx, f.bin, script)
+	var outcome map[string]any
+	var err error
+	if req.Frame {
+		outcome, err = f.fillInFrame(cctx, req, value, types)
+	} else {
+		script := fillScript(f.session, req.Label, req.Nonce, f.site, value, types)
+		defer clear(script)
+		outcome, err = runFillScript(cctx, f.bin, script)
+	}
 	if err != nil {
 		return fillReply{Code: "failed", Error: "the browser could not fill the field"}
 	}
@@ -414,7 +447,15 @@ func fillRefusal(code string, outcome map[string]any, site string, types []strin
 		origin, _ := outcome["origin"].(string)
 		return fmt.Sprintf("the field is on %s, not on %s, the site the user approved: nothing was filled", clipText(origin, 200), site)
 	case "element":
-		return "only an <input> field takes a secret"
+		tag, _ := outcome["tag"].(string)
+		if tag == "" {
+			tag = "element"
+		}
+		got := "<" + clipText(tag, 40)
+		if t, _ := outcome["type"].(string); t != "" {
+			got += fmt.Sprintf(" type=%q", clipText(t, 40))
+		}
+		return "after focusing that target, focus was on a " + got + ">, not an <input>: target the <input> itself (for example input[type=password]) and try again"
 	case "type":
 		got, _ := outcome["type"].(string)
 		return fmt.Sprintf("this value goes only into a field of type %s, not %q", strings.Join(types, ", "), clipText(got, 40))
@@ -424,6 +465,14 @@ func fillRefusal(code string, outcome map[string]any, site string, types []strin
 		return "the field is gone (the page changed): take a new snapshot and try again"
 	case "short":
 		return "the field did not take the whole value (it may limit its length); it was emptied"
+	case "none":
+		return "that target could not be focused"
+	case "frame":
+		return "the field is inside a frame Persona cannot reach from the page (a frame of another site, or a frame inside one): nothing was filled"
+	case "frame_site":
+		origin, _ := outcome["origin"].(string)
+		return fmt.Sprintf("the field is inside a frame on %s, which is not on the websites saved for every item of this call: nothing was filled",
+			clipText(origin, 200))
 	}
 	return "the browser could not fill the field"
 }
@@ -447,13 +496,14 @@ func (f *browserFill) count() int {
 }
 
 // secretModeJS is the call's restricted page with fills through its socket (browserSecretModeJS), for browserScript;
-// with no references, only the restrictions (an earlier call's fields not cleared yet).
-func secretModeJS(sock string, refs []string) string {
+// with no references, only the restrictions (an earlier call's fields not cleared yet). frames: the manager sent the
+// items' websites, so a field inside a frame of another origin is asked of the node instead of refused at once.
+func secretModeJS(sock string, refs []string, frames bool) string {
 	if refs == nil {
 		refs = []string{}
 	}
 	b, _ := json.Marshal(refs)
-	return "const __personaSecret = __personaSecretModeInit(" + jsString(sock) + ", " + string(b) + ");\n"
+	return "const __personaSecret = __personaSecretModeInit(" + jsString(sock) + ", " + string(b) + ", " + strconv.FormatBool(frames) + ");\n"
 }
 
 // runFillScript runs one of the node's own scripts (a fill or a clearing) in ego, and reads the outcome it printed.
@@ -481,19 +531,24 @@ func runFillScript(ctx context.Context, bin string, script []byte) (map[string]a
 	return outcome, nil
 }
 
-// clearFills empties every field a secret went into, in the session's pages (their frames of the same site included),
-// and takes the screenshot to shot when there is one: the end of a call that filled, or before the next call when that
-// did not finish. The count of fields it emptied, and whether every page could be read.
+// clearFills empties every field a secret went into, in the session's pages (their open shadow roots and frames of the
+// same origin included, and every frame the page's session reaches when a fill went into a frame of another origin),
+// and takes the screenshot to shot when there is one: the end of a call that filled, or before the next call when
+// that did not finish. The count of fields it emptied, and whether every page could be read.
 func clearFills(ctx context.Context, bin, session, shot string) (int, error) {
+	frames := browserFillMemory.hasFrames(session)
 	cctx, cancel := context.WithTimeout(ctx, fillStepTimeout)
 	defer cancel()
-	outcome, err := runFillScript(cctx, bin, []byte(clearScript(session, shot)))
+	outcome, err := runFillScript(cctx, bin, []byte(clearScript(session, shot, frames)))
 	if err != nil {
 		return 0, errors.New("the browser did not answer")
 	}
 	cleared, _ := outcome["cleared"].(float64)
 	if failed, _ := outcome["failed"].(float64); failed > 0 {
 		return int(cleared), fmt.Errorf("%d page(s) could not be read", int(failed))
+	}
+	if frames {
+		browserFillMemory.setFrames(session, false)
 	}
 	return int(cleared), nil
 }
@@ -522,14 +577,14 @@ func fillScript(session, label, nonce, site string, value []byte, types []string
     let origin = "", top = "";
     try { origin = el.ownerDocument.location.origin; top = location.origin; } catch (e) {}
     if (origin !== a.site || top !== a.site) return refuse({ code: "site", origin: origin !== a.site ? origin : top });
-    if (el.tagName !== "INPUT") return refuse({ code: "element" });
+    if (el.tagName !== "INPUT") return refuse({ code: "element", tag: String(el.tagName), type: String(el.getAttribute("type") || "") });
     const type = String(el.getAttribute("type") || "text").toLowerCase();
     if (!a.types.includes(type)) return refuse({ code: "type", type });
     if (el.disabled || el.readOnly) return refuse({ code: "disabled" });
     return { code: "ok" };
   }, __in);
   if (!where || where.code !== "ok") {
-    __say({ error: where && where.code || "gone", origin: where && where.origin, type: where && where.type });
+    __say({ error: where && where.code || "gone", origin: where && where.origin, tag: where && where.tag, type: where && where.type });
   } else {
     const __value = `)
 	enc := json.NewEncoder(&b)
@@ -542,7 +597,8 @@ func fillScript(session, label, nonce, site string, value []byte, types []string
       if (!el) return { code: "gone" };
       el.removeAttribute(a.targetAttr);
       el.setAttribute(a.attr, "1");
-      const focused = el.ownerDocument.activeElement;
+      let focused = el.ownerDocument.activeElement;
+      while (focused && focused.shadowRoot && focused.shadowRoot.activeElement) focused = focused.shadowRoot.activeElement;
       if (focused && focused !== el && "value" in focused) focused.setAttribute(a.attr, "1");
       return { code: el.value.length === a.n ? "ok" : "short" };
     }, Object.assign({ n: `)
@@ -557,10 +613,14 @@ func fillScript(session, label, nonce, site string, value []byte, types []string
 	return b.Bytes()
 }
 
-// fillFindJS finds the element marked attr=nonce in a document or its frames of the same site (page JavaScript).
+// fillFindJS finds the element marked attr=nonce in a document, its open shadow roots or its frames of the same site
+// (page JavaScript).
 const fillFindJS = `function find(doc, attr, nonce) {
   const el = doc.querySelector("[" + attr + "=\"" + nonce + "\"]");
   if (el) return el;
+  for (const host of doc.querySelectorAll("*")) {
+    if (host.shadowRoot) { const x = find(host.shadowRoot, attr, nonce); if (x) return x; }
+  }
   for (const f of doc.querySelectorAll("iframe,frame")) {
     let inner = null;
     try { inner = f.contentDocument; } catch (e) {}
@@ -569,9 +629,36 @@ const fillFindJS = `function find(doc, attr, nonce) {
   return null;
 }`
 
-// clearScript empties the fields marked fillAttr in every page of session's task space and, with shot, takes p1's
-// screenshot after; it prints {cleared, failed} after fillMark.
-func clearScript(session, shot string) string {
+// fillEmptyJS empties the fields marked attr in a document, its open shadow roots and its frames of the same origin, and counts them (page
+// JavaScript).
+const fillEmptyJS = `function empty(doc, attr) {
+  let n = 0;
+  for (const el of doc.querySelectorAll("[" + attr + "]")) {
+    try {
+      const view = el.ownerDocument.defaultView;
+      const proto = el.tagName === "TEXTAREA" ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value").set.call(el, "");
+      el.dispatchEvent(new view.Event("input", { bubbles: true }));
+      el.dispatchEvent(new view.Event("change", { bubbles: true }));
+    } catch (e) {
+      try { el.value = ""; } catch (e2) {}
+    }
+    el.removeAttribute(attr);
+    n++;
+  }
+  for (const host of doc.querySelectorAll("*")) if (host.shadowRoot) n += empty(host.shadowRoot, attr);
+  for (const f of doc.querySelectorAll("iframe,frame")) {
+    let inner = null;
+    try { inner = f.contentDocument; } catch (e) {}
+    if (inner) n += empty(inner, attr);
+  }
+  return n;
+}`
+
+// clearScript empties the fields marked fillAttr in every page of session's task space and, with frames, in every
+// frame each page's session reaches (frameClearJS); with shot, it takes p1's screenshot after. It prints {cleared,
+// failed} after fillMark.
+func clearScript(session, shot string, frames bool) string {
 	var b strings.Builder
 	b.WriteString("const __mark = " + jsString(fillMark) + ";\n")
 	b.WriteString("let cleared = 0, failed = 0;\n")
@@ -582,33 +669,15 @@ func clearScript(session, shot string) string {
   for (const p of pages) {
     try {
       cleared += await p.evaluate((attr) => {
-        let n = 0;
-        const empty = (doc) => {
-          for (const el of doc.querySelectorAll("[" + attr + "]")) {
-            try {
-              const view = el.ownerDocument.defaultView;
-              const proto = el.tagName === "TEXTAREA" ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
-              Object.getOwnPropertyDescriptor(proto, "value").set.call(el, "");
-              el.dispatchEvent(new view.Event("input", { bubbles: true }));
-              el.dispatchEvent(new view.Event("change", { bubbles: true }));
-            } catch (e) {
-              try { el.value = ""; } catch (e2) {}
-            }
-            el.removeAttribute(attr);
-            n++;
-          }
-          for (const f of doc.querySelectorAll("iframe,frame")) {
-            let inner = null;
-            try { inner = f.contentDocument; } catch (e) {}
-            if (inner) empty(inner);
-          }
-        };
-        empty(document);
-        return n;
+        const empty = (` + fillEmptyJS + `);
+        return empty(document, attr);
       }, ` + jsString(fillAttr) + `);
     } catch (e) { failed++; }
-  }
 `)
+	if frames {
+		b.WriteString(frameClearJS)
+	}
+	b.WriteString("  }\n")
 	if shot != "" {
 		b.WriteString("  try { await task.page(\"p1\").screenshot({ path: " + jsString(shot) + " }); } catch (e) {}\n")
 	}

@@ -12,11 +12,14 @@ import persona.core.contracts.generated.UIPlacementBucket
 import persona.core.contracts.generated.UIPlacementClearOverride
 import persona.core.contracts.generated.UIPlacementConfirmation
 import persona.core.contracts.generated.UIPlacementEntry
+import persona.core.contracts.generated.UIPlacementEntryChoices
+import persona.core.contracts.generated.UIPlacementEntryVariantID
 import persona.core.contracts.generated.UIPlacementID
 import persona.core.contracts.generated.UIPlacementLeaf
 import persona.core.contracts.generated.UIPlacementMoveBefore
 import persona.core.contracts.generated.UIPlacementRegionID
 import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementSetEntryVariant
 import persona.core.contracts.generated.UIPlacementTarget
 import persona.core.contracts.generated.UIPlacementVariantID
 import persona.core.contracts.generated.UIPlacementVisibility
@@ -26,6 +29,7 @@ data class UIPlacementRegion(
     val id: UIPlacementRegionID,
     val entries: Set<UIPlacementID>,
     val variants: Set<UIPlacementVariantID> = emptySet(),
+    val entryVariants: Map<UIPlacementID, Set<UIPlacementEntryVariantID>> = emptyMap(),
 )
 
 enum class UIPlacementFormFactor(form: String) {
@@ -41,6 +45,7 @@ data class UIPlacementProjection(
     val limit: Int?,
     val variant: UIPlacementVariantID?,
     private val orders: List<List<UIPlacementID>>,
+    val entryChoices: Map<UIPlacementID, UIPlacementEntryChoices>,
 ) {
     fun orders(id: UIPlacementID): Boolean = orders.any { id in it }
 
@@ -71,6 +76,8 @@ fun UIPlacementSnapshot.project(
             entries[entry.id] = entry.copy(
                 binding = entry.binding ?: previous?.binding,
                 visibility = entry.visibility ?: previous?.visibility,
+                slot = entry.slot ?: previous?.slot,
+                variant = entry.variant ?: previous?.variant,
             )
         }
     }
@@ -90,8 +97,42 @@ fun UIPlacementSnapshot.project(
         limit = narrowest.firstNotNullOfOrNull { it.limit },
         variant = narrowest.firstNotNullOfOrNull { it.variant?.takeIf(region.variants::contains) },
         orders = orders,
+        entryChoices = entryChoices(region, form),
     )
     return projection.copy(entries = projection.order(visible) { it.id })
+}
+
+private fun UIPlacementSnapshot.entryChoices(region: UIPlacementRegion, form: UIPlacementFormFactor): Map<UIPlacementID, UIPlacementEntryChoices> {
+    if (!entryPresentation) return emptyMap()
+    return recommendation.entryChoices.orEmpty().filter {
+        it.scope == form.clientScope && it.regionId == region.id && it.id in region.entries
+    }.associateBy { it.id }
+}
+
+class UIPlacementEntryVariantTarget internal constructor(
+    private val target: UIPlacementTarget,
+    val variants: List<UIPlacementEntryVariantID>,
+    val hasOverride: Boolean,
+    private val adoption: UIPlacementAdoptRecommendation?,
+) {
+    fun change(variant: UIPlacementEntryVariantID?): UIPlacementEdit? = when {
+        variant == null && hasOverride -> UIPlacementBatchEdit(listOf(UIPlacementClearOverride(target = target, leaf = UIPlacementLeaf.EntryVariant)))
+        variant != null && variant in variants -> UIPlacementBatchEdit(listOfNotNull(adoption, UIPlacementSetEntryVariant(target = target, variant = variant)))
+        else -> null
+    }
+}
+
+fun UIPlacementSnapshot.entryVariantTarget(region: UIPlacementRegion, form: UIPlacementFormFactor, id: UIPlacementID): UIPlacementEntryVariantTarget? {
+    val native = region.entryVariants[id] ?: return null
+    val variants = entryChoices(region, form)[id]?.variants.orEmpty().filter(native::contains).distinct()
+    if (variants.isEmpty()) return null
+    val entry = visibilityTarget(region, form, id) ?: return null
+    val own = layout.overrides.firstOrNull { it.regionId == region.id && it.scope == form.clientScope }
+    val override = own?.entries?.firstOrNull { it.id == id }?.variant
+    val adoption = entry.confirmations().firstOrNull { it.leaf == UIPlacementLeaf.Binding }?.let {
+        UIPlacementAdoptRecommendation(revision = layout.revision, recommendationDigest = recommendation.digest, confirmed = listOf(it))
+    }
+    return UIPlacementEntryVariantTarget(entry.target, variants, override in variants, adoption)
 }
 
 /** Only visibility of a native entry is editable here. Reset addresses its exact client-layer leaf. */
@@ -141,6 +182,9 @@ fun UIPlacementSnapshot.restoreRegion(region: UIPlacementRegion, form: UIPlaceme
         for (id in region.entries) {
             val entry = visibilityTarget(region, form, id) ?: continue
             if (entry.hasOverride) add(UIPlacementClearOverride(target = entry.target, leaf = UIPlacementLeaf.Visibility))
+            if (entryVariantTarget(region, form, id)?.hasOverride == true) {
+                add(UIPlacementClearOverride(target = entry.target, leaf = UIPlacementLeaf.EntryVariant))
+            }
             if (id in own.order.orEmpty()) add(UIPlacementClearOverride(target = entry.target, leaf = UIPlacementLeaf.Order))
         }
     }

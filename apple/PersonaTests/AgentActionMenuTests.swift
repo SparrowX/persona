@@ -133,6 +133,24 @@ import PersonaWire
         #expect(edited.items.map(\.id) == original.items.map(\.id).filter { !removed.contains($0) })
     }
 
+    @Test func publicLayoutNegotiatesTheSameViewForReadsAndWrites() async throws {
+        let base = UIPlacementHello.feature
+        let view = UIPlacementHello.entryPresentationFeature
+        for features in [[base], [base, view]] {
+            let hello = UIPlacementHello(features: features, owner: nil)
+            let api = APIClient(config: ServerConfig(url: URL(string: "https://hub.invalid")!, token: "t"), transport: { request in
+                let expected = request.path == UIPlacementHello.path && features.contains(view) ? ["view": view] : [:]
+                #expect(request.query == expected)
+                #expect(request.method == (request.body == nil ? "GET" : "PATCH"))
+                return Data()
+            })
+            for patch in [nil, UIPlacementPatch()] {
+                _ = try await api.requestUIPlacements(patch, hello: hello)
+                _ = try await api.requestUIPlacements(patch, hello: hello, privateManager: UIPlacementManagerID("private"))
+            }
+        }
+    }
+
     @Test func placementsHelloAndInvalidationKeepThePublicOwnerIndependentOfTheShownAssistant() throws {
         let helloFrame = Data(#"{"type":"hello","features":["ui_placements_v1"],"ui_placements_owner":{"kind":"hub_public","hub_scope":"example-hub","manager_id":"layout-manager"}}"#.utf8)
         let changeFrame = Data(#"{"type":"ui_placements_changed","owner":{"kind":"hub_public","hub_scope":"example-hub","manager_id":"layout-manager"},"revision":"rev-b","scopes":["ios:compact"]}"#.utf8)

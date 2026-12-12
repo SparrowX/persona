@@ -297,7 +297,7 @@ func (e *Engine) resolveItemID(kind, raw, candidate string, allowDoc func(id str
 	var byTitle []*Item
 	var cands []string
 	for _, it := range items {
-		if strings.TrimSpace(it.Title) == "" || fold != nil && fold[SafeID(it.ID)] != nil {
+		if strings.TrimSpace(it.Title) == "" || fold.folds(it.ID) {
 			continue
 		}
 		if kind == KindDoc && allowDoc != nil && !allowDoc(it.ID) {

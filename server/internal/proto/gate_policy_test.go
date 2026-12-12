@@ -467,10 +467,44 @@ func TestApprovalInlinePreviewSettings(t *testing.T) {
 }
 
 func TestAssistantLarkWithApprovalSettingsOverridesExtension(t *testing.T) {
-	disabled, enabled := false, true
-	cfg := AssistantLark{ApprovalInlinePreview: &enabled, ApprovalInlinePreviewMaxChars: 16000}
+	disabled := false
+	cfg := AssistantLark{ApprovalInlinePreview: ApprovalInlinePreviewOn, ApprovalInlinePreviewMaxChars: 16000}
 	got := cfg.WithApprovalSettings(CommandGatePolicy{AllowLocalDownloadPaths: true}, OutboundVoiceGateMode("strict"), &disabled, nil)
-	if got.ApprovalInlinePreview == nil || *got.ApprovalInlinePreview || got.ApprovalInlinePreviewMaxChars != 8000 || !got.Policy.AllowLocalDownloadPaths || got.OutboundVoiceGate != "strict" {
+	if got.ApprovalInlinePreview != ApprovalInlinePreviewOff || got.ApprovalInlinePreviewMaxChars != 8000 || !got.Policy.AllowLocalDownloadPaths || got.OutboundVoiceGate != "strict" {
 		t.Fatal("manager settings must override extension settings and supply the default cap")
+	}
+	if unset := cfg.WithApprovalSettings(CommandGatePolicy{}, "", nil, nil); unset.ApprovalInlinePreview != "" {
+		t.Fatalf("an owner who never set the switch must leave it unset, got %q", unset.ApprovalInlinePreview)
+	}
+}
+
+func TestApprovalInlinePreviewClosedSet(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		saved *bool
+		want  ApprovalInlinePreview
+		valid bool
+		shown bool
+		wire  string
+	}{
+		{nil, "", false, true, `{}`},
+		{&on, ApprovalInlinePreviewOn, true, true, `{"approval_inline_preview":"on"}`},
+		{&off, ApprovalInlinePreviewOff, true, false, `{"approval_inline_preview":"off"}`},
+	} {
+		got := ApprovalInlinePreviewOf(tc.saved)
+		if got != tc.want || got.Valid() != tc.valid || got.Shown() != tc.shown {
+			t.Fatalf("ApprovalInlinePreviewOf = %q (valid %v, shown %v), want %q", got, got.Valid(), got.Shown(), tc.want)
+		}
+		data, err := json.Marshal(AssistantLark{ApprovalInlinePreview: got})
+		if err != nil || string(data) != tc.wire {
+			t.Fatalf("wire = %s, %v; want %s", data, err, tc.wire)
+		}
+		var back AssistantLark
+		if err := json.Unmarshal(data, &back); err != nil || back.ApprovalInlinePreview != got {
+			t.Fatalf("round trip = %q, %v; want %q", back.ApprovalInlinePreview, err, got)
+		}
+	}
+	if unknown := ApprovalInlinePreview("later"); unknown.Valid() || !unknown.Shown() {
+		t.Fatal("a value this side does not know must read as the default, shown")
 	}
 }

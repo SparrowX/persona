@@ -52,13 +52,12 @@ describe("capabilities-api", () => {
       vi.unstubAllGlobals();
     }
   });
-  it("maps space scene to ordinary visibility role and all to loading_scene", () => {
+  it("maps editable scenes to visibility roles and keeps the all-scenes overview read-only", () => {
     expect(sceneToVisibilityRole("space")).toBe("ordinary");
     expect(sceneToVisibilityRole("ordinary")).toBe("ordinary");
     expect(sceneToVisibilityRole("leader")).toBe("leader");
     expect(sceneToVisibilityRole("main")).toBe("main");
-    expect(sceneToVisibilityRole("all", "main")).toBe("main");
-    expect(sceneToVisibilityRole("all", "space")).toBe("ordinary");
+    expect(sceneToVisibilityRole("all")).toBeUndefined();
   });
 
   it("toggles tool visibility while preserving other roles and sessions", () => {

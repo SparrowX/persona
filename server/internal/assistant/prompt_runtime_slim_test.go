@@ -86,7 +86,7 @@ func TestPromptRuntimeSlim(t *testing.T) {
 		t.Run(variant.key, func(t *testing.T) {
 			before, _ := legacy[variant.key].(string)
 			claude, _ := prepared[variant.key].(string)
-			for _, directive := range []string{"claude -p", "AskUserQuestion", "Monitor", "run_in_background", "~/.claude/projects/", "~/.claude/skills"} {
+			for _, directive := range []string{"claude -p", "AskUserQuestion", "~/.claude/projects/", "~/.claude/skills"} {
 				if !strings.Contains(before, directive) || !strings.Contains(claude, directive) {
 					t.Errorf("Claude guidance %q missing from the legacy or slim Claude prompt", directive)
 				}
@@ -95,6 +95,9 @@ func TestPromptRuntimeSlim(t *testing.T) {
 				}
 			}
 			for _, text := range []string{claude, variant.nonClaude} {
+				if strings.Contains(text, "Monitor") || strings.Contains(text, "run_in_background") {
+					t.Error("waiting guidance belongs in the wait tools")
+				}
 				for _, alias := range []string{"mcp__" + compat.MCPServer, compat.SettingsTool} {
 					if !strings.Contains(before, alias) || strings.Contains(text+policy, alias) {
 						t.Errorf("legacy alias %q should appear only with the switch off", alias)

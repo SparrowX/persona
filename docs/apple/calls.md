@@ -173,12 +173,20 @@ Avatar, no second socket, the binary frames are the extension's PCM.
 - **Show Avatar** (`CallAvatarSwitch`, `call-avatar-switch`): a round toggle opposite Minimize, filled in the shell's
   ink while on and a switch to VoiceOver, shown only on a call with an avatar. On by default and kept on the device for
   every call (`VoiceAvatarPreference`, read once per call). Off, the assistant's own picture shows and nothing of the
-  video is asked for; the avatar still speaks the voice (the hub knows nobody watches from `avatar_view`).
+  video is asked for. Once the app has said `avatar_view{on:false}` the hub speaks the replies as plain voice and ends
+  the avatar's session (`docs/assistant/voice.md` 5.13, "Shown or not"). The app says it right after `ready`, so on a
+  call that starts with Show Avatar off no reply goes through the avatar.
 - **The video comes only while it is seen** (`VoiceAvatar.wanted`): the avatar's place on screen (`VisibleWork`, the
   page in front, the app active, Call Details closed), Show Avatar on, the extension's avatar not `off`, and neither
   Reduce Motion nor Low Power Mode. Then `avatar_view{on:true}` goes on the call's socket and the avatar's own socket
   opens (`/avatar/ws?call=` with `ready.avatar.token`: `call`, as a hub keeps `token` for its own auth, the same route,
-  headers and manager); otherwise `avatar_view{on:false}` and that socket closes. A minimised call has no avatar at all.
+  headers and manager); otherwise `avatar_view{on:false}` and that socket closes. The first goes right after each
+  `ready`, `off` included, as the web's does (#30338; a reconnect is a new conversation at the extension), then one per
+  change, never the same twice. Show Avatar off or the avatar `off` say `off` at once; an `off` that only the screen
+  explains (`seen`) waits up to 1 s (`VoiceAvatar.screenWait`) for the screen, whose visibility comes from its own
+  callback and is `false` until the page appeared (`VisibleWork`), so a shown call says `on` first, never `off` then
+  `on`. A first `off` locks nothing out: the extension tells the app `starting`, never `off`, for an avatar it hides,
+  so Show Avatar turned on mid-call says `on` and opens the socket. A minimised call has no avatar at all.
   A video socket that drops while seen is opened again after 1, 2, then every 4 s; a 404 (`avatar_not_found`: the token
   ended) waits for the next `ready`.
 - **Shown by the voice heard** (`VoiceAvatarSchedule`, pure): every access unit is decoded in order on the decoder's

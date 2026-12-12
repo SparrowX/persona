@@ -74,6 +74,10 @@ export interface ModelProfileTier {
   aliases?: string[];
   host?: string;
   candidate_policy?: string;
+  /** "always": the assistant hands this role's work to an Agent on it. Omitted means the default "prefer". */
+  delegation_mode?: string;
+  /** A hard role constraint: every dispatch on it runs read-only and a write request is refused. */
+  readonly?: boolean;
 }
 
 export interface ModelRole extends ModelProfileTier {

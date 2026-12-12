@@ -28,19 +28,15 @@ import type { Todo } from "../../lib/todos";
 import type { Machine, Session } from "../../lib/types";
 import type { Workspace } from "../../lib/workspace-board";
 import { useStore } from "../../lib/store";
-import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { useCloseOnBack } from "../../lib/back-close";
-import { hasFinePointer, NARROW, PHONE, useMedia } from "../../lib/viewport";
+import { hasFinePointer, NARROW, useMedia } from "../../lib/viewport";
 import { useComposition } from "../../lib/ime";
 import { Icon, type IconName } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
 import { t } from "../../i18n";
 import { matchingSkills, type MentionSkill, type SkillSource } from "../../lib/skill-mentions";
-import {
-  resolveComposerActionsPlacements,
-  type ComposerPlusMenuEntryID,
-  type ResolvedComposerActionsPlacements,
-} from "./composer-actions-placements";
+import type { ComposerPlusMenuEntryID } from "./composer-actions-placements";
+import type { ComposerLayoutPlan } from "./composer-layout/resolve";
 
 export type { SkillCatalogState };
 
@@ -114,10 +110,8 @@ export interface ComposerPanelProps {
   onSearchChange?: (search: string) => void;
   /** Whether a narrow-screen Back gesture closes the `from="plus"` panel; defaults to true. */
   closeOnBack?: boolean;
-  /** Projected `core/composer.actions` placements for `from="plus"` (resolved from live store when omitted). */
-  menuPlacements?: ResolvedComposerActionsPlacements;
-  /** Toolbar-default composer controls (`model`, `dictation`, `context-meter`) placed in `more` for `from="plus"`. */
-  overflowControls?: ReactNode;
+  menuPlacements?: ComposerLayoutPlan;
+  overflowControls?: ReactNode[];
 }
 
 export interface MentionSource {
@@ -620,14 +614,7 @@ function ComposerPanelView({
   hiddenCount,
   skillStatus,
 }: ComposerPanelViewProps) {
-  const publicPlacements = usePublicUIPlacements();
-  const isPhone = useMedia(PHONE);
-  const plusPlacements = useMemo(
-    () => (from !== "plus"
-      ? undefined
-      : menuPlacements ?? resolveComposerActionsPlacements(publicPlacements, isPhone ? "compact" : "regular")),
-    [from, menuPlacements, publicPlacements, isPhone],
-  );
+  const plusPlacements = from === "plus" ? menuPlacements : undefined;
   const searchLabel = t(source?.directions ? "chat-composerpanel.search_assistant" : source?.skills || hasSkillStatus ? "chat-composerpanel.search_skills" : "chat-composerpanel.search");
   const browsing = Boolean(source && browseTarget(q, source.cwd));
   const empty = !q.trim();
@@ -928,15 +915,15 @@ function ComposerPanelView({
           />
         </div>
       )}
-      empty={!entries.length && !(from === "plus" && empty && overflowControls) && !(from === "at" && empty && hiddenCount > 0) && skillStatus !== "loading" && (
+      empty={!entries.length && !(from === "plus" && empty && overflowControls?.length) && !(from === "at" && empty && hiddenCount > 0) && skillStatus !== "loading" && (
         <div className="flex h-9 items-center justify-center text-meta text-ink-3">
           {loading ? t("chat-composerpanel.reading_folder") :
             browsing ? t("chat-composerpanel.no_match_in_folder") : t("chat-composerpanel.no_match")}
         </div>
       )}
       footer={<>
-        {from === "plus" && overflowControls && (
-          <div data-composer-overflow className="mt-1 flex shrink-0 flex-wrap items-center gap-1.5 border-t border-line px-2 pt-1.5 pb-0.5 empty:hidden">
+        {from === "plus" && Boolean(overflowControls?.length) && (
+          <div data-composer-overflow className="mt-1 flex min-h-0 flex-wrap items-center gap-x-3 gap-y-1 overflow-y-auto border-t border-line px-2 py-1.5 empty:hidden">
             {overflowControls}
           </div>
         )}

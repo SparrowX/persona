@@ -101,7 +101,7 @@ func TestReleaseJournalsAllProgramsBeforeReplacingThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u.installCandidate(t.Context(), false, r)
+	u.installCandidate(t.Context(), false, r, nil)
 	if u.view().State != "failed" || len(execs()) != 0 {
 		t.Fatal("partial replacement was restarted")
 	}
@@ -132,7 +132,7 @@ func TestReleaseRetryPreservesPendingProgramRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			u.installCandidate(t.Context(), false, r)
+			u.installCandidate(t.Context(), false, r, nil)
 			path := update.PendingPath(u.dir)
 			if suffix != "" {
 				if err := os.Rename(path, path+suffix); err != nil {
@@ -144,7 +144,7 @@ func TestReleaseRetryPreservesPendingProgramRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			u.installCandidate(t.Context(), false, r)
+			u.installCandidate(t.Context(), false, r, nil)
 			if len(execs()) != 1 {
 				t.Fatal("retried an unresolved installation")
 			}

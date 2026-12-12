@@ -73,7 +73,10 @@ func (d *DB) AppendAssistantEntry(ctx context.Context, e proto.AssistantEntry) (
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO assistant_entries(id,at,supersedes,body) VALUES($1,$2,NULLIF($3,''),$4)`, string(e.ID), e.At, e.Supersedes, b)
-		return err
+		if err != nil {
+			return err
+		}
+		return recordEntryBehavior(ctx, tx, e)
 	})
 	return e, err
 }

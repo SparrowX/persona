@@ -107,7 +107,6 @@ class LabsScreenTest {
                 failUpdate?.invoke(manager, update)?.let { throw it }
                 val current = configs.getValue(manager)
                 val updated = current.copy(
-                    todosV2 = update.todosV2 ?: current.todosV2,
                     timelineHighlights = update.timelineHighlights ?: current.timelineHighlights,
                     agentsHighlights = update.agentsHighlights ?: current.agentsHighlights,
                     collaborationRoles = update.collaborationRoles ?: current.collaborationRoles,
@@ -202,7 +201,7 @@ class LabsScreenTest {
         assistantManagement = management,
     )
 
-    @Test fun labsOmitsRetiredIntegrationSwitchAndKeepsSupportedToggles() {
+    @Test fun labsOmitsGraduatedSwitchesAndKeepsSupportedToggles() {
         val store = AppStyleStore(rule.activity)
         store.setNativeInboxChats(true)
         val repo = FakeAssistantRepo(
@@ -270,6 +269,7 @@ class LabsScreenTest {
         rule.waitForIdle()
         rule.onNodeWithTag("labs-intro").assertExists()
         rule.onNodeWithTag("labs-toggle-integrations_v2").assertDoesNotExist()
+        rule.onNodeWithTag("labs-toggle-todos_v2").assertDoesNotExist()
         rule.onNodeWithTag("labs-toggle-timeline_highlights").assertIsOff().assertIsEnabled().performClick()
         rule.onNodeWithTag("labs-toggle-native_inbox_chats").assertIsOn().assertIsEnabled().performClick()
         rule.waitForIdle()
@@ -290,7 +290,6 @@ class LabsScreenTest {
         val configs = mutableMapOf(
             "assistant" to AssistantConfig(
                 manager = "assistant",
-                todosV2 = true,
                 timelineHighlights = false,
                 agentsHighlights = false,
             ),
@@ -378,7 +377,7 @@ class LabsScreenTest {
         }
         rule.waitForIdle()
         rule.onNodeWithTag("labs-demo-notice").assertIsDisplayed()
-        rule.onNodeWithTag("labs-toggle-todos_v2").assertIsNotEnabled().assertIsOn()
+        rule.onNodeWithTag("labs-toggle-todos_v2").assertDoesNotExist()
         rule.onNodeWithTag("labs-toggle-timeline_highlights").assertIsNotEnabled().assertIsOff()
         assertTrue(management.getManagers.isEmpty())
         assertTrue(management.updates.isEmpty())
@@ -408,14 +407,12 @@ class LabsScreenTest {
             }
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("labs-toggle-todos_v2").assertIsOn()
         rule.onNodeWithTag("labs-toggle-timeline_highlights").assertIsOff()
 
         rule.runOnIdle {
             current = currentAssistantOf("work", "Work")
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("labs-toggle-todos_v2").assertIsOff()
         rule.onNodeWithTag("labs-toggle-timeline_highlights").assertIsOn()
         assertEquals(listOf("assistant", "work"), management.getManagers)
     }
@@ -459,7 +456,6 @@ class LabsScreenTest {
         val state = LabsUiState(
             config = AssistantConfig(
                 manager = "assistant",
-                todosV2 = true,
                 timelineHighlights = false,
                 agentsHighlights = true,
             ),
@@ -491,7 +487,6 @@ class LabsScreenTest {
                 }
                 rule.waitForIdle()
                 rule.onNodeWithText("Labs").assertExists()
-                rule.onNodeWithTag("labs-toggle-todos_v2").assertIsOn()
                 rule.onNodeWithTag("labs-toggle-agents_highlights").assertIsOn()
                 rule.onNodeWithTag("labs-toggle-native_inbox_chats").assertExists()
                 rule.onNodeWithTag("labs-toggle-terminal_native_vt").assertExists()

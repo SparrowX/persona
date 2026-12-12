@@ -14,9 +14,10 @@ import (
 // Record contains either a candidate setting and receipt, or a rejection. The caller publishes the receipt
 // only after committing the candidate setting.
 type Record struct {
-	Stored    json.RawMessage
-	Receipt   *assistantwire.UIPlacementReceipt
-	Rejection *assistantwire.UIPlacementRejection
+	EntryPresentation bool
+	Stored            json.RawMessage
+	Receipt           *assistantwire.UIPlacementReceipt
+	Rejection         *assistantwire.UIPlacementRejection
 }
 
 // Initialize takes the initial baseline supplied by the owner when the row is absent. Call from the owner's
@@ -39,7 +40,7 @@ func Initialize(current Record, owner assistantwire.UIPlacementOwnerRef, revisio
 // Patch evaluates a batch on the row read inside a transaction, returning a replacement only on success.
 // Unknown members in the row stay attached to their original region and entry IDs.
 func Patch(current Record, recommendation assistantwire.UIPlacementRecommendation, request assistantwire.UIPlacementPatch, next assistantwire.UIPlacementRevision) (Record, error) {
-	row, layout, err := decodeRow(current.Stored)
+	row, layout, err := decodeRow(current)
 	if err != nil {
 		return Record{}, err
 	}
@@ -56,22 +57,35 @@ func Patch(current Record, recommendation assistantwire.UIPlacementRecommendatio
 	if d.err != nil {
 		return Record{Rejection: &assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation}}, nil
 	}
+	if current.EntryPresentation {
+		layout, err = row.Value().prepareMoves(layout, rec, request.Operations)
+		if err != nil {
+			return Record{}, err
+		}
+	}
 	result, failure := outcome.Unpack(uiplacements.Decide(layout, rec, batch, fresh))
 	if failure != nil {
 		return Record{Rejection: rejection(failure)}, nil
 	}
 	wire := layoutWire{value: assistantwire.UIPlacementLayout{Owner: row.Value().Owner.Value()}}
 	result.Accept(&wire)
-	encoded, err := json.Marshal(row.With(row.Value().merge(wire.value)))
+	var stored storedLayout
+	if current.EntryPresentation {
+		stored = row.Value().mergeComposer(wire.value)
+	} else {
+		stored = row.Value().merge(wire.value)
+	}
+	encoded, err := json.Marshal(row.With(stored))
 	if err != nil {
 		return Record{}, err
 	}
-	return Record{Stored: encoded, Receipt: &assistantwire.UIPlacementReceipt{Layout: wire.value}}, nil
+	return Record{EntryPresentation: current.EntryPresentation, Stored: encoded,
+		Receipt: &assistantwire.UIPlacementReceipt{Layout: stored.receipt(current.EntryPresentation)}}, nil
 }
 
 // Project returns the effective view for the requested scope using the current recommendation.
 func Project(current Record, recommendation assistantwire.UIPlacementRecommendation, scope assistantwire.UIPlacementScope) ([]assistantwire.UIPlacementBucket, error) {
-	_, layout, err := decodeRow(current.Stored)
+	row, layout, err := decodeRow(current)
 	if err != nil {
 		return nil, err
 	}
@@ -83,16 +97,18 @@ func Project(current Record, recommendation assistantwire.UIPlacementRecommendat
 	if failure != nil {
 		return nil, failureError("projection", failure)
 	}
-	return sheetToWire(view), nil
+	buckets := sheetToWire(view)
+	row.Value().effectiveComposer(buckets, current.EntryPresentation)
+	return buckets, nil
 }
 
-func decodeRow(current json.RawMessage) (settingshape.Preserving[storedLayout], uiplacements.Layout, error) {
+func decodeRow(current Record) (settingshape.Preserving[storedLayout], uiplacements.Layout, error) {
 	var row settingshape.Preserving[storedLayout]
 	var layout uiplacements.Layout
-	if err := json.Unmarshal(current, &row); err != nil {
+	if err := json.Unmarshal(current.Stored, &row); err != nil {
 		return row, layout, err
 	}
-	layout, err := restore(row.Value().wire())
+	layout, err := restore(row.Value().layout(current.EntryPresentation))
 	return row, layout, err
 }
 

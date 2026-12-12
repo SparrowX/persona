@@ -6,8 +6,7 @@
 // It is pure: no IO and no clock (the caller passes now). Its input, Facts, is the to-do as GET /api/v1/todos lists it,
 // decoded from the same JSON, plus its canonical state and what
 // the row does not carry: the linked sessions, the steps
-// and the owner's zone. The manager's adapter (internal/assistant/todo_projection.go) builds it; the legacy triage
-// (internal/assistant/todo_triage.go) keeps serving the direction tree and leader reports until they read the view.
+// and the owner's zone. The manager's adapter (internal/assistant/todo_projection.go) builds it.
 package projection
 
 import (
@@ -93,8 +92,8 @@ type Facts struct {
 	CompletionModeNow assistantwire.CompletionMode `json:"-"`
 	RuntimeAt         time.Time                    `json:"-"`
 	ObservedWait      bool                         `json:"-"`
-	// RepoGate is the wait on a v2 delivery PR. BlockerWaits also includes live prerequisites without a stored edge.
-	// ActiveBlockers keeps the individual persisted edges for v2 shared-blocker grouping.
+	// RepoGate is the wait on a delivery PR. BlockerWaits also includes live prerequisites without a stored edge.
+	// ActiveBlockers keeps the individual persisted edges for shared-blocker grouping.
 	RepoGate          *assistantwire.TodoWait           `json:"-"`
 	BlockerWaits      []assistantwire.TodoWait          `json:"-"`
 	BlockerReadFailed bool                              `json:"-"`
@@ -119,16 +118,23 @@ type Facts struct {
 	SupersededByTitle string `json:"-"`
 	// Loc is the owner's time zone, for a due day; nil is UTC.
 	Loc *time.Location `json:"-"`
-	// TodosV2 gates experimental New To-dos & Tasks projection rules (#14620); false preserves legacy behavior identically.
-	TodosV2 bool `json:"-"`
-	// PendingReviewSLAHours overrides the default 24h pending_review quiet window under todos_v2=true when > 0 (#16098).
+	// PendingReviewSLAHours overrides the default 24h pending_review quiet window when > 0 (#16098).
 	// PendingReviewSLADisabled disables pending_review quiet sinking so it surfaces immediately to needs_you.
 	PendingReviewSLAHours    int  `json:"-"`
 	PendingReviewSLADisabled bool `json:"-"`
-	// CanWaitSLAHours overrides the default 48h can_wait auto-escalation window under todos_v2=true when > 0 (#16098).
+	// CanWaitSLAHours overrides the default 48h can_wait auto-escalation window when > 0 (#16098).
 	// CanWaitSLADisabled disables automatic aging of can_wait decisions into active needs_you.
 	CanWaitSLAHours    int  `json:"-"`
 	CanWaitSLADisabled bool `json:"-"`
+}
+
+func (f *Facts) stepWithSLA(index int) *Facts {
+	step := f.Steps[index]
+	step.PendingReviewSLAHours = f.PendingReviewSLAHours
+	step.PendingReviewSLADisabled = f.PendingReviewSLADisabled
+	step.CanWaitSLAHours = f.CanWaitSLAHours
+	step.CanWaitSLADisabled = f.CanWaitSLADisabled
+	return &step
 }
 
 // Agent is one of the to-do's runs (an Agent session) as the list links it (agents[]).

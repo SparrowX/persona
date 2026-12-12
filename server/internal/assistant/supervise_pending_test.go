@@ -367,6 +367,7 @@ func TestOfflineTaskLeaderAcknowledgesOnlyAfterSend(t *testing.T) {
 func TestOfflineLeaderSecondBatchDoesNotAcknowledgeInflightSignal(t *testing.T) {
 	st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
 	s, f, todo := newSupervisedServiceOn(t, st)
+	f.setSessions("box")
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	second := todo
 	second.ID = "todo_second_worker"
@@ -549,9 +550,9 @@ func TestUnreachableLeaderWithoutUpperRetriesInCurrentProcess(t *testing.T) {
 	// branch has nobody above it despite passing the entry guard. Restore main only after this attempt, before its retry.
 	setMain := func(main string) {
 		s.prefs.mu.Lock()
-		v := *s.prefs.cached
+		v := s.prefs.cached.Value()
 		v.Main = main
-		s.prefs.cached, s.prefs.at = &v, time.Now()
+		s.prefs.cached, s.prefs.at = new(s.prefs.cached.With(v)), time.Now()
 		s.prefs.gen++
 		s.prefs.mu.Unlock()
 	}

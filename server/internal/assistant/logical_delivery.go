@@ -92,6 +92,9 @@ func (s *Service) reconcileLogicalInput(ctx context.Context, st logicalSwitchSto
 	s.logicalChanged()
 	s.publishSoon()
 	s.historyWake()
+	if receipt.Rejected {
+		s.logicalInputFailed(ctx, st, c.MachineID, c.SessionID, input.ClientMsgID)
+	}
 	return nil
 }
 

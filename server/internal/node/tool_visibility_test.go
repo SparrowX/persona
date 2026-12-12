@@ -26,6 +26,7 @@ func TestToolVisibilityRuntimeDiscoveryAndHooks(t *testing.T) {
 	assistantHub(hub)
 	mode := atomic.Value{}
 	mode.Store(assistantwire.ToolVisibilityOpen)
+	var adapterRule atomic.Pointer[assistantwire.ToolVisibilityRule]
 	var mu sync.Mutex
 	var requests []assistantwire.MCPToolsQuery
 	hub.mu.Lock()
@@ -44,6 +45,9 @@ func TestToolVisibilityRuntimeDiscoveryAndHooks(t *testing.T) {
 		decision := assistantwire.ToolVisibilityDecision{Mode: mode.Load().(assistantwire.ToolVisibilityMode)}
 		if decision.Mode == assistantwire.ToolVisibilityCheck {
 			decision.Denylist = []string{"example_api"}
+			if rule := adapterRule.Load(); rule != nil {
+				decision.Allowlist, decision.Denylist = rule.Allowlist, rule.Denylist
+			}
 		}
 		reply := assistantwire.MCPToolsReply{}
 		if p.SessionID != "" || decision.Mode == assistantwire.ToolVisibilityFailClosed {
@@ -154,6 +158,22 @@ func TestToolVisibilityRuntimeDiscoveryAndHooks(t *testing.T) {
 	raw, _ := json.Marshal(out)
 	if err != nil || !strings.Contains(string(raw), `"permissionDecision":"deny"`) {
 		t.Fatalf("the MCP hook allowed a denied alias: %s (%v)", raw, err)
+	}
+	for _, tc := range []struct {
+		rule assistantwire.ToolVisibilityRule
+		deny bool
+	}{
+		{rule: assistantwire.ToolVisibilityRule{Allowlist: []string{"task_plan"}}},
+		{rule: assistantwire.ToolVisibilityRule{Allowlist: []string{"task_dispatch"}}, deny: true},
+		{rule: assistantwire.ToolVisibilityRule{Allowlist: []string{"task_plan"}, Denylist: []string{"task_dispatch"}}, deny: true},
+	} {
+		adapterRule.Store(&tc.rule)
+		input, _ := json.Marshal(map[string]string{"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": "mcp__persona__task_dispatch"})
+		out, err := n.handleHook(ctx, sockRequest{Kind: "hook", Input: input})
+		raw, _ := json.Marshal(out)
+		if err != nil || strings.Contains(string(raw), `"permissionDecision":"deny"`) != tc.deny {
+			t.Fatalf("task_dispatch hook with %+v: %s (%v)", tc.rule, raw, err)
+		}
 	}
 }
 
@@ -777,6 +797,40 @@ func TestDiscoverMCPCacheableInFlightInvalidationRejected(t *testing.T) {
 	again, err := n.discoverMCP(ctx, q)
 	if err != nil || again.Revision != "fresh-rev" || calls.Load() != 2 {
 		t.Fatalf("stale flight overwrote cache: (%+v, %v, calls=%d)", again, err, calls.Load())
+	}
+}
+
+func TestDiscoverMCPCompactSceneNegotiationCachesSeparateReplies(t *testing.T) {
+	n, hub := runtimeNode(t)
+	var calls atomic.Int32
+	hub.mu.Lock()
+	hub.answer = func(method string, raw json.RawMessage) (any, error, bool) {
+		if method != assistantwire.NodeMCPTools {
+			return nil, nil, false
+		}
+		var q assistantwire.MCPToolsQuery
+		if err := json.Unmarshal(raw, &q); err != nil {
+			return nil, err, true
+		}
+		calls.Add(1)
+		res := assistantwire.MCPToolsReply{Revision: "ready", Tools: []proto.Tool{{Name: "leader_progress"}},
+			ToolVisibility: &assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen}}
+		if q.WithSOTASurface && q.WithSOTASurfaceScene {
+			res.SOTASurface, res.Folding, res.SOTAScene = true, true, "leader"
+		}
+		return res, nil, true
+	}
+	hub.mu.Unlock()
+	q := assistantwire.MCPToolsQuery{SessionID: "s1", Assistant: true, WithSOTASurface: true}
+	for _, supportsScene := range []bool{false, true, false, true} {
+		q.WithSOTASurfaceScene = supportsScene
+		res, err := n.discoverMCP(t.Context(), q)
+		if err != nil || res.SOTASurface != supportsScene || (res.SOTAScene == "leader") != supportsScene {
+			t.Fatalf("scene-aware = %v: %+v (%v)", supportsScene, res, err)
+		}
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("each capability must cache its own reply, got %d requests", got)
 	}
 }
 

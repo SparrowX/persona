@@ -86,7 +86,7 @@ func TestTaskPlanSchemaStructAndDocParity(t *testing.T) {
 		inbox_notice inbox_opt_out launcher_default_model memory_topic mentioned owner_requested_verified owner_started parent placement
 		prerequisites queue readonly_scope_change repo request_gate reserved_todo_id resolved retry_from_agent
 		retry_from_allow_all retry_with reroute reuse_todo schedule schedule_basis schedule_title skipped start start_op_id
-		start_permission supervisor terminal_authorized terminal_cleanup terminal_target wait_input_id workspace_error
+		start_permission supervisor terminal_authorized terminal_cleanup terminal_target todo_write_seq wait_input_id workspace_error
 		workspace_inferred workspace_resolved write_scope`) {
 		hubOwned[f] = true
 	}

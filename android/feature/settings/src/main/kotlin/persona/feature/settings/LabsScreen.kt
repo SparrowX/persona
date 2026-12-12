@@ -247,7 +247,7 @@ private fun LazyListScope.labsAssistantSection(
                 enabledOf = { config.labValue(it) != null && !uiState.isSaving(it) },
                 onToggle = onToggle,
             )
-            if (config.todosV2 == true && uiState.configAuthoritative && todosV2Prefs != null) {
+            if (uiState.configAuthoritative && todosV2Prefs != null) {
                 item("labs-todos-v2-attention-prefs") {
                     Spacer(Modifier.height(Tokens.Space.s))
                     todosV2Prefs(config)
@@ -372,10 +372,9 @@ private fun DeviceTerminalNativeVtRow(styleStore: AppStyleStore) {
 
 internal fun AssistantSnapshot.toSeededLabsConfig(owner: String): AssistantConfig? {
     if (managerId != owner) return null
-    if (todosV2 == null && timelineHighlights == null && agentsHighlights == null && collaborationRoles == null) return null
+    if (timelineHighlights == null && agentsHighlights == null && collaborationRoles == null) return null
     return AssistantConfig(
         manager = owner,
-        todosV2 = todosV2,
         timelineHighlights = timelineHighlights,
         agentsHighlights = agentsHighlights,
         collaborationRoles = collaborationRoles,

@@ -43,3 +43,4 @@ traps the compiler does not stop, each with what to write instead.
 - **Swift: `Mirror` reads private stored properties.** `Mirror(reflecting: t).children` lists `title=a title` for a
   `private let title`, and `String(describing: t)` prints `Title(title: "a title")`. Nothing in a domain target reflects
   or describes a value; its adapter target converts it.
+- **A new exported application record raises a count ratchet.** A helper that returned a small exported struct (`RolePolicy`, with exported fields) failed `app-exported-record` in `internal/assistant/models`, whose baseline only falls. Return an existing counted type (the role's `ModelTier`, already in the baseline) with its name, or put the concept in a core, instead of minting a helper record in an application package (#30331).

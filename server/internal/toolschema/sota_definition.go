@@ -9,7 +9,7 @@ import (
 )
 
 // SOTADefinition renders the actual portable model declaration for the compact
-// main catalog. The same declaration is measured by the manager's settings report.
+// Assistant catalog. The same declaration is measured by the manager's settings report.
 func SOTADefinition(tool proto.Tool, lang string) proto.Tool {
 	tool.Description = strings.TrimSuffix(tool.Description, prompts.MCPLanguageGuidance(lang))
 	if len(tool.InputSchema) == 0 {

@@ -94,12 +94,26 @@ struct CollaborationRolesSection: View {
     private func roleLabel(_ row: CollaborationRoleRow) -> some View {
         HStack(spacing: Theme.Space.m) {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                if row.effectiveDefault {
+                if row.effectiveDefault || row.hasPolicyTags {
                     NameWithChips {
                         Text(row.handle).font(Theme.Font.bodyStrong)
                     } chips: {
-                        Chip(text: String(localized: "Default [Collaboration Roles]"), compact: true)
-                            .accessibilityIdentifier("collaboration-role-default-badge")
+                        if row.effectiveDefault {
+                            Chip(text: String(localized: "Default [Collaboration Roles]"), compact: true)
+                                .accessibilityIdentifier("collaboration-role-default-badge")
+                        }
+                        if row.readonly {
+                            Chip(text: String(localized: "Read-only [Collaboration Roles]"), compact: true)
+                                .accessibilityIdentifier("collaboration-role-readonly-badge")
+                        }
+                        if row.always {
+                            Chip(text: String(localized: "Always hands off [Collaboration Roles]"), compact: true)
+                                .accessibilityIdentifier("collaboration-role-always-badge")
+                        }
+                        if row.ordered {
+                            Chip(text: String(localized: "Ordered fallback [Collaboration Roles]"), compact: true)
+                                .accessibilityIdentifier("collaboration-role-ordered-badge")
+                        }
                     }
                 } else {
                     Text(row.handle).font(Theme.Font.bodyStrong)
@@ -143,6 +157,10 @@ private struct CollaborationRoleRow: Identifiable {
     var description: String?
     var modelSummary: String
     var fallbackSummary: String
+    var readonly: Bool
+    var always: Bool
+    var ordered: Bool
+    var hasPolicyTags: Bool { readonly || always || ordered }
 
     init(id: String, role: ModelRole, providers: [ModelProvider], effectiveDefault: Bool) {
         self.id = id
@@ -151,6 +169,9 @@ private struct CollaborationRoleRow: Identifiable {
         self.effectiveDefault = effectiveDefault && !isSystem
         name = role.displayName == id ? nil : ModelProfilesLogic.trim(role.displayName)
         description = ModelProfilesLogic.trim(role.description)
+        readonly = !isSystem && role.readonly
+        always = !isSystem && role.delegation == .always
+        ordered = !isSystem && !role.fallbacks.isEmpty && role.fallbackPolicy == .ordered
         let primary = Self.bindingLabel(role.primary, resolved: role.effectiveResolved, providers: providers)
         let inherited = String(localized: "Inherits main chat settings")
         modelSummary = role.inherited ? [inherited, primary].filter { !$0.isEmpty }.joined(separator: " · ") : primary
@@ -239,6 +260,7 @@ struct CollaborationRoleEditor: View {
                         .accessibilityIdentifier("collaboration-role-description")
                 }
                 executionFields
+                policyFields
                 Section("Role instructions (optional)") {
                     TextField("Instructions for this role", text: $draft.prompt, axis: .vertical)
                         .lineLimit(2...5)
@@ -342,6 +364,14 @@ struct CollaborationRoleEditor: View {
                             .accessibilityIdentifier("collaboration-role-fallbacks")
                     }
                     .transaction { if reduceMotion { $0.disablesAnimations = true } }
+                    if let issue = draft.diversityIssue {
+                        Text(issue == .source
+                             ? String(localized: "Every fallback uses the same source. A different source is more resilient.")
+                             : String(localized: "Every fallback uses the same model. A different model is more resilient."))
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("collaboration-role-fallback-diversity")
+                    }
                     Text("Persona tries the fallbacks in order if the primary setup is unavailable.")
                         .font(Theme.Font.caption)
                         .foregroundStyle(.secondary)
@@ -356,6 +386,107 @@ struct CollaborationRoleEditor: View {
                 .accessibilityIdentifier("collaboration-role-add-fallback")
             }
         }
+    }
+
+    /// How a dispatched Agent runs and hands work off, and the role-level read-only boundary. Only a custom role
+    /// (never the built-in supervision role, never an inherited one) carries these.
+    @ViewBuilder private var policyFields: some View {
+        if !session.isSystem, !draft.inherit {
+            Section {
+                if !draft.fallbacks.isEmpty {
+                    Picker("Fallback strategy", selection: $draft.candidatePolicy) {
+                        Text("Quota-aware (pace)").tag(ModelRolePolicy.FallbackPolicy.pace)
+                        Text("Strict order (ordered)").tag(ModelRolePolicy.FallbackPolicy.ordered)
+                    }
+                    .lineLimit(1)
+                    .accessibilityIdentifier("collaboration-role-fallback-strategy")
+                    Text(draft.candidatePolicy == .pace
+                         ? String(localized: "Pace picks the fallback with the most quota headroom. Order follows the list above.")
+                         : String(localized: "Order tries the primary setup first and each fallback in turn while its quota holds."))
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Picker("Delegation", selection: $draft.delegationMode) {
+                    Text("Prefer the conversation").tag(ModelRolePolicy.DelegationMode.prefer)
+                    Text("Always hand off").tag(ModelRolePolicy.DelegationMode.always)
+                }
+                .lineLimit(1)
+                .accessibilityIdentifier("collaboration-role-delegation")
+                if draft.delegationMode == .always {
+                    Text("Work this role covers is handed to an Agent instead of being done in the conversation.")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Toggle("Read-only role", isOn: $draft.readonly)
+                    .accessibilityIdentifier("collaboration-role-readonly")
+                Text("Every dispatch on this role runs read-only. The runtime enforces it, so a write request is refused.")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                if !permissionOptions.isEmpty {
+                    Picker("Role permission", selection: Binding(
+                        get: { displayedPermission },
+                        set: { draft.primary.permissionMode = $0.isEmpty ? nil : $0 }
+                    )) {
+                        Text("Follow default [Model Profiles]").tag("")
+                        ForEach(permissionChoices, id: \.self) { mode in
+                            Text(ModelProfilesLogic.permissionModeLabel(mode)).tag(mode)
+                        }
+                    }
+                    .lineLimit(1)
+                    .disabled(draft.readonly)
+                    .accessibilityIdentifier("collaboration-role-permission")
+                    if draft.readonly {
+                        Text("Read-only roles run in Plan. The runtime enforces this permission as an upper bound.")
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("collaboration-role-readonly-permission-hint")
+                    }
+                } else if draft.readonly {
+                    Text("Read-only roles run in Plan. The runtime enforces this permission as an upper bound.")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("collaboration-role-readonly-permission-hint")
+                }
+            } header: {
+                Text("Role policy")
+            } footer: {
+                Text("Older hubs ignore these fields and keep the saved role unchanged.")
+                    .font(Theme.Font.caption)
+            }
+            .onChange(of: draft.readonly) { _, on in
+                if on {
+                    draft.primary.permissionMode = readonlyPermission.isEmpty ? nil : readonlyPermission
+                    // A write permission on a fallback cannot be edited here; save clears it, so clear it in the draft
+                    // too and let the user save without a validation stop.
+                    for index in draft.fallbacks.indices
+                    where !ModelRolePolicy.isReadonlyPermission(draft.fallbacks[index].candidate.permissionMode) {
+                        draft.fallbacks[index].candidate.permissionMode = nil
+                    }
+                }
+            }
+        }
+    }
+
+    /// The permission modes the primary source accepts. A backend with no mode choice has no picker; the role then
+    /// leaves the permission to the runtime.
+    private var permissionOptions: [String] {
+        guard let provider = providers.first(where: { $0.id == "launcher." + draft.primary.launcher }) else {
+            return ModelProfileRules.permissionModes
+        }
+        guard let listed = provider.permissionModes else { return ModelProfileRules.permissionModes }
+        return listed.count < 2 ? [] : listed
+    }
+
+    private var permissionChoices: [String] {
+        let options = draft.readonly ? permissionOptions.filter { $0 == "plan" } : permissionOptions
+        guard let current = draft.primary.permissionMode, !current.isEmpty, !options.contains(current) else { return options }
+        return options + [current]
+    }
+
+    private var readonlyPermission: String { permissionOptions.contains("plan") ? "plan" : "" }
+
+    private var displayedPermission: String {
+        draft.readonly ? readonlyPermission : (draft.primary.permissionMode ?? "")
     }
 
     private func fallbackHeading(_ id: UUID, at index: Int) -> some View {
@@ -384,7 +515,8 @@ struct CollaborationRoleEditor: View {
         guard problem == nil else { return }
         let id = draft.cleanedHandle
         let defaultChange = canSetDefault && makeDefault != session.configuredDefault ? makeDefault : nil
-        let update = draft.update(revision: session.revision, originalID: session.originalID, makeDefault: defaultChange)
+        let update = draft.update(revision: session.revision, originalID: session.originalID, makeDefault: defaultChange,
+                                  readonlyPermission: readonlyPermission, system: session.isSystem)
         Task {
             if await roles.save(id: id, input: update) {
                 Haptics.success()

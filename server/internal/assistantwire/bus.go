@@ -151,6 +151,8 @@ const (
 	// TodoRevisionHeader carries the manager's or merged hub's lightweight to-do validator on GET /api/v1/todos and
 	// GET /api/v1/todos/revision. It is separate from the full body's ETag.
 	TodoRevisionHeader = "X-Persona-Todos-Revision"
+	// TodoWriteSeqHeader carries the manager's monotonic to-do write high-water mark on the list and revision reads.
+	TodoWriteSeqHeader = "X-Persona-Todo-Write-Seq"
 	// CapabilityTodoPlaces: the manager answers GET /api/v1/todos/places, the To-dos sidebar's places with the list's
 	// counts (#10226, TodoPlaces). The hub lists the todo_places feature only while every manager whose to-dos it
 	// merges names it.

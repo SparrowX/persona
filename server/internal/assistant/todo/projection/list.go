@@ -154,7 +154,8 @@ func visitPlacement(visit RowVisitor, i int, p placement) {
 // (proposal 3.4 "Within a section"); placed[i] is list[i]'s, list related (its steps attached). Every to-do of the list
 // is ranked, a step its parent carries too, and ties go by id, so the order never depends on the list's.
 //
-//   - Needs you and Can wait: the soonest deadline first (the earlier of the decisions' deadlines on the row, a carried
+//   - Needs you: active decisions before deferred ones, then most downstream tasks blocked, then by deadline as below.
+//   - Can wait: the soonest deadline first (the earlier of the decisions' deadlines on the row, a carried
 //     step's included, and the to-do's due), then the oldest ask (since).
 //   - Working: the latest activity first, its steps' included.
 //   - Waiting: the soonest wake first (a park's end, a usage limit's reset and its grace, the hub's next wake of a run
@@ -169,16 +170,14 @@ func rank(list []Facts, placed []placement, now time.Time) {
 		bySection[placed[i].Section] = append(bySection[placed[i].Section], i)
 	}
 	var blocked map[string]int
-	if needsYouRows := bySection[assistantwire.TodoListSectionNeedsYou]; len(needsYouRows) > 1 && anyTodosV2(list, needsYouRows) {
+	if len(bySection[assistantwire.TodoListSectionNeedsYou]) > 1 {
 		blocked = downstreamBlockedCounts(list, placed)
 	}
 	for section, rows := range bySection {
-		useCriticalPath := section == assistantwire.TodoListSectionNeedsYou && blocked != nil
 		keys := make(map[int]rankKey, len(rows))
 		for _, i := range rows {
 			k := rankKeyOf(&list[i], &placed[i], now)
-			if useCriticalPath {
-				k.criticalPath = true
+			if section == assistantwire.TodoListSectionNeedsYou && blocked != nil {
 				k.canWait = placed[i].CanWait
 				k.downstreamBlocked = blocked[list[i].ID]
 			}
@@ -191,15 +190,6 @@ func rank(list []Facts, placed []placement, now time.Time) {
 			placed[i].Rank = n
 		}
 	}
-}
-
-func anyTodosV2(list []Facts, rows []int) bool {
-	for _, i := range rows {
-		if list[i].TodosV2 {
-			return true
-		}
-	}
-	return false
 }
 
 // downstreamBlockedCounts computes, for each open to-do in list, how many distinct open downstream
@@ -253,7 +243,6 @@ type rankKey struct {
 	deadline, since, activity, wake, due, back, created time.Time
 	priority                                            int
 	ownerBoost                                          bool
-	criticalPath                                        bool
 	canWait                                             bool
 	downstreamBlocked                                   int
 }
@@ -306,15 +295,8 @@ func soonest(a, b time.Time) int {
 func compareRank(section assistantwire.TodoListSection, a, b rankKey) int {
 	switch section {
 	case assistantwire.TodoListSectionNeedsYou:
-		if a.criticalPath && b.criticalPath {
-			if c := compareBool(a.canWait, b.canWait); c != 0 {
-				return c
-			}
-			if c := cmp.Compare(b.downstreamBlocked, a.downstreamBlocked); c != 0 {
-				return c
-			}
-		}
-		return cmp.Or(soonest(a.deadline, b.deadline), soonest(a.since, b.since))
+		return cmp.Or(compareBool(a.canWait, b.canWait), cmp.Compare(b.downstreamBlocked, a.downstreamBlocked),
+			soonest(a.deadline, b.deadline), soonest(a.since, b.since))
 	case assistantwire.TodoListSectionCanWait:
 		return cmp.Or(soonest(a.deadline, b.deadline), soonest(a.since, b.since))
 	case assistantwire.TodoListSectionWorking:

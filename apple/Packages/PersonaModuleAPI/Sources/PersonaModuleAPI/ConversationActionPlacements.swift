@@ -43,8 +43,26 @@ public enum ComposerActionPlacement: String, CaseIterable, Sendable {
     }
 
     public static let region = UIPlacementRegion(
-        id: UIPlacementRegionID("core/composer.actions"), entries: Set(allCases.map(\.id))
+        id: UIPlacementRegionID("core/composer.actions"), entries: Set(allCases.map(\.id)),
+        entryVariants: [model.id: Set(ComposerModelVariant.allCases.map(\.id))]
     )
+}
+
+/// The native model menu stays in the composer. An unfamiliar slot or face uses the original button.
+public enum ComposerModelVariant: String, CaseIterable, Sendable {
+    case full, compact
+
+    public var id: UIPlacementEntryVariantID { UIPlacementEntryVariantID(rawValue) }
+
+    public init(in placement: UIPlacementProjection?) {
+        guard let entry = placement?.entries.first(where: { $0.id == ComposerActionPlacement.model.id }),
+              entry.slot == nil || entry.slot == UIPlacementSlotID("in-composer"),
+              let variant = entry.variant.flatMap({ Self(rawValue: $0.rawValue) }) else {
+            self = .full
+            return
+        }
+        self = variant
+    }
 }
 
 /// The iPhone's optional bottom bar destination. The host always supplies the primary tabs.

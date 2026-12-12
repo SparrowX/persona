@@ -428,6 +428,12 @@ func mergeTierInput(was, in map[string]ModelTier, fieldsSent map[string]map[stri
 			if _, sent := fieldsSent[name]["candidate_policy"]; !sent {
 				t.CandidatePolicy = old.CandidatePolicy
 			}
+			if _, sent := fieldsSent[name]["delegation_mode"]; !sent {
+				t.DelegationMode = old.DelegationMode
+			}
+			if _, sent := fieldsSent[name]["readonly"]; !sent {
+				t.Readonly = old.Readonly
+			}
 			if _, sent := fieldsSent[name]["balanced"]; !sent {
 				t.Balanced = keepBalanced(t, old) // a client that does not know balanced pools keeps a pool that still works
 			}

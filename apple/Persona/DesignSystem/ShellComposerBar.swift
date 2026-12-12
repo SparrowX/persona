@@ -823,13 +823,16 @@ private struct ComposerModesSlot<Modes: View & Equatable>: View {
     let title: SessionModes.ComposerTitle
     let disclosure: Bool
     let modes: () -> Modes
+    #if os(iOS)
+    @Environment(\.composerPlacement) private var placement
+    #endif
 
     var body: some View {
-        let menu = ComposerModesMenu(title: title, disclosure: disclosure, items: modes())
         #if os(iOS)
-        MenuIsland(content: menu)
+        let compact = ComposerModelVariant(in: placement) == .compact
+        MenuIsland(content: ComposerModesMenu(title: title, disclosure: disclosure, items: modes(), compact: compact))
         #else
-        menu
+        ComposerModesMenu(title: title, disclosure: disclosure, items: modes())
         #endif
     }
 }
@@ -846,20 +849,40 @@ struct ComposerModesMenu<Items: View & Equatable>: View, Equatable {
     /// The button shows that the model itself can be changed here (`ShellComposerBar.modesDisclosure`).
     let disclosure: Bool
     let items: Items
-    @Environment(\.buiTheme) private var theme
+    var compact = false
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        guard a.title == b.title, a.disclosure == b.disclosure else { return false }
+        guard a.title == b.title, a.disclosure == b.disclosure, a.compact == b.compact else { return false }
         return a.items == b.items
     }
 
     var body: some View {
-        Menu { items } label: { label }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .accessibilityLabel("Model and thinking effort")
-            .accessibilityValue(title.spoken)
-            .accessibilityIdentifier("shell-composer-modes")
+        Menu { items } label: {
+            ComposerModelLabel(title: title, disclosure: disclosure, compact: compact)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Model and thinking effort")
+        .accessibilityValue(title.spoken)
+        .accessibilityIdentifier("shell-composer-modes")
+    }
+}
+
+struct ComposerModelLabel: View {
+    let title: SessionModes.ComposerTitle
+    let disclosure: Bool
+    let compact: Bool
+    @Environment(\.buiTheme) private var theme
+
+    var body: some View {
+        if compact {
+            ThemedIcon(Theme.Icon.model)
+                .font(Theme.Font.bodyStrong)
+                .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                .contentShape(.circle)
+        } else {
+            label
+        }
     }
 
     /// The model button's face, ChatGPT's: the model in the text's ink, a little bold, then the effort in the quieter

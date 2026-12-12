@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Switch all models (docs/assistant/model-config.md "Switch all models"). -->
+<resources>
+    <string name="settings_switch_all_open">一键切换模型…</string>
+    <string name="settings_switch_all_hint">一步把所有默认模型换成另一个模型来源。</string>
+    <string name="settings_switch_all_title">一键切换模型</string>
+    <string name="settings_switch_all_intro">只改默认值。除非你在下面另外选择，对话会保持当前使用的模型。先预览；10 分钟内可以撤销。</string>
+    <string name="settings_switch_all_group_launcher">你电脑上的 Agent</string>
+    <string name="settings_switch_all_group_managed">由 Persona 管理</string>
+    <string name="settings_switch_all_group_api">API 连接</string>
+    <string name="settings_switch_all_health_limited">受限</string>
+    <string name="settings_switch_all_health_down">不可用</string>
+    <string name="settings_switch_all_health_unknown">状态未知</string>
+    <string name="settings_switch_all_model">模型</string>
+    <string name="settings_switch_all_source_default">来源的默认模型</string>
+    <string name="settings_switch_all_effort">思考档位</string>
+    <string name="settings_switch_all_keep_effort">保持各自的档位</string>
+    <string name="settings_switch_all_options">另外</string>
+    <string name="settings_switch_all_include_overrides">同时切换单独指定了模型的用途</string>
+    <string name="settings_switch_all_include_tiers">同时切换当前方案的 Agent 预设</string>
+    <string name="settings_switch_all_clear_routines">让自带模型的定时任务改为跟随默认</string>
+    <string name="settings_switch_all_follow">让所有当前对话跟随默认</string>
+    <string name="settings_switch_all_follow_hint">默认关闭。撤销不会把对话改回原来的模型。</string>
+    <string name="settings_switch_all_preview">预览</string>
+    <string name="settings_switch_all_apply">应用（%1$d）</string>
+    <string name="settings_switch_all_nothing">无需更改：都已在使用这个模型。</string>
+    <string name="settings_switch_all_undo">撤销</string>
+    <string name="settings_switch_all_undone">已撤销切换。</string>
+    <string name="settings_switch_all_conflict">模型设置在载入后有变化，现已刷新，请重新预览。</string>
+    <string name="settings_switch_all_undo_expired">撤销这次切换的 10 分钟已过。</string>
+    <string name="settings_switch_all_undo_conflict">切换之后模型设置又有变化，无法按原样撤销，请在本页直接修改。</string>
+    <plurals name="settings_switch_all_done">
+        <item quantity="other">已切换 %1$d 项。</item>
+    </plurals>
+    <plurals name="settings_switch_all_changes">
+        <item quantity="other">将更改 %1$d 项</item>
+    </plurals>
+    <plurals name="settings_switch_all_conversations">
+        <item quantity="other">%1$d 个对话将跟随默认</item>
+    </plurals>
+    <plurals name="settings_switch_all_skipped">
+        <item quantity="other">%1$d 项保持不变</item>
+    </plurals>
+</resources>

@@ -516,13 +516,15 @@ private class AssistantPageContext(
 
     fun setLeader(session: Session) = mutations.setLeader(session, snapshot.leaders)
 
-    fun startNewConversation() {
+    fun startNewConversation(forCompose: Boolean = false) {
         if (composerState.sendState.sending.value) return
-        if (snapshot.mainSession == null) {
+        val page = view.newChat.value
+        if (forCompose && page != null && page.space == null && page.started == null) return
+        if (!forCompose && snapshot.mainSession == null) {
             newConversation()
             return
         }
-        HealthEntry.start(view.newChat.value?.from ?: active, health = false,
+        HealthEntry.start(page?.from ?: active, health = false,
             clear = ::newConversation, show = { view.newChat.value = it })
     }
 
@@ -1003,6 +1005,7 @@ private fun AssistantNavigationEffects(ctx: AssistantPageContext) {
         val action = sharedSidebar?.action ?: return@LaunchedEffect
         when (action) {
             AssistantSidebarAction.NewConversation -> ctx.startNewConversation()
+            AssistantSidebarAction.ComposeNewConversation -> ctx.startNewConversation(forCompose = true)
             AssistantSidebarAction.Health -> ctx.openHealth()
             AssistantSidebarAction.Space -> sharedSidebar.openSpace?.let { slug ->
                 sharedSidebar.openSpace = null

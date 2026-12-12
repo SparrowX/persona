@@ -40,6 +40,8 @@ type ToolSurfaceStatus struct {
 	EffectiveMode  ToolSurfaceMode   `json:"effective_mode"`
 	Source         ToolSurfaceSource `json:"source"`
 	FileMode       ToolSurfaceMode   `json:"file_mode,omitempty"`
+	// IncludesDirections announces direction-chat support. Older managers apply the setting to main chat only.
+	IncludesDirections bool `json:"includes_directions,omitempty"`
 }
 
 type ToolSurfaceUpdate struct {

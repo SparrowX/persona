@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/todo/queuedplans"
 	"github.com/nwverse/persona/server/internal/db"
@@ -163,6 +164,46 @@ func (s *Service) noticeAdmissionWait(ctx context.Context, planID string, t Plan
 		Key: admissionWaitKey(planID, &q), At: at,
 		Detail: i18n.T(s.lang(ctx), "assistant-tasks.admission_queue_supervision", i18n.Args{"reason": q.Reason}),
 	})
+}
+
+// noticeLongPrerequisiteQueue alerts once for an after/request-prerequisite episode queued for over fifteen minutes.
+func (s *Service) noticeLongPrerequisiteQueue(ctx context.Context, p *TaskPlan, t PlanTask, now time.Time) {
+	if t.Queue == nil || len(t.Queue.Blockers) == 0 || !dispatchguard.QueueReminderDue(t.Queue.QueuedAt, now) {
+		return
+	}
+	todo, ok := s.todoNow(t.TodoID)
+	if !ok || todo.DoneAt != nil || todo.Cancelled() || todo.Supervision == nil {
+		return
+	}
+	reason, labels := s.queuedPlanDetails(t)
+	detail := dispatchguard.QueuedReceipt(t.Title, reason, labels)
+	key := "prerequisite-wait:" + p.ID + "@" + t.Queue.QueuedAt.UTC().Format(time.RFC3339Nano)
+	s.signal(superviseSignal{Todo: t.TodoID, Kind: sigAdmissionWait, Key: key, At: now, Detail: detail})
+}
+
+func (s *Service) queuedPlanDetails(t PlanTask) (reason string, labels []string) {
+	if t.Queue == nil {
+		return "", nil
+	}
+	labels = make([]string, 0, len(t.Queue.Blockers))
+	for _, id := range t.Queue.Blockers {
+		title := ""
+		if dep, ok := s.todoNow(id); ok {
+			title = dep.Title
+		}
+		labels = append(labels, dispatchguard.BlockerLabel(id, title))
+	}
+	return t.Queue.Reason, labels
+}
+
+// prerequisiteQueueSignalHolds verifies that the exact queue episode and blockers remain before delivery.
+func (s *Service) prerequisiteQueueSignalHolds(ctx context.Context, t Todo, g superviseSignal) bool {
+	p, i, err := s.currentPlanAssignment(ctx, t)
+	if err != nil || p.State != planStarted || i < 0 || i >= len(p.Tasks) {
+		return false
+	}
+	q := p.Tasks[i].Queue
+	return q != nil && len(q.Blockers) > 0 && g.Key == "prerequisite-wait:"+p.ID+"@"+q.QueuedAt.UTC().Format(time.RFC3339Nano)
 }
 
 func (s *Service) admissionWaitSignalHolds(ctx context.Context, t Todo, g superviseSignal) (holds bool, err error) {
@@ -341,6 +382,7 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 	for _, e := range entries {
 		p, i, pt := e.plan, e.idx, e.pt
 		q := pt.Queue
+		s.noticeLongPrerequisiteQueue(cctx, p, pt, now)
 		if pt.reconnectQueued() {
 			s.sweepReconnectStart(cctx, p, i, pt, now)
 			continue

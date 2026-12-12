@@ -86,7 +86,7 @@ func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now t
 	b.mu.Lock()
 	for i := range facts {
 		f := &facts[i]
-		applyTodosV2FactsConfig(f, cfg)
+		applyTodoProjectionSettings(f, cfg)
 		if canonical, ok := states[f.ID]; ok {
 			f.Canonical = &canonical
 			if target, ok := targets[projection.WaitTodoTarget(canonical)]; ok {
@@ -650,9 +650,7 @@ func normalizeRepoGateURL(raw string) string {
 	return strings.ToLower(strings.TrimRight(raw, "/"))
 }
 
-// applyTodosV2FactsConfig copies resolved todos_v2 projection SLA preferences onto f.
-func applyTodosV2FactsConfig(f *projection.Facts, cfg Settings) {
-	f.TodosV2 = true
+func applyTodoProjectionSettings(f *projection.Facts, cfg Settings) {
 	f.PrioritizeOwnerRequests = prioritizeOwnerRequestsOf(cfg)
 	if h := cfg.todosV2PendingReviewSLAHours(); h == 0 {
 		f.PendingReviewSLADisabled = true

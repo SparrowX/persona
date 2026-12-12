@@ -525,7 +525,7 @@ test('inbox start fails closed on bad params, rejected attestation, and symlinke
         origin_token: `tok-${forbiddenMode}`,
         permission_mode: forbiddenMode,
       }),
-      (err) => err.code === 'invalid_permission_mode',
+      (err) => err.code === 'invalid_permission_mode' && err.message.includes('Inbox sessions do not support plan or auto permission mode'),
     )
   }
   assert.equal(f.records().filter((r) => r.event === 'started').length, 0, 'invalid params must spawn no worker')

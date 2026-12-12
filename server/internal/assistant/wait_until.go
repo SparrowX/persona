@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -45,7 +46,7 @@ type agentWaitState struct {
 }
 
 const (
-	defaultAgentWait              = time.Hour
+	defaultAgentWait              = unobservedExternalWait
 	agentWaitOutcomeHit           = "hit"
 	agentWaitOutcomeTimeout       = "timeout"
 	agentWaitOutcomeFailed        = "failed"
@@ -87,6 +88,10 @@ type waitUntilArgs struct {
 	Watch          *parkWatch      `json:"watch,omitempty"`
 	RecheckURL     *string         `json:"recheck_url_if_approval_required,omitempty"`
 	DeployContains *parkDeployment `json:"deploy_contains,omitempty"`
+}
+
+func waitUntilArgumentError(a waitUntilArgs, err error) error {
+	return callerror.WaitUntilArguments(err, a.Watch != nil, a.URL != "" || a.PREvent != "", a.DeployContains != nil)
 }
 
 func (s *Service) waitUntilOn(ctx context.Context) bool {
@@ -161,23 +166,23 @@ func (s *Service) toolWaitUntil(ctx context.Context, machine, session string, ra
 	}
 	var a waitUntilArgs
 	if err := json.Unmarshal(raw, &a); err != nil {
-		return "", fmt.Errorf("arguments: %w", err)
+		return "", waitUntilArgumentError(a, fmt.Errorf("arguments: %w", err))
 	}
 	a.Reason = strings.TrimSpace(a.Reason)
 	if a.Reason == "" {
-		return "", errors.New("reason is required: name the deployment, batch, PR, Agent or other external result")
+		return "", waitUntilArgumentError(a, errors.New("reason is required: name the deployment, batch, PR, Agent or other external result"))
 	}
 	if a.Watch != nil {
 		resolved, err := s.resolveWaitMachine(ctx, machine, a.Watch.Machine)
 		if err != nil {
-			return "", err
+			return "", waitUntilArgumentError(a, err)
 		}
 		a.Watch.Machine = resolved
 	}
 	now := time.Now().UTC()
 	p, err := s.waitUntilPark(a, now)
 	if err != nil {
-		return "", err
+		return "", waitUntilArgumentError(a, err)
 	}
 	prWarn, err := s.admitPRWait(ctx, p.Evidence)
 	if err != nil {
@@ -297,7 +302,7 @@ func (s *Service) waitUntilPark(a waitUntilArgs, now time.Time) (Parked, error) 
 		e.Watch = a.Watch
 		e.URL, e.PREvent, e.Deploy = "", "", nil
 	}
-	if a.Until == "" {
+	if strings.TrimSpace(a.Until) == "" {
 		a.Until = defaultAgentWait.String()
 	}
 	return readPark(a.Reason, a.Until, parkExternalEvent, e, now)

@@ -4,18 +4,18 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
-	"slices"
-	"strings"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/delivered"
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"maps"
+	"slices"
+	"strings"
+	"time"
 )
 
 // ---- the supervision message ----
@@ -144,7 +144,6 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		return
 	}
 	b.mu.Unlock()
-
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	here := s.settings(ctx)
@@ -262,7 +261,6 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 	if gating || len(held) > 0 {
 		defer s.schedulePendingSupervision() // an early return must not strand another batch or held outage signal
 	}
-
 	list = s.screenMechanicalSignals(ctx, list, now, prev)
 	if len(list) == 0 {
 		return
@@ -1100,7 +1098,11 @@ func (s *Service) admissionWaitDigestEntry(ctx context.Context, g superviseSigna
 	if !ok || t.Supervision == nil || t.DoneAt != nil || t.Cancelled() {
 		return prompts.SuperviseEntry{}, false, false
 	}
-	if holds, err := s.admissionWaitSignalHolds(ctx, t, g); err != nil || !holds {
+	holds, err := s.admissionWaitSignalHolds(ctx, t, g)
+	if strings.HasPrefix(g.Key, "prerequisite-wait:") {
+		holds, err = s.prerequisiteQueueSignalHolds(ctx, t, g), nil
+	}
+	if err != nil || !holds {
 		return prompts.SuperviseEntry{}, false, err != nil
 	}
 	e := prompts.SuperviseEntry{ID: t.ID, Title: t.Title, Kind: g.Kind, Detail: g.Detail, DoneWhen: t.Supervision.DoneWhen,
@@ -1643,6 +1645,18 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	}
 	if g.Kind == sigReport { // what it said is the report itself, not a reason in brackets
 		e.Detail, e.Report, e.Said, e.Evidence, e.Step, e.Steps = "", g.Report, g.Detail, g.Evidence, g.Step, g.Steps
+	}
+	if g.Kind == sigReview || g.Kind == sigReport && g.Report == upReportDone {
+		binding, extra, primary := deliveryverify.ReportBinding(g.At, g.Key), "", g.DeliveryAssociationPR
+		if g.Kind == sigReview {
+			binding = deliveryverify.ReviewBinding(reviewKey(v))
+		} else {
+			extra = strings.Join(append([]string{g.Detail}, g.Evidence...), "\n")
+		}
+		dctx, cancel := context.WithTimeout(ctx, deliveryverify.DigestBudget())
+		report := ensureDeliveryEvidence(dctx, s, t, binding, extra, primary)
+		cancel()
+		e.DeliveryEvidence = deliveryverify.RenderSummaryPtr(report)
 	}
 	if g.Kind == sigUnjudged || g.Kind == sigOutageRecovery {
 		work, err := time.Parse(time.RFC3339Nano, g.Key)

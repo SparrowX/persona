@@ -86,6 +86,9 @@ type NodeSession struct {
 	// PendingSwitch: a switch to another launcher waiting for the next message (node/launcher_switch.go), opaque here
 	// like UltracodeProcess, kept with the model so a node restart neither loses it nor carries it out by itself.
 	PendingSwitch json.RawMessage `json:"pending_switch,omitempty"`
+	// MCPPolicy is the node-owned third-party MCP exposure this Agent started with. It is opaque here like
+	// PendingSwitch: an absent value on an older row means legacy inheritance when the node resumes it.
+	MCPPolicy json.RawMessage `json:"mcp_policy,omitempty"`
 	// EngineHistory: the conversation's earlier stretches this session continues after a switch between Claude Code
 	// and Codex (node/engine_switch.go), opaque here like PendingSwitch, kept with the model so the session list leaves
 	// those sessions out after a node restart too.
@@ -188,7 +191,7 @@ const putNodeSessionSQL = `WITH saved AS (
 			'codex_goal_pause', $58::jsonb)
 			-- a function takes at most 100 arguments: fields past that go in a second object.
 			|| jsonb_build_object('recovery_pending', $59::text, 'recovery_hook_pending', $60::boolean,
-				'segment_retired', $61::boolean) || jsonb_build_object('side_of', $62::text, 'side_promoted', $63::boolean), now() FROM saved
+				'segment_retired', $61::boolean) || jsonb_build_object('side_of', $62::text, 'side_promoted', $63::boolean, 'mcp_policy', $64::jsonb), now() FROM saved
 		ON CONFLICT (key) DO UPDATE SET value = (CASE
 			WHEN COALESCE((settings.value->>'stop_cause_at')::bigint, 0) > $26
 				OR (COALESCE((settings.value->>'stop_cause_at')::bigint, 0) = $26
@@ -239,7 +242,8 @@ const putNodeSessionSQL = `WITH saved AS (
 					THEN '' ELSE COALESCE(NULLIF($62::text, ''), settings.value->>'side_of', '') END,
 				'side_promoted', COALESCE((settings.value->>'side_promoted')::boolean, false) OR $63::boolean,
 				'inherited_title', COALESCE(NULLIF($55::text, ''), settings.value->>'inherited_title', ''),
-				'todo_creation_id', COALESCE(NULLIF(settings.value->>'todo_creation_id', ''), $56::text))
+				'todo_creation_id', COALESCE(NULLIF(settings.value->>'todo_creation_id', ''), $56::text),
+				'mcp_policy', COALESCE($64::jsonb, settings.value->'mcp_policy'))
 			-- start_op_id is immutable once recorded: any later update keeps the original op id.
 			|| CASE WHEN COALESCE(settings.value->>'start_op_id', '') <> ''
 				THEN jsonb_build_object('start_op_id', settings.value->'start_op_id')
@@ -306,7 +310,7 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt,
 		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.SegmentOperation, s.AutomaticCompacts,
 		s.FreshFork, s.InheritedTitle, s.TodoCreationID, s.RevokedGuestRoomID, jsonOrNil(s.CodexGoalPause), s.RecoveryPending,
-		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted)
+		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted, jsonOrNil(s.MCPPolicy))
 	return err
 }
 
@@ -352,6 +356,7 @@ type nodeModel struct {
 	GuestRoomID          string          `json:"guest_room_id"`
 	RevokedGuestRoomID   string          `json:"revoked_guest_room_id"`
 	PendingSwitch        json.RawMessage `json:"pending_switch"`
+	MCPPolicy            json.RawMessage `json:"mcp_policy"`
 	EngineHistory        json.RawMessage `json:"engine_history"`
 	PendingHandoff       json.RawMessage `json:"pending_handoff"`
 	ModelRecovery        json.RawMessage `json:"model_recovery"`
@@ -424,6 +429,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.Guest, s.GuestKind, s.GuestRoomID, s.RevokedGuestRoomID = m.Guest, m.GuestKind, m.GuestRoomID, m.RevokedGuestRoomID
 		s.ConfigDir = m.ConfigDir
 		s.UltracodeProcess, s.PendingSwitch, s.EngineHistory = jsonOrNil(m.UltracodeProcess), jsonOrNil(m.PendingSwitch), jsonOrNil(m.EngineHistory)
+		s.MCPPolicy = jsonOrNil(m.MCPPolicy)
 		s.PendingHandoff = jsonOrNil(m.PendingHandoff)
 		s.ModelRecovery = jsonOrNil(m.ModelRecovery)
 		s.IdleCompaction = jsonOrNil(m.IdleCompaction)

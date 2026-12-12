@@ -44,6 +44,19 @@ type Host interface {
 	Changed(ctx context.Context, rev assistantwire.ToneRevision)
 }
 
+// Chats is what the component reads of the chat a place is in, beyond what the caller says (SetChats): the sources the
+// owner marked internal and how often the owner writes in a chat. The root's rulebooks_wire.go implements it; without
+// one, nothing is filled in and every place resolves with what its caller said.
+type Chats interface {
+	// InternalSources are the sources (channel or connector ids) the owner said only ever reach people inside their
+	// organisation: the internal_sources setting of the extensions they let write tone cards (style.write).
+	InternalSources(ctx context.Context) []string
+	// OwnerDays is how many distinct days of the last 30 the owner wrote by hand in chat (its shape as the channel said),
+	// kept in the knowledge base under any of sources, counted as the owner style chain counts them for a draft; nil
+	// when it cannot be read.
+	OwnerDays(ctx context.Context, sources []string, chat string, shape assistantwire.ToneChatShape) *int
+}
+
 // Sets is the store of every revision: tonecardstore.Store, a fake in tests.
 type Sets interface {
 	Current(ctx context.Context) (assistantwire.ToneSet, error)
@@ -71,7 +84,8 @@ const (
 
 // Component is the tone cards component. Its zero value is not usable; New makes one.
 type Component struct {
-	host Host
+	host  Host
+	chats Chats // nil: none (SetChats)
 
 	mu       sync.Mutex
 	set      assistantwire.ToneSet
@@ -86,6 +100,13 @@ type Component struct {
 }
 
 func New(h Host) *Component { return &Component{host: h, bindings: tonecard.NewBindings()} }
+
+// SetChats gives the component what it reads of a place's chat (Chats). It returns c, so the root sets it where it
+// makes the component.
+func (c *Component) SetChats(chats Chats) *Component {
+	c.chats = chats
+	return c
+}
 
 // current is the cached set and its bindings. It never fails and never holds anyone up behind the database: a stale set
 // is served as it is while one read in the background refreshes it, and a failed read keeps the cached set and is
@@ -151,6 +172,7 @@ func (c *Component) parsed(set assistantwire.ToneSet) bool {
 // cached set, never fails and never waits long: anything wrong resolves to no card.
 func (c *Component) Resolve(ctx context.Context, place assistantwire.TonePlace) assistantwire.ToneResolution {
 	set, bindings := c.current(ctx)
+	place = c.reached(ctx, place)
 	res := tonecardadapt.ResolveIn(set, bindings, place)
 	res.AssistantName = c.host.AssistantName(ctx)
 	if res.Card == nil {
@@ -230,6 +252,25 @@ func coversPush(set assistantwire.ToneSet, bindings tonecard.Bindings, place ass
 	place.Surface = assistantwire.ToneSurfacePush
 	push := tonecardadapt.ResolveIn(set, bindings, place)
 	return push.Card != nil && push.Card.ID == res.Card.ID
+}
+
+// ProposalStatus is where the owner's confirmation card id of a proposal stands, from its record's status and expiry:
+// applied when it saved its change, whatever the card says (a late Allow, a failed finish); pending until it expires;
+// expired (or cancelled); failed when the cards changed before the owner allowed it; declined otherwise.
+func (c *Component) ProposalStatus(ctx context.Context, id assistantwire.ToneApprovalID, status string, expires time.Time) assistantwire.ToneProposalStatus {
+	out := assistantwire.ToneProposalStatus{Approval: id, State: assistantwire.ToneProposalDeclined}
+	rev, applied := c.Applied(ctx, id)
+	switch late := !c.host.Now().Before(expires); {
+	case applied:
+		out.State, out.Revision = assistantwire.ToneProposalApplied, rev
+	case status == "pending" && !late:
+		out.State = assistantwire.ToneProposalPending
+	case status == "pending" || status == "expired" || status == "cancelled":
+		out.State = assistantwire.ToneProposalExpired
+	case status == "failed":
+		out.State, out.Reason = assistantwire.ToneProposalFailed, "the tone cards changed before the owner allowed this proposal"
+	}
+	return out
 }
 
 // HasCards says whether the current set holds a card.

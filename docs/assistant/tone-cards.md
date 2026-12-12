@@ -97,7 +97,7 @@ Example set (card names are only illustrations):
 | A `voice` place (owner, channel `voice`) | "Spoken": the channel beats the audience |
 | A Lark direct chat known to be internal (`reach: internal`) the owner wrote in on 6 of the last 30 days | Setting `familiar`: "my tone – casual" |
 | A Lark group of 40, known to be internal | Setting `large_group`: "my tone – formal" |
-| A Lark direct chat whose reach nobody said | Setting `public_professional`: "my tone – formal" |
+| A Lark direct chat whose reach nobody said, with Lark not among the owner's internal sources | Setting `public_professional`: "my tone – formal" |
 | A draft to a mail address outside the owner's organisation | Setting `public_professional`: "my tone – formal" |
 | A draft in the chat `lark:<chat id>` | No card: the conversation's "none" stops the setting bindings |
 
@@ -110,8 +110,9 @@ Outward places (audience `contact` or `group`) get a **setting**, derived withou
 already has (`tonecardadapt.Setting`, from `TonePlace.Signals`): the chat's shape (`direct`, `group`, `topic`,
 `announcement`, `broadcast`, `mail`), its member count (the owner included), the number of distinct days in the last 30
 on which the owner wrote in it, and its reach (`internal` or `external`: what the caller knows from the channel's
-external or cross-tenant flag or, in the core, for mail from the address's domain). A place that already names its `setting` keeps it. The `owner` and `agent`
-audiences have no setting, and setting bindings never match them.
+external or cross-tenant flag or, in the core, for mail from the address's domain, and else whether the owner marked
+its source internal, "Internal sources" below). A place that already names its `setting` keeps it. The `owner` and
+`agent` audiences have no setting, and setting bindings never match them.
 
 | Setting | Meaning |
 | --- | --- |
@@ -148,6 +149,20 @@ combination of shapes, member counts, days and reaches with each signal dropped 
 | Mail, reach unknown | `public_professional` |
 | Any chat, reach external | `public_professional` |
 | Chat shape unknown | `public_professional` |
+
+### Internal sources
+
+Nothing in a Lark or WeChat chat says whether everyone in it works in the owner's organisation, so the owner says it
+once per source: the `internal_sources` setting of an extension they let write their tone cards (granted `style.write`
+by name; the persona extension's "Internal sources", such as `lark` and `larksync`) lists the sources whose chats are
+all colleagues. Every place goes through one step before its setting is derived (`reached` in
+`server/internal/assistant/tonecards/reach.go`): a place with no reach whose channel is one of those sources (both
+folded as places name channels: Lark's family, `lark…` and `feishu`, is `lark`) gets reach `internal`. So an Inbox
+draft, a tone rewrite, the AI twin, a public mention, the voice route and an extension's `style.resolve` read the
+owner's word the same way, in one place. A reach the caller said (`external` from a channel's external flag included)
+stays, as do a place with a given setting, one with no channel and one for the owner or an Agent. The extension manager
+reads the setting of every enabled, compatible extension granted `style.write` by name, the legacy full-hub grant not
+counting (`ToneInternalSources` in `server/internal/extmgr/extension_style.go`); with none, no reach is filled in.
 
 ## Checks when a change is saved
 
@@ -287,15 +302,23 @@ supervision relay stay as they were.
 first message (and an override in its `style_instructions` slot); tone adapt carries it in its system prompt for the owner's-voice
 direction only, and output that leaks the card's tag is rejected. A public mention's message carries the block in its
 own context block right after the public caution (`channel/mention_message.md`), resolved at `channel_reply` with the
-channel, the chat as the conversation and the chat shape as the only signal. A live voice call reads its block from
-`GET /api/v1/style/resolve` (`surface=voice`, audience owner, channel voice, the bound conversation) while its upstream
-socket connects, within the snapshot budget, and puts it before the owner's voice notes; meeting calls, dictation and
-read-aloud get no card, and a failed read keeps the call's last good answer. While the program's last read said no card
-was ever saved (revision 0), a session does not wait for its read: it starts with no card and the name it last heard,
-and the read lands for the next session, so the first card ever saved speaks from the session after the one that read
-it. Read-aloud names the assistant as the same reads heard it, and reads it itself (within the same budget) when
-nothing was heard yet. Extensions read a resolution with the
-block ready to use ("Extensions" below).
+channel and the chat as the conversation, its setting derived from the signals an Inbox draft's is: the chat's shape and
+member count as the channel sends them (`chat_kind`, `chat_members`), the reach from the owner's internal sources, and,
+only where they can make the chat `familiar` (an internal direct chat or small group), the days the owner wrote there,
+counted from the knowledge base as an Inbox draft's are, within the same lookup budget and privacy checks
+(`ChatDays` in `server/internal/assistant/ownerstyle/owner_style_samples.go`). The chat is looked up under the channel's
+own id and, for a channel of a family, the family's as well (`chatSources` in
+`server/internal/assistant/tonecards/channel.go`): a `larkx` mention reads `larkx-<chat id>` (larkx's own archive) and,
+under `lark`, every Lark connector's chat of that id (the Lark gateway's `lark-<chat id>`, the id space of Lark's web
+client that larkx sends) with the `larksync-oc_…` chats `chats/.crosswalk.json` pairs with them. Each source passes the
+privacy checks over all the chats found, and the days are counted over them together. A live voice call reads its block
+from `GET /api/v1/style/resolve` (`surface=voice`, audience owner, channel voice, the bound conversation) while its
+upstream socket connects, within the snapshot budget, and puts it before the owner's voice notes; meeting calls,
+dictation and read-aloud get no card, and a failed read keeps the call's last good answer. While the program's last read
+said no card was ever saved (revision 0), a session does not wait for its read: it starts with no card and the name it
+last heard, and the read lands for the next session, so the first card ever saved speaks from the session after the one
+that read it. Read-aloud names the assistant as the same reads heard it, and reads it itself (within the same budget)
+when nothing was heard yet. Extensions read a resolution with the block ready to use ("Extensions" below).
 
 ## Outward drafting
 
@@ -314,8 +337,9 @@ and `group` otherwise, the channel folded to its family (`lark`, `mail`, …), c
 contact `<channel>:<contact>`. Signals: the chat shape from the item; members unknown; owner days a lower bound counted
 from the owner's lines the sample extraction already collected; reach `internal` for mail only when the other address
 shares the owner's account domain and that domain is not a public mail provider, otherwise unknown (Lark is never
-guessed internal). An unknown reach derives `public_professional`, so in the core only internal mail reaches the
-`familiar` and `large_group` settings; a channel extension that knows a chat's reach passes it to `style.resolve`.
+guessed internal), which a source the owner marked internal fills in ("Internal sources"). An unknown reach derives
+`public_professional`, so only internal mail and the chats of internal sources reach the `familiar` and `large_group`
+settings; a channel extension that knows a chat's reach passes it to `style.resolve`.
 
 ## In the sent-as-user ledger
 
@@ -426,7 +450,9 @@ proposals wait in all, on their own budget apart from the outward-message settin
 **What a persona extension calls.** It reads `style.current` for the base revision and the existing cards. To learn
 each register from matching history it resolves the places its history comes from with `style.resolve` and sorts the
 owner's lines by the answer's `setting` (`familiar` for the casual card, `large_group` and `public_professional` for the
-formal one). It proposes with `style.propose` (`default_use` `outward_casual` and `outward_formal` on the first save,
+formal one). Its own `internal_sources` setting is the owner's list of internal sources, which the hub also reads
+("Internal sources"), so places it resolves on those sources are internal whether or not it says so. It proposes with
+`style.propose` (`default_use` `outward_casual` and `outward_formal` on the first save,
 `owner` for the owner-facing card) and follows the answer with `style.proposal`; on `failed` for a stale base it reads
 the current set and proposes again.
 
@@ -476,14 +502,18 @@ it had before and compares the hashes with ones the same test wrote on the code 
 - Tone adapt sees only surface-level bindings: the web sends no conversation with the draft.
 - Notification and card text is covered only through the conversation that writes it; text the hub renders itself is
   fixed.
-- Inbox items carry no member count and, except for mail, no reach, so an Inbox draft outside internal mail is
-  `public_professional` unless a conversation or contact binding, or a channel or surface binding with no setting
-  binding above it, says otherwise.
+- Inbox items carry no member count, so an Inbox draft in a group is `large_group` at most; outside internal mail and
+  the owner's internal sources it is `public_professional` unless a conversation or contact binding, or a channel or
+  surface binding with no setting binding above it, says otherwise.
 - The AI twin's first message is where its chain runs, so after a compaction only an override (its slot) remains.
 - The assistant's name from a look package is cleaned to one line of at most 64 characters with no tags.
 - A `lark_agent` or `extension` conversation's first start does not know its extension's channel, so a binding that
   names only that channel applies from its second message (setting bindings, the defaults, apply from the first).
-- A public mention carries the chat shape only (no member count or reach), so its setting is `public_professional`.
+- A public mention's group is `large_group` at most unless its channel sends `chat_members`, and its owner's days are
+  known only when the knowledge base keeps the chat under the mention channel's id or its family's (for Lark, a Lark
+  connector's chat of the same id or a `larksync` chat the crosswalk pairs with one); otherwise an internal direct chat
+  is `large_group` at most. A Lark chat archived only by the open-platform sync (`larksync-oc_…`) with no gateway chat
+  paired to it cannot be found from the web client's chat id a `larkx` mention carries.
 - Conversations started by `lark_agent` and `extension` origins carry no chat facts: their place is audience `group`
   on the extension's channel with no conversation and no signals, so they resolve `public_professional`, and a
   conversation or contact binding cannot single one out.

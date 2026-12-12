@@ -32,7 +32,7 @@ func linkedRun(id, state string, at time.Time) (Agent, proto.Session) {
 }
 
 func taskWithRuns(id string, record *assistantwire.TodoDisplayState, at time.Time, runs ...[2]string) Facts {
-	f := Facts{ID: id, Title: "Task " + id, CreatedAt: at.Add(-time.Hour), UpdatedAt: at, TodosV2: true, Canonical: record}
+	f := Facts{ID: id, Title: "Task " + id, CreatedAt: at.Add(-time.Hour), UpdatedAt: at, Canonical: record}
 	for _, rn := range runs {
 		a, s := linkedRun(rn[0], rn[1], at)
 		f.Agents = append(f.Agents, a)
@@ -165,7 +165,7 @@ func TestCanonicalParentCarriesFinishedSteps(t *testing.T) {
 	now := stoppedRunsNow()
 	at := now.Add(-2 * time.Hour)
 	parent := func() Facts {
-		return Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: at.Add(-time.Hour), UpdatedAt: at, TodosV2: true, Canonical: idleRecord()}
+		return Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: at.Add(-time.Hour), UpdatedAt: at, Canonical: idleRecord()}
 	}
 	step := func(id string, record *assistantwire.TodoDisplayState, runs ...[2]string) Facts {
 		f := taskWithRuns(id, record, at, runs...)
@@ -287,7 +287,7 @@ func TestParentWithNoStoredStateCarriesFinishedSteps(t *testing.T) {
 	now := stoppedRunsNow()
 	at := now.Add(-2 * time.Hour)
 	parent := func() Facts {
-		return Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: at.Add(-time.Hour), UpdatedAt: at, TodosV2: true}
+		return Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: at.Add(-time.Hour), UpdatedAt: at}
 	}
 	node := func(id, partOf string, record *assistantwire.TodoDisplayState, runs ...[2]string) Facts {
 		f := taskWithRuns(id, record, at, runs...)

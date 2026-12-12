@@ -418,10 +418,11 @@ public nonisolated enum ModelSwitchSkipCode: Codable, Hashable, Sendable {
     case balancedKept
     case keepsItsAgent
     case pinnedDirection
+    case pinnedConversation
     /// A value this app does not know, kept as it came.
     case unknown(String)
 
-    public static let all: [ModelSwitchSkipCode] = [.alreadyMatches, .incompatible, .readOnly, .triageInUse, .launcherRequired, .invalidModel, .noActiveProfile, .balancedKept, .keepsItsAgent, .pinnedDirection]
+    public static let all: [ModelSwitchSkipCode] = [.alreadyMatches, .incompatible, .readOnly, .triageInUse, .launcherRequired, .invalidModel, .noActiveProfile, .balancedKept, .keepsItsAgent, .pinnedDirection, .pinnedConversation]
 
     public init(rawValue: String) {
         switch rawValue {
@@ -435,6 +436,7 @@ public nonisolated enum ModelSwitchSkipCode: Codable, Hashable, Sendable {
         case "balanced_kept": self = .balancedKept
         case "keeps_its_agent": self = .keepsItsAgent
         case "pinned_direction": self = .pinnedDirection
+        case "pinned_conversation": self = .pinnedConversation
         default: self = .unknown(rawValue)
         }
     }
@@ -451,6 +453,7 @@ public nonisolated enum ModelSwitchSkipCode: Codable, Hashable, Sendable {
         case .balancedKept: "balanced_kept"
         case .keepsItsAgent: "keeps_its_agent"
         case .pinnedDirection: "pinned_direction"
+        case .pinnedConversation: "pinned_conversation"
         case .unknown(let raw): raw
         }
     }
@@ -554,8 +557,11 @@ public nonisolated struct ModelConversationPick: Codable, Hashable, Sendable {
     /// The defaults run another kind of agent. Such a conversation keeps its own agent unless a cross-engine handoff
     /// is turned on.
     public var otherEngine: Bool?
+    /// Its own model is pinned: following the defaults skips it (pinned_conversation, or pinned_direction for a
+    /// direction lead).
+    public var pinned: Bool?
 
-    public init(sessionId: SessionID = SessionID(""), machineId: MachineID = MachineID(""), title: String = "", current: ModelSwitchBinding = ModelSwitchBinding(), role: ModelConversationRole = .unknown(""), pickedAt: String? = nil, launcherChange: Bool? = nil, otherEngine: Bool? = nil) {
+    public init(sessionId: SessionID = SessionID(""), machineId: MachineID = MachineID(""), title: String = "", current: ModelSwitchBinding = ModelSwitchBinding(), role: ModelConversationRole = .unknown(""), pickedAt: String? = nil, launcherChange: Bool? = nil, otherEngine: Bool? = nil, pinned: Bool? = nil) {
         self.sessionId = sessionId
         self.machineId = machineId
         self.title = title
@@ -564,6 +570,7 @@ public nonisolated struct ModelConversationPick: Codable, Hashable, Sendable {
         self.pickedAt = pickedAt
         self.launcherChange = launcherChange
         self.otherEngine = otherEngine
+        self.pinned = pinned
     }
 
     enum CodingKeys: String, CodingKey {
@@ -575,6 +582,7 @@ public nonisolated struct ModelConversationPick: Codable, Hashable, Sendable {
         case pickedAt = "picked_at"
         case launcherChange = "launcher_change"
         case otherEngine = "other_engine"
+        case pinned
     }
 
     public init(from decoder: Decoder) throws {
@@ -587,6 +595,7 @@ public nonisolated struct ModelConversationPick: Codable, Hashable, Sendable {
         self.pickedAt = try c.decodeIfPresent(String.self, forKey: .pickedAt)
         self.launcherChange = try c.decodeIfPresent(Bool.self, forKey: .launcherChange)
         self.otherEngine = try c.decodeIfPresent(Bool.self, forKey: .otherEngine)
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned)
     }
 }
 
@@ -731,18 +740,52 @@ public nonisolated struct ModelDirectionPin: Codable, Hashable, Sendable {
 
 public nonisolated struct ModelDirectionPins: Codable, Hashable, Sendable {
     public var pins: [ModelDirectionPin]
+    /// Every direction lead, pinned or not, so a client can offer to pin one. Absent from an older server.
+    public var leads: [ModelDirectionLead]?
 
-    public init(pins: [ModelDirectionPin] = []) {
+    public init(pins: [ModelDirectionPin] = [], leads: [ModelDirectionLead]? = nil) {
         self.pins = pins
+        self.leads = leads
     }
 
     enum CodingKeys: String, CodingKey {
         case pins
+        case leads
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.pins = try c.decode([ModelDirectionPin].self, forKey: .pins)
+        self.leads = try c.decodeIfPresent([ModelDirectionLead].self, forKey: .leads)
+    }
+}
+
+/// A direction lead the pins can name.
+public nonisolated struct ModelDirectionLead: Codable, Hashable, Sendable {
+    /// The direction lead's conversation.
+    public var directionId: SessionID
+    /// The conversation's title, else its short id.
+    public var title: String
+    /// It has a pin (listed in pins).
+    public var pinned: Bool?
+
+    public init(directionId: SessionID = SessionID(""), title: String = "", pinned: Bool? = nil) {
+        self.directionId = directionId
+        self.title = title
+        self.pinned = pinned
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case directionId = "direction_id"
+        case title
+        case pinned
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.directionId = try c.decode(SessionID.self, forKey: .directionId)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned)
     }
 }
 

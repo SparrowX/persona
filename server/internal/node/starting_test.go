@@ -88,6 +88,9 @@ func TestStartAsyncReportsRequestedModelBeforeProcessStarts(t *testing.T) {
 			if !ok || st.Model != tc.requested {
 				t.Fatalf("initial start state = %+v, ok=%v; want Model %q", st, ok, tc.requested)
 			}
+			if st.MCPPolicy == nil || st.MCPPolicy.Mode != agentMCPPersonaOnly {
+				t.Fatalf("initial async MCP policy = %+v, want persona_only before startOnce", st.MCPPolicy)
+			}
 			r := n.starts.get(id)
 			if r != nil {
 				<-r.done // no terminal host in this fixture: let the expected start failure finish before cleanup

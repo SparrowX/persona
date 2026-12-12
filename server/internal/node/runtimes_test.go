@@ -1051,14 +1051,16 @@ func testRuntimeStartForwardsAgyImageOnlyPrompt(t *testing.T, runtimeID string) 
 	node, _ := runtimeNode(t)
 	hello := map[string]any{"runtime": runtimeID, "launcher": runtimeID, "version": "test", "caps": map[string]any{"start": true}}
 	host := dialRuntime(t, node, hello)
+	// A fresh local Antigravity start checks its directory on this node before the handoff (#30057), so it is real.
+	work := t.TempDir()
 	host.answer = func(method string, params json.RawMessage) (any, error) {
 		if method == "session.start" {
-			return map[string]any{"session": proto.Session{SessionID: "agy-new", Cwd: "/work"}}, nil
+			return map[string]any{"session": proto.Session{SessionID: "agy-new", Cwd: work}}, nil
 		}
 		return nil, nil
 	}
 	images := []proto.Image{{Mime: "image/png", Data: "aW1hZ2U="}}
-	_, err := nodeCall(t, node, "session.start", map[string]any{"cwd": "/work", "host": proto.EngineOrca,
+	_, err := nodeCall(t, node, "session.start", map[string]any{"cwd": work, "host": proto.EngineOrca,
 		"launcher": runtimeID, "client_msg_id": "start-photo", "images": images})
 	if err != nil {
 		t.Fatal(err)

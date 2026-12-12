@@ -70,7 +70,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 			s.live.turnRecall.BeginTurn(p.SessionID, dedup)
 			return s.contextResult(ctx, p, text, "", false)
 		}
-		snapshot, revision = s.contextSnapshotRev(ctx, s.snapshotScope(ctx, p.SessionID), background, s.isMain(ctx, p.SessionID), leaderDirect, mainKnown, func() string {
+		snapshot, revision = s.contextSnapshotRev(ctx, s.snapshotScope(ctx, p.SessionID), background, s.isMain(ctx, p.SessionID), leaderDirect, mainKnown, p.MachineID, p.SessionID, func() string {
 			return s.tierLookup(ctx, p.MachineID, p.SessionID, background)
 		})
 		switch {
@@ -211,11 +211,12 @@ func (s *Service) notePromptProfile(session string, c prompts.AssistantContext) 
 // which tool this one reads the profile's tiers with (tierLookup; asked only when the profile in use has tiers, and
 // nil or "" keeps what each tier is for in the snapshot).
 func (s *Service) contextSnapshot(ctx context.Context, scope string, background bool, lookup func() string) string {
-	return s.contextSnapshotWithSourceSync(ctx, scope, background, false, lookup)
+	text, _ := s.contextSnapshotRev(ctx, scope, background, false, false, true, "", "", lookup)
+	return text
 }
 
 func (s *Service) contextSnapshotWithSourceSync(ctx context.Context, scope string, background, main bool, lookup func() string) string {
-	text, _ := s.contextSnapshotRev(ctx, scope, background, main, false, true, lookup)
+	text, _ := s.contextSnapshotRev(ctx, scope, background, main, false, true, "", "", lookup)
 	return text
 }
 
@@ -223,7 +224,8 @@ func (s *Service) contextSnapshotWithSourceSync(ctx context.Context, scope strin
 // (contextRevisions). leaderDirect: a direction leader under the direct prompt profile (leaderDirectOn), which gets
 // the direct snapshot of its scope. notified: the conversation is positively in the main space, so its snapshot may
 // list the notifications sent there (a conversation whose space could not be told gets none: it may be another's).
-func (s *Service) contextSnapshotRev(ctx context.Context, scope string, background, main, leaderDirect, notified bool, lookup func() string) (string, int64) {
+// machine/self ("" for none known) mark the questions this conversation itself asked.
+func (s *Service) contextSnapshotRev(ctx context.Context, scope string, background, main, leaderDirect, notified bool, machine, self string, lookup func() string) (string, int64) {
 	cs := &s.live
 	cs.mu.Lock()
 	snap, at, took, most, slowest := cs.snap, cs.at, cs.took, cmp.Or(cs.wait, snapshotWait), cmp.Or(cs.slowest, snapshotSlowest)
@@ -262,25 +264,6 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	out := *snap
 	out.Now = time.Now().In(zoneOf(cfg.Timezone))
 	out.Language = answerLanguage(s.hello(ctx).Locale)
-	if main && !background {
-		s.addSourceSyncToSnapshot(ctx, &out)
-		if cfg.directPromptOn() { // the direct prompt profile's main conversation: the time and what needs the owner
-			return prompts.RenderSnapshotDirect(out, out.Language), cs.rev.readLive(func() {})
-		}
-	}
-	if leaderDirect && !main && !background {
-		// A direction leader under the direct prompt profile (leaderDirectOn): the direct snapshot of the tasks its scope
-		// shows. Without a main conversation the scope is "" and the leader sees every task, as under the standard profile.
-		return prompts.RenderSnapshotDirect(livesnapshot.Scope(out, scope), out.Language), cs.rev.readLive(func() {})
-	}
-	if cfg.collaborationRolesOn() {
-		s.addSnapshotRoles(ctx, &out)
-	} else {
-		if out.ModelProfile = s.modelProfileContext(ctx); out.ModelProfile != nil && len(out.ModelProfile.Tiers) > 0 && lookup != nil {
-			out.ModelProfile.Lookup = lookup()
-		}
-		out.DefaultCodingAgent = s.models().DefaultCodingAgentSummary(ctx)
-	}
 	// The recently notified list is read live (the cached snapshot may be 45 s behind), from the log's in-memory view
 	// (never waiting for its lock), and numbered with the read: overlapping sends to one conversation may arrive out of
 	// order, and the node drops the older answer (node/assistant_context.go).
@@ -295,7 +278,27 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	} else {
 		rev = cs.rev.readLive(func() {})
 	}
+	if main && !background {
+		s.addSourceSyncToSnapshot(ctx, &out)
+		if cfg.directPromptOn() { // the direct prompt profile's main conversation: the time and what needs the owner
+			return prompts.RenderSnapshotDirect(livesnapshot.Direct(out, "", false), out.Language), rev
+		}
+	}
+	if leaderDirect && !main && !background {
+		// A direction leader under the direct prompt profile (leaderDirectOn): the direct snapshot of the tasks its scope
+		// shows. Without a main conversation the scope is "" and the leader sees every task, as under the standard profile.
+		return prompts.RenderSnapshotDirect(livesnapshot.Direct(out, scope, true), out.Language), rev
+	}
+	if cfg.collaborationRolesOn() {
+		s.addSnapshotRoles(ctx, &out)
+	} else {
+		if out.ModelProfile = s.modelProfileContext(ctx); out.ModelProfile != nil && len(out.ModelProfile.Tiers) > 0 && lookup != nil {
+			out.ModelProfile.Lookup = lookup()
+		}
+		out.DefaultCodingAgent = s.models().DefaultCodingAgentSummary(ctx)
+	}
 	out = livesnapshot.Scope(out, scope)
+	out.Asked = livesnapshot.MarkAskedBy(out.Asked, machine, self)
 	if background {
 		out = backgroundSnapshot(out)
 	}

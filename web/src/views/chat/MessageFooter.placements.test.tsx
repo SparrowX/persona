@@ -13,6 +13,7 @@ import { connect, reset as resetStore } from "../../lib/store";
 import { usageKey } from "../../lib/turn-usage";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
 import {
+  uIPlacementEntryVariantID,
   uIPlacementID,
   uIPlacementManagerID,
   uIPlacementRegionID,
@@ -255,6 +256,28 @@ describe("resolveMessageFooterPlacements (pure projection)", () => {
     expect(compact.visibility["core/message.pin"]).toBe("pinned");
     expect(compact.visibility["core/message.copy"]).toBe("more");
     expect(compact.visibility["core/message.star"]).toBe("more");
+  });
+
+  it("projects core/message.turn-usage summary/compact variants and falls back on unknown variants", () => {
+    expect(resolveMessageFooterPlacements(undefined, "regular").turnUsageVariant).toBe("summary");
+    expect(resolveMessageFooterPlacements(makePublicSnapshot(), "regular").turnUsageVariant).toBe("summary");
+
+    const variantSnap = makePublicSnapshot({
+      overrides: [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: MESSAGE_FOOTER_REGION,
+          entries: [{ id: uIPlacementID("core/message.turn-usage"), variant: uIPlacementEntryVariantID("compact") }],
+        },
+        {
+          scope: uIPlacementScope("web:compact"),
+          region_id: MESSAGE_FOOTER_REGION,
+          entries: [{ id: uIPlacementID("core/message.turn-usage"), variant: uIPlacementEntryVariantID("unknown-style") }],
+        },
+      ],
+    });
+    expect(resolveMessageFooterPlacements(variantSnap, "regular").turnUsageVariant).toBe("compact");
+    expect(resolveMessageFooterPlacements(variantSnap, "compact").turnUsageVariant).toBe("summary");
   });
 });
 
@@ -550,5 +573,79 @@ describe("MessageActions + ReplyBar live `core/message.footer` integration", () 
     expect(host.querySelector('[data-ui-placement="core/message.scroll-to-top"]')).toBeNull();
     expect(host.querySelector('[data-ui-placement="core/message.select-text"]')).not.toBeNull();
     expect(host.querySelector('[data-ui-placement="core/message.use-as-context"]')).not.toBeNull();
+  });
+
+  it("renders core/message.turn-usage compact variant with full a11y tooltip/details and suppresses empty placeholders", async () => {
+    let current = makePublicSnapshot({
+      revision: "rev-compact-1",
+      overrides: [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: MESSAGE_FOOTER_REGION,
+          entries: [{ id: uIPlacementID("core/message.turn-usage"), variant: uIPlacementEntryVariantID("compact") }],
+        },
+      ],
+    });
+    installPlacementsFetch(() => current);
+    await connectHub(true);
+    await renderReply();
+
+    const usageBtn = host.querySelector<HTMLButtonElement>("[data-reply-bar] [data-turn-usage]")!;
+    expect(usageBtn).not.toBeNull();
+    expect(usageBtn.dataset.turnUsageVariant).toBe("compact");
+    // Compact omits the trailing "tokens" word while retaining full aria-label and title.
+    expect(usageBtn.textContent).toBe("1.3K");
+    expect(usageBtn.getAttribute("aria-label")).toBe("1.3K tokens");
+    expect(usageBtn.getAttribute("title")).toBe("1.3K tokens");
+
+    // Keyboard focus still opens the details tooltip with token breakdown.
+    act(() => usageBtn.focus());
+    await flush(2);
+    expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+    act(() => usageBtn.blur());
+
+    // Unknown variant falls back cleanly to summary readout without compact marker.
+    current = makePublicSnapshot({
+      revision: "rev-compact-2",
+      overrides: [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: MESSAGE_FOOTER_REGION,
+          entries: [{ id: uIPlacementID("core/message.turn-usage"), variant: uIPlacementEntryVariantID("unknown") }],
+        },
+      ],
+    });
+    FakeSocket.last.push({ type: "ui_placements_changed", owner: PUBLIC_OWNER });
+    await flush();
+    const summaryBtn = host.querySelector<HTMLButtonElement>("[data-reply-bar] [data-turn-usage]")!;
+    expect(summaryBtn.dataset.turnUsageVariant).toBeUndefined();
+    expect(summaryBtn.textContent).toBe("1.3K tokens");
+    expect(summaryBtn.getAttribute("aria-label")).toBeNull();
+
+    // Compact with no usage data renders no empty placeholder.
+    current = makePublicSnapshot({
+      revision: "rev-compact-3",
+      overrides: [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: MESSAGE_FOOTER_REGION,
+          entries: [{ id: uIPlacementID("core/message.turn-usage"), variant: uIPlacementEntryVariantID("compact") }],
+        },
+      ],
+    });
+    FakeSocket.last.push({ type: "ui_placements_changed", owner: PUBLIC_OWNER });
+    await act(async () => {
+      root.render(
+        <ChatActionsContext.Provider value={chat}>
+          <LatestReplyId.Provider value="a1#0">
+            <MessageActions text="No usage reply." ts="2026-11-12T09:59:00Z" itemId="a1#0" bar>
+              <p>No usage reply.</p>
+            </MessageActions>
+          </LatestReplyId.Provider>
+        </ChatActionsContext.Provider>,
+      );
+    });
+    await flush();
+    expect(host.querySelector("[data-reply-bar] [data-turn-usage]")).toBeNull();
   });
 });

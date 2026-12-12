@@ -42,7 +42,9 @@ nonisolated enum VoiceAvatarPreference {
 /// - **Video only while it is seen**: the call screen shows it (the avatar on screen, the page in front, the app active,
 ///   the details closed), the owner's switch is on, and neither Low Power Mode nor Reduce Motion is: then
 ///   `avatar_view{on:true}` goes on the call's socket and the avatar's own socket opens (the hub starts it at a
-///   keyframe); otherwise `avatar_view{on:false}` and the socket closes. A socket that drops while seen is opened again.
+///   keyframe); otherwise `avatar_view{on:false}` and the socket closes. Each `ready` hears which at once, `off` too
+///   (one only the screen explains after up to `screenWait`), then each change once. A socket that drops while seen is
+///   opened again.
 /// - **Shown by the voice**: pictures decode in order and wait in `VoiceAvatarSchedule`, which picks the one whose time
 ///   the voice has reached; between replies the idle pictures show as they come.
 /// - **A clear** shows the avatar's last idle picture at once (`restPicture`): the cut reply's own pictures still come
@@ -60,6 +62,10 @@ nonisolated enum VoiceAvatarPreference {
     static let pcmQuiet: TimeInterval = 3
     /// The avatar socket's retries while it is seen: after 1, 2, then every 4 seconds.
     static let retryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
+    /// How long a connection's first `avatar_view` waits for the call screen when only the screen keeps it `off`
+    /// (`seen`): the screen says so from its own callback, which can come after `ready`, and its first word is `false`
+    /// until the page has appeared. A shown call so says `on` first, never `off` then `on`.
+    static let screenWait: Duration = .seconds(1)
 
     /// The call's extension has an avatar for this connection (`ready` lists `avatar`).
     private(set) var negotiated = false
@@ -83,6 +89,9 @@ nonisolated enum VoiceAvatarPreference {
     @ObservationIgnored private var tokenGone = false
     /// What the last `avatar_view` said (nil: none on this connection yet).
     @ObservationIgnored private var viewSent: Bool?
+    /// The first `avatar_view` waits for the screen (`screenWait`); `screenWaited`: that wait is over on this connection.
+    @ObservationIgnored private var screenWaiting: Task<Void, Never>?
+    @ObservationIgnored private var screenWaited = false
     @ObservationIgnored private var socket: (any VoiceSocket)?
     @ObservationIgnored private var socketEpoch = 0
     @ObservationIgnored private var attempt = 0
@@ -132,6 +141,7 @@ nonisolated enum VoiceAvatarPreference {
     func connected(_ ready: VoiceReady) {
         if !connected { connected = true }
         viewSent = nil
+        stopScreenWait()
         newConversation()
         let has = ready.features.contains(VoiceAvatarWire.feature)
         if negotiated != has { negotiated = has }
@@ -165,6 +175,7 @@ nonisolated enum VoiceAvatarPreference {
     func disconnected() {
         if connected { connected = false }
         viewSent = nil
+        stopScreenWait()
         voiceAsPCM = false
         closeSocket(reason: "the call's connection went")
         if showing { showing = false }
@@ -315,9 +326,18 @@ nonisolated enum VoiceAvatarPreference {
 
     private func update() {
         let want = wanted
-        if connected, negotiated, viewSent != want, want || viewSent == true {
-            deps.send(VoiceMessage.avatarView(want))
-            viewSent = want
+        // Said as soon as the connection is ready, `off` too (#30338, as the web does): the extension routes the replies
+        // by it (5.13 "Shown or not"), and an `off` locks nothing out, since it tells a hidden avatar `starting`. A first
+        // `off` that only the screen explains waits for it a moment; the switch and the avatar's state are known now.
+        if connected, negotiated, viewSent != want {
+            if viewSent == nil, !want, !seen, enabled, state != .off, !screenWaited {
+                waitForScreen()
+            } else {
+                screenWaiting?.cancel()
+                screenWaiting = nil
+                deps.send(VoiceMessage.avatarView(want))
+                viewSent = want
+            }
         }
         if want {
             if socket == nil, retry == nil, !tokenGone { openSocket() }
@@ -383,6 +403,25 @@ nonisolated enum VoiceAvatarPreference {
         pictureAt = deps.now()
         attempt = 0
         schedule.add(stamp, picture)
+    }
+
+    private func waitForScreen() {
+        guard screenWaiting == nil else { return }
+        let clock = deps.clock
+        screenWaiting = Task { [weak self] in
+            try? await clock.sleep(for: Self.screenWait)
+            guard !Task.isCancelled, let self else { return }
+            self.screenWaiting = nil
+            self.screenWaited = true
+            self.update()
+        }
+    }
+
+    /// A connection came or went: its wait for the screen goes with it.
+    private func stopScreenWait() {
+        screenWaiting?.cancel()
+        screenWaiting = nil
+        screenWaited = false
     }
 
     private func scheduleRetry() {

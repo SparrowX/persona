@@ -46,8 +46,6 @@ func TestInternalFleetAllowlistAndHardLocks(t *testing.T) {
 		"assistant.leader_acceptance_prompt",
 		"assistant.auto_review_focus_prompt",
 		"assistant.max_rework_rounds",
-		"assistant.delivery_gate",
-		"assistant.done_needs_delivery",
 		"assistant.review_sample_percent",
 		"assistant.leaders",
 		"assistant.agent_tasks",
@@ -100,6 +98,8 @@ func TestInternalFleetAllowlistAndHardLocks(t *testing.T) {
 	// Permanent hard-locks: NEVER allowed even with internal_fleet_autonomy enabled.
 	hardLocked := []string{
 		"",
+		"assistant.delivery_gate",
+		"assistant.done_needs_delivery",
 		AutoApproveReversibleSettingsKey,
 		InternalFleetAutonomyKey,
 		"assistant.outbound_identity",
@@ -295,5 +295,8 @@ func TestPayloadGuards(t *testing.T) {
 	}
 	if v := EvaluateLimitFallbacksGuard([]string{"claude"}, []string{"claude", "metered"}, isAPI, func(l string) string { return warn(l, "") }); v.DecisionClass() != proto.DecisionMoney || v.ReversibleOK() {
 		t.Fatalf("API limit_fallbacks = %+v", v)
+	}
+	if v := EvaluateLimitFallbacksGuard([]string{"claude"}, []string{"claude", "agy@work"}, isAPI, nil); v.DecisionClass() != proto.DecisionInPerson || v.ReversibleOK() {
+		t.Fatalf("Antigravity account fallback must require owner confirmation: %+v", v)
 	}
 }

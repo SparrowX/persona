@@ -505,7 +505,7 @@ internal class LineBuilder(val liveId: String?, val waitingId: String? = null, v
             val laterWork = open && last >= 0 && seg.rows.subList(last + 1, seg.rows.size).any {
                 when (it.type) {
                     "tools" -> !options.collaborationRoles || it.steps.any { step ->
-                        step !is WorkItem.Tool || CollaborationCalls.role(step.call) == null
+                        step !is WorkItem.Tool || !CollaborationCalls.standalone(step.call)
                     }
                     "notice" -> !it.isCompaction
                     "thinking" -> !it.item?.text.isNullOrBlank()
@@ -526,10 +526,9 @@ internal class LineBuilder(val liveId: String?, val waitingId: String? = null, v
             val steps = workItems(rows)
             val roles = if (!options.collaborationRoles) emptyMap() else buildMap {
                 for (step in steps.filterIsInstance<WorkItem.Tool>()) {
-                    CollaborationCalls.role(step.call)?.let {
-                        val row = ChatLine.Collaboration(step.call, it, live, open = false)
-                        put(step.id, row.copy(open = workOpen(row.id, options)))
-                    }
+                    if (!CollaborationCalls.standalone(step.call)) continue
+                    val row = ChatLine.Collaboration(step.call, CollaborationCalls.role(step.call).orEmpty(), live, open = false)
+                    put(step.id, row.copy(open = workOpen(row.id, options)))
                 }
             }
             val ordinary = if (roles.isEmpty()) steps else steps.filterNot { it.id in roles }

@@ -278,7 +278,8 @@ func askDeadlineOf(ix proto.Interaction) (askDeadline, bool) {
 // askTodoDeadlineDue: question a's to-do is past its deadline, unanswered and not handled yet, or its default was
 // being sent when the assistant stopped (ByDefault, not answered, no claim held any more).
 func askTodoDeadlineDue(a askTodo, now time.Time) bool {
-	if a.Deadline.IsZero() || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.held(now) || now.Before(a.Deadline) {
+	if a.Deadline.IsZero() || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || !a.AskerClosedAt.IsZero() ||
+		a.Held(now) || now.Before(a.Deadline) {
 		return false
 	}
 	return a.DueAt.IsZero() || a.ByDefault
@@ -290,19 +291,19 @@ func (s *Service) sweepAskDeadlines(now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	b := &s.askTodos
-	b.mu.Lock()
+	b.Lock()
 	if !s.loadAskTodosLocked(ctx) {
-		b.mu.Unlock()
+		b.Unlock()
 		return
 	}
 	var due []string
-	for _, a := range b.list {
+	for _, a := range b.List() {
 		// A sweep's period after the deadline: until then ask_user, if it still waits, answers it itself (askExpiredResult).
 		if askTodoDeadlineDue(a, now) && !now.Before(a.Deadline.Add(decisionSweepEvery)) {
 			due = append(due, a.TodoID)
 		}
 	}
-	b.mu.Unlock()
+	b.Unlock()
 	for _, id := range due {
 		if t, ok := s.todoNow(id); !ok || t.DoneAt != nil {
 			continue // closed by the owner meanwhile: askTodoClosed told the conversation
@@ -321,31 +322,32 @@ func (s *Service) askTodoDue(ctx context.Context, id string, inline bool, now ti
 		return nil
 	}
 	b := &s.askTodos
-	b.mu.Lock()
+	b.Lock()
 	if !s.loadAskTodosLocked(ctx) {
-		b.mu.Unlock()
+		b.Unlock()
 		return nil
 	}
-	i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id })
-	if i < 0 || !askTodoDeadlineDue(b.list[i], now) {
-		b.mu.Unlock()
+	records := b.List()
+	i := slices.IndexFunc(records, func(a askTodo) bool { return a.TodoID == id })
+	if i < 0 || !askTodoDeadlineDue(records[i], now) {
+		b.Unlock()
 		return nil
 	}
-	prev := b.list[i]
+	prev := records[i]
 	if prev.DueAt.IsZero() {
-		b.list[i].DueAt = now.UTC()
+		records[i].DueAt = now.UTC()
 	}
 	if prev.Reversible {
-		b.list[i].ClaimedAt, b.list[i].ByDefault, b.list[i].ClaimedRun = now.UTC(), true, run // claimed: an answer of the owner's now is not sent too
+		records[i].ClaimedAt, records[i].ByDefault, records[i].ClaimedRun = now.UTC(), true, run // claimed: an answer of the owner's now is not sent too
 	}
 	if err := s.saveAskTodosLocked(ctx); err != nil {
-		b.list[i] = prev
-		b.mu.Unlock()
+		records[i] = prev
+		b.Unlock()
 		s.logf("ask_user to-do %s: deadline: save: %v", id, err)
 		return nil
 	}
-	a := b.list[i]
-	b.mu.Unlock()
+	a := records[i]
+	b.Unlock()
 	s.snapshotStale()
 	if a.Reversible {
 		// a default being sent takes its ask off the list (#18758); a reminder leaves the listed ask as it was
@@ -405,7 +407,7 @@ func (s *Service) askTodoDue(ctx context.Context, id string, inline bool, now ti
 	}
 	go func() { // the send may wait on the node
 		send, cancel := context.WithTimeout(context.Background(), askDefaultSendWait)
-		err := s.tellAsker(send, a, cmp.Or(t.Title, id), renderAskDefault(a, s.location(send), choices))
+		err := s.tellAsker(send, a, cmp.Or(t.Title, id), askround.AnswerTo(a, s.location(send), choices, false, false, true))
 		cancel()
 		// Recording the outcome gets a context of its own: a send that ran out of time has spent its context, and the
 		// saved claim and the owner's reminder must not be lost with it (#22438).
@@ -441,11 +443,12 @@ func askDeadlineCardSource(a askTodo) string {
 // handled) and the claim is given back, so the owner's own decision still goes.
 func (s *Service) askDefaultFailed(ctx context.Context, id string) {
 	b := &s.askTodos
-	b.mu.Lock()
-	if i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id }); i >= 0 {
-		b.list[i].ByDefault = false
+	b.Lock()
+	if i := slices.IndexFunc(b.List(), func(a askTodo) bool { return a.TodoID == id }); i >= 0 {
+		records := b.List()
+		records[i].ByDefault = false
 	}
-	b.mu.Unlock()
+	b.Unlock()
 	s.settleAskClaim(ctx, id, false)
 	// back on the list as the owner's, never taken by default now: an open list reads it again (#18758)
 	s.askChanged(ctx)

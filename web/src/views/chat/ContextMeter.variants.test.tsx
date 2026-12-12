@@ -1,39 +1,14 @@
 // @vitest-environment jsdom
 // Visual variants (`bar`, `ring`, `percent`) of ContextMeter (#28869 Phase 11-5): verifies shared usage/threshold
 // calculation, accessible names, non-color high/critical cues, unknown-window token fallback, empty-usage omission,
-// insights popover parity, `more` overflow registration, and reduced-motion CSS contract.
+// insights popover parity, visible anchors, and reduced-motion CSS contract.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PublicPlacements } from "../../lib/ui-placements-client";
-import {
-  uIPlacementID,
-  uIPlacementManagerID,
-  uIPlacementRevision,
-  uIPlacementScope,
-  type UIPlacementEntry,
-  type UIPlacementVisibility,
-} from "../../lib/ui-placements-wire";
 import type { Item, Session } from "../../lib/types";
-import type { ContextMeterPopoverProps, ContextMeterProps, ContextMeterVariant } from "./ContextMeter";
-import { COMPOSER_ACTIONS_REGION, getContextMeterOverflow } from "./composer-actions-placements";
-
-const placementState = vi.hoisted(() => ({
-  value: undefined as PublicPlacements | undefined,
-}));
-
-vi.mock("../../lib/ui-placements-client", async (original) => ({
-  ...(await original<typeof import("../../lib/ui-placements-client")>()),
-  usePublicUIPlacements: () => placementState.value,
-}));
-
-vi.mock("../../lib/viewport", async (original) => ({
-  ...(await original<typeof import("../../lib/viewport")>()),
-  useMedia: () => false,
-}));
-
+import type { ContextMeterPopoverProps, ContextMeterProps } from "./ContextMeter";
 const { ContextMeter } = await import("./ContextMeter");
 const { t } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -53,39 +28,6 @@ const sampleItems: Item[] = [
   { id: "a1", seq: 1, role: "assistant", kind: "text", usage: [{ in: 2500, out: 1500 }] },
 ];
 
-const owner = { kind: "hub_public" as const, hub_scope: "test-hub", manager_id: uIPlacementManagerID("assistant") };
-
-function makePlacementSnapshot(visibility: UIPlacementVisibility): PublicPlacements {
-  const entry = (id: string, vis: UIPlacementVisibility): UIPlacementEntry => ({
-    id: uIPlacementID(id),
-    visibility: vis,
-    binding: { hosts: ["web"] },
-  });
-  const baseEntries = [
-    entry("core/composer.open-attachments", "pinned"),
-    entry("core/composer.model", "pinned"),
-    entry("module/voice/dictation", "pinned"),
-    entry("core/composer.context-meter", "pinned"),
-    entry("core/composer.permission-mode", "pinned"),
-  ];
-  return {
-    layout: {
-      owner,
-      revision: uIPlacementRevision("rev-1"),
-      baseline: [{ scope: uIPlacementScope("web:regular"), region_id: COMPOSER_ACTIONS_REGION, entries: baseEntries }],
-      overrides: [{
-        scope: uIPlacementScope("web:regular"),
-        region_id: COMPOSER_ACTIONS_REGION,
-        entries: [{ id: uIPlacementID("core/composer.context-meter"), visibility }],
-      }],
-    },
-    recommendation: {
-      digest: "digest-1",
-      baseline: [{ scope: uIPlacementScope("web:regular"), region_id: COMPOSER_ACTIONS_REGION, entries: baseEntries }],
-    },
-  };
-}
-
 let host: HTMLDivElement;
 let root: Root;
 
@@ -98,7 +40,6 @@ const mount = async (props: Partial<ContextMeterProps> = {}) => {
 const trigger = () => host.querySelector<HTMLButtonElement>('button[data-ui-placement="core/composer.context-meter"]');
 
 beforeEach(() => {
-  placementState.value = undefined;
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -308,28 +249,15 @@ describe("ContextMeter visual variants (bar / ring / percent)", () => {
     expect(host.querySelector(`[data-testid="popover-${variant}"]`)).toBeNull();
   });
 
-  it.each(["bar", "ring", "percent"] as const)("keeps + menu overflow registration working when visibility is more (%s)", async (variant: ContextMeterVariant) => {
-    placementState.value = makePlacementSnapshot("more");
+  it.each(["bar", "ring", "percent"] as const)("anchors overflow details to the visible %s control", async (variant) => {
     const renderPopover = vi.fn(({ onClose }: ContextMeterPopoverProps) => (
-      <div data-testid={`overflow-popover-${variant}`}>
-        <button type="button" data-testid="close-overflow" onClick={onClose}>Close</button>
-      </div>
+      <button type="button" data-testid="close-overflow" onClick={onClose}>Close</button>
     ));
-
     await mount({ variant, renderPopover });
-    expect(trigger()).toBeNull();
-
-    const key = `${baseSession.machine_id}/${baseSession.session_id}`;
-    const handle = getContextMeterOverflow(key);
-    expect(handle).not.toBeNull();
-    expect(handle?.label).toBe(t("context.meter_share", { tokens: "74K", percent: 37 }));
-    expect(handle?.tip).toBe(t("context.summary", { used: 37, left: 63 }));
-
-    act(() => handle!.open());
-    expect(host.querySelector(`[data-testid="overflow-popover-${variant}"]`)).not.toBeNull();
-
+    act(() => trigger()!.click());
+    expect(renderPopover.mock.calls[0][0].anchor.current).toBe(trigger());
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="close-overflow"]')!.click());
-    expect(host.querySelector(`[data-testid="overflow-popover-${variant}"]`)).toBeNull();
+    expect(trigger()?.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("gates ring arc transition on prefers-reduced-motion and uses design tokens only", () => {

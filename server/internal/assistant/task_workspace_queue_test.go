@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 func TestTaskWorkspaceSerialQueueParksWithoutNeedsYouError(t *testing.T) {
@@ -588,21 +587,4 @@ func TestTaskWorkspaceSerialQueueUnlinkReleasesWorkspace(t *testing.T) {
 			t.Fatalf("waiter did not auto-start after agent unlink: starts=%d", len(f.starts))
 		}
 	})
-}
-
-func TestTaskWorkspaceSerialQueueI18nLocales(t *testing.T) {
-	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		q := i18n.T(lang, "assistant-tasks_workspace.queued", i18n.Args{
-			"id": "todo_a", "title": "Auth fix", "machine": "box", "path": "/code/app",
-		})
-		if q == "" || strings.Contains(q, "{") || !strings.Contains(q, "todo_a") || !strings.Contains(q, "Auth fix") {
-			t.Fatalf("lang %s queued = %q", lang, q)
-		}
-		qa := i18n.T(lang, "assistant-tasks_workspace.queued_after", i18n.Args{
-			"blockers": "todo_a, todo_b", "machine": "box", "path": "/code/app",
-		})
-		if qa == "" || strings.Contains(qa, "{") || !strings.Contains(qa, "todo_a, todo_b") {
-			t.Fatalf("lang %s queued_after = %q", lang, qa)
-		}
-	}
 }

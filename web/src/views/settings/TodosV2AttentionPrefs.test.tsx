@@ -63,8 +63,8 @@ afterEach(async () => {
 });
 
 describe("TodosV2AttentionPrefs quiet hours & digest window (#16433)", () => {
-  it("renders nothing and fires zero requests when todos_v2 is false", async () => {
-    apiMock.mockResolvedValueOnce({ manager: "primary", todos_v2: false });
+  it.each([{}, { todos_v2: false }])("shows all six preferences without a Labs opt-in: %j", async (profile) => {
+    apiMock.mockResolvedValueOnce({ manager: "primary", ...profile });
     await readTaskAttentionSettings("primary");
     apiMock.mockClear();
 
@@ -73,7 +73,7 @@ describe("TodosV2AttentionPrefs quiet hours & digest window (#16433)", () => {
     });
     await flush();
 
-    expect(host.querySelector("[data-todos-v2-attention-prefs]")).toBeNull();
+    expect(host.querySelectorAll("[data-todos-v2-pref]")).toHaveLength(6);
     expect(apiMock).not.toHaveBeenCalled();
   });
 

@@ -275,6 +275,33 @@ func (c *Component) activeTiers(ctx context.Context, profile *ModelProfile, role
 	return profile, nil
 }
 
+// RolePolicy returns the role a dispatch would use, by name or alias, and its tier contract (its read-only hard
+// constraint, delegation mode and role-level permission default). An empty handle names the effective default role
+// when collaboration roles are enabled; with the experiment off an unnamed dispatch uses the Agents binding rather
+// than a role, so it has no role policy. An unknown role and a missing catalog are found false with no error: the
+// start itself names that failure.
+func (c *Component) RolePolicy(ctx context.Context, handle string) (name string, tier ModelTier, found bool, err error) {
+	profile, err := c.ActiveTiers(ctx)
+	if err != nil || profile == nil {
+		return "", ModelTier{}, false, err
+	}
+	name = strings.TrimPrefix(strings.TrimSpace(handle), "@")
+	if name == "" {
+		if !c.collaborationRolesEnabled(ctx) {
+			return "", ModelTier{}, false, nil
+		}
+		name = EffectiveDefaultRole(profile.Tiers, string(profile.DefaultRole))
+		if name == "" {
+			return "", ModelTier{}, false, nil
+		}
+	}
+	own, ok := profile.LookupTier(name)
+	if !ok {
+		return "", ModelTier{}, false, nil
+	}
+	return own, profile.Tiers[own], true, nil
+}
+
 // RoleSnapshot enriches the live catalog with known model and effort defaults without probing nodes.
 func (c *Component) RoleSnapshot(ctx context.Context) (*ModelProfile, error) {
 	profile, err := c.ActiveTiers(ctx)
@@ -463,6 +490,9 @@ func (c *Component) editRole(ctx context.Context, catalog *liveRoleCatalog, id s
 		if input.Default != nil && *input.Default {
 			return i18n.Err("assistant-model_profiles.err_role_default_supervise")
 		}
+		if input.Readonly || strings.TrimSpace(input.DelegationMode) == assistantwire.DelegationModeAlways {
+			return i18n.Err("assistant-model_profiles.err_role_system_constraint", i18n.Args{"tier": SuperviseRole})
+		}
 		return c.saveSupervisionRole(ctx, catalog.supervision, input)
 	}
 	if input.Inherit {
@@ -510,13 +540,21 @@ func (c *Component) editRole(ctx context.Context, catalog *liveRoleCatalog, id s
 		if input.Aliases == nil {
 			tier.Aliases = previous.Aliases
 		}
-		if input.CandidatePolicy == "" {
+		if !input.candidatePolicySent {
 			tier.CandidatePolicy = previous.CandidatePolicy
+		}
+		if !input.delegationModeSent {
+			tier.DelegationMode = previous.DelegationMode
+		}
+		if !input.readonlySent {
+			tier.Readonly = previous.Readonly
 		}
 		tier.Balanced = tier.Balanced || keepBalanced(tier, *previous) // the role editor does not show balanced pools
 
 	}
-	if len(tier.Candidates) > 1 && tier.CandidatePolicy == "" && (previous == nil || len(previous.Candidates) < 2) {
+	// Older clients add candidates without a policy and expect the ordered fallback they always got. A client that
+	// sends the field (the Web editor always does) states its own choice, pace included.
+	if len(tier.Candidates) > 1 && tier.CandidatePolicy == "" && !input.candidatePolicySent && (previous == nil || len(previous.Candidates) < 2) {
 		tier.CandidatePolicy = CandidatePolicyOrdered
 	}
 	tiers[id] = tier

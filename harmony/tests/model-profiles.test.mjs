@@ -13,6 +13,8 @@ import {
   validateNewProfile,
   validateProfileDraft,
   parseModelProfilesCatalog,
+  parseTier,
+  tierPolicyTags,
   computeApplyDrift,
   shouldConfirmApply,
   profileToDraft,
@@ -263,6 +265,25 @@ test('draftToSaveInput omits standard speed, blank optionals, and forbidden cred
   });
 });
 
+test('tiers decode delegation mode, read-only and ordered policy without changing older records', () => {
+  const modern = parseTier({
+    launcher: 'claude', candidate_policy: 'ordered', delegation_mode: 'always', readonly: true,
+    candidates: [{ launcher: 'claude' }, { launcher: 'codex' }]
+  });
+  assert.equal(modern.candidate_policy, 'ordered');
+  assert.equal(modern.delegation_mode, 'always');
+  assert.equal(modern.readonly, true);
+  assert.deepEqual(tierPolicyTags(modern), ['readonly', 'always', 'ordered']);
+  const legacy = parseTier({ launcher: 'claude' });
+  assert.equal(legacy.delegation_mode, undefined);
+  assert.equal(legacy.readonly, undefined);
+  assert.deepEqual(tierPolicyTags(legacy), []);
+  const orderedOnly = parseTier({ launcher: 'claude', candidate_policy: 'ordered' });
+  assert.deepEqual(tierPolicyTags(orderedOnly), []);
+  const oneCandidate = parseTier({ launcher: 'claude', candidate_policy: 'ordered', candidates: [{ launcher: 'claude' }] });
+  assert.deepEqual(tierPolicyTags(oneCandidate), []);
+});
+
 test('validateProfileDraft checks limits, tier names, effort, speed, and legacy tier models', () => {
   const draft = {
     name: '  ',
@@ -486,7 +507,11 @@ test('ModelProfilesSection UI IDs, SettingsPage wiring, and 4-locale resources a
     for (const k of usedKeys) {
       assert.ok(names.has(k), `${locale}/element/model_profiles.json missing key ${k}`);
     }
+    for (const k of ['mp_tier_policy_readonly', 'mp_tier_policy_always', 'mp_tier_policy_ordered']) {
+      assert.ok(names.has(k), `${locale}/element/model_profiles.json missing key ${k}`);
+    }
   }
+  assert.match(sectionSrc, /tierPolicyTags\(/);
 
   // Review regression guards: 409 conflict reload updates editRevision, top-level @Local draft reassignment, and onWillDismiss clears errors
   assert.match(sectionSrc, /const token = `\$\{this\.profile\.id\}:\$\{this\.revision\}:\$\{this\.syncKey\}`/);

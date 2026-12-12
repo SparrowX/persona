@@ -101,6 +101,11 @@ func (d ToolVisibilityDecision) Allows(name string) bool {
 	}
 }
 
+// AllowsAdapter requires permission for the underlying operation and honors an explicit denial of its adapter.
+func (d ToolVisibilityDecision) AllowsAdapter(name, authority string) bool {
+	return d.Allows(authority) && !slices.Contains(d.Denylist, name)
+}
+
 func (d ToolVisibilityDecision) Filter(tools []proto.Tool, canonicalName func(string) string) []proto.Tool {
 	if d.Mode == ToolVisibilityOpen || d.Mode == ToolVisibilityUnattributed {
 		return tools
@@ -129,9 +134,11 @@ type MCPToolsQuery struct {
 	ToolSet         string            `json:"tool_set,omitempty"`
 	LeaderOnly      bool              `json:"leader_only,omitempty"`
 	WithSOTASurface bool              `json:"with_sota_surface,omitempty"`
-	SOTAClient      *SOTAClientBudget `json:"sota_client,omitempty"`
-	WithVisibility  bool              `json:"with_visibility,omitempty"`
-	VisibilityOnly  bool              `json:"visibility_only,omitempty"`
+	// WithSOTASurfaceScene opts into scene-aware selection and the expanded compact dispatch schema.
+	WithSOTASurfaceScene bool              `json:"with_sota_surface_scene,omitempty"`
+	SOTAClient           *SOTAClientBudget `json:"sota_client,omitempty"`
+	WithVisibility       bool              `json:"with_visibility,omitempty"`
+	VisibilityOnly       bool              `json:"visibility_only,omitempty"`
 }
 
 type MCPToolsReply struct {
@@ -144,6 +151,7 @@ type MCPToolsReply struct {
 	// Folding is true when the scene's loading policy engages. The MCP server advertises the eager tools plus
 	// persona_tools_search and persona_tool_call when it is set.
 	SOTASurface    bool                    `json:"sota_surface,omitempty"`
+	SOTAScene      string                  `json:"sota_scene,omitempty"`
 	SOTALoading    []SOTALoadingHint       `json:"sota_loading,omitempty"`
 	Folding        bool                    `json:"folding,omitempty"`
 	Error          MCPDiscoveryFailure     `json:"error,omitempty"`

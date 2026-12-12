@@ -34,7 +34,12 @@ func cancellationBuildFixture(dir string, in map[string]any, result any) error {
 		return err
 	}
 	m := update.Manifest{Version: in["version"].(string), Build: in["build"].(int64), Commit: in["candidate"].(*update.DevelopmentCandidate).Commit}
-	program := []byte(fmt.Sprintf("#!/bin/sh\necho %s\necho 'channel release, build %d'\n", m.Version, m.Build))
+	m.Protocol, m.HubPreflight = proto.Protocol, json.RawMessage(`{"format":1}`)
+	program := []byte(fmt.Sprintf(`#!/bin/sh
+if [ "$1" = hub ]; then echo '{"format":1,"checks":[]}'; exit; fi
+echo %s
+echo 'channel release, build %d'
+`, m.Version, m.Build))
 	for _, name := range append([]string{"personad"}, update.ProgramNames...) {
 		if err := os.WriteFile(filepath.Join(artifacts, name+"-"+runtime.GOOS+"-"+runtime.GOARCH+".gz"), gz(program), 0600); err != nil {
 			return err

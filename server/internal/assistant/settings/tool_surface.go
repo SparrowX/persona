@@ -25,7 +25,9 @@ func ResolveToolSurface(saved, file assistantwire.ToolSurfaceMode, loadAll bool)
 	if !saved.Valid() {
 		saved, source = assistantwire.ToolSurfaceLegacy, assistantwire.ToolSurfaceDefault
 	}
-	out := assistantwire.ToolSurfaceStatus{ConfiguredMode: saved, EffectiveMode: saved, Source: source, FileMode: file}
+	out := assistantwire.ToolSurfaceStatus{
+		ConfiguredMode: saved, EffectiveMode: saved, Source: source, FileMode: file, IncludesDirections: true,
+	}
 	if file.Valid() {
 		out.EffectiveMode, out.Source = file, assistantwire.ToolSurfaceFile
 	}

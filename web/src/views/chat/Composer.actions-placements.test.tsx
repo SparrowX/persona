@@ -29,8 +29,11 @@ import {
   COMPOSER_ACTIONS_DEFAULTS,
   COMPOSER_ACTIONS_ENTRY_IDS,
   COMPOSER_ACTIONS_REGION,
-  resolveComposerActionsPlacements,
 } from "./composer-actions-placements";
+import { isMenuAction, resolveComposerLayout } from "./composer-layout/resolve";
+import { ComposerLayout, ComposerStatus } from "./composer-layout/host";
+import * as panel from "../../lib/panel";
+import { AgentStatusLine } from "./AgentStatusLine";
 import { COMPOSER_SAVED_PROMPTS_REGION, savedPromptPlacementID } from "./composer-saved-prompt-placements";
 import { ContextMeter } from "./ContextMeter";
 
@@ -254,17 +257,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("resolveComposerActionsPlacements (pure projection)", () => {
+describe("resolveComposerLayout (pure projection)", () => {
   it("falls back to bundled defaults when snapshot is missing or unadopted", () => {
     for (const resolved of [
-      resolveComposerActionsPlacements(undefined, "regular"),
-      resolveComposerActionsPlacements(makePublicSnapshot({ adopted: false }), "regular"),
+      resolveComposerLayout(undefined, "regular"),
+      resolveComposerLayout(makePublicSnapshot({ adopted: false }), "regular"),
     ]) {
       expect(resolved.live).toBe(false);
-      expect(resolved.showOpenAttachments).toBe(true);
-      expect(resolved.showContextMeter).toBe(true);
-      expect(resolved.toolbarOrder).toEqual(["core/composer.model", "module/voice/dictation"]);
-      expect(resolved.pinnedMenuActions).toEqual([]);
+      expect(resolved.needsOverflowTrigger).toBe(true);
+      expect(resolved.bottomBar.some(({ id }) => id === "core/composer.context-meter")).toBe(true);
+      expect(resolved.inComposer.map(({ id }) => id).filter((id) => id !== "core/composer.open-attachments" && id !== "core/composer.permission-mode")).toEqual(["core/composer.model", "module/voice/dictation"]);
+      expect(resolved.inComposer.filter(({ id }) => isMenuAction(id))).toEqual([]);
     }
   });
 
@@ -288,23 +291,23 @@ describe("resolveComposerActionsPlacements (pure projection)", () => {
       ],
     });
 
-    const regular = resolveComposerActionsPlacements(snapshot, "regular");
-    expect(regular.showOpenAttachments).toBe(false);
-    expect(regular.showContextMeter).toBe(false);
-    expect(regular.toolbarOrder).toEqual([
+    const regular = resolveComposerLayout(snapshot, "regular");
+    expect(regular.needsOverflowTrigger).toBe(false);
+    expect(regular.bottomBar.some(({ id }) => id === "core/composer.context-meter")).toBe(false);
+    expect(regular.inComposer.map(({ id }) => id).filter((id) => id !== "core/composer.open-attachments" && id !== "core/composer.permission-mode")).toEqual([
       "core/composer.attach-plan",
       "module/voice/dictation",
       "core/composer.model",
     ]);
 
-    const compact = resolveComposerActionsPlacements(snapshot, "compact");
-    expect(compact.showOpenAttachments).toBe(true);
-    expect(compact.showContextMeter).toBe(true);
-    expect(compact.toolbarOrder).toEqual(["core/composer.model", "module/voice/dictation"]);
+    const compact = resolveComposerLayout(snapshot, "compact");
+    expect(compact.needsOverflowTrigger).toBe(true);
+    expect(compact.bottomBar.some(({ id }) => id === "core/composer.context-meter")).toBe(true);
+    expect(compact.inComposer.map(({ id }) => id).filter((id) => id !== "core/composer.open-attachments" && id !== "core/composer.permission-mode")).toEqual(["core/composer.model", "module/voice/dictation"]);
   });
 
   it("keeps + reachable when open-attachments is more and routes toolbar entries set to more into overflowToolbarOrder", () => {
-    const openMore = resolveComposerActionsPlacements(
+    const openMore = resolveComposerLayout(
       makePublicSnapshot({
         overrides: [
           {
@@ -316,9 +319,9 @@ describe("resolveComposerActionsPlacements (pure projection)", () => {
       }),
       "regular",
     );
-    expect(openMore.showOpenAttachments).toBe(true);
+    expect(openMore.needsOverflowTrigger).toBe(true);
 
-    const openMoreEmpty = resolveComposerActionsPlacements(
+    const openMoreEmpty = resolveComposerLayout(
       makePublicSnapshot({
         overrides: [
           {
@@ -337,9 +340,9 @@ describe("resolveComposerActionsPlacements (pure projection)", () => {
       }),
       "regular",
     );
-    expect(openMoreEmpty.showOpenAttachments).toBe(false);
+    expect(openMoreEmpty.needsOverflowTrigger).toBe(false);
 
-    const toolbarInMore = resolveComposerActionsPlacements(
+    const toolbarInMore = resolveComposerLayout(
       makePublicSnapshot({
         overrides: [
           {
@@ -361,10 +364,10 @@ describe("resolveComposerActionsPlacements (pure projection)", () => {
       }),
       "regular",
     );
-    expect(toolbarInMore.showOpenAttachments).toBe(true);
-    expect(toolbarInMore.showContextMeter).toBe(false);
-    expect(toolbarInMore.toolbarOrder).toEqual([]);
-    expect(toolbarInMore.overflowToolbarOrder).toEqual([
+    expect(toolbarInMore.needsOverflowTrigger).toBe(true);
+    expect(toolbarInMore.bottomBar.some(({ id }) => id === "core/composer.context-meter")).toBe(false);
+    expect(toolbarInMore.inComposer.map(({ id }) => id).filter((id) => id !== "core/composer.open-attachments" && id !== "core/composer.permission-mode")).toEqual([]);
+    expect(toolbarInMore.overflow.filter(({ id }) => !isMenuAction(id)).map(({ id }) => id)).toEqual([
       "core/composer.context-meter",
       "module/voice/dictation",
       "core/composer.model",
@@ -393,7 +396,7 @@ describe("Composer + ComposerPanel + ContextMeter live `core/composer.actions` i
             mention={{ self: "m1/s1", files: () => ["/repo/a.ts"] }}
             onSend={async () => true}
           />
-          <ContextMeter session={sampleSession} />
+          <AgentStatusLine session={sampleSession} assistant />
         </>,
       );
     });
@@ -446,7 +449,7 @@ describe("Composer + ComposerPanel + ContextMeter live `core/composer.actions` i
             mention={{ self: "m1/s1", cwd: "/repo", files: () => ["/repo/a.ts"] }}
             onSend={async () => true}
           />
-          <ContextMeter session={sampleSession} />
+          <AgentStatusLine session={sampleSession} assistant />
         </>,
       );
     });
@@ -525,7 +528,7 @@ describe("Composer + ComposerPanel + ContextMeter live `core/composer.actions` i
             trailing={<span data-testid="model-pill">Sonnet</span>}
             onSend={async (m) => { sent.push(m); return true; }}
           />
-          <ContextMeter session={sampleSession} />
+          <AgentStatusLine session={sampleSession} assistant />
         </>,
       );
     });
@@ -603,7 +606,7 @@ describe("Composer + ComposerPanel + ContextMeter live `core/composer.actions` i
             mention={{ self: "m1/s1", cwd: "/repo", files: () => ["/repo/a.ts"] }}
             onSend={async () => true}
           />
-          <ContextMeter session={sampleSession} />
+          <AgentStatusLine session={sampleSession} assistant />
         </>,
       );
     });
@@ -620,6 +623,50 @@ describe("Composer + ComposerPanel + ContextMeter live `core/composer.actions` i
     expect(host.querySelector('[data-ui-placement="core/composer.attach-plan"]')).toBeNull();
     expect(host.querySelector('[data-testid="model-pill"]')).toBeNull();
     expect(host.querySelector('[data-ui-placement="core/composer.context-meter"]')).toBeNull();
+  });
+
+  it("opens Git from + when a moved workspace is the only reachable action", async () => {
+    const source = makePublicSnapshot();
+    source.effective = [{ scope: uIPlacementScope("web:regular"), region_id: COMPOSER_ACTIONS_REGION, entries: [
+      ...COMPOSER_ACTIONS_ENTRY_IDS.map((id) => ({ id: uIPlacementID(id), binding: { hosts: ["web"] }, visibility: "hidden" as const })),
+      { id: uIPlacementID("core/composer.status-workspace"), binding: { hosts: ["web"] }, visibility: "more" },
+    ] }];
+    const session = { ...sampleSession, assistant: false, repo_root: "/repo", cwd: "/repo", branch: "main" };
+    const openGit = vi.spyOn(panel, "togglePanel").mockImplementation(() => {});
+    await act(async () => root.render(
+      <ComposerLayout.Provider value={resolveComposerLayout(source, "regular")}>
+        <ComposerStatus.Provider value={(entry) => <AgentStatusLine session={session} entry={entry} />}>
+          <Composer draftKey="m1/s1" placeholder="Message…" onSend={async () => true} />
+        </ComposerStatus.Provider>
+      </ComposerLayout.Provider>,
+    ));
+    act(() => host.querySelector<HTMLButtonElement>("[data-composer-plus]")!.click());
+    await flush();
+    expect(host.querySelector("[data-panel-action]")).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('[data-composer-overflow] [data-ui-placement="core/composer.status-workspace"]')!.click());
+    expect(openGit).toHaveBeenCalledWith(expect.objectContaining({ kind: "git", cwd: "/repo" }));
+  });
+
+  it("opens the model picker through + when every other action is hidden", async () => {
+    installMockHub({ getPublic: () => makePublicSnapshot({ overrides: [{
+      scope: uIPlacementScope("web:regular"), region_id: COMPOSER_ACTIONS_REGION,
+      entries: COMPOSER_ACTIONS_ENTRY_IDS.map((id) => ({
+        id: uIPlacementID(id), visibility: id === "core/composer.model" ? "more" : "hidden",
+      })),
+    }] }) });
+    await connectHub(true);
+    const openModel = vi.fn();
+    await act(async () => root.render(
+      <Composer draftKey="m1/s1" placeholder="Message…" onSend={async () => true}
+        trailing={<button type="button" data-testid="model-pill" onClick={openModel}>Sonnet</button>} />,
+    ));
+    await flush();
+    expect(host.querySelector('[data-testid="model-pill"]')).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>("[data-composer-plus]")!.click());
+    await flush();
+    expect(host.querySelector("[data-panel-action]")).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('[data-composer-overflow] [data-testid="model-pill"]')!.click());
+    expect(openModel).toHaveBeenCalledOnce();
   });
 
   it("keeps open-attachments, model, dictation, and context-meter reachable inside + overflow when set to more", async () => {
@@ -649,25 +696,19 @@ describe("Composer + ComposerPanel + ContextMeter live `core/composer.actions` i
 
     await act(async () => {
       root.render(
-        <>
+        <ComposerStatus.Provider value={() => <ContextMeter session={sampleSession} renderPopover={({ onClose }) => (
+          <button type="button" data-testid="context-insights-popover" onClick={onClose}>Close</button>
+        )} />}>
           <Composer
             draftKey="m1/s1"
             placeholder="Message…"
             machineId="m1"
-            trailing={<button type="button" data-testid="model-pill">Sonnet</button>}
+            trailing={<button type="button" data-ui-placement="core/composer.model" data-testid="model-pill">Sonnet</button>}
             planMode={{ on: false, toggle: vi.fn() }}
             mention={{ self: "m1/s1", cwd: "/repo", files: () => ["/repo/a.ts"] }}
             onSend={async () => true}
           />
-          <ContextMeter
-            session={sampleSession}
-            renderPopover={({ onClose }) => (
-              <div role="dialog" data-testid="context-insights-popover">
-                <button type="button" onClick={onClose}>Close</button>
-              </div>
-            )}
-          />
-        </>,
+        </ComposerStatus.Provider>,
       );
     });
     await flush();
@@ -701,8 +742,7 @@ describe("Composer + ComposerPanel + ContextMeter live `core/composer.actions` i
     await flush();
     expect(host.querySelector('[data-testid="context-insights-popover"]')).not.toBeNull();
 
-    // Reopen + and click overflow dictation -> closes + and starts live dictation control in Composer.
-    act(() => plusBtn.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="context-insights-popover"]')!.click());
     await flush();
     const overflowAgain = host.querySelector<HTMLElement>("[data-composer-overflow]")!;
     act(() => overflowAgain.querySelector<HTMLButtonElement>('[data-ui-placement="module/voice/dictation"]')!.click());
@@ -712,7 +752,7 @@ describe("Composer + ComposerPanel + ContextMeter live `core/composer.actions` i
   });
 
   it("projects core/composer.permission-mode across unadopted pinned, more overflow, and hidden (#28869 Phase 8-2)", async () => {
-    const permNode = <button type="button" data-testid="permission-picker">Default</button>;
+    const permNode = <button type="button" data-ui-placement="core/composer.permission-mode" data-testid="permission-picker">Default</button>;
 
     // 1. Unadopted fallback keeps permission-mode pinned on the composer bar.
     await act(async () => {

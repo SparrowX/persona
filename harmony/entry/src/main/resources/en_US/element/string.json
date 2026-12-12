@@ -11510,7 +11510,19 @@
     },
     {
       "name": "phone_look_conversation_layout",
-      "value": "Conversation layout"
+      "value": "Interface layout"
+    },
+    {
+      "name": "conversation_layout_sidebar",
+      "value": "Sidebar"
+    },
+    {
+      "name": "conversation_layout_chat",
+      "value": "Chat"
+    },
+    {
+      "name": "conversation_layout_other",
+      "value": "Other areas"
     },
     {
       "name": "conversation_layout_attach_local",
@@ -11553,16 +11565,52 @@
       "value": "In the tool menu"
     },
     {
+      "name": "conversation_layout_sample_model",
+      "value": "Sample model"
+    },
+    {
+      "name": "conversation_layout_model_hint",
+      "value": "Preview the picker and choose where it appears. This won’t change your model."
+    },
+    {
+      "name": "conversation_layout_full_hint",
+      "value": "Shows the model name and effort level."
+    },
+    {
+      "name": "conversation_layout_compact_hint",
+      "value": "Shows only the Model label."
+    },
+    {
+      "name": "conversation_layout_restore_style",
+      "value": "Restore default style"
+    },
+    {
+      "name": "conversation_layout_model_style",
+      "value": "Model picker style"
+    },
+    {
+      "name": "conversation_layout_model_full",
+      "value": "Full"
+    },
+    {
+      "name": "conversation_layout_model_compact",
+      "value": "Compact"
+    },
+    {
       "name": "conversation_layout_restore_section",
       "value": "Restore section defaults"
     },
     {
       "name": "conversation_layout_scope_compact",
-      "value": "Changes apply to compact HarmonyOS windows."
+      "value": "Current window: compact. These layouts apply to compact HarmonyOS windows on this Hub."
     },
     {
       "name": "conversation_layout_scope_regular",
-      "value": "Changes apply to wide HarmonyOS windows."
+      "value": "Current window: wide. These layouts apply to wide HarmonyOS windows on this Hub."
+    },
+    {
+      "name": "conversation_layout_position_hint",
+      "value": "Choose where this item appears."
     },
     {
       "name": "conversation_layout_in_title",

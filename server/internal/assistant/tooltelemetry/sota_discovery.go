@@ -25,6 +25,7 @@ type mainBudgetObservation struct {
 	revision      string
 	seenAt        time.Time
 	client        assistantwire.SOTAClientBudget
+	sceneAware    bool
 	tools         []proto.Tool
 	language      string
 	advertisement *assistantwire.CapabilityBudgetAdvertisement
@@ -34,7 +35,7 @@ func validBudgetObservation(client *assistantwire.SOTAClientBudget) bool {
 	return client != nil && client.Client.Valid() && client.BudgetBytes >= 0 && client.BudgetBytes <= 128_000
 }
 
-func (c *mainBudgetCache) observe(session, revision, lang string, client *assistantwire.SOTAClientBudget, tools []proto.Tool, full bool, now time.Time) {
+func (c *mainBudgetCache) observe(session, revision, lang string, client *assistantwire.SOTAClientBudget, sceneAware bool, tools []proto.Tool, full bool, now time.Time) {
 	if session == "" || !validBudgetObservation(client) {
 		return
 	}
@@ -42,10 +43,10 @@ func (c *mainBudgetCache) observe(session, revision, lang string, client *assist
 	defer c.mu.Unlock()
 	identity := *client
 	identity.Advertised = nil
-	same := c.current.session == session && c.current.revision == revision && c.current.client == identity
+	same := c.current.session == session && c.current.revision == revision && c.current.client == identity && c.current.sceneAware == sceneAware
 	if full {
 		if !same {
-			c.current = mainBudgetObservation{session: session, revision: revision, client: identity}
+			c.current = mainBudgetObservation{session: session, revision: revision, client: identity, sceneAware: sceneAware}
 		}
 		c.current.tools, c.current.language = slices.Clone(tools), lang
 	} else if !same {
@@ -71,26 +72,48 @@ func (c *mainBudgetCache) get(session string, now time.Time) mainBudgetObservati
 	return c.current
 }
 
-// ApplyMainSurface prepares manager-authorized candidates and loading preferences.
-// The MCP connection owns Portable normalization and the shared byte decision.
+// ApplyMainSurface is the single-scene entry point for compact main discovery.
 func (c *Component) ApplyMainSurface(ctx context.Context, reply map[string]any, visibility assistantwire.ToolVisibilityDecision,
 	session, lang string, client *assistantwire.SOTAClientBudget, declared func(string) toolfold.Sensitivity) {
+	c.applySOTASurface(ctx, toolfold.SceneMain, false, reply, visibility, session, lang, client, declared)
+}
+
+// ApplySOTASurface prepares the scene's manager-authorized candidates and loading preferences.
+// The MCP connection owns Portable normalization and the shared byte decision.
+func (c *Component) ApplySOTASurface(ctx context.Context, scene toolfold.Scene, reply map[string]any, visibility assistantwire.ToolVisibilityDecision,
+	session, lang string, client *assistantwire.SOTAClientBudget, declared func(string) toolfold.Sensitivity) {
+	c.applySOTASurface(ctx, scene, true, reply, visibility, session, lang, client, declared)
+}
+
+func (c *Component) applySOTASurface(ctx context.Context, scene toolfold.Scene, sceneAware bool, reply map[string]any, visibility assistantwire.ToolVisibilityDecision,
+	session, lang string, client *assistantwire.SOTAClientBudget, declared func(string) toolfold.Sensitivity) {
+	if !scene.SupportsSOTASurface() {
+		return
+	}
 	revision, _ := reply["revision"].(string)
 	tools, full := reply["tools"].([]proto.Tool)
 	if !full {
-		if reply["unchanged"] == true {
-			c.budget.observe(session, revision, lang, client, nil, false, time.Now())
+		if scene == toolfold.SceneMain && reply["unchanged"] == true {
+			c.budget.observe(session, revision, lang, client, sceneAware, nil, false, time.Now())
 		}
 		return
 	}
-	tools = foldadapt.MainSurface(tools, lang, visibility.Denylist...)
+	if sceneAware {
+		tools = foldadapt.Surface(scene, tools, lang, visibility.Denylist...)
+		reply["sota_scene"] = scene.Name()
+	} else {
+		tools = foldadapt.MainSurface(tools, lang, visibility.Denylist...)
+	}
 	p, err := c.readPins(ctx)
 	if err != nil && !errors.Is(err, errDatabaseUnavailable) {
 		c.logf("capability pinning: read compact surface: %v", err)
 	}
+	// The compact surface advertises the canonical task_* tools. Attribute pins saved under the
+	// legacy todo_* names to them so an upgraded owner's choice keeps working at runtime.
+	p = p.canonicalTaskPins()
 	var hints []assistantwire.SOTALoadingHint
 	for _, tool := range tools {
-		mode := p.mode(capabilityKey{assistantwire.CapabilityTool, tool.Name}, toolfold.SceneMain)
+		mode := p.mode(capabilityKey{assistantwire.CapabilityTool, tool.Name}, scene)
 		locked := toolfold.SOTASensitivityOf(tool.Name, declared) == toolfold.SensitivityHigh
 		if mode == assistantwire.CapabilityPinDefault && !locked {
 			continue
@@ -104,5 +127,7 @@ func (c *Component) ApplyMainSurface(ctx context.Context, reply map[string]any, 
 	if len(hints) > 0 {
 		reply["sota_loading"] = hints
 	}
-	c.budget.observe(session, revision, lang, client, tools, true, time.Now())
+	if scene == toolfold.SceneMain {
+		c.budget.observe(session, revision, lang, client, sceneAware, tools, true, time.Now())
+	}
 }

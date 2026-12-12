@@ -99,7 +99,7 @@ func (r *reading) canonicalPlace() placement {
 	var ledger *assistantwire.TodoWait // the to-do's own external wait, when only it puts the row in Waiting
 	// Generic bindings record their run status separately from local execution. Only an open, idle local
 	// axis can read from that binding. A persisted local review, wait or close keeps its canonical section.
-	external := f.TodosV2 && f.ExternalRun != nil && state.Lifecycle == "open" && state.ExecutionState == "idle"
+	external := f.ExternalRun != nil && state.Lifecycle == "open" && state.ExecutionState == "idle"
 	externalDone := external && f.ExternalRun.Status == assistantwire.TodoExternalRunStatusDone
 	externalSeen := externalDone && r.seenSince(f.ExternalRun.UpdatedAt)
 	stop, stopUnread, stopped := r.unsettledStop()
@@ -293,20 +293,10 @@ func (r *reading) canonicalStepRollup(p *placement, finished bool) bool {
 	var lead *part
 	leadRank := 3 // 0 = working, 1 = waiting, 2 = finished work to look at
 	for i := range f.Steps {
-		s := &f.Steps[i]
-		if s.closed() {
+		if f.Steps[i].closed() {
 			continue
 		}
-		step := s
-		if f.TodosV2 {
-			cp := *s
-			cp.TodosV2 = true
-			cp.PendingReviewSLAHours = f.PendingReviewSLAHours
-			cp.PendingReviewSLADisabled = f.PendingReviewSLADisabled
-			cp.CanWaitSLAHours = f.CanWaitSLAHours
-			cp.CanWaitSLADisabled = f.CanWaitSLADisabled
-			step = &cp
-		}
+		step := f.stepWithSLA(i)
 		sr := read(step, r.now)
 		sp := sr.place()
 		rank := 3

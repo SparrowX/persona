@@ -559,7 +559,8 @@ class HttpExtensionManagement internal constructor(
          * key, which only the native stream reads; 8 the columns layout of a dashboard page and a section's span, icon,
          * link and rows side by side (#9158); 9 gauge rings on grid and carousel tiles (#9337); 10 native graph canvases
          * (#9727); 11 native scenes (#12544); 12 interactive maps; 13 code go-to-definition; 14 reactive DataModel,
-         * $expr bindings, Action.set, cell_strip, matrix_grid, diagram, formula, control_bar, and stream protocol 2.
+         * $expr bindings, Action.set, cell_strip, matrix_grid, diagram, formula, control_bar, and stream protocol 2;
+         * 15 visibility, graph steps and sortable tables; 16 optional header thumbnails.
          */
         const val UI_VERSION = ExtensionUi.SupportedVersion
         /** Exceeds the hub's 20 s uiTimeout (server/internal/extmgr/extension_ui.go) and matches iOS APIClient / ExtensionUIStreamController (30 s). */

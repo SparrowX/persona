@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -32,6 +33,9 @@ type overrideTestHost struct {
 
 func (h *overrideTestHost) IsDirectionLead(_ context.Context, sid string) bool { return h.leads[sid] }
 func (h *overrideTestHost) FollowAcrossAgents(context.Context) bool            { return h.acrossAgents }
+func (h *overrideTestHost) DirectionLeads(context.Context) []string {
+	return slices.Sorted(maps.Keys(h.leads))
+}
 
 func (h *overrideTestHost) AppCall(ctx context.Context, app, method string, params, out any) error {
 	if app == assistantwire.AppPlugins && method == assistantwire.PluginsNeedTriage {

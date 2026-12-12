@@ -168,6 +168,11 @@ func (c *Conn) Manifest() connector.Manifest {
 	if len(c.cfg.Manifest.Capabilities) > 0 {
 		m := c.cfg.Manifest
 		m.Proxy = true
+		if m.HistoryFill == "" { // a runtime mode the program reports at init is not a declared capability
+			c.mu.Lock()
+			m.HistoryFill = c.man.HistoryFill
+			c.mu.Unlock()
+		}
 		return m
 	}
 	c.mu.Lock()
@@ -199,6 +204,9 @@ func (c *Conn) Status(context.Context) connector.Status {
 
 func (c *Conn) setState(state, why string) {
 	c.mu.Lock()
+	if state != connector.StateOK {
+		c.man.HistoryFill = "" // a disconnected or restarting generation must not leak its old read mode
+	}
 	if c.peer == nil && c.status.State == state && c.status.Error == why &&
 		c.status.Account == "" && c.status.Via == "" && len(c.status.Guide) == 0 &&
 		c.status.GuideURL == "" && len(c.status.MissingScopes) == 0 &&

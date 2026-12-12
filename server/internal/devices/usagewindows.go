@@ -1684,6 +1684,8 @@ func usageMachineLaunchers(readings []proto.UsageAccount) map[string][]string {
 		}
 		if key == "runtime:agy" {
 			add(machineID, "agy")
+		} else if profile, ok := strings.CutPrefix(key, "agy-profile:"); ok && profile != "" {
+			add(machineID, "agy@"+profile)
 		}
 	}
 	for machineID := range byMachine {

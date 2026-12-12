@@ -36,6 +36,7 @@ type ScheduledRunDispatch struct {
 	Report    bool      `json:"report,omitempty"`
 	PageID    string    `json:"page_id,omitempty"`
 
+	RunManual       bool      `json:"run_manual,omitempty"`
 	RunID           string    `json:"run_id,omitempty"`
 	RunAt           time.Time `json:"run_at,omitzero"`
 	RunOf           time.Time `json:"run_of,omitzero"`
@@ -60,6 +61,7 @@ type ScheduledRunDispatch struct {
 
 func (d *ScheduledRunDispatch) SetWatching(run ScheduleRun, machineName, promptRunID string, quietOK bool, stateRunKey string, stateRevision uint64) {
 	d.RunID = run.ID
+	d.RunManual = run.Manual
 	d.RunAt = run.At.UTC()
 	d.RunOf = run.Of.UTC()
 	d.RunMachineID = run.MachineID
@@ -454,6 +456,8 @@ func (s *Component) recordRecoveredDispatchRun(ctx context.Context, r ScheduleRu
 	} else {
 		wasOK = sc.Runs[i].Status == RunOK
 		sc.Runs[i].Status, sc.Runs[i].Error = r.Status, r.Error
+		sc.Runs[i].Phase = r.Phase
+		sc.Runs[i].OriginMachineID, sc.Runs[i].OriginSessionID = r.OriginMachineID, r.OriginSessionID
 		if r.DeliveryUnknown {
 			sc.Runs[i].DeliveryUnknown = true
 		}
@@ -467,6 +471,7 @@ func (s *Component) recordRecoveredDispatchRun(ctx context.Context, r ScheduleRu
 			sc.Tasks[j].DisabledAt = r.At.UTC()
 		}
 		sc.Tasks[j].ended(r.Status, r.Error, r.Of)
+		sc.Tasks[j].LastPhase = recordedPhase(r, r.Status)
 	}
 	streakTask, streakN, streak := StreakToldLocked(sc, i, wasOK)
 	streakRun := sc.Runs[i]
@@ -579,6 +584,9 @@ func (s *Component) recoverUnknownScheduledDispatch(ctx context.Context, w Delay
 		Status:          RunFailed,
 		Error:           body,
 		DeliveryUnknown: true,
+		Phase:           assistantwire.ScheduleUnconfirmed,
+		OriginMachineID: d.MachineID,
+		OriginSessionID: d.SessionID,
 		Of:              d.StartedAt,
 	}
 	streak, err := s.recordRecoveredDispatchRun(ctx, run, false)
@@ -632,7 +640,7 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 	}
 	sc.Mu.Unlock()
 
-	if runFound && run.Status != RunOK {
+	if runFound && (run.Status != RunOK || run.Phase != "" && run.Phase != assistantwire.ScheduleAccepted && run.Phase != assistantwire.ScheduleRunning) {
 		if err := s.completeScheduledDispatchWatch(context.Background(), w.ID, w.Claim, d.RunID); err != nil {
 			s.logf("clear completed scheduled watcher %s: %v", w.ID, err)
 			return false
@@ -642,6 +650,8 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 	if !runFound {
 		run = ScheduleRun{
 			ID:           d.RunID,
+			Manual:       d.RunManual,
+			Phase:        assistantwire.ScheduleAccepted,
 			Kind:         d.Kind,
 			RefID:        d.TaskID,
 			Title:        task.Label(),
@@ -654,7 +664,12 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 			Of:           d.RunOf,
 		}
 	} else {
-		run.Of = d.RunOf
+		if !d.RunOf.IsZero() {
+			run.Of = d.RunOf
+		}
+		if run.Phase == "" {
+			run.Phase = assistantwire.ScheduleAccepted
+		}
 	}
 	if w.Kind == DelayedScheduledRetry {
 		run.Retried = true
@@ -677,6 +692,7 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 			s.logf("record expired scheduled watcher %s: %v", w.ID, err)
 			return false
 		}
+		s.ReconcileRun(ctx, run.MachineID, run.SessionID)
 		if err := s.completeScheduledDispatchWatch(context.Background(), w.ID, w.Claim, run.ID); err != nil {
 			s.logf("clear expired scheduled watcher %s: %v", w.ID, err)
 			return false

@@ -21,6 +21,7 @@ func TestToolSurfacePrecedence(t *testing.T) {
 		{"load all pauses without unlocking file", legacy, compact, true, assistantwire.ToolSurfaceStatus{ConfiguredMode: legacy, EffectiveMode: legacy, Source: assistantwire.ToolSurfaceLoadAll, FileMode: compact}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.want.IncludesDirections = true
 			if got := ResolveToolSurface(tc.saved, tc.file, tc.loadAll); got != tc.want {
 				t.Errorf("status = %+v, want %+v", got, tc.want)
 			}

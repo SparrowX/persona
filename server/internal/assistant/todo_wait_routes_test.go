@@ -156,7 +156,6 @@ func TestActiveBlockerWaitEmitsTypedTodoWait(t *testing.T) {
 	facts := make([]projection.Facts, len(list))
 	for i, row := range list {
 		facts[i] = projectionFacts(row, nil, nil)
-		facts[i].TodosV2 = true
 	}
 	views, waits := projection.ViewsAndWaits(facts, time.Now())
 

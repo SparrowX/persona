@@ -116,6 +116,8 @@ function stateShortLabel(state: CapabilityLoadingState): string {
       return t("settings-v2.cap_state_eager");
     case "folded":
       return t("settings-v2.cap_state_folded");
+    case "aggregate":
+      return t("settings-v2.cap_state_aggregate");
     case "excluded":
     default:
       return t("settings-v2.cap_state_excluded");

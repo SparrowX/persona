@@ -1,0 +1,101 @@
+package persona.feature.settings
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import persona.core.contracts.api.AssistantManagerChoice
+import persona.core.contracts.api.ModelRestoreOutcome
+import persona.core.designsystem.*
+import java.io.File
+
+/**
+ * Switch all models on Android (docs/assistant/model-config.md "Switch all models"): the entry, the page with a preview,
+ * a preview the hub refused with 409 (the catalog is read again, then a new preview goes) and an Undo whose receipt
+ * expired, said on the banner with Undo gone. Shots go to build/switch-all-shots (or -Dpersona.shots), light and dark.
+ */
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+abstract class ModelSwitchAllShotsBase(private val lang: String) {
+    @get:Rule val rule = createComposeRule()
+    @org.junit.Before fun start() = AssistantManagerChoice.choose("hub", null, "assistant")
+    @org.junit.After fun reset() = AssistantManagerChoice.reset()
+    private fun out(): File = File(System.getProperty("persona.shots") ?: "build/switch-all-shots").also { it.mkdirs() }
+
+    @Test fun switchAllFlow() {
+        var dark by mutableStateOf(false)
+        val hub = SwitchAllFakeHub().apply { restoreAnswer = ModelRestoreOutcome.Expired }
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true) {
+                Box(Modifier.testTag("shot").fillMaxSize().background(PersonaTheme.palette.background)) {
+                    ModelConfigurationPage(hub, onBack = {}, onPurpose = { _, _ -> })
+                }
+            }
+        }
+        fun capture(part: String) {
+            for (night in listOf(false, true)) {
+                dark = night
+                Snapshot.sendApplyNotifications(); rule.waitForIdle()
+                val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
+                File(out(), "android-switch-all-$part-$lang-${if (night) "dark" else "light"}.png").outputStream().use {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            dark = false
+            Snapshot.sendApplyNotifications(); rule.waitForIdle()
+        }
+        // Rows of the lazy list exist only once scrolled to: scroll by item key first.
+        fun scrollTo(key: String) { rule.onNode(hasScrollToKeyAction()).performScrollToKey(key); rule.waitForIdle() }
+        rule.waitForIdle()
+        scrollTo("switch-all")
+        rule.onNodeWithTag("switch-all-open").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("switch-all-source-launcher.claude").performClick()
+        hub.revision = "rev-2" // the models changed elsewhere: the first preview is refused
+        scrollTo("actions")
+        rule.onNodeWithTag("switch-all-preview").performClick()
+        rule.waitForIdle()
+        scrollTo("error")
+        rule.onNodeWithTag("switch-all-error").assertExists()
+        capture("conflict")
+        scrollTo("actions")
+        rule.onNodeWithTag("switch-all-preview").performClick()
+        rule.waitForIdle()
+        scrollTo("preview-header")
+        capture("preview")
+        scrollTo("actions")
+        rule.onNodeWithTag("switch-all-apply").assertIsEnabled()
+        rule.onNodeWithTag("switch-all-apply").performClick()
+        rule.waitForIdle()
+        scrollTo("switch-all")
+        rule.onNodeWithTag("switch-all-done").assertExists()
+        capture("applied")
+        rule.onNodeWithText(undoLabel()).performClick()
+        rule.waitForIdle()
+        scrollTo("switch-all")
+        rule.onNodeWithTag("switch-all-undo-error").assertExists()
+        rule.onAllNodesWithText(undoLabel()).assertCountEquals(0)
+        capture("undo-expired")
+    }
+
+    private fun undoLabel() = when (lang) { "ja" -> "元に戻す"; "zh" -> "撤销"; else -> "Undo" } // i18n-ignore: the shown label
+}
+
+@Config(sdk = [35], qualifiers = "en-w400dp-h900dp-xhdpi")
+class ModelSwitchAllShotsTest : ModelSwitchAllShotsBase("en")
+
+@Config(sdk = [35], qualifiers = "ja-w390dp-h900dp-xhdpi")
+class ModelSwitchAllJapaneseShotsTest : ModelSwitchAllShotsBase("ja")

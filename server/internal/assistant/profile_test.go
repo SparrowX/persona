@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -22,6 +23,46 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func probeProfileWrite(t *testing.T, store Store) func() Settings {
+	t.Helper()
+	type probe struct {
+		Settings
+		Future  json.RawMessage `json:"future_policy"`
+		Retired *bool           `json:"retired_choice"`
+	}
+	var before Settings
+	if _, err := store.Setting(t.Context(), settingsKey, &before); err != nil {
+		t.Fatal(err)
+	}
+	const future = `{"steps":[null,false,9007199254740993]}`
+	mustDo(t, store.PutSetting(t.Context(), settingsKey, probe{before, json.RawMessage(future), new(false)}))
+	return func() Settings {
+		t.Helper()
+		var after probe
+		if _, err := store.Setting(t.Context(), settingsKey, &after); err != nil || string(mustJSON(after.Future)) != future || after.Retired == nil || *after.Retired {
+			t.Fatalf("profile write changed unknown fields: future=%s retired=%v err=%v", after.Future, after.Retired, err)
+		}
+		return after.Settings
+	}
+}
+
+func TestProfilePreservesCheckedDigestSave(t *testing.T) {
+	store := &memStore{}
+	service := newServiceOn(t, newFakeHub().withMachine(), store)
+	service.savedSettings(t.Context())
+	store.SetRaw(settingsKey, []byte(`{"todos_v2_digest_window_minutes":30}`))
+	readBack := probeProfileWrite(t, store)
+	before := store.Puts()
+	if _, err := service.updateAttentionDigest(t.Context(), 60, false, new(0)); !errors.Is(err, approvalops.ErrStale) || store.Puts() != before {
+		t.Fatalf("stale approval: err=%v, writes=%d", err, store.Puts()-before)
+	}
+	_, err := service.updateAttentionDigest(t.Context(), 60, false, new(30))
+	mustDo(t, err)
+	if got := readBack().todosV2DigestWindowMinutes(); got != 60 {
+		t.Fatalf("profile digest = %d, want 60", got)
+	}
+}
 
 // Assistant settings: hub defaults, a vanished saved machine is ignored, and every snapshot carries the profile.
 func TestSettingsAndTheProfile(t *testing.T) {
@@ -108,19 +149,20 @@ func TestPutSettings(t *testing.T) {
 	}
 }
 
-func TestPutApprovalMirrorTools(t *testing.T) {
-	f := newFakeHub().withMachine()
-	s := newTestService(t, f)
-	put := func(body string) map[string]any {
+func profilePutter(t *testing.T, service *Service) func(string) map[string]any {
+	return func(body string) map[string]any {
 		t.Helper()
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(body)))
+		rec := putAssistantSettingsReq(service, body, false)
 		out := map[string]any{}
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())
 		}
 		return out
 	}
+}
+
+func TestPutApprovalMirrorTools(t *testing.T) {
+	put := profilePutter(t, newTestService(t, newFakeHub().withMachine()))
 	out := put(`{"approval_mirror_tools":[" Read ","mcp__persona__Read","Read",""]}`)
 	if got := out["approval_mirror_tools"]; !reflect.DeepEqual(got, []any{"Read"}) {
 		t.Fatalf("normalized allowlist = %#v", got)
@@ -139,16 +181,7 @@ func TestPickedTimezoneStays(t *testing.T) {
 	f.devices = []Device{{ID: "server", Name: "server", Kind: "local", Home: "/home/me"}}
 	f.hello.Assistant.Machines = []string{"server"}
 	s := newTestService(t, f)
-	put := func(body string) map[string]any {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(body)))
-		out := map[string]any{}
-		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())
-		}
-		return out
-	}
+	put := profilePutter(t, s)
 	steps := []struct {
 		body, zone string
 		picked     any // the answer's timezone_picked (nil: not there)
@@ -180,13 +213,7 @@ func TestSettingsAndMemoryRequireFullRole(t *testing.T) {
 	f.hello.Assistant.Machines = []string{"server"}
 	s := newTestService(t, f)
 	do := func(method, path, role, body string) int {
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		if role != "" {
-			r.Header.Set(RoleHeader, role)
-		}
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, r)
-		return rec.Code
+		return serveAs(s, role, method, path, body).Code
 	}
 	for _, tc := range []struct {
 		method, path, body string

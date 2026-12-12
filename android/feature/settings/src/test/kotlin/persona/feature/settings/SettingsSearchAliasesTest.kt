@@ -46,7 +46,6 @@ class SettingsSearchAliasesTest {
                 R.string.settings_home_labs,
                 listOf(
                     R.string.settings_update_v7_native_title,
-                    R.string.settings_labs_todos_v2_title,
                     R.string.settings_labs_timeline_highlights_title,
                     R.string.settings_labs_agents_highlights_title,
                 ),

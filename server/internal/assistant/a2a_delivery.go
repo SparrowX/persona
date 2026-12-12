@@ -1036,5 +1036,4 @@ func (s *Service) a2aObserve(ctx context.Context, st a2aStore, t *a2aTask) error
 	return s.a2aSave(ctx, st, t)
 }
 
-func a2aStopped(sess proto.Session) bool { return relaypriority.A2AStopped(sess) }
 func a2aWaitingReason(e a2aEvent) string { return relaypriority.WaitingReason(e.DeliveryReason) }

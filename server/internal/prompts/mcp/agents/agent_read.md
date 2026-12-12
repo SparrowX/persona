@@ -1,4 +1,4 @@
-{{if .Sota}}Read an agent (ID from agents_list). For conclusions use summary/final_only. Turns default to 2, max 10.{{else}}Read an agent's recent conversation (from agents_list). Keeps the newest tail; `turns` defaults to 2 (max 10). Use `mode=final_only` or `summary` for conclusions/links.{{template "shared/mcp_language" .}}{{end}}
+{{if .Sota}}Read an Agent from agents_list; summary/final_only for results. Default 2 turns, max 10.{{else}}Read an agent's recent conversation (from agents_list). Keeps the newest tail; `turns` defaults to 2 (max 10). Use `mode=final_only` or `summary` for conclusions/links.{{template "shared/mcp_language" .}}{{end}}
 
 ```json
 {
@@ -10,7 +10,7 @@
     },
     "session_id": {
       "type": "string",
-      "description": "full id or 8-char prefix"
+      "description": "{{if .Sota}}ID or 8-char prefix.{{else}}full id or 8-char prefix{{end}}"
     },
     "turns": {
       "type": "integer"
@@ -27,7 +27,7 @@
     "max_bytes": {
       "type": "integer",
       "default": 9000,
-      "description": "256–40000 UTF-8 bytes."
+      "description": "{{if .Sota}}256–40000 bytes.{{else}}256–40000 UTF-8 bytes.{{end}}"
     }
   }
 }

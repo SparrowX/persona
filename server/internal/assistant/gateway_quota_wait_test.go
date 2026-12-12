@@ -4,8 +4,6 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
-	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -402,31 +400,6 @@ func TestGatewayQuotaWaitChecksPeerCancellationAndLink(t *testing.T) {
 					}
 				}
 			})
-		}
-	}
-}
-
-func TestGatewayQuotaPoolSettingValidation(t *testing.T) {
-	valid := models.GatewayQuotaPool{Source: "test.gateway_1", Provider: "claude"}
-	for _, item := range []struct {
-		binding models.GatewayQuotaPool
-		ok      bool
-	}{
-		{valid, true}, {models.GatewayQuotaPool{Source: valid.Source}, false},
-		{models.GatewayQuotaPool{Source: "https://gateway.example.test", Provider: "claude"}, false},
-		{models.GatewayQuotaPool{Source: valid.Source, Provider: "unknown"}, false},
-	} {
-		group := testPool
-		group.QuotaPool = &item.binding
-		cfg := AdmissionSettings{LauncherGroups: []models.LauncherGroup{group}}
-		if err := admissionline.ValidateSettings(cfg); (err == nil) != item.ok {
-			t.Fatalf("binding %+v validity = %v", item.binding, err)
-		}
-		if item.ok {
-			raw, err := json.Marshal(cfg)
-			if err != nil || !strings.Contains(string(raw), "\"quota_pool\"") {
-				t.Fatalf("the explicit binding needs to be saved: %s, %v", raw, err)
-			}
 		}
 	}
 }

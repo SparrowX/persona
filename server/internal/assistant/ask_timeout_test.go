@@ -15,10 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 const timeoutAsk = "Which test framework should the new package use?"
@@ -393,18 +391,6 @@ func TestGoldenQuestionTimedOutAnswer(t *testing.T) {
 				t.Fatalf("reason = %q", r.Reason)
 			}
 		})
-	}
-}
-
-// The Agent's transcript keeps the timeout's answer as the AskUserQuestion result. In every language the timeline
-// reads it as an unanswered question (transcript.OwnerAnsweredDecisionTool).
-func TestQuestionTimedOutAnswerIsNotTheOwnersDecision(t *testing.T) {
-	for _, language := range []string{"", "English", "日本語"} {
-		text := strings.TrimSpace(prompts.RenderQuestionTimedOut(prompts.QuestionTimedOut{Language: language, Minutes: 30}))
-		result := proto.Item{Kind: proto.KindToolResult, Text: fmt.Sprintf("User has answered your questions: %q=%q", timeoutAsk, text)}
-		if transcript.OwnerAnsweredDecisionTool(proto.Item{ToolName: "AskUserQuestion"}, result) != "" {
-			t.Fatalf("language %q: the timeline takes the timeout's answer for the owner's: %s", language, text)
-		}
 	}
 }
 

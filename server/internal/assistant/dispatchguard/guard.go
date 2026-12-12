@@ -1,0 +1,99 @@
+// Package dispatchguard contains deterministic prerequisites for task dispatch: receipt wording, prompt to-do
+// references and queue-age decisions. It performs no I/O and does not decide semantic duplicate-work similarity.
+//
+//persona:layer library
+package dispatchguard
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// QueueReminderAfter is how long a dispatch may remain queued before its supervisor gets one notice.
+const QueueReminderAfter = 15 * time.Minute
+
+// BlockerLabel uses the title and exact ID when both are known, and only the ID otherwise.
+func BlockerLabel(id, title string) string {
+	id = strings.TrimSpace(id)
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return id
+	}
+	if id == "" {
+		return fmt.Sprintf("%q", title)
+	}
+	return fmt.Sprintf("%q (%s)", title, id)
+}
+
+// QueuedReceipt is the truthful automatic-dispatch line for a task with a saved queue. Empty blocker labels fall
+// back to the queue's current reason (workspace, placement, request gate, and so on).
+func QueuedReceipt(title, queueReason string, blockerLabels []string) string {
+	waiting := make([]string, 0, len(blockerLabels))
+	seen := map[string]bool{}
+	for _, label := range blockerLabels {
+		if label == "" || seen[label] {
+			continue
+		}
+		seen[label] = true
+		waiting = append(waiting, label)
+	}
+	detail := strings.Join(waiting, ", ")
+	if detail == "" {
+		detail = strings.TrimSpace(queueReason)
+	}
+	if detail == "" {
+		detail = "the dispatch queue"
+	}
+	return fmt.Sprintf("- %s: queued: waiting for %s; no Agent start was initiated.", title, detail)
+}
+
+// QueueReminderDue reports whether one continuous queue episode has lasted longer than the threshold. QueuedAt zero
+// is legacy/unknown and must not produce a reminder from the zero time.
+func QueueReminderDue(queuedAt time.Time, now time.Time) bool {
+	return !queuedAt.IsZero() && now.Sub(queuedAt) > QueueReminderAfter
+}
+
+// Executing reports whether a live session is starting, running a turn, holding queued input, or still running
+// background work. An ordinary idle session does not block parking.
+func Executing(s proto.Session) bool {
+	if s.Starting || s.Status == proto.StatusWorking || s.State == proto.StateWorking || len(s.Queued) > 0 || s.BackgroundWorking {
+		return true
+	}
+	for _, b := range s.Background {
+		if b.EndedAt == nil && b.Status == "" {
+			return true // running entries have no terminal status or EndedAt; retained entries do
+		}
+	}
+	for _, a := range s.Subagents {
+		if a.Running {
+			return true
+		}
+	}
+	for _, w := range s.Workflows {
+		if w.Running {
+			return true
+		}
+	}
+	return false
+}
+
+var todoIDPattern = lazyre.New(`\btodo_[A-Za-z0-9]{6,64}\b`)
+
+// PromptTodoIDs returns unique syntactically valid to-do IDs in first-seen order. Callers must still resolve every ID
+// against the accessible store; a prompt can mention a dependency or another task as context.
+func PromptTodoIDs(prompt string) []string {
+	matches := todoIDPattern.FindAllString(prompt, -1)
+	out := make([]string, 0, len(matches))
+	seen := map[string]bool{}
+	for _, id := range matches {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}

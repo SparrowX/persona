@@ -153,6 +153,8 @@ type Manifest struct {
 	Kinds         []string                `json:"kinds,omitempty"`
 	// ArchiveSources: connector.Manifest.ArchiveSources.
 	ArchiveSources []string `json:"archive_sources,omitempty"`
+	// HistoryFill: connector.Manifest.HistoryFill, the history read mode the program currently uses.
+	HistoryFill string `json:"history_fill,omitempty"`
 	// MetaDescription: connector.Manifest.MetaDescription.
 	MetaDescription string `json:"meta_description,omitempty"`
 	// CLI: connector.Manifest.CLI.
@@ -330,7 +332,7 @@ func ManifestOf(c connector.Connector) Manifest {
 	cm := c.Manifest()
 	m := Manifest{Protocol: Protocol, ID: c.ID(), Name: c.Name(), Capabilities: []string{}, Hosts: cm.Hosts, AgentTools: cm.AgentTools,
 		Unlisted: cm.Unlisted, ConfirmAlways: cm.ConfirmAlways, WritePolicies: cm.WritePolicies, PollSeconds: int(cm.Poll / time.Second), Kinds: cm.Kinds,
-		ArchiveSources: cm.ArchiveSources, MetaDescription: cm.MetaDescription, CLI: cm.CLI}
+		ArchiveSources: cm.ArchiveSources, HistoryFill: cm.HistoryFill, MetaDescription: cm.MetaDescription, CLI: cm.CLI}
 	for _, cp := range cm.Capabilities {
 		m.Capabilities = append(m.Capabilities, string(cp))
 	}
@@ -341,7 +343,7 @@ func ManifestOf(c connector.Connector) Manifest {
 func (m Manifest) Of() connector.Manifest {
 	out := connector.Manifest{Hosts: m.Hosts, AgentTools: m.AgentTools, Unlisted: m.Unlisted, ConfirmAlways: m.ConfirmAlways,
 		WritePolicies: m.WritePolicies, Poll: time.Duration(m.PollSeconds) * time.Second, Kinds: m.Kinds, ArchiveSources: m.ArchiveSources,
-		MetaDescription: m.MetaDescription, CLI: m.CLI, Proxy: true}
+		HistoryFill: m.HistoryFill, MetaDescription: m.MetaDescription, CLI: m.CLI, Proxy: true}
 	for _, cp := range m.Capabilities {
 		out.Capabilities = append(out.Capabilities, connector.Capability(cp))
 	}

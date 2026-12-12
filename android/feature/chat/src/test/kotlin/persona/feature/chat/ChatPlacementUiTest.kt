@@ -44,14 +44,18 @@ import persona.core.contracts.api.DeliveryState
 import persona.core.contracts.generated.UIPlacementBinding
 import persona.core.contracts.generated.UIPlacementBucket
 import persona.core.contracts.generated.UIPlacementEntry
+import persona.core.contracts.generated.UIPlacementEntryVariantID
 import persona.core.contracts.generated.UIPlacementID
 import persona.core.contracts.generated.UIPlacementLayout
 import persona.core.contracts.generated.UIPlacementRecommendation
 import persona.core.contracts.generated.UIPlacementRevision
 import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementSlotID
 import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.AppStyle
+import persona.core.designsystem.JModelPill
 import persona.core.designsystem.LocalWindowLayout
+import persona.core.designsystem.ModelPillContent
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.WindowLayout
 import persona.core.moduleapi.LocalUIPlacementState
@@ -181,6 +185,51 @@ class ChatPlacementUiTest {
             regular.value = true
         }
         assertDefault()
+    }
+
+    @Test fun modelVariantsKeepTheNativeActionAndFallback() = modelVariants("standard")
+
+    @Config(fontScale = 2f)
+    @Test fun modelVariantsAtLargeText() = modelVariants("large")
+
+    private fun modelVariants(size: String) {
+        val base = snapshot()
+        fun display(variant: String?, negotiated: Boolean = true, slot: String = "in-composer") {
+            val entry = UIPlacementEntry(ComposerTool.Model.id, slot = UIPlacementSlotID(slot), variant = variant?.let(::UIPlacementEntryVariantID))
+            val bucket = UIPlacementBucket(UIPlacementScope("android:compact"), ComposerTool.region.id, listOf(entry))
+            val preview = base.copy(layout = base.layout.copy(overrides = listOf(bucket)), entryPresentation = negotiated)
+            rule.runOnIdle { source.value = UIPlacementEditorState(preview, UIPlacementAccess.Ready) }
+        }
+        var opens = 0
+        val spoken = "Select model. Current: Sonnet 4.5"
+        show {
+            ChatComposer(session, draft, working = false, sending = false, canClear = false, service = composer,
+                onSend = {}, onCommand = {}, onNotice = {}, keepToolbar = true, useShellSurface = true, modelPill = { width ->
+                    JModelPill(ModelPillContent("Claude", "Sonnet 4.5"), spoken, { opens++ }, width = width)
+                })
+        }
+        val native = capture()
+        display(null)
+        assertTrue(native.sameAs(capture()))
+        display("compact", negotiated = false)
+        assertTrue(native.sameAs(capture()))
+        display("future", slot = "future-dock")
+        assertTrue(native.sameAs(capture()))
+        val folder = File(System.getenv("PERSONA_PLACEMENT_SHOTS") ?: "build/reports/tests/chat-placement-shots").apply { mkdirs() }
+        val output = Files.createTempDirectory(folder.toPath(), "model-$size-").toFile()
+        val pill = rule.onNodeWithContentDescription(spoken)
+        for (appStyle in AppStyle.entries) for (theme in listOf(false, true)) {
+            rule.runOnIdle { style.value = appStyle; dark.value = theme }
+            val suffix = "${appStyle.name.lowercase()}-${if (theme) "dark" else "light"}"
+            display("full")
+            val full = pill.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.width
+            saveImage(output, "full-$suffix", capture())
+            display("compact")
+            assertTrue("Compact should use less space in $suffix", pill.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.width < full)
+            saveImage(output, "compact-$suffix", capture())
+        }
+        pill.performClick()
+        rule.runOnIdle { assertEquals(1, opens) }
     }
 
     @Test fun customizedLayoutsInAllStyles() = screenshots("standard")

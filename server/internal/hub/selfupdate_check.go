@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"time"
@@ -75,6 +76,19 @@ func (u *updater) noteHeld(ctx context.Context) {
 	if !u.autoLocked() || u.updateActiveLocked() || u.adoptionUnresolved() || !u.candidateNewer(r) || slices.Contains(u.settings.Bad, r.Manifest.Build) ||
 		(r.Development != nil && (r.Manifest.Ancestors == "" || slices.Contains(u.settings.DevelopmentBad, r.Development.Commit))) {
 		u.mu.Unlock()
+		return
+	}
+	if u.candidateRiskLocked(r) == proto.HubUpgradeRiskClientCompatWarning {
+		challenge := u.clientConfirmation
+		notify := challenge != nil && (u.lastClientNotice == nil || !maps.Equal(u.lastClientNotice, challenge.impact))
+		if notify {
+			u.lastClientNotice = challenge.impact
+		}
+		u.mu.Unlock()
+		if notify {
+			lang := u.h.userLang()
+			u.notify(su(lang, "push_clients_title"), su(lang, "push_clients_body"))
+		}
 		return
 	}
 	why := u.h.build.Hold(r.Manifest)
@@ -170,15 +184,14 @@ func (u *updater) checkMode(ctx context.Context, preview bool) (*update.Publishe
 		}
 	}
 	var blocked error
-	var checks []proto.HubUpgradeCheck
-	var problem string
+	var preflight preflightResult
 	if err == nil {
 		blocked = u.unreplaced(r.Manifest)
 		u.mu.Lock()
 		active := u.updateActiveLocked()
 		u.mu.Unlock()
 		if !active && u.h.build.Newer(r.Manifest.Build) {
-			checks, problem = u.candidatePreflight(ctx, r, "")
+			preflight = u.candidatePreflight(ctx, r, "")
 		}
 		if err := u.admitUpdate(); err != nil {
 			u.setCheckState("idle", "")
@@ -190,7 +203,7 @@ func (u *updater) checkMode(ctx context.Context, preview bool) (*update.Publishe
 	if err == nil {
 		u.release, u.releaseRead, u.blocked = r, u.lastCheck, blocked
 		if !u.updateActiveLocked() {
-			u.setPreflightLocked(r, checks, problem)
+			u.setPreflightLocked(r, preflight)
 		}
 	}
 	u.mu.Unlock()

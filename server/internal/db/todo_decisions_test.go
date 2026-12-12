@@ -7,6 +7,51 @@ import (
 	"time"
 )
 
+func TestCommitTodoDecisionAnswer(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	const id = "todo_round"
+	if err := d.CreateTodo(ctx, TodoRow{ID: id, Title: id, CreatedAt: at, UpdatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	key := decisionAskPrefix + at.Format(time.RFC3339Nano)
+	row := TodoDecisionRow{ID: "first", TodoID: id, AskID: key, Question: "Which?", Choice: "A", Source: DecisionCard, SourceMessage: key, CreatedAt: at}
+	receipt := map[string]string{"choice": "A", "answer": "A", "relay_text": "Selected A", "delivery": "pending"}
+	answer := map[string]any{"asked_at": at, "accepted_at": at, "chosen": "A", "answer_receipt": receipt}
+	asks := map[string]any{id: map[string]any{"asked_at": at.Add(time.Second)}, "other": map[string]any{"chosen": "keep"}}
+	if err := d.PutAcceptanceSettings(ctx, asks, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := d.CommitTodoDecisionAnswer(ctx, row, answer); ok || !errors.Is(err, ErrTodoStateConflict) {
+		t.Fatalf("stale round: %v, %v", ok, err)
+	}
+	if rows, err := d.ListTodoDecisions(ctx, id, true); err != nil || len(rows) != 0 {
+		t.Fatalf("partial decision after refused card update: %+v, %v", rows, err)
+	}
+	asks[id] = map[string]any{"asked_at": at}
+	if err := d.PutAcceptanceSettings(ctx, asks, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{"B", ""} {
+		receipt["answer"], receipt["relay_text"] = other, "Selected B"
+		if _, ok, err := d.CommitTodoDecisionAnswer(ctx, row, answer); ok || !errors.Is(err, ErrTodoStateConflict) {
+			t.Fatalf("inconsistent payload: %v, %v", ok, err)
+		}
+	}
+	receipt["answer"], receipt["relay_text"] = "A", "Selected A"
+	if _, ok, err := d.CommitTodoDecisionAnswer(ctx, row, answer); !ok || err != nil {
+		t.Fatalf("commit: %v, %v", ok, err)
+	}
+	row.ID = "retry"
+	if _, ok, err := d.CommitTodoDecisionAnswer(ctx, row, answer); ok || !errors.Is(err, ErrTodoStateConflict) {
+		t.Fatalf("overwrote an answered round: %v, %v", ok, err)
+	}
+	var saved map[string]struct{ Chosen string }
+	if _, err := d.Setting(ctx, "assistant.acceptance", &saved); err != nil || saved[id].Chosen != "A" || saved["other"].Chosen != "keep" {
+		t.Fatalf("saved cards: %+v, %v", saved, err)
+	}
+}
+
 func TestTodoDecisions(t *testing.T) {
 	d := open(t)
 	ctx := context.Background()

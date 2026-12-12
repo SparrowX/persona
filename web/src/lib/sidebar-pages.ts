@@ -14,7 +14,8 @@
 // More until switched on or moved into a group. Settings remains reachable from More, the assistant menu, ⌘K, and the
 // mobile tab bar. More appears only while it holds pages.
 import { useSyncExternalStore } from "react";
-import { feedCacheScope } from "./feed-cache";
+import { feedCacheScope, scopedKey } from "./feed-cache";
+import { isProtectedNavPage } from "./sidebar-display";
 
 const KEY = "sidebar.pages";
 
@@ -41,9 +42,10 @@ const isExtensionPage = (k: string) => k.startsWith("p:");
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x !== "") : []);
 
 /** Older Harmony clients saved their native space keys in the shared arrangement. */
-function pageKey(key: string): string {
+export function pageKey(key: string): string {
   if (key === "knowledge") return "kb";
   if (key === "schedules") return "routines";
+  if (key === "token_usage") return "machines";
   return key;
 }
 
@@ -157,7 +159,7 @@ export function pageGroups(pages: readonly { group?: { id: string; title: string
 }
 
 /** The pages split into their groups, in order, and what waits under More (drawn at the end of Pages). */
-export function arrangeSections<T extends { k: string; group?: { id: string; title: string } }>(pages: readonly T[], prefs: SidebarPrefs): { sections: PageSection<T>[]; more: T[]; keys: string[] } {
+export function arrangeSections<T extends { k: string; group?: { id: string; title: string } }>(pages: readonly T[], prefs: SidebarPrefs, omitted?: ReadonlySet<string>): { sections: PageSection<T>[]; more: T[]; keys: string[] } {
   const { shown, more, keys } = arrangePages(pages, prefs);
   const groups = pageGroups(pages, prefs);
   const ids = new Set(groups.map((g) => g.id));
@@ -165,12 +167,52 @@ export function arrangeSections<T extends { k: string; group?: { id: string; tit
     const moved = prefs.assign?.[p.k];
     return moved !== undefined && ids.has(moved) ? moved : p.group && ids.has(p.group.id) ? p.group.id : "";
   };
-  return { sections: groups.map((g) => ({ ...g, pages: shown.filter((p) => groupOf(p) === g.id) })), more, keys };
+  const visible = (key: string) => !omitted?.has(key) || isProtectedNavPage(key);
+  const listed = omitted?.size ? shown.filter((page) => visible(page.k)) : shown;
+  return {
+    sections: groups.map((group) => ({ ...group, pages: listed.filter((page) => groupOf(page) === group.id) })),
+    more: omitted?.size ? more.filter((page) => visible(page.k)) : more,
+    keys: omitted?.size ? keys.filter(visible) : keys,
+  };
 }
 
 // ── the stored choices ───────────────────────────────────
 
 const listeners = new Set<() => void>();
+let omittedScope: string | null | undefined;
+let omitted: ReadonlySet<string> = new Set();
+
+export function readSidebarOmitted(value: unknown): ReadonlySet<string> {
+  return new Set(strings(value).map(pageKey).filter((key) => !isProtectedNavPage(key)));
+}
+
+export function getSidebarOmitted(): ReadonlySet<string> {
+  const owner = feedCacheScope();
+  if (owner !== omittedScope) {
+    omittedScope = owner;
+    const key = scopedKey(owner, "sidebar-omitted");
+    try {
+      omitted = readSidebarOmitted(key && JSON.parse(localStorage.getItem(key) ?? "null"));
+    } catch {
+      omitted = new Set();
+    }
+  }
+  return omitted;
+}
+
+export function adoptSidebarOmitted(value: unknown) {
+  omittedScope = feedCacheScope();
+  omitted = readSidebarOmitted(value);
+  const key = scopedKey(omittedScope, "sidebar-omitted");
+  if (key) {
+    try {
+      if (omitted.size) localStorage.setItem(key, JSON.stringify([...omitted]));
+      else localStorage.removeItem(key);
+    } catch {}
+  }
+  listeners.forEach((listener) => listener());
+}
+
 let cached: { raw: string | null; prefs: SidebarPrefs } = { raw: null, prefs: NONE };
 let volatile: { raw: string | null; prefs: SidebarPrefs } | null = null;
 
@@ -416,3 +458,5 @@ const subscribe = (l: () => void) => {
 export function useSidebarPrefs(): SidebarPrefs {
   return useSyncExternalStore(subscribe, getSidebarPrefs, () => cached.prefs);
 }
+
+export const useSidebarOmitted = () => useSyncExternalStore(subscribe, getSidebarOmitted, getSidebarOmitted);

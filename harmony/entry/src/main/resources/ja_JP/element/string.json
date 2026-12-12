@@ -11510,7 +11510,19 @@
     },
     {
       "name": "phone_look_conversation_layout",
-      "value": "会話レイアウト"
+      "value": "画面レイアウト"
+    },
+    {
+      "name": "conversation_layout_sidebar",
+      "value": "サイドバー"
+    },
+    {
+      "name": "conversation_layout_chat",
+      "value": "チャット"
+    },
+    {
+      "name": "conversation_layout_other",
+      "value": "その他のエリア"
     },
     {
       "name": "conversation_layout_attach_local",
@@ -11553,16 +11565,52 @@
       "value": "ツールメニュー内"
     },
     {
+      "name": "conversation_layout_sample_model",
+      "value": "サンプルモデル"
+    },
+    {
+      "name": "conversation_layout_model_hint",
+      "value": "モデル選択の表示位置とスタイルをプレビューできます。使用中のモデルは変わりません。"
+    },
+    {
+      "name": "conversation_layout_full_hint",
+      "value": "モデル名と推論の強度を表示します。"
+    },
+    {
+      "name": "conversation_layout_compact_hint",
+      "value": "「モデル」とだけ表示します。"
+    },
+    {
+      "name": "conversation_layout_restore_style",
+      "value": "標準のスタイルに戻す"
+    },
+    {
+      "name": "conversation_layout_model_style",
+      "value": "モデル選択の表示"
+    },
+    {
+      "name": "conversation_layout_model_full",
+      "value": "標準"
+    },
+    {
+      "name": "conversation_layout_model_compact",
+      "value": "コンパクト"
+    },
+    {
       "name": "conversation_layout_restore_section",
       "value": "このセクションを既定に戻す"
     },
     {
       "name": "conversation_layout_scope_compact",
-      "value": "変更は HarmonyOS の狭いウィンドウに適用されます。"
+      "value": "現在は狭いウィンドウです。以下の設定は、このハブに接続する HarmonyOS の狭いウィンドウに適用されます。"
     },
     {
       "name": "conversation_layout_scope_regular",
-      "value": "変更は HarmonyOS の広いウィンドウに適用されます。"
+      "value": "現在は広いウィンドウです。以下の設定は、このハブに接続する HarmonyOS の広いウィンドウに適用されます。"
+    },
+    {
+      "name": "conversation_layout_position_hint",
+      "value": "この項目の表示場所を選びます。"
     },
     {
       "name": "conversation_layout_in_title",

@@ -547,10 +547,14 @@ func taskExecutionRunHistory(t *testing.T, s *Service) []map[string]any {
 		t.Fatalf("run history: %d %s", r.Code, r.Body.String())
 	}
 	var body struct {
-		Runs []map[string]any `json:"runs"`
+		Runs   []map[string]any `json:"runs"`
+		States []map[string]any `json:"run_states"`
 	}
 	if err := json.Unmarshal(r.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
+	}
+	if body.States != nil {
+		return body.States
 	}
 	return body.Runs
 }

@@ -30,6 +30,7 @@ type mcpSnapshotKey struct {
 	toolSet   string
 	callerCwd string
 	sota      bool
+	sotaScene bool
 	client    assistantwire.CapabilityBudgetClient
 	budget    int
 }
@@ -165,6 +166,7 @@ func mcpSnapshotCacheableQuery(params assistantwire.MCPToolsQuery) (mcpSnapshotK
 		toolSet:   params.ToolSet,
 		callerCwd: params.CallerCwd,
 		sota:      params.WithSOTASurface,
+		sotaScene: params.WithSOTASurfaceScene,
 	}
 	if params.SOTAClient != nil {
 		key.client, key.budget = params.SOTAClient.Client, params.SOTAClient.BudgetBytes
@@ -409,6 +411,10 @@ func discoveryVisibility(res assistantwire.MCPToolsReply) assistantwire.ToolVisi
 }
 
 func (n *Node) localToolVisible(ctx context.Context, session, name string) bool {
+	return n.localToolVisibleThrough(ctx, session, name, name)
+}
+
+func (n *Node) localToolVisibleThrough(ctx context.Context, session, name, authority string) bool {
 	c := &n.toolVisibility
 	c.mu.Lock()
 	_, live := n.visibilityEpochLocked()
@@ -426,7 +432,7 @@ func (n *Node) localToolVisible(ctx context.Context, session, name string) bool 
 	res, err := n.discoverMCP(ctx, assistantwire.MCPToolsQuery{
 		SessionID: wireids.SessionID(session), VisibilityOnly: true,
 	})
-	return err == nil && res.Error == "" && discoveryVisibility(res).Allows(name)
+	return err == nil && res.Error == "" && discoveryVisibility(res).AllowsAdapter(name, authority)
 }
 
 func toolVisibilityDenied() proto.ToolResult {

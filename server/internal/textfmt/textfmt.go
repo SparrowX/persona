@@ -7,11 +7,13 @@ package textfmt
 
 import (
 	"fmt"
+	"net/url"
 	"path"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -125,6 +127,27 @@ func Short(id string) string {
 		return id[:8]
 	}
 	return id
+}
+
+// validWebURLText is the same bounded URL shape the Assistant uses to extract links from prose.
+var validWebURLText = lazyre.New(`https?://[^\s<>()\[\]"'，。；、）]+`)
+
+// ValidWebURL returns raw trimmed when it is a well-formed http(s) URL with a non-empty host; "" otherwise.
+func ValidWebURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" || validWebURLText.FindString(u) != u {
+		return ""
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return u
+	default:
+		return ""
+	}
 }
 
 // StateNames are the agent states (proto.State*) as the apps say them.

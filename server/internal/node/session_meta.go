@@ -83,6 +83,8 @@ type quickMeta struct {
 	ultracodeAt  time.Time
 	speed        transcript.SpeedObservation
 	sandbox      string // Codex: the turn's sandbox, which with mode (its approval policy) gives the app's mode back
+	// Only the complete scan can distinguish a model change from an effort-only acknowledgment.
+	codexModelSwitchAt time.Time
 	// contextTokens / contextWindow: the latest reply's input tokens and, for Codex, the window its rollout records
 	// (transcript.Meta; Session.ContextTokens / ContextWindow, #2430). Carried over from the last read when the tail
 	// holds no reply (one huge line can fill it).
@@ -559,6 +561,9 @@ func (n *Node) mergeNamingMetadata(path string, m *quickMeta) {
 	if m.codex && sc.meta.ModelAt.After(m.modelAt) {
 		// A long tool result can push the latest turn_context out of the quick tail.
 		m.model, m.modelAt = sc.meta.Model, sc.meta.ModelAt
+	}
+	if m.codex && sc.meta.Model == m.model {
+		m.codexModelSwitchAt = sc.meta.CodexModelSwitchAt
 	}
 	if m.codex && sc.meta.ServiceTierAt.After(m.serviceTierAt) {
 		m.serviceTier, m.serviceTierAt = sc.meta.ServiceTier, sc.meta.ServiceTierAt

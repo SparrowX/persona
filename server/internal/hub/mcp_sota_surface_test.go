@@ -59,12 +59,17 @@ func (s *sotaDispatchStore) UpdateTaskPlan(_ context.Context, id, from, to strin
 func (*sotaDispatchStore) PutModelRouting(context.Context, db.ModelRoutingRow) error { return nil }
 func (*sotaDispatchStore) PutPlacement(context.Context, db.PlacementRow) error       { return nil }
 
-func TestMCPMainSurfaceDispatchAndRollback(t *testing.T) {
+func (*sotaDispatchStore) StartedTaskPlansForTodo(context.Context, string) ([]db.TaskPlanRow, error) {
+	return nil, nil // The fixture's to-dos have no execution history.
+}
+
+func TestMCPAssistantSurfacesDispatchAndRollback(t *testing.T) {
 	ctx := t.Context()
 	h := newTestHub(t)
 	connectTaskNode(t, h, "box")
+	const mainID, leaderID = "main-session", "direction-session"
 	store := &sotaDispatchStore{meshStore: newMeshStore(), plans: make(chan db.TaskPlanRow, 4), rows: make(map[string]db.TaskPlanRow)}
-	if err := store.PutSetting(ctx, "assistant", assistant.Settings{Main: "main-session", MachineID: "box"}); err != nil {
+	if err := store.PutSetting(ctx, "assistant", assistant.Settings{Main: mainID, MachineID: "box", Leaders: []string{leaderID}}); err != nil {
 		t.Fatal(err)
 	}
 	visibility := assistantwire.ToolVisibilityPolicies{Roles: map[assistantwire.ToolVisibilityRole]assistantwire.ToolVisibilityRule{
@@ -74,12 +79,12 @@ func TestMCPMainSurfaceDispatchAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.PutSetting(ctx, schedule.TasksKey, []schedule.Task{{
-		ID: "fu_example", Title: "Review", Prompt: "Review progress", Repeat: schedule.RepeatOnce, SessionID: "main-session",
+		ID: "fu_example", Title: "Review", Prompt: "Review progress", Repeat: schedule.RepeatOnce, SessionID: mainID,
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PutSetting(ctx, schedule.RunsKey, []schedule.ScheduleRun{{
-		ID: "run-example", RefID: "fu_example", SessionID: "main-session", At: time.Now(), Status: "ok",
+		ID: "run-example", RefID: "fu_example", SessionID: mainID, At: time.Now(), Status: "ok",
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -97,10 +102,10 @@ func TestMCPMainSurfaceDispatchAndRollback(t *testing.T) {
 		}
 		return out
 	}
-	list := func(session string, supportsSOTA bool) assistantwire.MCPToolsReply {
+	list := func(session string, supportsSOTA, supportsScene bool) assistantwire.MCPToolsReply {
 		t.Helper()
 		out := request(assistantwire.NodeMCPTools, map[string]any{
-			"session_id": session, "assistant": true, "with_sota_surface": supportsSOTA,
+			"session_id": session, "assistant": true, "with_sota_surface": supportsSOTA, "with_sota_surface_scene": supportsScene,
 		})
 		raw, err := json.Marshal(out)
 		if err != nil {
@@ -128,11 +133,33 @@ func TestMCPMainSurfaceDispatchAndRollback(t *testing.T) {
 	hasTool := func(reply assistantwire.MCPToolsReply, name string, deferred bool) bool {
 		return slices.ContainsFunc(reply.Tools, func(tool proto.Tool) bool { return tool.Name == name && tool.DeferLoading == deferred })
 	}
-	main := list("main-session", true)
-	if !main.SOTASurface || !hasTool(main, toolfold.DispatchTool, false) || !hasTool(main, "task_plan", true) || hasTool(main, toolfold.AdvancedSendTool, true) {
+	dispatchOffersTodo := func(reply assistantwire.MCPToolsReply) bool {
+		return slices.ContainsFunc(reply.Tools, func(tool proto.Tool) bool {
+			return tool.Name == toolfold.DispatchTool && strings.Contains(string(tool.InputSchema), `"todo_id"`)
+		})
+	}
+	main := list(mainID, true, true)
+	if !main.SOTASurface || main.SOTAScene != toolfold.SceneMain.Name() || !hasTool(main, toolfold.DispatchTool, false) ||
+		!dispatchOffersTodo(main) || !hasTool(main, "task_plan", true) || hasTool(main, toolfold.AdvancedSendTool, true) {
 		t.Fatal("main discovery did not apply the compact surface and owner denylist")
 	}
-	for _, reply := range []assistantwire.MCPToolsReply{list("main-session", false), list("ordinary", true)} {
+	leader := list(leaderID, true, true)
+	if !leader.SOTASurface || leader.SOTAScene != toolfold.SceneLeader.Name() || !hasTool(leader, toolfold.DispatchTool, false) ||
+		!hasTool(leader, "leader_progress", false) || !hasTool(leader, "task_get", false) || !hasTool(leader, "task_list", false) ||
+		!hasTool(leader, "task_create", false) || !hasTool(leader, "task_update", false) || !hasTool(leader, "task_plan", true) ||
+		!hasTool(leader, toolfold.AdvancedSendTool, true) || !dispatchOffersTodo(leader) {
+		t.Fatal("direction discovery did not advertise its compact core")
+	}
+	for _, legacy := range []string{"todo_get", "todo_list", "todo_create", "todo_update"} {
+		if slices.ContainsFunc(leader.Tools, func(tool proto.Tool) bool { return tool.Name == legacy }) {
+			t.Fatalf("direction discovery still lists the legacy alias %s", legacy)
+		}
+	}
+	if reply := list(mainID, true, false); !reply.SOTASurface || reply.SOTAScene != "" ||
+		!hasTool(reply, toolfold.DispatchTool, false) || dispatchOffersTodo(reply) {
+		t.Fatal("a Main-only compact client did not receive its original dispatch schema")
+	}
+	for _, reply := range []assistantwire.MCPToolsReply{list(mainID, false, false), list(leaderID, true, false), list("ordinary", true, true)} {
 		if reply.SOTASurface || hasTool(reply, toolfold.DispatchTool, false) || !hasTool(reply, "task_plan", false) {
 			t.Fatal("legacy main client or ordinary conversation changed its tool surface")
 		}
@@ -172,6 +199,58 @@ func TestMCPMainSurfaceDispatchAndRollback(t *testing.T) {
 	default:
 		t.Fatal("no task plan was persisted")
 	}
+	createTodo := func(session, title string) string {
+		t.Helper()
+		input, err := json.Marshal(map[string]string{"title": title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := call(session, "todo_create", input)
+		if res.IsError || len(res.Content) == 0 {
+			t.Fatalf("create an existing to-do: %+v", res)
+		}
+		for _, field := range strings.Fields(res.Content[0].Text) {
+			if strings.HasPrefix(field, "todo_") && field != "todo_id" {
+				return strings.TrimSuffix(field, "):")
+			}
+		}
+		t.Fatalf("no to-do ID in creation receipt: %+v", res)
+		return ""
+	}
+	otherTodo := createTodo(mainID, "Keep this with the owner")
+	directionTodo := createTodo(leaderID, "Reuse this to-do")
+	reuse := func(id string) json.RawMessage {
+		return json.RawMessage(strings.TrimSuffix(string(args), "}") + `,"todo_id":"` + id + `"}`)
+	}
+	if res := call(leaderID, toolfold.DispatchTool, reuse(otherTodo)); !res.IsError ||
+		len(res.Content) == 0 || strings.Contains(res.Content[0].Text, "no such todo") {
+		t.Fatalf("a direction dispatched another conversation's to-do: %+v", res)
+	}
+	if res := call(leaderID, toolfold.DispatchTool, reuse(directionTodo)); res.IsError {
+		t.Fatalf("a direction could not dispatch its existing to-do: %+v", res)
+	}
+	select {
+	case row := <-store.plans:
+		var tasks []assistant.PlanTask
+		if err := json.Unmarshal(row.Tasks, &tasks); err != nil || row.Conversation != leaderID ||
+			len(tasks) != 1 || tasks[0].ReuseTodo != directionTodo {
+			t.Fatalf("persisted direction plan: %s (%v)", row.Tasks, err)
+		}
+	default:
+		t.Fatal("no direction plan was persisted")
+	}
+	if res := call(leaderID, "schedule_routine", json.RawMessage(`{"every":"1m","prompt":"Check"}`)); !res.IsError ||
+		!strings.Contains(res.Content[0].Text, "use a duration") {
+		t.Fatalf("advanced direction interval did not reach the follow-up handler: %+v", res)
+	}
+	if res := call(leaderID, "schedule_followup", json.RawMessage(`{"at":"30m","prompt":"Check","every":"1h"}`), true); !res.IsError ||
+		!strings.Contains(res.Content[0].Text, "schedule_routine") {
+		t.Fatalf("compact direction scheduling accepted recurrence: %+v", res)
+	}
+	if res := call(leaderID, toolfold.AdvancedSendTool, json.RawMessage(`{"machine":"box","session_id":"s1","text":"Check","wait_seconds":-1}`)); !res.IsError ||
+		!strings.Contains(res.Content[0].Text, "wait_seconds must be a nonnegative integer") {
+		t.Fatalf("advanced direction send did not reach its original handler: %+v", res)
+	}
 	visibilityChange := httptest.NewRequest(http.MethodPut, assistantwire.ToolVisibilityRoute,
 		strings.NewReader(`{"tool_visibility":{"roles":{"main":{"denylist":["schedule_followup"]}}}}`)).WithContext(ctx)
 	visibilityChange.Header.Set(assistantwire.RoleHeader, "full")
@@ -180,7 +259,7 @@ func TestMCPMainSurfaceDispatchAndRollback(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("change visibility: %d %s", w.Code, w.Body)
 	}
-	if reply := list("main-session", true); !hasTool(reply, toolfold.AdvancedSendTool, true) || hasTool(reply, "schedule_followup", false) {
+	if reply := list(mainID, true, true); !hasTool(reply, toolfold.AdvancedSendTool, true) || hasTool(reply, "schedule_followup", false) {
 		t.Fatal("live owner policy did not update the listed compact tools")
 	}
 	if res := call("main-session", toolfold.AdvancedSendTool, json.RawMessage(`{"machine":"box","session_id":"s1","text":"Check","wait_seconds":-1}`)); !res.IsError ||
@@ -191,11 +270,13 @@ func TestMCPMainSurfaceDispatchAndRollback(t *testing.T) {
 		t.Fatalf("advanced routine bypassed owner denial of schedule_followup: %+v", res)
 	}
 	setManagerJSON(t, h, "assistant.sota_tool_surface", false)
-	rolledBack := list("main-session", true)
-	if rolledBack.SOTASurface || hasTool(rolledBack, toolfold.DispatchTool, false) || !hasTool(rolledBack, "task_plan", false) {
-		t.Fatal("switch-off did not restore the legacy main surface")
-	}
-	if res := call("main-session", toolfold.DispatchTool, args); !res.IsError {
-		t.Fatalf("rolled-back task_dispatch was accepted: %+v", res)
+	for _, session := range []string{mainID, leaderID} {
+		rolledBack := list(session, true, true)
+		if rolledBack.SOTASurface || hasTool(rolledBack, toolfold.DispatchTool, false) || !hasTool(rolledBack, "task_plan", false) {
+			t.Fatalf("switch-off did not restore the legacy surface for %s", session)
+		}
+		if res := call(session, toolfold.DispatchTool, args); !res.IsError {
+			t.Fatalf("rolled-back task_dispatch was accepted for %s: %+v", session, res)
+		}
 	}
 }

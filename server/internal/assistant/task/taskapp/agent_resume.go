@@ -197,22 +197,28 @@ func StoppedRefusal(agentLabel string) error {
 		"When you cannot tell, ask the owner (ask_user, or task_review needs_user): reuse this agent, or start a new one", agentLabel)
 }
 
-// NoOpenTaskResumeRefusal builds the supervision refusal when a stopped Agent has no open task of self's.
-// When closedTodoID is non-empty, it explicitly contrasts reopening + resuming the same session (todo_id)
-// against starting a successor Agent (task_plan continues) or adopting onto a new task.
+// NoOpenTaskResumeRefusal builds the supervision refusal when a stopped Agent has no open task of self's. Each variant
+// gives the agent_send call that works, as arguments to add to the same machine, session_id and text (#30252). A closed
+// to-do of self's (closedTodoID) is checked first, whoever self is: reopening it and resuming the same session
+// (todo_id) works from any conversation that owned it, as do adopting the Agent onto a new task (task) and starting a
+// successor Agent (task_plan continues).
 func NoOpenTaskResumeRefusal(agentLabel string, supervises bool, closedTodoID string) error {
-	if !supervises {
-		return fmt.Errorf("%s is on no open task of yours: a resumed agent must be supervised, and only the main "+
-			"conversation and a direction's lead supervise agents. Nothing was started or sent", agentLabel)
-	}
+	const again = "call agent_send again (agent_send_advanced where agent_send takes no todo_id or task) with the same " +
+		"machine, session_id and text, adding "
+	const adopt = `"resume": true, "resume_why": "…", "task": {"title": "…", "done_when": ["…"]}`
 	if closedTodoID != "" {
-		return fmt.Errorf("%s is on no open task of yours: a resumed agent must be supervised (its previous to-do %s is done). "+
-			"Give todo_id %q with resume true (or todo_reopen with resume true) to reopen that to-do and resume this same session, "+
-			"task to adopt it as a new task, or task_plan with continues %q to start a successor Agent. Nothing was started or sent",
-			agentLabel, closedTodoID, closedTodoID, closedTodoID)
+		return fmt.Errorf("%s is on no open task of yours: a resumed agent must be supervised, and its previous to-do %s is done. "+
+			"To reopen that to-do and resume this same session, "+again+`"resume": true, "resume_why": "…", "todo_id": %q`+
+			" (or todo_reopen with id %q, resume true and text). To adopt it as new work instead, add "+adopt+
+			`. For a fresh Agent, task_plan with a task that has "continues": %q and "continues_why": "…". Nothing was started or sent`,
+			agentLabel, closedTodoID, closedTodoID, closedTodoID, closedTodoID)
+	}
+	if !supervises {
+		return fmt.Errorf("%s is on no open task of yours: a resumed agent must be supervised. Give task to resume it as "+
+			"new, supervised work: "+again+adopt+". Nothing was started or sent", agentLabel)
 	}
 	return fmt.Errorf("%s is on no open task of yours: a resumed agent must be supervised. Give task to make it your "+
-		"task as you resume it. Nothing was started or sent", agentLabel)
+		"task as you resume it: "+again+adopt+". Nothing was started or sent", agentLabel)
 }
 
 // EventMayResume checks whether an automated event (PR, Inbox) may resume stopped session c.

@@ -465,7 +465,7 @@ type directionRolePublicationStore struct {
 
 func (s *directionRolePublicationStore) PutSetting(ctx context.Context, key string, v any) error {
 	if key == settingsKey {
-		s.check(v.(Settings))
+		s.check(v.(storedSettings).Value())
 	}
 	return s.Store.PutSetting(ctx, key, v)
 }

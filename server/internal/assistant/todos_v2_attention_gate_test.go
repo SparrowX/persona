@@ -24,7 +24,7 @@ func TestTodosV2SettingsBroadcastOnlyAfterEffectiveChanges(t *testing.T) {
 	st := &memStore{}
 	const manager = "m-0c0c0c"
 	s := New(Options{ID: manager, Hub: h, Store: func() Store { return st }, Logf: testLogf(t)})
-	s.tpush.after = func(time.Duration, func()) {} // observe the settings event separately from the settled to-do event
+	s.tpush.SetAfter(func(time.Duration, func()) {}) // observe the settings event separately from the settled to-do event
 	for _, tc := range []struct {
 		body  string
 		code  int
@@ -205,7 +205,13 @@ func TestTodosV2AttentionPushGateQuietHoursAndImmunity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Configure quiet hours 22:00-08:00 in Asia/Shanghai, with todos_v2 initially OFF.
+	since := time.Date(2026, 11, 26, 22, 0, 0, 0, shanghai)
+	window, ok := parseTodosV2QuietHours("22:00-08:00")
+	end := since.Add(10 * time.Hour)
+	if !ok || window.contains(since.Add(-time.Nanosecond)) || !window.contains(since) || !window.contains(end.Add(-time.Nanosecond)) || window.contains(end) {
+		t.Fatal("overnight quiet hours must include their start and exclude their end")
+	}
+
 	off := false
 	win30 := 30
 	if _, err := s.updateSettings(ctx, func(v *Settings) error {

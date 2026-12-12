@@ -18,7 +18,7 @@
       },
       "former_main": {
         "type": "boolean",
-        "description": "From the current main chat, find previous main chats after Clear context or New main chat. Returns only visible IDs and replacement times, newest replacement first (up to 10, including archived). Use conversation_read only when needed. Omit query and tag."
+        "description": "Main chat only: main chats replaced by Clear context or New main chat, newest first (max 10). IDs and times only; conversation_read if needed."
       },
       "limit": {
         "type": "integer",

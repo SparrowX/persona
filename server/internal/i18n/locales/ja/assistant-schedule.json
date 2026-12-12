@@ -32,6 +32,7 @@
   "previous_round_task_running": "前回の実行のタスク「{title}」がまだ続いているため、今回はスキップしました",
   "busy_wait": "前回の実行がまだ続いています。終わってからもう一度お試しください。",
   "run_failed": "定期タスクが失敗しました：{name}",
+  "run_unconfirmed": "「{name}」の結果は未確認です",
   "run_failed_changed": "エラーが変わりました。以前のエラーで {previous} 回、現在 {total} 回連続で失敗しています。",
   "run_recovered": "定期タスクが再び動いています：{name}",
   "run_recovered_body": "{count} 回連続で失敗したあと、正常に完了しました。",

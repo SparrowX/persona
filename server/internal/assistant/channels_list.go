@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -36,12 +37,15 @@ type channelTransportList struct {
 // channelsFresh is the hub's list of the channels now (the app's pages: a switch just changed shows at once).
 func (s *Service) channelsFresh(ctx context.Context) (channelTransportList, error) {
 	c := &s.chans
+	started := time.Now()
 	var res channelTransportList
 	if err := s.appCall(ctx, AppChannels, ChannelsList, map[string]any{}, &res); err != nil {
 		return channelTransportList{}, err
 	}
 	c.mu.Lock()
-	c.list, c.listAt = res.Channels, time.Now()
+	if !c.listAt.After(started) {
+		c.list, c.listAt = res.Channels, time.Now()
+	}
 	c.mu.Unlock()
 	return res, nil
 }
@@ -49,7 +53,7 @@ func (s *Service) channelsFresh(ctx context.Context) (channelTransportList, erro
 // forgetChannelList: a switch or binding changed: the next look asks the hub again.
 func (s *Service) forgetChannelList() {
 	s.chans.mu.Lock()
-	s.chans.list = nil
+	s.chans.list, s.chans.listAt = nil, time.Now()
 	s.chans.mu.Unlock()
 }
 
@@ -123,7 +127,7 @@ func (s *Service) channelViewWithRevision(ctx context.Context, v channel.View) (
 		return channel.View{}, channelPrefs{}, errChannelsUnread
 	}
 	v = s.channelWithPrefs(ctx, v, prefs)
-	v.Revision = channelRevision(v, prefs)
+	v.Revision = channelroute.Revision(v, prefs.RoutingVersion, prefs.Target, prefs.ThreadMode, prefs.ThreadIdleHours, prefs.Features)
 	return v, prefs, nil
 }
 
@@ -207,13 +211,24 @@ func (s *Service) channelDetail(ctx context.Context, id string) (channel.Detail,
 	return s.channelDetailFrom(ctx, read), true, nil
 }
 
+func channelSettingsURL(v channel.View) string {
+	switch {
+	case v.ID == channel.Feishu:
+		return "settings/connectors/feishu-bot"
+	case v.ID != channel.App && v.Source == channel.SourcePlugin && v.Plugin != "":
+		return "settings/plugins/" + v.Plugin
+	default:
+		return ""
+	}
+}
+
 func (s *Service) channelDetailFrom(ctx context.Context, read channelRead) channel.Detail {
 	v := read.view
 	d := channel.Detail{
 		View:           v,
 		Conversations:  slices.Clone(read.prefs.Recent),
 		TargetOverride: read.targetOverride(),
-		SettingsURL:    legacyChannelSettingsURL(v),
+		SettingsURL:    channelSettingsURL(v),
 	}
 	switch v.ID {
 	case channel.Feishu:

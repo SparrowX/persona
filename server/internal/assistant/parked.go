@@ -141,7 +141,7 @@ func readPark(reason, until, waitingOn string, evidence *ParkEvidence, now time.
 	missing = append(missing, fields...)
 	if e != nil && (e.Kind == "external_event" || e.Kind == "merge_review") && e.Deploy == nil && e.InteractionID == "" &&
 		githubParkPRURL(e.URL) == "" && githubIssueURL(e.URL) == "" && strings.TrimSpace(until) == "" {
-		missing = append(missing, "until (external waits without a GitHub observer require an explicit recheck time, or use evidence.kind watch)")
+		until = unobservedExternalWait.String()
 	}
 	at, err := parseParkUntil(until, now)
 	if err != nil {

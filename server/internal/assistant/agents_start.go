@@ -121,7 +121,7 @@ func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map
 				}
 			}
 			if own.Tier != "" {
-				if err := checkHostLauncher(params, agent); err != nil {
+				if err := models.CheckHostLauncher(params, agent); err != nil {
 					return nil, badRequest(err, s.appLang(ctx, p.Lang))
 				}
 			}

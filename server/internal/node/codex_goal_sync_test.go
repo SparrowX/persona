@@ -112,6 +112,34 @@ func TestCodexGoalSyncPausesResumesAndDoesNotRetryFailure(t *testing.T) {
 	}
 }
 
+func TestCodexGoalWakeCheckRefusesTerminalDialogsWithoutTyping(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		screen string
+	}{
+		{"permission", screenFixture(t, "codex-0.163.0-exec-approval-120.txt")},
+		{"hooks review", codexHooksReviewScreen},
+		{"folder trust", codexTrustDialogs(t)["0.167"]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, f, _ := cxTerminalNode(t, proto.StatusIdle, "0.172.0", "gpt-a", "medium")
+			n.mu.Lock()
+			n.panes[cxPane] = cxID
+			n.mu.Unlock()
+			f.setScreen(cxPane, tc.screen)
+			reply, err := n.codexGoalSync(context.Background(), assistantwire.GoalSyncParams{
+				SessionID: wireids.SessionID(cxID), Waiting: false, Generation: "wake-dialog", WakeCheck: true,
+			})
+			if err != nil || reply.Action != assistantwire.GoalSyncFailed || reply.Error == "" {
+				t.Fatalf("dialog wake reply = %+v, err=%v", reply, err)
+			}
+			if typed := cxTyped(f); len(typed) != 0 {
+				t.Fatalf("wake typed into dialog: %q", typed)
+			}
+		})
+	}
+}
+
 func TestCodexGoalSyncLeavesMissingAndUserPausedGoalsAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name, status string

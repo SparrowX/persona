@@ -40,7 +40,7 @@
   "internal/assistant/start.go": 2,
   "internal/assistant/supervise.go": 9,
   "internal/assistant/supervise_digest.go": 1,
-  "internal/assistant/supervise_duplicates.go": 9,
+  "internal/assistant/supervise_duplicates.go": 2,
   "internal/assistant/supervise_events.go": 10,
   "internal/assistant/supervise_review.go": 4,
   "internal/assistant/tasks_snapshot.go": 1,

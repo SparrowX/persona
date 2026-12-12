@@ -88,7 +88,7 @@ func (c *Component) record(kind assistantwire.CapabilityUsageKind, name string, 
 	} else {
 		row.CallsDirect++
 	}
-	if via == assistantwire.MCPCallViaDiscovered && scene == toolfold.SceneMain {
+	if via == assistantwire.MCPCallViaDiscovered && scene.SupportsSOTASurface() {
 		row.CallsDiscovered++
 	}
 	if failed {

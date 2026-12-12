@@ -15,7 +15,7 @@ import (
 // A file on the manager's own computer is a picture's other source (#14462), apart from the web addresses remoteimage
 // fetches: a picture the assistant made in its working directory, named by its absolute path or one under "~/". It is
 // read only for an owner's private answer whose conversation runs on a computer whose node the manager itself starts
-// (a local computer), so the manager opens the very files the conversation wrote; the assistant's channels_images.go
+// (a local computer), so the manager opens the very files the conversation wrote; the assistant's channels_plugin.go
 // decides that and hands over the Root.
 
 // Root is where an answer's pictures may be read on the manager's own computer: the assistant directory of the

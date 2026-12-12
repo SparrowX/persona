@@ -159,7 +159,7 @@ func TestProjectionReadsTheManagersWords(t *testing.T) {
 		{listedTodo{Todo: formatTodo(parked)}, assistantwire.TodoReasonSomeoneElse, "parked"},
 		{listedTodo{Todo: formatTodo(accepted)}, assistantwire.TodoReasonFinishedUnseen, "accepted"},
 		{listedTodo{Todo: formatTodo(needsUser)}, assistantwire.TodoReasonOwnerDecides, "decision"},
-		{listedTodo{Todo: formatTodo(pending)}, assistantwire.TodoReasonFinishedUnseen, "finished"},
+		{listedTodo{Todo: formatTodo(pending)}, assistantwire.TodoReasonPersonaWorking, "persona_working"},
 		{listedTodo{Todo: formatTodo(cancelled)}, assistantwire.TodoReasonClosedUnseen, "canceled"},
 		{listedTodo{Todo: formatTodo(reported)}, assistantwire.TodoReasonClosedUnseen, "reported"},
 		{listedTodo{Todo: formatTodo(auto)}, assistantwire.TodoReasonClosedUnseen, "completed"},

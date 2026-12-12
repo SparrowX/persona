@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -18,6 +19,29 @@ type modelRoleInput struct {
 	PreviousID string `json:"previous_id,omitempty"`
 	Inherit    bool   `json:"inherit,omitempty"`
 	Default    *bool  `json:"default,omitempty"`
+	// Field presence distinguishes "kept as it was" from a value an older client cannot send: the role editor
+	// always sends all three, while a client that predates them omits them and must not clear them.
+	candidatePolicySent bool
+	delegationModeSent  bool
+	readonlySent        bool
+}
+
+// UnmarshalJSON records which optional role-contract fields the body actually sent.
+func (in *modelRoleInput) UnmarshalJSON(data []byte) error {
+	type plain modelRoleInput
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*in = modelRoleInput(v)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	_, in.candidatePolicySent = fields["candidate_policy"]
+	_, in.delegationModeSent = fields["delegation_mode"]
+	_, in.readonlySent = fields["readonly"]
+	return nil
 }
 
 func (c *Component) modelRoleRoutes() {

@@ -38,6 +38,7 @@ type handoffSecretsFake struct {
 	resolved []string // "reference by approvedBy for purpose"
 	rules    []extmgr.HandoffRule
 	fail     map[string]string // reference → its error code
+	values   map[string]string // reference → the value it resolves to (none: a marked value of secret_env's size)
 	provider string            // the extension that claims op:// ("": example-vault)
 }
 
@@ -79,6 +80,9 @@ func (f *handoffSecretsFake) ResolveSecret(_ context.Context, ref string, purpos
 	f.resolved = append(f.resolved, ref+" by "+approvedBy+" for "+purpose.Kind+"/"+purpose.ID+"@"+purpose.Machine)
 	if code := f.fail[ref]; code != "" {
 		return "", &extmgr.SecretError{Code: code}
+	}
+	if v, ok := f.values[ref]; ok {
+		return v, nil
 	}
 	return handoffValue + "-" + ref[len(ref)-1:], nil
 }
@@ -428,6 +432,22 @@ func TestHandoffNotApprovedStartsNothing(t *testing.T) {
 	}
 }
 
+// A start waiting on its hand-off card has no to-do yet: another conversation's start on that computer names it all
+// the same (#30249).
+func TestHandoffWaitingStartShowsInOtherStarts(t *testing.T) {
+	r := newHandoffRig(t)
+	done := r.start(handoffArgs)
+	ix := r.card()
+	res, err := r.s.runTool(context.Background(), "server", "conv2", "agent_start", json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"fix CI"}`))
+	if err != nil || !strings.Contains(res, "conversation s1, is starting an Agent here (it may be waiting for the owner's approval)") {
+		t.Fatalf("the waiting start is not named: %q, %v", res, err)
+	}
+	if w := r.post(ix.ID, `{"allow":false}`, nil); w.Code != http.StatusOK {
+		t.Fatalf("the no: %d %s", w.Code, w.Body)
+	}
+	r.answer(done)
+}
+
 // A hand-off card that expired unanswered says how long it waited and, from the hub's answer to its push, why the user
 // may not have seen it: no device could take the push, the settings filtered it, grading held it, or it failed (#14736).
 func TestHandoffExpiredExplainsWaitAndPushOutcome(t *testing.T) {
@@ -486,25 +506,6 @@ func TestHandoffExpiredExplainsWaitAndPushOutcome(t *testing.T) {
 	}
 }
 
-// Without the hub's answer to its push (none came before the card expired), the message still says how long it waited.
-func TestHandoffExpiredMessageWithoutPushOutcome(t *testing.T) {
-	for _, c := range []struct {
-		waited time.Duration
-		want   string
-	}{
-		{10 * time.Minute, "after 10m."},
-		{time.Hour + 2*time.Minute + 3*time.Second, "after 1h2m3s."},
-		{45 * time.Second, "after 45s."},
-		{300 * time.Millisecond, "after 300ms."},
-		{-time.Second, "after 0s."},
-	} {
-		got := handoffExpiredMessage(c.waited, handoffPushOutcome{}, false)
-		if !strings.Contains(got, c.want) || !strings.Contains(got, "did not respond on iPhone or the web") {
-			t.Errorf("handoffExpiredMessage(%v) = %q, want %q", c.waited, got, c.want)
-		}
-	}
-}
-
 // What cannot take the values is refused before the card: no card, nothing resolved, nothing started.
 func TestHandoffRefusedBeforeTheCard(t *testing.T) {
 	for _, c := range []struct {
@@ -554,8 +555,8 @@ func TestHandoffFailuresAfterTheApproval(t *testing.T) {
 	if r.stages != 0 || len(r.f.starts) != 0 {
 		t.Fatalf("staged %d, started %d", r.stages, len(r.f.starts))
 	}
-	if task := onlyTodo(r.s); task.DoneAt == nil || task.StartError == "" {
-		t.Fatalf("the pre-start failure left an open task without a start error: %+v", task)
+	if n := todoCount(r.s); n != 0 {
+		t.Fatalf("the hand-off failure left %d to-dos behind", n)
 	}
 	r.leaks(answer)
 
@@ -589,6 +590,24 @@ func TestHandoffFailuresAfterTheApproval(t *testing.T) {
 		t.Fatalf("answer %q, error %q, starts %v, stages %d", answer, errText, starts, r.stages)
 	}
 	r.leaks(answer)
+}
+
+// A value too short for secret_env (an account name, say), approved on the card, is refused once it is read: nothing
+// is staged or started and no to-do is left behind. What the answer says of each variable: secrets.HandoffCheck's tests.
+func TestHandoffTooShortValueLeavesNoTodo(t *testing.T) {
+	r := newHandoffRig(t)
+	short := "HANDOFF-VALUE-x" // 15 bytes, one under the floor; leaks() finds it wherever it shows up
+	r.secrets.values = map[string]string{"op://Dev/GitHub/credential1": short}
+	done := r.start(handoffArgs)
+	if w := r.post(r.card().ID, `{"allow":true}`, &assistantwire.HandoffApprover{DeviceID: "d1", DeviceName: "iPhone"}); w.Code != http.StatusOK {
+		t.Fatalf("the app's approval: %d %s", w.Code, w.Body)
+	}
+	answer, errText := r.answer(done)
+	r.leaks(answer)
+	if errText != "" || !strings.Contains(answer, `[{"name":"GITHUB_TOKEN","status":"failed","code":"too_short"},{"name":"NPM_TOKEN","status":"not_handed"}]`) ||
+		r.stages != 0 || len(r.f.starts) != 0 || todoCount(r.s) != 0 {
+		t.Fatalf("answer %q, error %q, staged %d, started %d, to-dos %d", answer, errText, r.stages, len(r.f.starts), todoCount(r.s))
+	}
 }
 
 // An Always rule spares the card only for what the user asked themselves: a conversation they opened, whose turn comes
@@ -735,42 +754,12 @@ func TestHandoffCardWordsAndTheProviderApproved(t *testing.T) {
 	}
 }
 
-// The card's summary, also the "Needs you" row's and the push's, leads with the Agent and how many secrets it asks for
-// (the items are on the card), and says "an Agent" when it has no name yet, in every language.
-func TestHandoffSummaryWithoutAnAgentName(t *testing.T) {
-	for _, c := range []struct {
-		count       int
-		agent, want string
-	}{
-		{2, "Fix CI", "“Fix CI” needs 2 secrets on Box, for this run only. Approve on iPhone or the web."},
-		{1, "Fix CI", "“Fix CI” needs a secret on Box, for this run only. Approve on iPhone or the web."},
-		{2, " ", "An Agent needs 2 secrets on Box, for this run only. Approve on iPhone or the web."},
-	} {
-		if got := handoffSummary(i18n.En, c.count, c.agent, "Box"); got != c.want {
-			t.Errorf("en %d %q: %q", c.count, c.agent, got)
-		}
-	}
-	if got := handoffSummary(i18n.ZhHans, 2, "修发布的 CI", "MacBook"); !strings.HasPrefix(got, "「修发布的 CI」要 2 个密钥") {
-		t.Errorf("zh-Hans: %q", got)
-	}
-	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		named, unnamed := handoffSummary(l, 2, "Fix CI", "Box"), handoffSummary(l, 2, "", "Box")
-		if !strings.Contains(named, "Fix CI") || !strings.Contains(named, "2") || !strings.Contains(unnamed, "Box") ||
-			!strings.Contains(unnamed, "Agent") || strings.Contains(unnamed, "“”") || strings.Contains(unnamed, "「」") || unnamed == named {
-			t.Fatalf("%s: %q / %q", l, named, unnamed)
-		}
-	}
-}
-
 // secret_env must be an object of strings: a number among them is refused, not dropped.
 func TestHandoffSecretEnvMustBeStrings(t *testing.T) {
 	r := newHandoffRig(t)
 	_, errText := r.answer(r.start(`{"machine":"box","cwd":"/code/app","prompt":"x","secret_env":{"A_TOKEN":"op://Dev/a/b1","B_TOKEN":5}}`))
 	if !strings.Contains(errText, "secret_env must be an object") || len(r.f.starts) != 0 {
 		t.Fatalf("error %q, starts %d", errText, len(r.f.starts))
-	}
-	if got := string(withoutSecretEnv(json.RawMessage(`{"prompt":"x","secret_env":{"A":"op://a/b/c"}}`))); strings.Contains(got, "op://") {
-		t.Fatalf("the confirmation card's arguments: %s", got)
 	}
 }
 

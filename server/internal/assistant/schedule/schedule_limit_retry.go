@@ -283,6 +283,8 @@ func (s *Component) recoverScheduledLimitRetry(ctx context.Context, w DelayedWai
 	}
 	run := retry.Run
 	run.Of = retry.RunOf
+	run.DeliveryUnknown = true
+	run.Phase = assistantwire.ScheduleUnconfirmed
 	body := i18n.T(s.host.Lang(ctx), "assistant-schedule.retry_unknown")
 	streak, err := s.UpdateRunResultMissing(run, RunFailed, body, true)
 	if err != nil {
@@ -305,10 +307,10 @@ func (s *Component) recoverScheduledLimitRetry(ctx context.Context, w DelayedWai
 		if s.host.ExitRedact(ctx, text, run.SessionID, space) {
 			name, _ = s.host.RedactedNotice(ctx, s.host.Lang(ctx), space)
 		}
-		retryTitle := i18n.T(s.host.Lang(ctx), "assistant-schedule.run_failed", i18n.Args{"name": name})
+		retryTitle := i18n.T(s.host.Lang(ctx), "assistant-schedule.run_unconfirmed", i18n.Args{"name": name})
 		notifID := "ntf_" + randomHex(8)
 		_ = s.host.PushRoutine(ctx, cardScheduleLimitRetry, assistantwire.Notification{ID: notifID, Subtitle: retry.MachineName, DeviceID: run.MachineID, SessionID: run.SessionID,
-			Title: retryTitle, Body: body}, run.RefID, name, run.ID, assistantwire.NotificationRunStatusFailed, space, spaceKnown)
+			Title: retryTitle, Body: body}, run.RefID, name, run.ID, "", space, spaceKnown)
 	}
 	if err := s.finishUnknownScheduledRetry(context.Background(), w.ID, w.Claim); err != nil {
 		s.host.Logf("finish recovered scheduled retry %s: %v", w.ID, err)

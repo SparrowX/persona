@@ -47,6 +47,8 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
     var why: String?
     /// Set once started: the todo the task is, and why its agent did not start.
     var todoID: String?
+    /// The hub's to-do write high-water mark when this task acquired `todoID`; nil on an older hub or persisted plan.
+    var todoWriteSeq: UInt64?
     var error: String?
     nonisolated struct Queue: Decodable, Hashable, Sendable {
         var key: String?
@@ -109,14 +111,14 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case title, prompt, machine, cwd, launcher, model, effort, permission, ultracode, readonly, why, error, queue, brief, schedule, dispatch, skipped
         case after, prerequisites, resolved
-        case todoID = "todo_id", scheduleTitle = "schedule_title", tier, continues, errorCode = "error_code", errorArgs = "error_args", retryWith = "retry_with", coveredBy = "covered_by"
+        case todoID = "todo_id", todoWriteSeq = "todo_write_seq", scheduleTitle = "schedule_title", tier, continues, errorCode = "error_code", errorArgs = "error_args", retryWith = "retry_with", coveredBy = "covered_by"
     }
 
     init(title: String, prompt: String, machine: String, cwd: String, launcher: String? = nil, model: String? = nil,
          permission: String? = nil, ultracode: Bool? = nil, readonly: Bool? = nil, why: String? = nil, todoID: String? = nil,
          error: String? = nil, errorCode: String? = nil, errorArgs: [String: String]? = nil, retryWith: [String]? = nil,
          brief: TaskBrief? = nil, schedule: String? = nil, scheduleTitle: String? = nil, tier: String? = nil,
-         effort: String? = nil, skipped: Bool? = nil, coveredBy: PlanTaskCoveredBy? = nil) {
+         effort: String? = nil, skipped: Bool? = nil, coveredBy: PlanTaskCoveredBy? = nil, todoWriteSeq: UInt64? = nil) {
         self.title = title
         self.prompt = prompt
         self.machine = machine
@@ -129,6 +131,7 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         self.readonly = readonly
         self.why = why
         self.todoID = todoID
+        self.todoWriteSeq = todoWriteSeq
         self.error = error
         self.errorCode = errorCode
         self.errorArgs = errorArgs
@@ -155,6 +158,7 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         readonly = try c.decodeIfPresent(Bool.self, forKey: .readonly)
         why = try c.decodeIfPresent(String.self, forKey: .why)
         todoID = try c.decodeIfPresent(String.self, forKey: .todoID)
+        todoWriteSeq = try c.decodeIfPresent(UInt64.self, forKey: .todoWriteSeq)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         queue = (try? c.decodeIfPresent(Queue.self, forKey: .queue)) ?? nil
         after = (try? c.decodeIfPresent([String].self, forKey: .after)) ?? nil
@@ -420,12 +424,15 @@ nonisolated struct FeedItem: Codable, Hashable, Identifiable, Sendable {
     var kind: Kind
     /// The plan id (`plan`) or the todo id (everything else).
     var ref: String?
+    /// Live task/plan items carry the hub's to-do write high-water mark; older hubs and persisted reads omit it.
+    var todoWriteSeq: UInt64?
     var body: JSONValue?
     /// Item ID this feed entry is attributed after when projected inside a historical branch (`after_item_id`, #18238).
     var afterItemID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, conversation, at, kind, ref, body
+        case todoWriteSeq = "todo_write_seq"
         case afterItemID = "after_item_id"
     }
 
@@ -800,6 +807,8 @@ nonisolated struct TodosPage: Equatable, Sendable {
     /// The hub-wide to-do revision this answer is current at (`X-Persona-Todos-Revision`, #13804): nil from a hub
     /// without `todo_revision`, or when a write raced the read. A pushed read asks `GET /api/v1/todos/revision` with it.
     var revision: String?
+    /// The manager's monotonic to-do write high-water mark in this answer; nil from an older hub.
+    var writeSeq: UInt64? = nil
 }
 
 /// What `GET /api/v1/todos/revision` said about the revision a client holds (#13804).
@@ -1653,6 +1662,7 @@ nonisolated extension APIClient {
         var views: [String: TodoSummary] = [:]
         var counts: TodoCounts?
         var due: TodoBoardDue?
+        var todoWriteSeq: UInt64?
 
         /// One row as listed: the to-do, and its view when it has one. A view that does not decode is no view (the row
         /// is filed by the app's own rules), never a row or a list lost.
@@ -1675,7 +1685,7 @@ nonisolated extension APIClient {
                 due = read.flatMap { found in found.groups.contains { TodoBoardDueKey.all.contains($0.key) } ? found : nil }
             }
         }
-        enum CodingKeys: String, CodingKey { case todos, counts, board }
+        enum CodingKeys: String, CodingKey { case todos, counts, board, todoWriteSeq = "todo_write_seq" }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1683,6 +1693,7 @@ nonisolated extension APIClient {
             todos = rows.map(\.todo)
             for row in rows { if let view = row.view { views[row.todo.id] = view } }
             counts = (try? c.decodeIfPresent(TodoCounts.self, forKey: .counts)) ?? nil
+            todoWriteSeq = (try? c.decodeIfPresent(UInt64.self, forKey: .todoWriteSeq)) ?? nil
             due = ((try? c.decodeIfPresent(Board.self, forKey: .board)) ?? nil)?.due
         }
     }
@@ -1736,15 +1747,20 @@ nonisolated extension APIClient {
     /// buckets, and its tag. Most `todos` events change nothing the list holds; reading it again was about 200 KB each on
     /// a busy hub.
     func todos(etag: String?) async throws -> TodosPage {
-        let answer = try await conditionalGet("/api/v1/todos", query: [:], etag: etag, header: Self.todoRevisionHeader)
-        guard let data = answer.data else { return TodosPage(list: nil, etag: answer.etag, revision: answer.header) }
+        let answer = try await conditionalGet("/api/v1/todos", query: [:], etag: etag,
+                                              headers: [Self.todoRevisionHeader, Self.todoWriteSeqHeader])
+        let writeSeq = answer.headers[Self.todoWriteSeqHeader].flatMap { UInt64($0) }
+        guard let data = answer.data else {
+            return TodosPage(list: nil, etag: answer.etag, revision: answer.headers[Self.todoRevisionHeader], writeSeq: writeSeq)
+        }
         let read = try await Task.detached(priority: .userInitiated) { try JSON.decoder.decode(TodosResponse.self, from: data) }.value
         return TodosPage(list: read.todos, views: read.views, counts: read.counts, due: read.due, etag: answer.etag,
-                         revision: answer.header)
+                         revision: answer.headers[Self.todoRevisionHeader], writeSeq: writeSeq ?? read.todoWriteSeq)
     }
 
-    /// The header a capable hub tags the to-do list and its revision with (#13804).
+    /// The headers a capable hub tags the to-do list and its revision with (#13804).
     static let todoRevisionHeader = "X-Persona-Todos-Revision"
+    static let todoWriteSeqHeader = "X-Persona-Todo-Write-Seq"
 
     /// The hub-wide to-do revision (`GET /api/v1/todos/revision`, only while the hello lists `todo_revision`): whether
     /// it is still `known` (a 304). Far cheaper than the list, which the hub does not build to answer it.

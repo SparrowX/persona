@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicPlacements } from "../lib/ui-placements-client";
 import {
+  uIPlacementEntryVariantID,
   uIPlacementID,
   uIPlacementManagerID,
   uIPlacementRegionID,
@@ -324,6 +325,8 @@ describe("sidebar placement pure projections", () => {
     expect(projectSidebarFooter(prePhase7, "regular")).toEqual({
       showSpaces: true,
       showUsage: true,
+      spacesVariant: "icon-label",
+      usageVariant: "summary",
     });
 
     // Adopted snapshot with web:regular overrides hiding all 12 Phase 7-0 controls while web:compact stays pinned.
@@ -379,6 +382,8 @@ describe("sidebar placement pure projections", () => {
     expect(projectSidebarFooter(hiddenRegular, "regular")).toEqual({
       showSpaces: false,
       showUsage: false,
+      spacesVariant: "icon-label",
+      usageVariant: "summary",
     });
 
     // Compact scope remains unaffected (pinned).
@@ -387,7 +392,79 @@ describe("sidebar placement pure projections", () => {
     expect(convCompact.showHoverCard).toBe(true);
     expect(convCompact.showViewAll).toBe(true);
     expect(projectSidebarAgents(hiddenRegular, "compact").showSection).toBe(true);
-    expect(projectSidebarFooter(hiddenRegular, "compact")).toEqual({ showSpaces: true, showUsage: true });
+    expect(projectSidebarFooter(hiddenRegular, "compact")).toEqual({
+      showSpaces: true,
+      showUsage: true,
+      spacesVariant: "icon-label",
+      usageVariant: "summary",
+    });
+  });
+
+  it("projects sidebar-header and sidebar-footer entry variants and safely falls back on unknown variants", () => {
+    const bundledHeader = projectSidebarHeader(undefined, "regular");
+    expect(bundledHeader.variants).toEqual({
+      [NAV_SEARCH_CHATS]: "icon",
+      [NAV_OPEN_SPLIT]: "icon",
+      [NAV_THEME]: "icon",
+      [NAV_FULLSCREEN]: "icon",
+    });
+
+    const styled = makeSnapshot(
+      [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: uIPlacementRegionID(SIDEBAR_HEADER_REGION),
+          entries: [
+            { id: uIPlacementID(NAV_SEARCH_CHATS), variant: uIPlacementEntryVariantID("icon-label") },
+            { id: uIPlacementID(NAV_OPEN_SPLIT), variant: uIPlacementEntryVariantID("bogus") },
+            { id: uIPlacementID(NAV_THEME), visibility: "pinned", variant: uIPlacementEntryVariantID("icon-label") },
+            { id: uIPlacementID(NAV_FULLSCREEN), visibility: "pinned", variant: uIPlacementEntryVariantID("icon-label") },
+          ],
+        },
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: uIPlacementRegionID(SIDEBAR_FOOTER_REGION),
+          entries: [
+            { id: uIPlacementID(NAV_SIDEBAR_SPACES), variant: uIPlacementEntryVariantID("icon-badge") },
+            { id: uIPlacementID(NAV_SIDEBAR_USAGE), variant: uIPlacementEntryVariantID("compact") },
+          ],
+        },
+        {
+          scope: uIPlacementScope("web:compact"),
+          region_id: uIPlacementRegionID(SIDEBAR_FOOTER_REGION),
+          entries: [
+            { id: uIPlacementID(NAV_SIDEBAR_SPACES), variant: uIPlacementEntryVariantID("unknown") },
+            { id: uIPlacementID(NAV_SIDEBAR_USAGE), variant: uIPlacementEntryVariantID("icon") },
+          ],
+        },
+      ],
+      { includePhase7: true },
+    );
+
+    const regHeader = projectSidebarHeader(styled, "regular");
+    expect(regHeader.variants).toEqual({
+      [NAV_SEARCH_CHATS]: "icon-label",
+      [NAV_OPEN_SPLIT]: "icon",
+      [NAV_THEME]: "icon-label",
+      [NAV_FULLSCREEN]: "icon-label",
+    });
+    expect(regHeader.barOrder).toEqual([NAV_SEARCH_CHATS, NAV_OPEN_SPLIT, NAV_THEME, NAV_FULLSCREEN]);
+
+    const regFooter = projectSidebarFooter(styled, "regular");
+    expect(regFooter).toEqual({
+      showSpaces: true,
+      showUsage: true,
+      spacesVariant: "icon-badge",
+      usageVariant: "compact",
+    });
+
+    const cmpFooter = projectSidebarFooter(styled, "compact");
+    expect(cmpFooter).toEqual({
+      showSpaces: true,
+      showUsage: true,
+      spacesVariant: "icon-label",
+      usageVariant: "icon",
+    });
   });
 
   it("projects all 11 Phase 8-1 sidebar-conversations entries, preserves unadopted pinned fallback, reorders sections, and reconciles legacy sidebar-display opt-outs", () => {
@@ -1127,5 +1204,111 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     expect(recentSection).not.toBeNull();
     expect(recentSection?.textContent).toContain("Waiting Approval Chat");
     expect(recentSection?.textContent).toContain("Tagged Launch Chat");
+  });
+
+  it("renders sidebar-header icon-label actions in Sidebar while keeping SidebarRail compact icons, and renders UsageBars compact/icon variants", async () => {
+    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
+    Object.defineProperty(document, "exitFullscreen", { configurable: true, value: vi.fn().mockResolvedValue(undefined) });
+    Object.defineProperty(document.documentElement, "requestFullscreen", { configurable: true, value: vi.fn().mockResolvedValue(undefined) });
+
+    placementsState.value = makeSnapshot(
+      [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: uIPlacementRegionID(SIDEBAR_HEADER_REGION),
+          entries: [
+            { id: uIPlacementID(NAV_SEARCH_CHATS), visibility: "pinned", variant: uIPlacementEntryVariantID("icon-label") },
+            { id: uIPlacementID(NAV_OPEN_SPLIT), visibility: "pinned", variant: uIPlacementEntryVariantID("icon-label") },
+            { id: uIPlacementID(NAV_THEME), visibility: "pinned", variant: uIPlacementEntryVariantID("icon-label") },
+            { id: uIPlacementID(NAV_FULLSCREEN), visibility: "pinned", variant: uIPlacementEntryVariantID("icon-label") },
+          ],
+        },
+      ],
+      { includePhase7: true },
+    );
+
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await Promise.resolve();
+    });
+
+    for (const id of [NAV_SEARCH_CHATS, NAV_OPEN_SPLIT, NAV_THEME, NAV_FULLSCREEN]) {
+      const btn = host.querySelector<HTMLButtonElement>(`[data-ui-placement="${id}"]`);
+      expect(btn).not.toBeNull();
+      expect(btn?.dataset.uiVariant).toBe("icon-label");
+      expect(btn?.querySelector("[data-sidebar-header-label]")?.textContent?.trim()).toBeTruthy();
+    }
+
+    // Rail stays compact icon-only even when header entries carry icon-label.
+    act(() => {
+      root.render(<SidebarRail route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    const railSearch = host.querySelector<HTMLButtonElement>(`[data-ui-placement="${NAV_SEARCH_CHATS}"]`);
+    expect(railSearch).not.toBeNull();
+    expect(railSearch?.querySelector("[data-sidebar-header-label]")).toBeNull();
+
+    // UsageBars compact and icon variants preserve non-color alerts, accessible labels, and popover trigger.
+    const now = Date.now();
+    const accounts = [
+      {
+        id: "acct-tight",
+        provider: "codex",
+        name: "Codex Pro",
+        sampled_at: new Date(now - 5_000).toISOString(),
+        windows: [{ label: "5h", window_minutes: 300, used_percent: 98, resets_at: new Date(now + 3600_000).toISOString() }],
+      },
+      {
+        id: "acct-ok",
+        provider: "claude",
+        name: "Claude Max",
+        sampled_at: new Date(now - 5_000).toISOString(),
+        windows: [{ label: "7d", window_minutes: 10080, used_percent: 20, resets_at: new Date(now + 86400_000).toISOString() }],
+      },
+    ];
+
+    act(() => {
+      root.render(<UsageBars accounts={accounts} now={now} variant="compact" />);
+    });
+    const compactWrap = host.querySelector<HTMLElement>('[data-usage-bars][data-usage-variant="compact"]')!;
+    expect(compactWrap).not.toBeNull();
+    expect(compactWrap.textContent).toContain("5h");
+    expect(compactWrap.textContent).toContain("2%");
+    expect(compactWrap.textContent).toContain("+1");
+    expect(compactWrap.querySelector('[data-usage-alert="red"]')).not.toBeNull();
+    const compactBtn = compactWrap.querySelector<HTMLButtonElement>("button")!;
+    expect(compactBtn.getAttribute("aria-label")).toContain("Codex Pro");
+    expect(compactBtn.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      compactBtn.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(compactBtn.getAttribute("aria-expanded")).toBe("true");
+    act(() => compactBtn.click());
+    expect(compactBtn.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => {
+      root.render(<UsageBars accounts={accounts} now={now} variant="icon" />);
+    });
+    const iconWrap = host.querySelector<HTMLElement>('[data-usage-bars][data-usage-variant="icon"]')!;
+    expect(iconWrap).not.toBeNull();
+    expect(iconWrap.querySelector('[data-usage-alert="red"]')).not.toBeNull();
+    const iconBtn = iconWrap.querySelector<HTMLButtonElement>("button")!;
+    expect(iconBtn.getAttribute("aria-label")).toContain("Codex Pro");
+    expect(iconBtn.getAttribute("aria-haspopup")).toBe("dialog");
+    await act(async () => {
+      iconBtn.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(iconBtn.getAttribute("aria-expanded")).toBe("true");
+    act(() => iconBtn.click());
+
+    // Empty data renders no placeholder in compact/icon variants.
+    act(() => {
+      root.render(<UsageBars accounts={[]} now={now} variant="icon" />);
+    });
+    expect(host.querySelector("[data-usage-bars]")).toBeNull();
   });
 });

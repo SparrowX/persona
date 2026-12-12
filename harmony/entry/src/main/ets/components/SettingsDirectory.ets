@@ -303,10 +303,6 @@ export struct SettingsDirectory {
   private account():string { return this.currentManager()?.title || this.ownerName || tr('persona'); }
   private subtitle(id:string):string {
     if (id==='phone_hubs') return tr(!this.model.connected ? 'offline' : this.model.ssh.phase==='connected' ? 'phone_hub_connected_ssh' : 'phone_hub_connected');
-    if (id==='labs') {
-      const unseenTodos = this.model.labsSeen !== null && !this.model.labsSeen.includes('todos_v2');
-      return unseenTodos ? tr('labs_new_badge') : '';
-    }
     if (id==='hub_update' || id==='phone_settings_advanced') {
       const message=phoneHubUpdateMessage(Wire.text(this.hubUpdate,'state'),Wire.bool(Wire.object(this.hubUpdate,'latest'),'newer'),Wire.text(this.hubUpdate,'channel'));
       return message ? tr(message) : id==='hub_update' ? Wire.text(this.hubUpdate,'version') : '';

@@ -13,10 +13,6 @@ const (
 	SOTAReasonPromoted = "promoted"
 )
 
-var sotaRequired = []string{
-	"ask_user", "notify_user", "task_list", "task_get", "agent_read", "supervision_finish",
-}
-
 // SOTACandidate is one permitted, portable definition and its loading policy.
 type SOTACandidate struct {
 	name      string
@@ -50,7 +46,7 @@ func (p SOTAPlan) UsedBytes() int            { return p.used }
 func (p SOTAPlan) PinnableBytes() int        { return p.pinnable }
 func (p SOTAPlan) HasMeta() bool             { return p.meta }
 
-func newSOTAPlan(capacity, metaBytes int, candidates map[string]SOTACandidate) SOTAPlan {
+func newSOTAPlan(capacity, metaBytes int, candidates map[string]SOTACandidate, required []string) SOTAPlan {
 	p := SOTAPlan{capacity: capacity, eager: make(map[string]bool), reasons: make(map[string]string, len(candidates))}
 	if metaBytes <= capacity {
 		p.meta, p.used = true, metaBytes
@@ -59,7 +55,7 @@ func newSOTAPlan(capacity, metaBytes int, candidates map[string]SOTACandidate) S
 		switch {
 		case c.locked:
 			p.reasons[name] = SOTAReasonLocked
-		case c.requested == "folded" && !slices.Contains(sotaRequired, name):
+		case c.requested == "folded" && !slices.Contains(required, name):
 			p.reasons[name] = SOTAReasonFolded
 		default:
 			p.reasons[name] = SOTAReasonDefault
@@ -96,11 +92,20 @@ func SOTADiscoveryBudget(clientBytes int) int {
 	return MainSOTABudget
 }
 
-// SelectMainSurface owns startup and expansion admission. Required entries take
+// SelectMainSurface selects the main conversation's compact surface.
+func SelectMainSurface(candidates []SOTACandidate, clientBytes, metaBytes int, promotion []string) SOTAPlan {
+	return SelectSurface(SceneMain, candidates, clientBytes, metaBytes, promotion)
+}
+
+// SelectSurface owns startup and expansion admission for one Assistant scene. Required entries take
 // precedence over pins, then replaceable defaults use the remaining startup
 // space. Discovery retains accepted required entries and pins and can displace
 // the remaining startup defaults. No selection exceeds the negotiated budget.
-func SelectMainSurface(candidates []SOTACandidate, clientBytes, metaBytes int, promotion []string) SOTAPlan {
+func SelectSurface(scene Scene, candidates []SOTACandidate, clientBytes, metaBytes int, promotion []string) SOTAPlan {
+	surface, ok := sotaSurfaces[scene]
+	if !ok {
+		return SOTAPlan{}
+	}
 	byName := make(map[string]SOTACandidate, len(candidates))
 	var pinned []string
 	for _, candidate := range candidates {
@@ -113,8 +118,9 @@ func SelectMainSurface(candidates []SOTACandidate, clientBytes, metaBytes int, p
 		}
 	}
 	slices.Sort(pinned)
-	startup := newSOTAPlan(SOTABudget(clientBytes), max(0, metaBytes), byName)
-	for _, name := range sotaRequired {
+	metaBytes = max(0, metaBytes)
+	startup := newSOTAPlan(SOTABudget(clientBytes), metaBytes, byName, surface.required)
+	for _, name := range surface.required {
 		startup.addEager(byName[name], SOTAReasonRequired)
 	}
 	for _, name := range pinned {
@@ -123,7 +129,7 @@ func SelectMainSurface(candidates []SOTACandidate, clientBytes, metaBytes int, p
 	if startup.meta {
 		startup.pinnable = startup.capacity - startup.used
 	}
-	for _, name := range sotaCore {
+	for _, name := range surface.core {
 		if candidate := byName[name]; candidate.requested == "" || candidate.requested == "default" {
 			startup.addEager(candidate, SOTAReasonDefault)
 		}
@@ -131,12 +137,12 @@ func SelectMainSurface(candidates []SOTACandidate, clientBytes, metaBytes int, p
 	if len(promotion) == 0 || !startup.meta {
 		return startup
 	}
-	return expandMainSurface(startup, byName, pinned, SOTADiscoveryBudget(clientBytes), max(0, metaBytes), promotion)
+	return surface.expand(startup, byName, pinned, SOTADiscoveryBudget(clientBytes), metaBytes, promotion)
 }
 
-func expandMainSurface(startup SOTAPlan, candidates map[string]SOTACandidate, pinned []string, capacity, metaBytes int, promotion []string) SOTAPlan {
-	plan := newSOTAPlan(capacity, metaBytes, candidates)
-	for _, name := range append(slices.Clone(sotaRequired), pinned...) {
+func (surface sotaSurface) expand(startup SOTAPlan, candidates map[string]SOTACandidate, pinned []string, capacity, metaBytes int, promotion []string) SOTAPlan {
+	plan := newSOTAPlan(capacity, metaBytes, candidates, surface.required)
+	for _, name := range slices.Concat(surface.required, pinned) {
 		if startup.Eager(name) {
 			plan.addEager(candidates[name], startup.Reason(name))
 		}
@@ -154,7 +160,7 @@ func expandMainSurface(startup SOTAPlan, candidates map[string]SOTACandidate, pi
 	if len(plan.promoted) == 0 {
 		return startup
 	}
-	for _, name := range sotaCore {
+	for _, name := range surface.core {
 		if startup.Eager(name) && !seen[name] {
 			plan.addEager(candidates[name], startup.Reason(name))
 		}

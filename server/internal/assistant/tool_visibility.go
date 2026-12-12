@@ -166,7 +166,7 @@ func (s *Service) toolVisibilityRefusal(ctx context.Context, machine, session, n
 		return toolfold.Scene{}, i18n.Err("assistant-tool_visibility.refused")
 	}
 	scene := s.toolFoldingScene(ctx, machine, session, assistant, s.isGuest(ctx, machine, session), nil)
-	if toolfold.SOTAAuthority(name) != name && (scene != toolfold.SceneMain || !s.sotaToolSurfaceOn(ctx)) {
+	if toolfold.SOTAAuthority(name) != name && (!scene.SupportsSOTASurface() || !s.sotaToolSurfaceOn(ctx)) {
 		return scene, i18n.Err("assistant-tool_visibility.refused")
 	}
 	if key := foldadapt.S2RefusalKey(s.ToolFoldingOn(ctx), scene, s.ToolFoldingSensitiveMode(ctx), name, s.ext, decision.Allowlist); key != "" {

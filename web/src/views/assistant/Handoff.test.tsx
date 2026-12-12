@@ -59,7 +59,7 @@ const tray = () => host.querySelector<HTMLButtonElement>('[data-tray-entry="runn
 const cards = () => [...host.querySelectorAll<HTMLElement>("[data-handoff-card]")];
 
 beforeEach(() => {
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(String(url).includes("/todos") ? { todos: served } : String(url).includes("/items") ? { items: [], to_seq: 0 } : {}), { headers: { "Content-Type": "application/json" } })));
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(String(url).includes("/todos") ? { todos: served, todo_write_seq: 10 } : String(url).includes("/items") ? { items: [], to_seq: 0 } : {}), { headers: { "Content-Type": "application/json" } })));
   history.replaceState(null, "", "/persona");
   host = document.createElement("div");
   document.body.append(host);
@@ -211,8 +211,25 @@ describe("hand-off cards", () => {
     }
   });
 
+  it("confirms a carried-over missing task through the legacy refetch before saying gone", async () => {
+    served = [];
+    await act(async () => {
+      applyCompleteSessions([]);
+      await refreshTodos();
+    });
+    const carried: FeedItem = {
+      id: "carried-missing", conversation, at, kind: "task", ref: "missing-carried",
+      body: { reason: "handover", wake: "active" },
+    };
+    await act(async () => root.render(<HandoffFeedRun items={[carried]} />));
+    act(() => host.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!.click());
+    await settle();
+    await settle();
+    const list = host.querySelector<HTMLElement>("[data-handoff-group-list]")!;
+    expect(list.textContent).toContain(t("assistant-tasks.handoff_gone"));
+  });
+
   it.each([
-    // a task waiting on its owner says the needs-you state's one name (lib/state-labels.ts, #23160)
     ["en", "Carried over 4 tasks from last main chat", "Waiting", "Needs you"],
     ["zh-Hans", "已承接旧主对话的 4 个任务", "等待中", "需要你"],
     ["ja", "前のメインチャットから4件を引き継ぎました", "待機中", "要対応"],
@@ -358,7 +375,7 @@ describe("hand-off cards", () => {
   it("a task that did not start says why; one removed since says so and opens nothing", async () => {
     const plan: TaskPlan = { id: "plan-two", conversation, state: "started", created_at: at, tasks: [
       { title: "Broken task", prompt: "a", cwd: "/example", machine: "example-computer", todo_id: "broken-task" },
-      { title: "Removed task", prompt: "b", cwd: "/example", machine: "example-computer", todo_id: "removed-task" },
+      { title: "Removed task", prompt: "b", cwd: "/example", machine: "example-computer", todo_id: "removed-task", todo_write_seq: 10 },
     ] };
     getFeedState().plans[plan.id] = plan;
     await show({ id: "plan-event", conversation, at, kind: "plan", ref: plan.id }, [linked("broken-task", "Broken task", [], { start_error: "launcher missing", done_at: at })], []);
@@ -520,7 +537,8 @@ describe("the card's words", () => {
   });
 
   it("says when the Agent was last active", () => {
-    const now = Date.parse(at);
+    // Local noon keeps the five-minute-old timestamp on the same calendar day in every time zone.
+    const now = new Date(2026, 10, 10, 12, 0, 0).getTime();
     expect(lastActive({ activity_at: new Date(now - 10_000).toISOString() }, now)).toBe(t("assistant-tasks.handoff_active_now"));
     expect(lastActive({ updated_at: new Date(now - 5 * 60_000).toISOString() }, now)).toMatch(/5/);
     expect(lastActive({}, now)).toBeUndefined();
@@ -1374,20 +1392,22 @@ describe("covered and superseded hand-offs (#21809)", () => {
     await act(async () => root.render(<StrictMode><AssistantActionBar conversation={conversation} /><div data-chat-scroll><FeedLineView item={item} simplified /></div></StrictMode>));
     await settle();
 
-    expect(summaryEl()?.querySelector('[data-handoff-summary-state="waiting_prerequisites"]')?.textContent).toBe(
-      t("assistant-tasks.multi_handoff_waiting_prerequisites", { count: 1 }),
-    );
     act(() => host.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!.click());
-    const prereqEl = cards()[1]!.querySelector<HTMLElement>("[data-handoff-prerequisites]");
-    expect(prereqEl?.textContent).toBe(
-      t("assistant-tasks.multi_handoff_waiting_for_more", {
-        titles: ["Prepare A", "Prepare B"].join(t("assistant-tasks.list_separator")),
-        count: 2,
-      }),
-    );
-    expect(prereqEl?.getAttribute("title")).toBe(
-      ["Prepare A", "Prepare B", "Prepare C", "Prepare D"].join(t("assistant-tasks.list_separator")),
-    );
+    await vi.waitFor(() => {
+      expect(summaryEl()?.querySelector('[data-handoff-summary-state="waiting_prerequisites"]')?.textContent).toBe(
+        t("assistant-tasks.multi_handoff_waiting_prerequisites", { count: 1 }),
+      );
+      const prereqEl = cards()[1]!.querySelector<HTMLElement>("[data-handoff-prerequisites]");
+      expect(prereqEl?.textContent).toBe(
+        t("assistant-tasks.multi_handoff_waiting_for_more", {
+          titles: ["Prepare A", "Prepare B"].join(t("assistant-tasks.list_separator")),
+          count: 2,
+        }),
+      );
+      expect(prereqEl?.getAttribute("title")).toBe(
+        ["Prepare A", "Prepare B", "Prepare C", "Prepare D"].join(t("assistant-tasks.list_separator")),
+      );
+    }, { timeout: 10_000 });
     expect(handoffLiveBucket({ key: "wait-1", title: "Waiting", wake: "created", waitingPrerequisites: true }, getState())).toBe("waiting_prerequisites");
   });
 });

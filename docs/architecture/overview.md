@@ -324,7 +324,7 @@ Persona supervisors/workers: separate sessions, via managers.
 | Terminal sessions | [`host/`](../../server/internal/host/), [`node/hostherdr.go`](../../server/internal/node/hostherdr.go) |
 | Headless runtime sessions | [`node/runtimehost.go`](../../server/internal/node/runtimehost.go), [`integrations/`](../../integrations/) |
 | Local history and workspaces | [`transcript/`](../../server/internal/transcript/), [`node/task_workspace.go`](../../server/internal/node/task_workspace.go), [`node/task_workspace_session.go`](../../server/internal/node/task_workspace_session.go) |
-| Manager scheduling | [`assistant/admission.go`](../../server/internal/assistant/admission.go), [`assistant/placement_queue.go`](../../server/internal/assistant/placement_queue.go), [`assistant/resource_queue.go`](../../server/internal/assistant/resource_queue.go) |
+| Manager scheduling | [`assistant/admission.go`](../../server/internal/assistant/admission.go), [`assistant/placement_queue.go`](../../server/internal/assistant/placement_queue.go), [`assistant/sharedresources/`](../../server/internal/assistant/sharedresources/) |
 
 A resident node normally serves one machine. Sessions can share a host/runtime,
 working directory and credentials; private worktrees or sandboxes are not
@@ -353,7 +353,7 @@ manager-mediated reports; this is not an OS firewall between processes.
 Implementation: [Agent states](../protocol/agent-states.md),
 [agent view](../../server/internal/assistant/agentview/),
 [admission](../../server/internal/assistant/admission.go),
-[shared resources](../../server/internal/assistant/resource_queue.go),
+[shared resources](../../server/internal/assistant/sharedresources/),
 [workspace locks](../../server/internal/node/task_workspace_session.go),
 [scoped workers](../../server/internal/assistant/task_spawn.go),
 [usage](../../server/internal/proto/usage.go),

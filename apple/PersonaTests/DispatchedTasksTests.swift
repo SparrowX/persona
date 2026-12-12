@@ -79,7 +79,7 @@ struct DispatchedTasksTests {
                 == String(localized: "\("@Layout review") · \("Codex")"))
         #expect(DispatchHandoffCard.bindingLine(entry: entry, session: nil, showsRoles: false) == "Codex")
         #expect(DispatchHandoffCard.resolveUnstartedMeta(entry: entry, todo: nil, superseded: nil,
-                                                        startFailureCard: nil, fallbackFailure: nil, hasLoadedTodos: false) == .starting)
+                                                        startFailureCard: nil, fallbackFailure: nil, sync: .init(loaded: false)) == .starting)
 
         let encoded = try JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(task))
         #expect(encoded["resolved"] == nil)
@@ -170,6 +170,21 @@ struct DispatchedTasksTests {
     private func agent(_ session: String, at: Date, error: String? = nil) -> TodoItem.Agent {
         TodoItem.Agent(machineID: "computer", sessionID: session, title: "Layout \(session)", cwd: nil, agent: nil,
                        startError: error, releasedAt: nil, linkedAt: at, source: nil, via: nil)
+    }
+
+    @Test func aSpawnedChildRepresentedByItsRoleCardIsNotAlsoAHandoffRow() {
+        let at = Date(timeIntervalSince1970: 1_700_000_000)
+        let linked = agent("linked", at: at)
+        var spawned = linked
+        spawned.sessionID = "spawned"
+        spawned.source = "spawned"
+        let todo = TodoItem(id: "t", title: "Task", agents: [linked, spawned])
+        let entry = DispatchedTasks.Entry(id: "todo:t", todoID: "t", title: "Task", wake: "created", conversation: "main")
+        #expect(DispatchedTasks.cards(of: entry, todo: todo).map(\.sessionID) == ["linked", "spawned"])
+        #expect(DispatchedTasks.cards(of: entry, todo: todo, excludeSpawned: true).map(\.sessionID) == ["linked"])
+        let onlySpawned = TodoItem(id: "t", title: "Task", agents: [spawned])
+        #expect(DispatchedTasks.cards(of: entry, todo: onlySpawned, excludeSpawned: true).map(\.id) == [entry.id],
+                "the task card still stands for the task when its only Agent is drawn by a role card")
     }
 
     @Test func oneAgentIsOneCardThatOpensThatAgent() {
@@ -420,31 +435,31 @@ struct DispatchHandoffFailureTests {
 
         #expect(DispatchHandoffCard.resolveUnstartedMeta(
             entry: coveredWithTitle, todo: nil, superseded: nil,
-            startFailureCard: "Didn't start", fallbackFailure: "offline", hasLoadedTodos: true
+            startFailureCard: "Didn't start", fallbackFailure: "offline", sync: .init(loaded: true)
         ) == .covered(String(localized: "Covered by “\("Fix login timeout")” [To-dos Line]")))
 
         #expect(DispatchHandoffCard.resolveUnstartedMeta(
             entry: coveredNoTitle, todo: nil, superseded: nil,
-            startFailureCard: nil, fallbackFailure: nil, hasLoadedTodos: true
+            startFailureCard: nil, fallbackFailure: nil, sync: .init(loaded: true)
         ) == .covered(String(localized: "Covered by another task [To-dos Line]")))
 
         #expect(DispatchHandoffCard.resolveUnstartedMeta(
             entry: skippedOnly, todo: nil, superseded: nil,
-            startFailureCard: nil, fallbackFailure: nil, hasLoadedTodos: true
+            startFailureCard: nil, fallbackFailure: nil, sync: .init(loaded: true)
         ) == .covered(String(localized: "Skipped")))
 
         // Superseded failed start settles calmly instead of showing a red start failure or starting spinner.
         #expect(DispatchHandoffCard.resolveUnstartedMeta(
             entry: failedEntry, todo: TodoItem(id: "f1", title: "Deploy panel", startError: "offline"),
             superseded: supersededInfo, startFailureCard: "Didn't start: offline",
-            fallbackFailure: "offline", hasLoadedTodos: true
+            fallbackFailure: "offline", sync: .init(loaded: true)
         ) == .covered(supersededInfo.text))
 
         // Genuine uncovered start failure still surfaces in red.
         #expect(DispatchHandoffCard.resolveUnstartedMeta(
             entry: failedEntry, todo: TodoItem(id: "f1", title: "Deploy panel", startError: "offline"),
             superseded: nil, startFailureCard: "Didn't start: offline",
-            fallbackFailure: "offline", hasLoadedTodos: true
+            fallbackFailure: "offline", sync: .init(loaded: true)
         ) == .failed("Didn't start: offline"))
     }
 }

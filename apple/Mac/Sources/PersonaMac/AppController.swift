@@ -164,7 +164,9 @@ final class AppController {
             refreshSidebarTree()
             refreshSidebarAssistant()
             if let client, let hello = try? JSON.decoder.decode(UIPlacementHello.self, from: event.json) {
-                uiPlacements.hello(hello, write: { try await client.placements($0) }) { try await client.placements() }
+                uiPlacements.hello(hello, write: { try await client.placements($0, hello: hello) }) {
+                    try await client.placements(hello: hello)
+                }
                 if let previous = placementHello, previous.owner?.hubScope != hello.owner?.hubScope {
                     resetSavedPrompts()
                 }

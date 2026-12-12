@@ -293,6 +293,51 @@ func TestTaskPlanRoleContractTierDefaultsUnchanged(t *testing.T) {
 	}
 }
 
+// A read-only collaboration role refuses an explicit write dispatch while the plan is made, and a dispatch that asks
+// for nothing is locked to the read-only capability. The start resolves the same contract again.
+func TestTaskPlanReadonlyRoleEnforcement(t *testing.T) {
+	ctx := context.Background()
+	s, _, st := newProfileTaskService(t)
+	var profiles models.ModelProfiles
+	if _, err := st.Setting(ctx, models.ModelProfilesKey, &profiles); err != nil {
+		t.Fatal(err)
+	}
+	profiles.Profiles = slices.Clone(profiles.Profiles)
+	for i := range profiles.Profiles {
+		if profiles.Profiles[i].ID != "economy" {
+			continue
+		}
+		tiers := profiles.Profiles[i].Tiers
+		guarded := tiers["standard"]
+		guarded.Readonly = true
+		tiers["guarded"] = guarded
+		profiles.Profiles[i].Tiers = tiers
+	}
+	if err := st.PutSetting(ctx, models.ModelProfilesKey, profiles); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := map[string]rolePolicyLookup{}
+	write := PlanTask{Tier: "guarded", Permission: "bypassPermissions", Machine: "box", Cwd: "/code/app"}
+	if err := s.enforceReadonlyRole(ctx, &write, cache); err == nil {
+		t.Fatal("an explicit write dispatch on a read-only role was accepted")
+	}
+	locked := PlanTask{Tier: "guarded", Machine: "box", Cwd: "/code/app"}
+	if err := s.enforceReadonlyRole(ctx, &locked, cache); err != nil {
+		t.Fatal(err)
+	}
+	if !locked.Readonly || locked.Permission != "plan" || locked.Capability != "readonly" {
+		t.Fatalf("read-only role was not locked at plan time: %+v", locked)
+	}
+	resolved, pick, _, _, err := s.resolvePlanTask(ctx, &locked, launchadapt.DraftFromTaskPlan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Capability != "readonly" || resolved.LegacyMode != "plan" || pick == nil || !pick.Tier.Readonly {
+		t.Fatalf("read-only role start = %+v, pick %+v", resolved, pick)
+	}
+}
+
 // Assert the schemas exposed to models directly, including the restricted leader tool under its runtime alias.
 func TestTaskPlanRoleContractMCPSchemas(t *testing.T) {
 	for _, tt := range []struct {

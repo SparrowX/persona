@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,9 +16,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -35,6 +38,8 @@ import persona.core.contracts.Injected
 import persona.core.contracts.Item
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.ModelProfileTier
+import persona.core.contracts.api.ModelRole
 import persona.core.contracts.api.TodoContextHandoff
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
@@ -94,6 +99,56 @@ class CollaborationHandoffShotsTest {
         rule.onNodeWithText("Dates checked.").assertIsDisplayed()
         rule.runOnIdle { dark.value = true }
         capture("collaboration-shot", "roles-dark")
+    }
+
+    @Test fun dispatchAttemptsStayInTheWorkFoldAndTakeTheCatalogName() {
+        val dark = mutableStateOf(false)
+        val transcript = listOf(
+            Item("ask", 1, role = "user", kind = "text", text = "Check the notes"),
+            Item("read", 2, role = "assistant", kind = "tool_use", toolUseId = "read", toolName = "Read"),
+            Item("read-result", 3, role = "user", kind = "tool_result", toolUseId = "read", text = "Notes found"),
+            Item("start", 4, role = "assistant", kind = "tool_use", toolUseId = "start", toolName = "mcp__persona__agent_start",
+                toolInput = buildJsonObject { put("tier", "review"); put("prompt", "Check the dates.") }),
+            Item("start-failed", 5, role = "user", kind = "tool_result", toolUseId = "start", text = "No Agent was available.", isError = true),
+            Item("retry", 6, role = "assistant", kind = "tool_use", toolUseId = "retry", toolName = "mcp__persona__agent_start",
+                toolInput = buildJsonObject { put("tier", "review"); put("prompt", "Check the dates.") }),
+            Item("retry-result", 7, role = "user", kind = "tool_result", toolUseId = "retry",
+                text = """{"session_id":"child","machine_id":"computer","launch":{"preset":"review"}}"""),
+            Item("answer", 8, role = "assistant", kind = "text", text = "The reviewer has the notes."),
+        ).mapIndexed { index, item -> item.copy(ts = "2026-12-09T10:00:${index.toString().padStart(2, '0')}Z") }
+        val catalog = mapOf("review" to ModelRole(ModelProfileTier(displayName = "Reviewer", launcher = "example")))
+        rule.setContent {
+            PersonaTheme(darkTheme = dark.value, reduceMotion = true) {
+                CompositionLocalProvider(LocalCollaborationRoles provides CollaborationRoles(catalog)) {
+                    var open by remember { mutableStateOf(setOf("w-ask")) }
+                    val context = LocalContext.current
+                    val loader = remember { ImageLoader.Builder(context).build() }
+                    DisposableEffect(loader) { onDispose { loader.shutdown() } }
+                    val timeline = remember { ChatTimeline() }
+                    val raw = timeline.lines(transcript, false, open, collaborationRoles = true).lines
+                    val lines = AssistantConversation.project(raw, transcript, BackgroundFolding(open, rounds = false), inline = true).foreground
+                    Column(Modifier.fillMaxSize().testTag("dispatch-shot").background(PersonaTheme.palette.background)
+                        .padding(Tokens.Space.l), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                        lines.forEach { line ->
+                            ChatLineContent(line, SessionKey("computer", "chat"), loader, 8, onToggle = { id ->
+                                open = if (id in open) open - id else open + id
+                            }, onFold = {}, folding = emptySet(), foldErrors = emptyMap(), onFullText = {}, style = ChatRenderStyle.Assistant)
+                        }
+                    }
+                }
+            }
+        }
+        // Both attempts stay under the work summary; the successful spawn alone would be a standalone card.
+        rule.onAllNodesWithTag("collaboration-start").assertCountEquals(1)
+        rule.onAllNodesWithTag("collaboration-retry").assertCountEquals(1)
+        rule.onNodeWithText("Reviewer · Failed").assertIsDisplayed()
+        rule.onNodeWithText("No Agent was available.").assertDoesNotExist()
+        capture("dispatch-shot", "dispatch-fold-light")
+        rule.onNodeWithTag("collaboration-start").performClick()
+        rule.onNodeWithText("No Agent was available.").assertIsDisplayed()
+        capture("dispatch-shot", "dispatch-fold-expanded-light")
+        rule.runOnIdle { dark.value = true }
+        capture("dispatch-shot", "dispatch-fold-expanded-dark")
     }
 
     @Test fun compactDetailsShowTheSavedRouteBudgetAndReceipt() {

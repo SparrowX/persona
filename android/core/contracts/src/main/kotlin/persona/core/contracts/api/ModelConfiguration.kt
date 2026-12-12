@@ -44,6 +44,11 @@ interface ModelConfiguration {
                 kotlinx.coroutines.withContext(owner) { source.deleteProfile(id, revision) }
             override suspend fun clearProfiles(revision: Long?) =
                 kotlinx.coroutines.withContext(owner) { source.clearProfiles(revision) }
+            override suspend fun switchSources() = kotlinx.coroutines.withContext(owner) { source.switchSources() }
+            override suspend fun switchAll(request: persona.core.contracts.generated.ModelSwitchAllRequest) =
+                kotlinx.coroutines.withContext(owner) { source.switchAll(request) }
+            override suspend fun restoreOverrides(receipt: persona.core.contracts.generated.ModelOverrideUndoReceipt) =
+                kotlinx.coroutines.withContext(owner) { source.restoreOverrides(receipt) }
         }
     }
 
@@ -84,6 +89,36 @@ interface ModelConfiguration {
 
     /** `DELETE /api/v1/model-profiles?revision=`: clears all saved profiles and rollback history; 409 returns Conflict. */
     suspend fun clearProfiles(revision: Long? = null): ModelProfileSave = throw ModelConfigurationUnsupported()
+
+    /** `GET /api/v1/model-config/switch-sources`: what Switch all models can name (docs/assistant/model-config.md "Switch all models"). */
+    suspend fun switchSources(): persona.core.contracts.generated.ModelSwitchSources = throw ModelConfigurationUnsupported()
+
+    /**
+     * `POST /api/v1/model-config/switch-all`, a preview (dry_run) or the switch. The hub checks expected_revision before
+     * a preview too: 409 returns [ModelSwitchAllOutcome.Conflict], and the catalog must be read again for the new one.
+     */
+    suspend fun switchAll(request: persona.core.contracts.generated.ModelSwitchAllRequest): ModelSwitchAllOutcome =
+        throw ModelConfigurationUnsupported()
+
+    /** `POST /api/v1/model-config/overrides/restore` with a switch's receipt: 409 and 410 (expired) are outcomes. */
+    suspend fun restoreOverrides(receipt: persona.core.contracts.generated.ModelOverrideUndoReceipt): ModelRestoreOutcome =
+        throw ModelConfigurationUnsupported()
+}
+
+/** What [ModelConfiguration.switchAll] answered. */
+sealed interface ModelSwitchAllOutcome {
+    data class Done(val result: persona.core.contracts.generated.ModelSwitchAllResult) : ModelSwitchAllOutcome
+    /** The models changed since the catalog's revision was read (409). */
+    data object Conflict : ModelSwitchAllOutcome
+}
+
+/** What [ModelConfiguration.restoreOverrides] answered. */
+sealed interface ModelRestoreOutcome {
+    data object Restored : ModelRestoreOutcome
+    /** The models changed after the switch, so it cannot be undone as it was (409). */
+    data object Conflict : ModelRestoreOutcome
+    /** The receipt's 10 minutes passed (410). */
+    data object Expired : ModelRestoreOutcome
 }
 
 /** [LauncherModels] for model configuration, and the machine whose CLI answered. */
@@ -239,6 +274,10 @@ data class ModelPurpose(
 data class ModelCatalog(
     @SerialName("purposes") val purposes: List<ModelPurpose> = emptyList(),
     @SerialName("providers") val providers: List<ModelProvider> = emptyList(),
+    /** The revision a Switch all models request must name; absent from hubs before the inheritance layout. */
+    @SerialName("overrides_revision") val overridesRevision: String? = null,
+    /** Whether the Manager and the Hub both offer Switch all models. */
+    @SerialName("switch_all") val switchAll: Boolean = false,
 )
 
 @KeepGeneratedSerializer

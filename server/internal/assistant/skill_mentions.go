@@ -24,8 +24,6 @@ func (s *Service) capabilityInventory() tooltelemetry.Inventory {
 		}, s.skillOwner, s.commandGate.WriteBoundary)
 }
 
-func (s *Service) skillRoutes() { s.capabilityInventory().InventoryRoutes(s.handle) }
-
 func (s *Service) skillCatalogFor(ctx context.Context, machine, sid string, params map[string]any) (assistantskills.Catalog, error) {
 	return s.capabilityInventory().SkillCatalog(ctx, machine, sid, params)
 }

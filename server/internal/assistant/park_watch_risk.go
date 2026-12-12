@@ -1,31 +1,14 @@
 package assistant
 
-import (
-	"github.com/nwverse/persona/server/internal/assistant/autonomy"
-	"github.com/nwverse/persona/server/internal/managerconf"
+import "github.com/nwverse/persona/server/internal/assistant/parkwatch"
+
+var (
+	classifyParkWatchCommand = parkwatch.ClassifyCommand
+	parkWatchWords           = parkwatch.Words
+	parkWatchMatch           = parkwatch.Match
 )
 
-// classifyParkWatchCommand delegates to autonomy.ClassifyParkWatchCommand.
-func classifyParkWatchCommand(command string) (string, string) {
-	return autonomy.ClassifyParkWatchCommand(command)
-}
-
-// privateParkWatchRisk admits only exact argv entries in the operator's existing
-// manager configuration. Missing, invalid or unreadable policy grants nothing.
-func (s *Service) privateParkWatchRisk(command string) (string, string) {
-	risk, reason := classifyParkWatchCommand(command)
-	if risk != "high" || s.repositoryConfig == "" {
-		return risk, reason
-	}
-	raw, err := managerconf.ReadFile(s.repositoryConfig)
-	if err != nil {
-		return risk, reason
-	}
-	return autonomy.ParkWatchConfiguredRisk(command, raw)
-}
-
-// Reclassify at admission and execution so removing a private entry revokes
-// automatic approval, including jobs restored after a restart.
+// parkWatchApprovedRisk reclassifies at admission and execution so revoking an entry survives restart.
 func (s *Service) parkWatchApprovedRisk(w *parkWatch) {
-	w.Risk, _ = s.privateParkWatchRisk(w.Command)
+	w.Risk, _ = parkwatch.FileRisk(w.Command, s.repositoryConfig)
 }

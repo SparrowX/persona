@@ -2,6 +2,7 @@ import { Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
 import { t } from "../../i18n";
 import { collaborationAgentName } from "../../lib/agent-kind";
 import { ApiError, credentialOwner, errorText, getToken, invalidateInFlightGets, subscribeCredentialOwner } from "../../lib/api";
+import { roleDelegationMode, roleFallbackPolicy } from "../../lib/collaboration-roles";
 import { lazyPage } from "../../lib/lazy-page";
 import type { ModelProvider } from "../../lib/model-config";
 import { resolvedModelDisplay, resolvedProviderDisplay } from "../../lib/model-config-execution";
@@ -171,6 +172,9 @@ function RolesForOwner({ manager, owner, providers, refresh, onChanged, onDispat
               const fallback = !role.inherited && backups?.length ? t("settings-collaborationroles.fallback_summary", { chain: backups.join(" → ") }) : "";
               const name = `@${role.display_name || id}`;
               const distinct = role.display_name && role.display_name !== id;
+              const readonly = Boolean(role.readonly);
+              const always = roleDelegationMode(role) === "always";
+              const ordered = (role.candidates?.length ?? 0) > 1 && roleFallbackPolicy(role) === "ordered";
               const nameId = `${rowId}-${id}-name`;
               const descriptionId = `${rowId}-${id}-description`;
               const detailId = `${rowId}-${id}-detail`;
@@ -186,6 +190,13 @@ function RolesForOwner({ manager, owner, providers, refresh, onChanged, onDispat
                         {kind === "system" && <Pill size="sm" wrap>{t("settings-collaborationroles.system_badge")}</Pill>}
                         {kind === "worker" && catalog.effective_default_role === id && <Pill size="sm">{t("settings-collaborationroles.default_badge")}</Pill>}
                       </span>
+                      {kind === "worker" && (readonly || always || ordered) && (
+                        <span className="mt-0.5 flex flex-wrap gap-1">
+                          {readonly && <Pill size="sm" title={t("settings-collaborationroles.readonly_hint")}>{t("settings-collaborationroles.readonly_badge")}</Pill>}
+                          {always && <Pill size="sm" title={t("settings-collaborationroles.delegation_always_hint")}>{t("settings-collaborationroles.always_badge")}</Pill>}
+                          {ordered && <Pill size="sm" title={t("settings-collaborationroles.fallback_strategy_ordered_hint")}>{t("settings-collaborationroles.ordered_badge")}</Pill>}
+                        </span>
+                      )}
                       {role.description && <span id={descriptionId} className="line-clamp-2 break-words text-meta leading-snug text-ink-2 @md/roles:line-clamp-1" title={role.description}>{role.description}</span>}
                     </span>
                     <span id={detailId} className="min-w-0 text-label leading-snug text-ink-2 @md/roles:text-right">

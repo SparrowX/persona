@@ -188,7 +188,9 @@ func TestCapabilityInspectRelaysToolAndSkillContent(t *testing.T) {
 	}
 	var tool assistantwire.CapabilityToolInspection
 	requireNoError(t, json.Unmarshal(get("?kind=tool&name=ask_user&scene=all", http.StatusOK).Body.Bytes(), &tool))
-	if tool.Kind != assistantwire.CapabilityTool || tool.LoadingScene != "main" || tool.Description == "" || tool.Source != "persona" ||
+	if tool.Kind != assistantwire.CapabilityTool || tool.LoadingScene != "all" ||
+		tool.EffectiveState != assistantwire.CapabilityStateAggregate || tool.DefaultState != assistantwire.CapabilityStateAggregate ||
+		tool.Description == "" || tool.Source != "persona" ||
 		tool.Breakdown.TotalBytes <= tool.Breakdown.SchemaBytes || !strings.Contains(tool.InputSchema, "\n  ") {
 		t.Fatalf("tool inspection = %+v", tool)
 	}

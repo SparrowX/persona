@@ -70,6 +70,73 @@ func (h *tierTestHost) TierPermissionModes(context.Context, string) []string {
 	return []string{"auto"}
 }
 
+func TestModelTierRoleContractEdit(t *testing.T) {
+	h := &tierTestHost{FakeBase: platformtest.NewBase(t), revision: 1}
+	ctx := t.Context()
+	profiles := []assistantwire.ModelProfile{{ID: "economy", Name: "Economy", Tiers: map[string]assistantwire.ModelTier{
+		"dev": {Launcher: "claude"},
+	}}}
+	if err := h.Store().PutSetting(ctx, "model_profiles", profiles); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(value string) {
+		t.Helper()
+		p, err := PrepareTierEdit(ctx, h, json.RawMessage(value))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Apply(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(`{"tier":"dev","readonly":true,"delegation_mode":"always"}`)
+	if _, current, err := h.ReadTierProfiles(ctx, ""); err != nil {
+		t.Fatal(err)
+	} else if tier := current[0].Tiers["dev"]; !tier.Readonly || tier.Delegation() != assistantwire.DelegationModeAlways {
+		t.Fatalf("saved role contract = %+v", tier)
+	}
+
+	proposal, err := PrepareTierEdit(ctx, h, json.RawMessage(`{"tier":"dev","model":"m2"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card := proposal.CardText(i18n.En); !strings.Contains(card, "read-only role") || !strings.Contains(card, "always delegate") {
+		t.Fatalf("card lost the role contract: %q", card)
+	}
+	if _, err := proposal.Apply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, current, err := h.ReadTierProfiles(ctx, ""); err != nil {
+		t.Fatal(err)
+	} else if tier := current[0].Tiers["dev"]; !tier.Readonly || tier.Delegation() != assistantwire.DelegationModeAlways || tier.Model != "m2" {
+		t.Fatalf("omitted role contract fields were not kept: %+v", tier)
+	}
+
+	clear, err := PrepareTierEdit(ctx, h, json.RawMessage(`{"tier":"dev","readonly":false,"delegation_mode":"prefer"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := clear.CardDiff(i18n.En); diff == nil || len(diff.Groups) != 1 {
+		t.Fatalf("diff = %+v", diff)
+	} else {
+		labels := map[string]bool{}
+		for _, field := range diff.Groups[0].Fields {
+			labels[field.Label] = true
+		}
+		if !labels["Read-only"] || !labels["Delegation"] {
+			t.Fatalf("diff fields = %+v", diff.Groups[0].Fields)
+		}
+	}
+	if _, err := clear.Apply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, current, err := h.ReadTierProfiles(ctx, ""); err != nil {
+		t.Fatal(err)
+	} else if tier := current[0].Tiers["dev"]; tier.Readonly || tier.DelegationMode != "" {
+		t.Fatalf("role contract was not cleared: %+v", tier)
+	}
+}
+
 func TestModelTiersSetting(t *testing.T) {
 	h := &tierTestHost{FakeBase: platformtest.NewBase(t), revision: 1}
 	profiles := []assistantwire.ModelProfile{

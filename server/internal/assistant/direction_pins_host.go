@@ -2,13 +2,29 @@ package assistant
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var _ models.DirectionLeadHost = modelsHost{}
+var (
+	_ models.DirectionLeadHost  = modelsHost{}
+	_ models.DirectionLeadsHost = modelsHost{}
+)
+
+// DirectionLeads lists the direction leads (Settings.Leaders without the main conversation), in the user's order.
+func (h modelsHost) DirectionLeads(ctx context.Context) []string {
+	cfg := h.s.settings(ctx)
+	out := make([]string, 0, len(cfg.Leaders))
+	for _, id := range cfg.Leaders {
+		if id != "" && id != cfg.Main && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
 
 // IsDirectionLead tells the direction pins (models/direction_pins.go) whether sid is a direction lead.
 func (h modelsHost) IsDirectionLead(ctx context.Context, sid string) bool {

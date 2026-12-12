@@ -15,6 +15,7 @@ import persona.core.contracts.api.OverviewNavigationWire
 import persona.core.contracts.api.OverviewSaveResult
 import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.SidebarPrefs
+import persona.core.contracts.api.canEditSidebarVisibility
 
 /**
  * Hub HTTP transport for `GET`/`PUT /api/v1/navigation` (default manager, docs/protocol/protocol.md "Navigation").
@@ -43,11 +44,18 @@ class HttpNavigationApi(
         }
     }
 
-    override suspend fun putSidebarPages(pages: SidebarPrefs): NavigationSaveResult = withContext(RequestManager("")) {
+    override suspend fun putSidebarPages(pages: SidebarPrefs): NavigationSaveResult =
+        writeNavigation("PUT", NavigationWire.encodePagesUpdate(pages), pages)
+
+    override suspend fun patchSidebarVisibility(page: String, omitted: Boolean): NavigationSaveResult {
+        if (connection.currentHello.value?.hello?.canEditSidebarVisibility() != true) return NavigationSaveResult.Unsupported
+        return writeNavigation("PATCH", NavigationWire.encodeSidebarVisibility(page, omitted), null)
+    }
+
+    private suspend fun writeNavigation(method: String, payload: String, pages: SidebarPrefs?) = withContext(RequestManager("")) {
         if (!isCurrent()) throw CancellationException("Pairing changed")
-        val payload = NavigationWire.encodePagesUpdate(pages)
         try {
-            val raw = connection.request(PATH, "PUT", payload.toRequestBody(JsonMediaType)).use { response ->
+            val raw = connection.request(PATH, method, payload.toRequestBody(JsonMediaType)).use { response ->
                 if (!isCurrent()) throw CancellationException("Pairing changed")
                 response.body?.string().orEmpty()
             }

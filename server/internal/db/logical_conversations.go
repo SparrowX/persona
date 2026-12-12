@@ -1095,11 +1095,17 @@ func (d *DB) ResolveClaimedConversationDelivery(ctx context.Context, machine, se
 			return err
 		}
 		if outcome == ConversationDeliveryStartupRefused {
-			if operation != "" || input.Epoch != epoch || input.DispatchEpoch != epoch {
+			if input.Epoch != epoch || input.DispatchEpoch != epoch {
 				return ErrConversationEpoch
 			}
-			_, err := tx.Exec(ctx, `UPDATE conversation_inputs SET state='expired',expired_at=now(),blocked_reason=$4,last_reconciled_at=now(),delivery_version=delivery_version+1 WHERE logical_machine=$1 AND logical_session=$2 AND client_msg_id=$3`, machine, session, input.ClientMsgID, outcome)
-			return err
+			// Keep the failed input out of the queue while preserving its payload for the owner's retry or delete.
+			if _, err := tx.Exec(ctx, `UPDATE conversation_inputs SET state='expired',expired_at=now(),blocked_reason=$4,last_reconciled_at=now(),delivery_version=delivery_version+1 WHERE logical_machine=$1 AND logical_session=$2 AND client_msg_id=$3`, machine, session, input.ClientMsgID, outcome); err != nil {
+				return err
+			}
+			if operation != "" {
+				return resolveConversationDeliverySwitchTx(ctx, tx, machine, session, input.ClientMsgID, epoch, operation, "rejected")
+			}
+			return nil
 		}
 		return resolveConversationDeliveryTx(ctx, tx, machine, session, input.ClientMsgID, epoch, operation, outcome)
 	})
@@ -1131,14 +1137,7 @@ func resolveConversationDeliveryTx(ctx context.Context, tx pgx.Tx, machine, sess
 		}
 	}
 	if operation != "" && outcome != "in_doubt" {
-		var owns bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_switches w JOIN conversation_inputs i ON i.logical_machine=w.logical_machine AND i.logical_session=w.logical_session AND i.dispatch_segment=w.target_segment AND i.dispatch_epoch=w.expected_epoch+1 WHERE w.logical_machine=$1 AND w.logical_session=$2 AND w.operation_id=$3 AND i.client_msg_id=$4 AND i.dispatch_epoch=$5)`, machine, session, operation, id, epoch).Scan(&owns); err != nil {
-			return err
-		}
-		if !owns {
-			return ErrConversationEpoch
-		}
-		if err := resolveConversationSwitchTx(ctx, tx, machine, session, operation, outcome, ""); err != nil {
+		if err := resolveConversationDeliverySwitchTx(ctx, tx, machine, session, id, epoch, operation, outcome); err != nil {
 			return err
 		}
 	}
@@ -1152,6 +1151,18 @@ func resolveConversationDeliveryTx(ctx context.Context, tx pgx.Tx, machine, sess
 	// that payload; only terminal states may discard content/provenance.
 	_, err = tx.Exec(ctx, `UPDATE conversation_inputs SET payload='{}'::bytea WHERE logical_machine=$1 AND logical_session=$2 AND client_msg_id=$3 AND state IN ('accepted','rejected')`, machine, session, id)
 	return err
+}
+
+// Resolve the switch only if it owns this input's dispatch, in the same transaction as the input's outcome.
+func resolveConversationDeliverySwitchTx(ctx context.Context, tx pgx.Tx, machine, session, id string, epoch int64, operation, outcome string) error {
+	var owns bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_switches w JOIN conversation_inputs i ON i.logical_machine=w.logical_machine AND i.logical_session=w.logical_session AND i.dispatch_segment=w.target_segment AND i.dispatch_epoch=w.expected_epoch+1 WHERE w.logical_machine=$1 AND w.logical_session=$2 AND w.operation_id=$3 AND i.client_msg_id=$4 AND i.dispatch_epoch=$5)`, machine, session, operation, id, epoch).Scan(&owns); err != nil {
+		return err
+	}
+	if !owns {
+		return ErrConversationEpoch
+	}
+	return resolveConversationSwitchTx(ctx, tx, machine, session, operation, outcome, "")
 }
 
 func (d *DB) ResolveConversationInput(ctx context.Context, machine, session, id, state string) error {

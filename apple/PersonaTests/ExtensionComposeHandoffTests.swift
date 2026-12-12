@@ -18,23 +18,29 @@ import PersonaWire
         }
     }
 
-    func testActionHandoffClosesExtensionAndSettingsAndUpdatesOwnersMainDraftWithoutSending() async throws {
+    func testActionOpensOwnersNewConversationWithoutReadingOrOverwritingMainOrSending() async throws {
         let hub = FakeHub()
         let link = "\(LegacyNames.urlScheme)://compose?text=Plan+the+next+step.&prompt=plan"
         hub.on("POST", pagePath) { request in
             XCTAssertEqual(request.query["manager"], "work")
             return Data(#"{"open_url":"\#(link)"}"#.utf8)
         }
-        hub.on("GET", "/api/v1/assistant") { request in
-            XCTAssertEqual(request.headers[APIClient.managerHeader], "work")
-            return Data(#"{"machine_id":"new-node","launcher":"codex","cwd":"/work","main":"work-main","main_machine_id":"main-node","conversations":[]}"#.utf8)
-        }
         let app = try makeApp(hub)
+        let router = Router()
+        app.tabRouter = router
+        app.assistantPicks[""] = "work"
+        var state = APIClient.AssistantState(machineID: "new-node", launcher: "codex", cwd: "/work", conversations: [])
+        state.manager = "work"
+        state.main = "work-main"
+        state.mainMachineID = "main-node"
+        app.assistantSettingsSaved(state)
         let defaultKey = SessionKey(group: "", machineID: "main-node", sessionID: "default-main")
-        let workKey = SessionKey(group: "", machineID: "main-node", sessionID: "work-main")
+        let workKey = try XCTUnwrap(app.assistantMain)
         app.drafts[defaultKey] = "Default draft"
         app.drafts[workKey] = "Old work draft"
-        app.assistantCurrent = defaultKey
+        let drafts = app.drafts
+        app.assistantCurrent = workKey
+        app.selectedTab = .settings
         app.shellSettings = true
         app.extensionOpen = ExtensionSystemOpen(link: .init(owner: "example", ui: "dashboard", group: ""))
 
@@ -44,40 +50,12 @@ import PersonaWire
         XCTAssertEqual(outcome.settingsOwner, .page("work"))
         var shownLink: LinkTarget?
         let binding = Binding(get: { shownLink }, set: { shownLink = $0 })
+        let refreshStartedAt = app.assistantNewChat
         ExtensionOutcome.show(outcome, app: app, link: binding)
         for _ in 0..<100 where app.assistantReveal == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        app.selectAssistantMain(after: refreshStartedAt)
 
         XCTAssertNil(shownLink)
-        XCTAssertNil(app.extensionOpen)
-        XCTAssertFalse(app.shellSettings)
-        XCTAssertEqual(app.selectedTab, .assistant)
-        XCTAssertEqual(app.assistantCurrent, workKey)
-        XCTAssertNil(app.assistantManagerID)
-        XCTAssertEqual(app.assistantItemManagers[workKey], "work")
-        XCTAssertEqual(app.drafts[workKey], text)
-        XCTAssertEqual(app.drafts[defaultKey], "Default draft")
-        XCTAssertEqual(hub.sent("GET", "/api/v1/assistant").count, 1)
-        XCTAssertEqual(hub.requests.filter { $0.method == "POST" }.map(\.path), [pagePath])
-    }
-
-    func testOwnerWithNoMainGetsSeparateStarterDraftWithoutCreatingOrSending() async throws {
-        let hub = FakeHub()
-        let zone = TimeZone.current.identifier
-        hub.on("GET", "/api/v1/assistant") { request in
-            let main = request.headers[APIClient.managerHeader] == "work" ? "" : #", "main":"default-main""#
-            return Data(#"{"machine_id":"node","launcher":"codex","cwd":"/work","timezone":"\#(zone)","conversations":[]\#(main)}"#.utf8)
-        }
-        let app = try makeApp(hub)
-        let defaultKey = SessionKey(group: "", machineID: "node", sessionID: "default-main")
-        app.assistantCurrent = defaultKey
-        app.starterDraft("").text = "Default starter"
-        app.shellSettings = true
-        app.extensionOpen = ExtensionSystemOpen(link: .init(owner: "example", ui: "dashboard", group: ""))
-        let router = Router()
-        app.tabRouter = router
-
-        await app.openExtensionCompose(text, manager: "work", group: "")
-
         XCTAssertNil(app.extensionOpen)
         XCTAssertFalse(app.shellSettings)
         XCTAssertEqual(app.selectedTab, .assistant)
@@ -85,54 +63,101 @@ import PersonaWire
         XCTAssertNil(app.assistantCurrent)
         XCTAssertEqual(app.assistantManagerID, "work")
         XCTAssertEqual(app.starterDraft("").text, text)
-        XCTAssertNil(app.drafts[defaultKey])
-        XCTAssertEqual(hub.sent("GET", "/api/v1/assistant").first?.headers[APIClient.managerHeader], "work")
-        XCTAssertTrue(hub.requests.filter { $0.method == "POST" }.isEmpty)
-
-        app.assistantPicks[""] = nil
-        XCTAssertEqual(app.starterDraft("").text, "Default starter")
-        app.assistantPicks[""] = "work"
-        XCTAssertEqual(app.starterDraft("").text, text)
+        XCTAssertEqual(app.drafts, drafts)
+        XCTAssertTrue(hub.sent("GET", "/api/v1/assistant").isEmpty)
+        XCTAssertEqual(hub.requests.filter { $0.method == "POST" }.map(\.path), [pagePath])
     }
 
-    func testDefaultPageDoesNotUseTheCurrentlySelectedManagersMain() async throws {
+    func testRepeatedComposeReplacesTheSameStarterWithoutLookingUpMainOrSending() async throws {
         let hub = FakeHub()
-        hub.on("GET", "/api/v1/assistant") { request in
-            XCTAssertNil(request.headers[APIClient.managerHeader])
-            return Data(#"{"machine_id":"node","launcher":"codex","cwd":"/work","main":"default-main","conversations":[]}"#.utf8)
-        }
-        let app = try makeApp(hub)
-        app.assistantPicks[""] = "work"
-
-        for owner: String? in [nil, ""] {
-            await app.openExtensionCompose(text, manager: owner, group: "")
-        }
-
-        let key = SessionKey(group: "", machineID: "node", sessionID: "default-main")
-        XCTAssertEqual(app.assistantManagerID, "work")
-        XCTAssertEqual(app.assistantCurrent, key)
-        XCTAssertEqual(app.assistantItemManagers[key], "assistant")
-        XCTAssertEqual(app.drafts[key], text)
-        XCTAssertEqual(hub.requests.map(\.method), ["GET", "GET"])
-    }
-
-    func testDefaultStreamOwnerCanOpenTheStarterBeforeTheRosterIsLoaded() async throws {
-        let hub = FakeHub()
-        hub.on("GET", "/api/v1/managers", json: roster)
-        hub.on("GET", "/api/v1/assistant",
-               json: #"{"machine_id":"node","launcher":"codex","cwd":"/work","conversations":[]}"#)
         let app = try makeApp(hub)
         app.managerRosters[""] = nil
-        app.shellSettings = true
+        let router = Router()
+        app.tabRouter = router
+        let main = SessionKey(group: "", machineID: "node", sessionID: "default-main")
+        app.drafts[main] = "Unsent"
+        app.assistantCurrent = main
 
-        await app.openExtensionCompose(text, manager: "assistant", group: "")
-
-        XCTAssertNil(app.assistantManagerID)
+        await app.openExtensionCompose(text, manager: nil, group: "")
+        let starter = app.starterDraft("")
+        XCTAssertEqual(starter.text, text)
         XCTAssertNil(app.assistantCurrent)
-        XCTAssertFalse(app.shellSettings)
-        XCTAssertEqual(app.starterDraft("").text, text)
-        XCTAssertEqual(hub.sent("GET", "/api/v1/managers").count, 1)
-        XCTAssertTrue(hub.requests.allSatisfy { $0.method == "GET" })
+        starter.text = "Edited locally"
+        await app.openExtensionCompose("Another prompt", manager: "", group: "")
+
+        XCTAssertTrue(app.starterDraft("") === starter)
+        XCTAssertEqual(starter.text, "Another prompt")
+        XCTAssertEqual(app.drafts[main], "Unsent")
+        XCTAssertNil(app.assistantCurrent)
+        XCTAssertEqual(router.shown, [.newConversation, .newConversation])
+        XCTAssertEqual(app.assistantReveal, 2)
+        XCTAssertTrue(hub.requests.isEmpty)
+    }
+
+    func testSwitchingOwnersKeepsTheirStartersSeparate() async throws {
+        let hub = FakeHub()
+        let app = try makeApp(hub)
+        let defaultStarter = app.starterDraft("")
+        defaultStarter.text = "Default starter"
+
+        await app.openExtensionCompose(text, manager: "work", group: "")
+        XCTAssertEqual(app.assistantManagerID, "work")
+        let workStarter = app.starterDraft("")
+        XCTAssertEqual(workStarter.text, text)
+        XCTAssertEqual(defaultStarter.text, "Default starter")
+
+        await app.openExtensionCompose("For the default", manager: "assistant", group: "")
+        XCTAssertNil(app.assistantManagerID)
+        XCTAssertTrue(app.starterDraft("") === defaultStarter)
+        XCTAssertEqual(defaultStarter.text, "For the default")
+        XCTAssertEqual(workStarter.text, text)
+        XCTAssertNil(app.assistantCurrent)
+        XCTAssertFalse(hub.requests.contains { $0.method == "POST" })
+    }
+
+    func testStreamOwnersCanOpenTheirStarterBeforeTheRosterIsLoaded() async throws {
+        for owner in ["assistant", "work"] {
+            let hub = FakeHub()
+            hub.on("GET", "/api/v1/managers", json: roster)
+            let app = try makeApp(hub)
+            app.managerRosters[""] = nil
+            let router = Router()
+            app.tabRouter = router
+
+            await app.openExtensionCompose(text, manager: owner, group: "")
+
+            XCTAssertEqual(app.assistantManagerID, owner == "assistant" ? nil : owner)
+            XCTAssertNil(app.assistantCurrent)
+            XCTAssertEqual(router.shown, [.newConversation])
+            XCTAssertEqual(app.starterDraft("").text, text)
+            XCTAssertEqual(hub.sent("GET", "/api/v1/managers").count, 1)
+            XCTAssertTrue(hub.requests.allSatisfy { $0.method == "GET" })
+        }
+    }
+
+    func testUnavailableOwnerOrDisconnectedHubDoesNotOpenOrChangeTheDefaultStarter() async throws {
+        for (group, owner) in [("", "missing"), ("disconnected", "work")] {
+            let hub = FakeHub()
+            let app = try makeApp(hub)
+            let router = Router()
+            app.tabRouter = router
+            let main = SessionKey(group: "", machineID: "node", sessionID: "default-main")
+            app.assistantCurrent = main
+            app.starterDraft("").text = "Keep this"
+            app.shellSettings = true
+            app.extensionOpen = ExtensionSystemOpen(link: .init(owner: "example", ui: "dashboard", group: group))
+
+            await app.openExtensionCompose(text, manager: owner, group: group)
+
+            XCTAssertEqual(app.toast?.style, .error)
+            XCTAssertNotNil(app.extensionOpen)
+            XCTAssertTrue(app.shellSettings)
+            XCTAssertTrue(router.shown.isEmpty)
+            XCTAssertEqual(app.assistantCurrent, main)
+            XCTAssertNil(app.assistantManagerID)
+            XCTAssertEqual(app.starterDraft("").text, "Keep this")
+            XCTAssertTrue(hub.requests.isEmpty)
+        }
     }
 
     func testMalformedWireLinkCannotBecomeValidThroughURLRepair() async {
@@ -149,18 +174,16 @@ import PersonaWire
     private func makeApp(_ hub: FakeHub) throws -> AppModel {
         let folder = FileManager.default.temporaryDirectory.appending(path: "extension-compose-" + UUID().uuidString)
         let savedCurrent = UserDefaults.standard.string(forKey: "assistant.current")
+        let savedTab = UserDefaults.standard.string(forKey: "app.tab")
         addTeardownBlock {
             UserDefaults.standard.set(savedCurrent, forKey: "assistant.current")
+            UserDefaults.standard.set(savedTab, forKey: "app.tab")
             try? FileManager.default.removeItem(at: folder)
         }
         let app = AppModel(stateFolder: folder)
         app.linkHooksForTests = (transport: try XCTUnwrap(hub.client.transport), socket: { SyncSocket() })
         app.connectOnly(.demo)
         app.managerRosters[""] = ManagerRoster(try JSON.decoder.decode(APIClient.ManagerList.self, from: Data(roster.utf8)))
-        let draftKeys = ["default-main", "work-main"].flatMap { id in
-            ["node", "main-node"].map { SessionKey(group: "", machineID: $0, sessionID: id) }
-        }
-        for key in draftKeys { app.drafts[key] = nil }
         return app
     }
 

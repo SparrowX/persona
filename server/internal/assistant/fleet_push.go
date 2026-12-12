@@ -442,7 +442,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 			entry.runID = run.ID
 			entry.taskID = run.RefID
 			entry.taskTitle = run.Title
-			if st := assistantwire.NotificationRunStatus(run.Status); st.Valid() {
+			if st := assistantwire.NotificationRunStatus(run.Status); st.Valid() && !run.Phase.Unresolved() {
 				entry.runStatus = st
 			}
 		}

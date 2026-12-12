@@ -8,11 +8,30 @@ import {
   harmonySpaceForPageKey,
   isCanonicalPageHidden,
   mergeNavigationRecord,
+  moveSidebarPage,
+  sidebarLayoutRows,
   readSidebarPages
 } from '../entry/src/main/ets/core/SidebarNavigation.ts';
 
 const fixture = JSON.parse(readFileSync(new URL('../../spec/fixtures/navigation/sidebar-page-aliases.json', import.meta.url), 'utf8'));
 const spaces = ['overview', 'knowledge', 'schedules', 'settings'];
+
+test('the sidebar editor recovers only omitted entries and moves around hidden and foreign slots', () => {
+  const pages = { order: ['home', 'p:notes/list', 'agents', 'projects'], shown: ['agents'], hidden: ['health'] };
+  const rows = sidebarLayoutRows(pages, ['agents', 'settings', 'knowledge', 'p:notes/edit', 'future-page']);
+  assert.deepEqual(rows.omitted, ['agents', 'kb', 'p:notes/edit', 'future-page']);
+  assert.deepEqual(rows.pages.slice(0, 2), ['home', 'projects']);
+  assert.ok(rows.pages.includes('settings'));
+  assert.ok(!rows.pages.includes('kb'));
+  assert.ok(!rows.pages.includes('health'));
+  assert.equal(moveSidebarPage(pages, rows, 'home', -1), undefined);
+  assert.equal(moveSidebarPage(pages, rows, 'agents', 1), undefined);
+  const moved = moveSidebarPage(pages, rows, 'home', 1);
+  assert.deepEqual(moved.order.slice(0, 4), ['projects', 'p:notes/list', 'agents', 'home']);
+  assert.deepEqual(moved.hidden, ['health']);
+  assert.deepEqual(moved.shown, ['agents']);
+  assert.deepEqual(moveSidebarPage(moved, sidebarLayoutRows(moved, rows.omitted), 'home', -1).order.slice(0, 4), pages.order);
+});
 
 test('Web hides Knowledge and Schedules in the Harmony drawer using shared page IDs', () => {
   const pages = { order: [], shown: [], hidden: ['kb', 'routines'] };

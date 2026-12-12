@@ -14,6 +14,7 @@ import { useScope } from "../lib/current-assistant";
 import { todoID } from "../lib/ids-wire";
 import { MANAGER_HEADER, resetManagerChoice } from "../lib/manager-choice";
 import { resetRoster, setRoster } from "../lib/managers";
+import { adoptSidebarOmitted } from "../lib/sidebar-pages";
 import { getState, refreshTodos, reset } from "../lib/store";
 import type { TodoBoardProjection } from "../lib/todo-board-wire";
 import { useTodoRead } from "../lib/todo-owner-needs";
@@ -60,6 +61,7 @@ afterEach(async () => {
   resetRoster();
   resetManagerChoice();
   reset();
+  adoptSidebarOmitted([]);
   vi.unstubAllGlobals();
   await initI18n("zh-Hans");
 });
@@ -74,6 +76,23 @@ function FoldedTally() {
 }
 
 describe("the sidebar's To-dos badge (#11085)", () => {
+  it("retains the badge in the full catalog while the entry is omitted and restores it without a reload", async () => {
+    seed(todos);
+    function Pages() {
+      const { all, pages } = useNavPages();
+      return <><output>{all.find((page) => page.k === "todos")?.badge}</output><NavGrid pages={pages} activeKey="home" go={() => () => {}} /></>;
+    }
+    act(() => root.render(<Pages />));
+    await flush();
+    const label = todosLink().getAttribute("aria-label");
+    expect(label).toContain("1");
+    act(() => adoptSidebarOmitted(["todos"]));
+    expect(todosLink()).toBeNull();
+    expect(host.querySelector("output")?.textContent).toBe("1");
+    act(() => adoptSidebarOmitted([]));
+    expect(todosLink().getAttribute("aria-label")).toBe(label);
+  });
+
   it.each([
     { lang: "zh-Hans", page: "待办", said: "有 1 个待办需要你处理" },
     { lang: "en", page: "To-dos", said: "1 to-do needs you" },

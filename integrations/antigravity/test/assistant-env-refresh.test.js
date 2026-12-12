@@ -37,6 +37,7 @@ record({
   assistantBin: process.env.PERSONA_ASSISTANT_BIN ?? null,
   extraA: process.env.EXTRA_A ?? null,
   extraB: process.env.EXTRA_B ?? null,
+  categories: process.env.PERSONA_CATEGORIES ?? null,
   geminiKey: process.env.GEMINI_API_KEY ?? null,
   geminiBase: process.env.GOOGLE_GEMINI_BASE_URL ?? null,
   path: process.env.PATH ?? '',
@@ -689,6 +690,84 @@ test('refusal follow-up applies pendingAssistantEnv updated mid-turn and clears 
   await until('reuse turn ended', () => f.endedFor(rawId).length === 3, SLOW)
   assert.equal(f.startedWorkers().length, workersAfter)
   assert.equal(f.pids()[session], pid2)
+})
+
+test('PERSONA_CATEGORIES changes the env only when stricter, exactly as the node categoriesStricter rule (categories_env.go)', async (t) => {
+  const f = await setupFixture(t)
+  const cats = (port, value) => value === undefined ? f.envForPort(port) : f.envForPort(port, { PERSONA_CATEGORIES: value })
+  const holding = (rawId, pid, n) => () => f.records().filter((r) => r.event === 'holding' && r.sessionId === rawId && r.worker === pid).length === n
+  const steered = (rawId, text) => () => f.records().some((r) => r.event === 'steered' && r.sessionId === rawId && r.text?.includes(text))
+
+  // A new start without the key (unknown, already fail-closed): later turns carrying "" or a list are not stricter.
+  const a = await f.start({ assistant: true, env: cats(24885) })
+  const aRaw = toAgyId(a)
+  const aPid = await until('worker A reported', () => f.pids()[a], SLOW)
+  const gateA = join(f.home, 'gate-a')
+  await f.call('send', a, { assistant: true, text: `hold:${gateA}`, env: cats(24885) })
+  await until('A holding', holding(aRaw, aPid, 1), SLOW)
+  const aSteer = await f.call('send', a, { assistant: true, text: 'a-unknown-to-general', steer: true, env: cats(24885, '') })
+  assert.notEqual(aSteer.queued, true, 'unknown -> "" must steer into the running turn')
+  await until('A steer delivered', steered(aRaw, 'a-unknown-to-general'), SLOW)
+  writeFileSync(gateA, 'go')
+  await until('A turn ended', () => f.endedFor(aRaw).length >= 1, SLOW)
+  await until('runtime idle after A', () => f.runtime.idle(), SLOW)
+  const workersA = f.startedWorkers().length
+  await f.call('send', a, { assistant: true, text: 'a-idle-health', env: cats(24885, 'health') })
+  await until('A idle turn ended', () => f.endedFor(aRaw).at(-1)?.text === 'a-idle-health', SLOW)
+  assert.equal(f.startedWorkers().length, workersA, 'unknown -> a list must not replace the idle worker')
+  assert.equal(f.pids()[a], aPid)
+
+  // A start with "emotion,health": the same value, "" or a narrower list steer and keep the idle worker.
+  const b = await f.start({ assistant: true, env: cats(24885, 'emotion,health') })
+  const bRaw = toAgyId(b)
+  const bPid = await until('worker B reported', () => f.pids()[b], SLOW)
+  assert.equal(f.startedWorkers().find((w) => w.started === bPid).categories, 'emotion,health')
+  const gateB = join(f.home, 'gate-b')
+  await f.call('send', b, { assistant: true, text: `hold:${gateB}`, env: cats(24885, 'emotion,health') })
+  await until('B holding', holding(bRaw, bPid, 1), SLOW)
+  for (const [text, value] of [['b-same', 'emotion,health'], ['b-general', ''], ['b-narrower', 'health']]) {
+    const res = await f.call('send', b, { assistant: true, text, steer: true, env: cats(24885, value) })
+    assert.notEqual(res.queued, true, `${JSON.stringify(value)} after "emotion,health" must steer`)
+    await until(`${text} delivered`, steered(bRaw, text), SLOW)
+  }
+  writeFileSync(gateB, 'go')
+  await until('B turn ended', () => f.endedFor(bRaw).length >= 1, SLOW)
+  await until('runtime idle after B', () => f.runtime.idle(), SLOW)
+  const workersB = f.startedWorkers().length
+  await f.call('send', b, { assistant: true, text: 'b-idle-general', env: cats(24885, '') })
+  await until('B idle turn ended', () => f.endedFor(bRaw).at(-1)?.text === 'b-idle-general', SLOW)
+  assert.equal(f.startedWorkers().length, workersB, 'a relaxing change must not replace the idle worker')
+  assert.equal(f.pids()[b], bPid)
+
+  // Stricter (a category the worker lacks): queued while busy, then one replacement with the stricter list.
+  const gateB2 = join(f.home, 'gate-b2')
+  await f.call('send', b, { assistant: true, text: `hold:${gateB2}`, env: cats(24885, 'emotion,health') })
+  await until('B holding again', holding(bRaw, bPid, 2), SLOW)
+  const wider = await f.call('send', b, { assistant: true, text: 'b-finance', steer: true, env: cats(24885, 'emotion,finance,health') })
+  assert.equal(wider.queued, true, 'a category the worker lacks is stricter and must wait for the turn')
+  assert.equal(f.isDead(bPid), false)
+  writeFileSync(gateB2, 'go')
+  await until('B finance turn ended', () => f.endedFor(bRaw).at(-1)?.text === 'b-finance', SLOW)
+  const bPid2 = await until('B replacement reported', () => f.pids()[b] && f.pids()[b] !== bPid && f.pids()[b], SLOW)
+  await until('B first worker exited', () => f.isDead(bPid), SLOW)
+  assert.equal(f.startedWorkers().find((w) => w.started === bPid2).categories, 'emotion,finance,health')
+  assert.ok(f.logs.some((line) => line.includes('reason=stale:env_changed')), `expected stale:env_changed: ${JSON.stringify(f.logs)}`)
+
+  // Known -> unknown (the key goes, categories_unknown) is stricter: the idle worker is replaced without the key.
+  await until('runtime idle after B finance', () => f.runtime.idle(), SLOW)
+  await f.call('send', b, { assistant: true, text: 'b-unknown', env: cats(24885) })
+  await until('B unknown turn ended', () => f.endedFor(bRaw).at(-1)?.text === 'b-unknown', SLOW)
+  const bPid3 = await until('B second replacement reported', () => f.pids()[b] && f.pids()[b] !== bPid2 && f.pids()[b], SLOW)
+  assert.equal(f.startedWorkers().find((w) => w.started === bPid3).categories, null)
+
+  // Any other key still counts as written (#30125): a relaxing categories change with a new gate port replaces the worker.
+  await until('runtime idle after B unknown', () => f.runtime.idle(), SLOW)
+  await f.call('send', a, { assistant: true, text: 'a-port', env: cats(23171, '') })
+  await until('A port turn ended', () => f.endedFor(aRaw).at(-1)?.text === 'a-port', SLOW)
+  const aPid2 = await until('A replacement reported', () => f.pids()[a] && f.pids()[a] !== aPid && f.pids()[a], SLOW)
+  const aWorker2 = f.startedWorkers().find((w) => w.started === aPid2)
+  assert.equal(aWorker2.larkCliGate, 'http://127.0.0.1:23171')
+  assert.equal(aWorker2.categories, '')
 })
 
 test('inbox and guest attested workers require fresh valid tokens before env-change retirement and preserve bound managed channel credentials', async (t) => {

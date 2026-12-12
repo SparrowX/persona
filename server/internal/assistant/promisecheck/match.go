@@ -139,7 +139,7 @@ func promiseActionInTurn(items []proto.Item) bool {
 			name = name[i+2:]
 		}
 		switch name {
-		case "todo_create", "task_plan", "schedule_followup", "schedule_routine", "task_spawn", "agent_start", "ask_user":
+		case "task_create", "todo_create", "task_plan", "schedule_followup", "schedule_routine", "task_spawn", "agent_start", "ask_user":
 			if it.ToolUseID != "" {
 				calls[it.ToolUseID] = true
 			}

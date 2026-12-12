@@ -21,7 +21,7 @@ func userCheckCanonicalRow(t *testing.T, sv *Supervision) Facts {
 		t.Fatal(err)
 	}
 	canonical := stateadapt.DisplayOf(snapshot)
-	return Facts{ID: "todo_verify", Origin: "conv_lead", CreatedAt: hours(-96), UpdatedAt: hours(-72), TodosV2: true,
+	return Facts{ID: "todo_verify", Origin: "conv_lead", CreatedAt: hours(-96), UpdatedAt: hours(-72),
 		Canonical: &canonical, Supervision: sv,
 		Agents: []Agent{{MachineID: "computer", SessionID: "worker", Title: "Report"}}}
 }
@@ -133,7 +133,7 @@ func TestUserCheckWithoutAcceptedReviewIsNotFinished(t *testing.T) {
 		}
 
 		legacy := f
-		legacy.Canonical, legacy.TodosV2 = nil, false
+		legacy.Canonical = nil
 		v, _ = projectOne(legacy, testNow)
 		if v.Phase == assistantwire.TodoPhaseReady || v.Phase == assistantwire.TodoPhaseDone ||
 			v.Section == assistantwire.TodoListSectionJustFinished || v.Reason == assistantwire.TodoReasonFinishedUnseen ||

@@ -18,6 +18,7 @@ import { modelRowDescription } from "./model-copy";
 import { cleanSetup, followDefaultRow, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
 import { canSwitchModel, isCurrentModel, modelBusy, sessionLauncher, stoppedClaudeModes } from "./model-switch";
 import { launcherTitle } from "./provider-names";
+import { modelQuotaReason } from "./quota";
 import { currentModelRow, defaultRunsName, engineSwitchable, modelLabel, pendingEngine, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
 import { speedId, speedOptions, speedTier } from "./session-speed";
 import type { Launcher, Session } from "./types";
@@ -49,6 +50,7 @@ function panelModel(m: AgentModel, engine: string, current: boolean, s: Session,
     if (speeds.length) out.speeds = engine === "claude" ? speeds.map((choice) => choice.id === "fast" ? { ...choice, description: t("ui-modelpanel.claude_fast") } : choice) : speeds;
   }
   if (current && s.context_window) out.context = s.context_window;
+  else if (m.context_window) out.context = m.context_window;
   if (current && engine === "claude" && stoppedClaudeModes(s) && sessionSwitches(s).effort) {
     out.effortNote = t("chat-sessiondialogs.next_start_detail");
   }
@@ -134,7 +136,11 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
       // as the old popover's tabs did with no list
       if (mine && shownModel) p.models = [panelModel({ id: shownModel, name: modelLabel(shownModel) }, kind, true, s, false)];
     } else {
-      let models = (e.list?.models ?? []).map((m) => followDefaultRow(panelModel(m, kind, mine && m === row, s), runs, { own: m.default }));
+      let models = (e.list?.models ?? []).map((m) => {
+        const entry = followDefaultRow(panelModel(m, kind, mine && m === row, s), runs, { own: m.default });
+        const unavailable = modelQuotaReason(e.list?.unavailable_models, m.id);
+        return unavailable ? { ...entry, unavailable } : entry;
+      });
       // a launcher that fixes its own --model takes no model with a switch: its default entry, only
       if (other && e.list?.locked) models = models.filter((m) => m.id === defaultModel(e.list?.models ?? [])?.id);
       // the model it runs, when the list doesn't name it (a list that couldn't be read, an older hub, a model it lacks)

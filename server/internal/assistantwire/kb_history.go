@@ -22,11 +22,14 @@ type KBHistory struct {
 // [least, most], drawn afresh each time; a field left out keeps the profile's.
 type KBHistorySource struct {
 	Name string `json:"-"` // the connector id (the key in sources)
-	// Profile: "standard" or "careful" ("" careful, the safer one).
+	// Profile: "standard", "careful" ("" careful, the safer one), or "local" for explicitly local-only reads.
 	Profile string `json:"profile,omitempty"`
 	// NeedsSearchIndex (default true): the source waits for the knowledge base's persistent search index, since its
 	// history is large enough to make search too slow without one. false runs it before the index exists.
 	NeedsSearchIndex *bool `json:"needs_search_index,omitempty"`
+	// Media: whether history pages' attachments may be downloaded and stored. Nil keeps the connector's capability
+	// and the existing behavior; false skips every history image/attachment fetch for this source.
+	Media *bool `json:"media,omitempty"`
 	// PageLimit is the page size asked for (a hint: a source may return more or fewer).
 	PageLimit int `json:"page_limit,omitempty"`
 	// SlowFactor (≥ 1; 0 or 1: none) multiplies every interval and rest, e.g. 2 after a stop the import caused.

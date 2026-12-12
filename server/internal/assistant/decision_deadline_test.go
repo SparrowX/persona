@@ -410,9 +410,9 @@ func TestInterruptedAskDefaultResumes(t *testing.T) {
 	e := newAskTodoEnv(t, nil)
 	e.expireWith(strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", "6h", 1), "%s", "true", 1))
 	todo := e.onlyAskTodo()
-	e.s.askTodos.mu.Lock()
-	e.s.askTodos.list[0].DueAt, e.s.askTodos.list[0].ByDefault = time.Now(), true // claimed long ago, never sent
-	e.s.askTodos.mu.Unlock()
+	e.s.askTodos.Lock()
+	e.s.askTodos.List()[0].DueAt, e.s.askTodos.List()[0].ByDefault = time.Now(), true // claimed long ago, never sent
+	e.s.askTodos.Unlock()
 	e.s.sweepDecisionDeadlines(time.Now().Add(7 * time.Hour))
 	waitFor(t, "the to-do closed", func() bool { cur := e.get(todo.ID); return cur != nil && cur.DoneAt != nil })
 	if got := e.told("c1x1x1"); len(got) != 1 || !strings.Contains(got[0], "按你推荐的默认选项") {

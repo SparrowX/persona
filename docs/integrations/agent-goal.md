@@ -185,6 +185,8 @@ start the node observed, and the recovered-turn path reads the same marker from 
 manager reconciles that machine's current tasks once; a failed generation is not retried merely because the connection
 returned.
 
+New `task_review parked` admissions require `next_actor=external` plus an observable object (URL, sent contact, PR/deploy/event binding or runnable watch); a target label and clock alone are insufficient. A watch is preflighted after command approval, and the task's linked Agent must be stopped: a starting/working session, queued input or running background work rejects the park, as does an unreachable session whose stop cannot be confirmed. Internal-date postponements already awaiting an owner's consent keep their legacy approval-card path, but new requests cannot use that path to bypass the external-wait rule.
+
 On the node (`server/internal/node/codex_goal_sync.go`):
 
 - **Pause** an `active` goal when its task enters a wait.
@@ -198,10 +200,28 @@ Where the thread has an app-server owner, the node reads `thread/goal/get` and t
 bounded `/goal pause` or `/goal resume` fallback, under the session typing lock and with rollout confirmation; Codex
 0.172 or later is required for those slash commands.
 
-A failed read or mutation is attempted once for that task generation, logged with the session, and reported once to the
-task's supervisor through the existing check-error channel. It is not retried on the next session-list tick, so a
-missing or corrupted goal row cannot produce an endless sequence of TUI errors. A new wait generation, or an explicit
-operator action, is a new attempt.
+A failed **pause** read or mutation is attempted once for that task generation, logged with the session, and reported
+once to the task's supervisor through the existing check-error channel. It is not retried on the next session-list
+tick, so a missing or corrupted goal row cannot produce an endless sequence of TUI errors. A new wait generation, or
+an explicit operator action, is a new attempt.
+
+A **wake recovery** has a different budget. Before a wake message is sent, the manager asks the node to clear the
+guard-owned pause and confirm an actual resume as active; the documented non-owned/terminal `unchanged` states are not converted into an active-goal claim and retain their existing send policy. On a terminal Codex route the same request also checks that the
+pane can accept input: a folder-trust prompt, hooks review, permission/approval card or another modal dialog fails the
+recovery instead of allowing the message to be typed into the dialog. A missing goal, a user-paused goal, and Codex's
+blocked/complete/usage/budget-limited states remain unchanged and do not authorize touching somebody else's goal; an
+app-server session does not receive the terminal pane check. Failed wake recovery is retried once per minute, at most
+three attempts for the same wake generation. The third failure reports once that the Agent could not be resumed, with
+the session and sanitized node error, and the wake text is not sent as if delivery had succeeded. A later explicit
+wake has a new generation and a fresh budget. Generation, reserved attempts, last error, next retry time, terminal
+outcome and alert marker persist in `codex_wake_recovery` by machine and session. A manager restart continues the same
+budget on the next recovery call; there is no worker that reconstructs and replays an arbitrary original wake message,
+so the existing send/watch retry still owns that delivery and passes through this barrier.
+
+Watch `match` remains one literal byte substring. New admission directs ambiguous `|` alternatives to `match_any` (up to 32
+nonempty literal substrings, any hit) or `match_regex` (Go RE2, compiled at admission). Use the corresponding trigger
+and field. Historical stored conditions keep their literal semantics. The node matches across full command output;
+regex checks fail if output exceeds 1 MiB. New modes require the node's `park_watch_patterns_v1` capability.
 
 This replaced the earlier guard that polled `NodeGoalWait` every five seconds and inferred waiting from `Status:
 blocked`, `Waiting:` and repeated work reports. `NodeGoalWait` remains for rolling-upgrade compatibility with older

@@ -8,11 +8,11 @@ import { canReplayPlacementEdits, scopePlacementEdit, type UIPlacementEdit } fro
 import { privatePlacementOwner, publicPlacementOwner, publicPlacementSource } from "./ui-placements-legacy-compat";
 import { webUIPlacementScope, type UIPlacementFormFactor } from "./ui-placements-projection";
 import {
-  uIPlacementManagerID, uIPlacementScope, type UIPlacementLayout, type UIPlacementOp, type UIPlacementOwnerRef,
+  uIPlacementManagerID, uIPlacementScope, type UIPlacementBucket, type UIPlacementLayout, type UIPlacementOp, type UIPlacementOwnerRef,
   type UIPlacementPatch, type UIPlacementReceipt, type UIPlacementRecommendation, type UIPlacementRevision, type UIPlacementScope,
 } from "./ui-placements-wire";
 
-export type PublicPlacements = { layout: UIPlacementLayout; recommendation: UIPlacementRecommendation };
+export type PublicPlacements = { layout: UIPlacementLayout; recommendation: UIPlacementRecommendation; effective?: UIPlacementBucket[] };
 export type PrivatePlacements = PublicPlacements;
 
 export type PublicPlacementReadOnlyReason = "not_ready" | "unsupported" | "owner_unavailable" | "owner_changed";
@@ -28,6 +28,7 @@ export type PrivatePlacementPatchResult = PublicPlacementPatchResult;
 
 type Connection = {
   owner: UIPlacementOwnerRef;
+  view: string;
   credential: string;
   generation: number;
   lifetime: AbortController;
@@ -138,19 +139,20 @@ function createPlacementStore(config: PlacementStoreConfig) {
     const current = () => !signal.aborted && isCurrent(connection);
     const started = ++observation;
     try {
-      const answer = await api<PublicPlacements>(config.pathFor(connection.owner), {
+      const answer = await api<PublicPlacements>(config.pathFor(connection.owner) + connection.view, {
         signal, priority: "low", skipManagerSelection: true, isAuthContextCurrent: current,
       });
       if (!current()) return;
       if (!boundLayout(answer.layout, key) || !Array.isArray(answer.recommendation?.baseline)
+        || (connection.view && !Array.isArray(answer.effective))
         || typeof answer.recommendation.digest !== "string" || answer.recommendation.digest === "") {
         throw new Error(`Invalid ${config.label} UI placements response`);
       }
       if (started < connection.observation) return snapshot;
-      const next = { layout: answer.layout, recommendation: answer.recommendation };
+      const next = { layout: answer.layout, recommendation: answer.recommendation, effective: connection.view ? answer.effective : undefined };
       connection.observation = started;
       const statusChanged = setReadOnly(undefined, true);
-      cache.set(key, next);
+      cache.set(key + connection.view, next);
       publish(next, statusChanged);
       return next;
     } catch (error) {
@@ -177,7 +179,7 @@ function createPlacementStore(config: PlacementStoreConfig) {
     if (!isCurrent(connection)) return blocked("owner_changed");
     if (readOnly) return blocked(readOnly);
     try {
-      const receipt = await api<UIPlacementReceipt>(config.pathFor(connection.owner), {
+      const receipt = await api<UIPlacementReceipt>(config.pathFor(connection.owner) + connection.view, {
         method: "PATCH", json: patch, skipManagerSelection: true, signal: connection.lifetime.signal, timeout: READ_TIMEOUT_MS,
         isAuthContextCurrent: () => isCurrent(connection),
       });
@@ -212,6 +214,7 @@ function createPlacementStore(config: PlacementStoreConfig) {
     if (readOnly || !connection || !base || !snapshot) return blocked(readOnly ?? "not_ready");
     const baseOwner = config.parseOwner(base.layout.owner);
     if (!isCurrent(connection) || !baseOwner || ownerKey(baseOwner) !== ownerKey(connection.owner)) return blocked("owner_changed");
+    if (Boolean(base.effective) !== Boolean(connection.view)) return blocked("owner_changed");
 
     const target = scope === undefined ? webUIPlacementScope(formFactor) : uIPlacementScope(scope);
     const scoped = operations.map((edit) => scopePlacementEdit(edit, target));
@@ -236,13 +239,13 @@ function createPlacementStore(config: PlacementStoreConfig) {
     return result;
   }
 
-  function activate(owner: UIPlacementOwnerRef | undefined, readable: boolean, reason: ReadOnly, generation: number) {
+  function activate(owner: UIPlacementOwnerRef | undefined, readable: boolean, reason: ReadOnly, generation: number, view = "") {
     const statusChanged = retire(reason, true);
     if (owner && readable) {
-      live = { owner, credential: credentialOwner(), generation, lifetime: new AbortController(), observation: 0 };
+      live = { owner, view, credential: credentialOwner(), generation, lifetime: new AbortController(), observation: 0 };
       refresh(live);
     }
-    publish(owner && cache.get(ownerKey(owner)), statusChanged);
+    publish(owner && cache.get(ownerKey(owner) + view), statusChanged);
   }
 
   function invalidate(rawOwner: unknown) {
@@ -343,8 +346,8 @@ function syncPrivateConnection(forceRefresh = false) {
 
 onUIPlacementMessage((message) => {
   if (message.type === "hello") {
-    const { owner, readable } = publicPlacementSource(message);
-    publicStore.activate(owner, readable, readable ? "not_ready" : owner ? "owner_unavailable" : "unsupported", 0);
+    const { owner, readable, view } = publicPlacementSource(message);
+    publicStore.activate(owner, readable, readable ? "not_ready" : owner ? "owner_unavailable" : "unsupported", 0, view);
     hubConnected = true;
     hubScope = owner?.hub_scope;
     hubReadable = readable;

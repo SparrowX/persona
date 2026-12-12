@@ -44,6 +44,8 @@ GO_TARGET = re.compile(
 # Automatic adoption must prove ancestry within this bounded history window.
 # Older/divergent installations can still explicitly choose a manual update.
 HISTORY_LIMIT = 1024
+BUILD_PATHS = ("web", "browser-extension", "server", "sdk/go", "integrations", "scripts",
+               "schema/extension", "schema/configuration", "spec/fixtures")
 PROGRESS_INTERVAL = 0.75
 
 
@@ -164,9 +166,12 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("assistant-bin/", "excluded", False, False, "assistant_bin", "Generated Node launcher shims for the Assistant."),
     RuntimePathSpec("assistant-bins/", "excluded", False, False, "assistant_bins", "Generated per-launcher variants of Assistant shims."),
     RuntimePathSpec("launcher-settings/", "excluded", False, False, "generated_launcher_settings", "Merged launcher settings are regenerated on launch by the Node."),
+    RuntimePathSpec("agy-profiles/", "excluded", False, False, "node_agy_profiles", "Private Node Antigravity profiles and OAuth credentials remain local across Hub upgrades."),
     RuntimePathSpec("model-settings.key", "excluded", False, False, "node_model_settings_key", "Node-local signing key for generated launcher settings."),
     RuntimePathSpec("agent-plugin/", "excluded", False, False, "agent_plugin", "Generated Agent skill and hook package belongs to the Node."),
     RuntimePathSpec("agent-rules.md", "excluded", False, False, "node_agent_rules", "Optional instructions for Agent dispatch are configured on the Node."),
+    RuntimePathSpec("agent-mcp-policy.json", "excluded", False, False, "node_agent_mcp_policy", "Optional node-local launcher and workspace rules for third-party MCP exposure on new Agent sessions."),
+    RuntimePathSpec("mcp-allow-*.json", "excluded", False, False, "node_mcp_allow_config", "Generated 0600 configs containing only explicitly allowed third-party MCP definitions; rebuilt from the CLI registrations and never restored over newer local state."),
     RuntimePathSpec("agent-sandbox.on", "excluded", False, False, "node_sandbox_switch", "Local Agent sandbox opt-in belongs to the computer."),
     RuntimePathSpec("agent-sandbox-status.json", "excluded", False, False, "node_sandbox_status", "Node-local Agent sandbox status for running sessions."),
     RuntimePathSpec("agent-dirs-blocked.json", "excluded", False, False, "node_blocked_dirs", "Local policy for which Agent directories the Node exposes."),
@@ -185,6 +190,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("sessions.json.migrated", "excluded", False, False, "migrated_node_sessions", "Retained preimage of the old Node session ledger."),
     RuntimePathSpec("task-instructions/", "excluded", False, False, "task_instructions", "Node-local instructions materialized for an Agent task."),
     RuntimePathSpec("scratch/", "excluded", False, False, "node_scratch", "Node-managed scratch workspaces have their own lifecycle."),
+    RuntimePathSpec("space-work/", "excluded", False, False, "node_space_work", "Node-managed Space task execution directories with ownership receipts."),
     RuntimePathSpec("worktrees/", "excluded", False, False, "node_worktrees", "Git worktrees stored under the runtime by a terminal or Node setup."),
     RuntimePathSpec("guest-meeting/", "excluded", False, False, "guest_meetings", "Node-local work directories for short-lived meeting guests."),
     RuntimePathSpec("memory-merge/", "excluded", False, False, "memory_merge", "Node-local recovery files from Assistant memory merge runs."),
@@ -466,27 +472,60 @@ def binary_name(program, platform):
     return program + "-" + platform + suffix
 
 
+def checkout_candidate(cache, source, commit):
+    git = ["git", "--git-dir", str(cache)]
+    run([*git, "config", "remote.origin.url", REPOSITORY])
+    run([*git, "fetch", f"--depth={HISTORY_LIMIT}", "--filter=blob:none", "--no-tags",
+         "origin", f"+{commit}:refs/heads/candidate"])
+    run([*git, "worktree", "prune", "--expire=now"])
+    run([*git, "worktree", "add", "--detach", "--no-checkout", str(source), commit])
+    run(["git", "sparse-checkout", "set", "--cone", *BUILD_PATHS], source)
+    run(["git", "checkout", "--detach", commit], source)
+    return run(["git", "rev-list", f"--max-count={HISTORY_LIMIT}", commit], source, output=True).splitlines()
+
+
+def prepare_source(root, commit):
+    cache, source = root.parent / "repo-cache.git", root / "source"
+    if cache.is_symlink() or cache.is_file():
+        cache.unlink()
+    if cache.exists():
+        try:
+            if run(["git", "--git-dir", str(cache), "rev-parse", "--is-bare-repository"], output=True).strip() == "true":
+                return checkout_candidate(cache, source, commit)
+        except subprocess.CalledProcessError:
+            if source.exists():
+                shutil.rmtree(source)
+        shutil.rmtree(cache)
+    run(["git", "init", "--quiet", "--bare", str(cache)])
+    return checkout_candidate(cache, source, commit)
+
+
 def build(request, progress=None):
     progress = progress or Progress("building")
     progress.step("fetch")
-    selected = request["candidate"]
-    if not re.fullmatch(r"[a-f0-9]{40}", selected["commit"]):
+    commit = request["candidate"]["commit"]
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("development build requires a full commit")
     root = Path(request["work"])
+    with (root.parent / "repo-cache.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ancestors = prepare_source(root, commit)
+        artifacts = build_artifacts(request, progress)
+    return {"ancestors": ancestors, "artifacts": str(artifacts)}
+
+
+def build_artifacts(request, progress):
+    root, selected = Path(request["work"]), request["candidate"]
     source, artifacts = root / "source", root / "artifacts"
-    source.mkdir()
     artifacts.mkdir()
-    run(["git", "init", "--quiet", str(source)])
-    run(["git", "-C", str(source), "remote", "add", "origin", REPOSITORY])
-    # Fetch the captured object, never a moving branch head; detached checkout only.
-    run(["git", "-C", str(source), "fetch", f"--depth={HISTORY_LIMIT}", "--filter=blob:none", "--no-tags", "origin", selected["commit"]])
-    run(["git", "-C", str(source), "checkout", "--detach", selected["commit"]])
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", CGO_ENABLED="0")
+    privacy_env = dict(env, GIT_INDEX_FILE=str(root / "build-inputs.index"))
+    run(["git", "add", "--force", "."], source, privacy_env)
     web, server = source / "web", source / "server"
     progress.step("npm_install")
     run(["npm", "ci", "--no-audit", "--no-fund"], web, env)
     progress.step("web_build")
-    run(["npm", "run", "build:development"], web, env)
+    run(["npm", "run", "build:development"], web, privacy_env)
     shutil.copytree(web / "dist", server / "internal/hub/webdist", dirs_exist_ok=True)
     progress.step("runtime_packages")
     run(["go", "run", "./internal/webasset/precompress", "internal/hub/webdist"], server, env)
@@ -499,11 +538,6 @@ def build(request, progress=None):
     tags = (server / "build-tags.txt").read_text().strip()
     manifest = {"commit": selected["commit"], "version": request["version"], "build": request["build"],
                 "files": {}, "programs": {}, "nodes": {"persona-node": {}}}
-    declaration = server / "internal" / "upgrade" / "hub-preflight.json"
-    if declaration.is_file():
-        policy = json.loads(declaration.read_text())
-        if policy != {}:
-            manifest["hub_preflight"] = policy
     progress.step("go_build")
     # Only targets from the Go toolchain may become paths, env values or labels.
     if request["platform"] not in PLATFORMS:
@@ -556,9 +590,12 @@ def build(request, progress=None):
     if targets:
         progress.update(force=True, item_done=len(targets), item_label="")
     progress.step("manifest")
+    candidate = root / binary_name("personad", request["platform"])
+    declaration = json.loads(run([str(candidate), "hub", "preflight", "--export"], root, {}, output=True, timeout=10))
+    for field in ("protocol", "min_client_protocol", "min_app_build", "hub_preflight"):
+        manifest[field] = declaration[field]
     write_json(artifacts / "manifest.json", manifest)
-    ancestors = run(["git", "rev-list", f"--max-count={HISTORY_LIMIT}", selected["commit"]], source, output=True).splitlines()
-    return {"ancestors": ancestors, "artifacts": str(artifacts)}
+    return artifacts
 
 
 def native_digest(path):

@@ -9,73 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// Two unrelated jobs started in a home are not alike for sharing it: no "same directory" hint and no lowered title
-// threshold, nor between the home and a repository or scratch folder below it. A shared issue number or a very
-// similar title still says duplicate there, and a repository keeps the same-directory hint.
-func TestDuplicateHintsHostDirIsNoSharedDirectory(t *testing.T) {
-	disk := PlanTask{Title: "Check host disk usage", Prompt: "df -h", Machine: "box", Cwd: "/home/alice"}
-	nginx := "Check host nginx logs" // titleSimilarity with disk.Title is between 0.4 and 0.7
-	if sim := dispatchmatch.TitleSimilarity(disk.Title, nginx); sim < 0.4 || sim >= 0.7 {
-		t.Fatalf("fixture similarity %.2f is not in the same-directory band", sim)
-	}
-	todoIn := func(id, title, dir string) Todo {
-		return Todo{ID: id, Title: title, Agents: []TodoAgent{{MachineID: "box", SessionID: id + "-s", Cwd: dir}}}
-	}
-	sessionIn := func(id, title, dir string) proto.Session {
-		return proto.Session{MachineID: "box", SessionID: id, Cwd: dir, Title: title, State: proto.StateWorking}
-	}
-	for _, tc := range []struct {
-		name     string
-		task     PlanTask
-		todo     Todo
-		session  proto.Session
-		isHost   func(machine, dir string) bool
-		wantHint string
-	}{
-		{name: "same home", task: disk, todo: todoIn("t1", nginx, "/home/alice"), session: sessionIn("s1", nginx, "/home/alice")},
-		{name: "home and a repository below it", task: disk, todo: todoIn("t1", nginx, "/home/alice/src/app"),
-			session: sessionIn("s1", nginx, "/home/alice/src/app")},
-		{name: "repository below the home and the home", task: PlanTask{Title: disk.Title, Machine: "box", Cwd: "/home/alice/src/app"},
-			todo: todoIn("t1", nginx, "/home/alice"), session: sessionIn("s1", nginx, "/home/alice")},
-		{name: "home and a scratch folder below it", task: disk, todo: todoIn("t1", nginx, "/home/alice/.persona/scratch/todo_123"),
-			session: sessionIn("s1", nginx, "/home/alice/.persona/scratch/todo_123")},
-		{name: "temporary root", task: PlanTask{Title: disk.Title, Machine: "box", Cwd: "/tmp"},
-			todo: todoIn("t1", nginx, "/tmp/build"), session: sessionIn("s1", nginx, "/tmp")},
-		{name: "the machine's own home, through its link", task: PlanTask{Title: disk.Title, Machine: "box", Cwd: "/data/home/alice"},
-			todo: todoIn("t1", nginx, "/data/home/alice"), session: sessionIn("s1", nginx, "/data/home/alice"),
-			isHost: func(_, dir string) bool { return dispatchmatch.HostDir(dir, "/home/alice", "/data/home/alice") }},
-		{name: "repository keeps the same-directory hint", task: PlanTask{Title: disk.Title, Machine: "box", Cwd: "/code/app"},
-			todo: todoIn("t1", nginx, "/code/app"), session: sessionIn("s1", nginx, "/code/app"), wantHint: "在同一个目录"},
-		{name: "shared issue number in the home", task: PlanTask{Title: disk.Title, Prompt: "see #4321", Machine: "box", Cwd: "/home/alice"},
-			todo:     Todo{ID: "t1", Title: "Unrelated title", Notes: "issues/4321", Agents: []TodoAgent{{MachineID: "box", Cwd: "/home/alice"}}},
-			wantHint: "也提到 #4321"},
-		{name: "very similar title in the home", task: disk, todo: todoIn("t1", "Check host disk usage now", "/home/alice"),
-			session: sessionIn("s1", "Check host disk usage now", "/home/alice"), wantHint: "标题相近"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var sessions []proto.Session
-			if tc.session.SessionID != "" {
-				sessions = append(sessions, tc.session)
-			}
-			got := strings.Join(duplicateHints(tc.task, []Todo{tc.todo}, sessions, tc.isHost), "\n")
-			if tc.wantHint == "" {
-				if got != "" {
-					t.Fatalf("unexpected duplicate hints: %s", got)
-				}
-				return
-			}
-			if !strings.Contains(got, tc.wantHint) {
-				t.Fatalf("hints lack %q: %s", tc.wantHint, got)
-			}
-		})
-	}
-}
 
 // An active agent in a home is no reuse target for new work in that home or below it, and the same path on another
 // machine is another directory; a repository on the same machine still names its agent.

@@ -103,7 +103,11 @@ waiting for the profile. iOS still decodes the optional field for mixed-version 
 | Write `settings_v2: false` | The Manager checks type, target, and role as before. An authorized patch with explicit `false` is rejected in full with HTTP 409 and `code: "settings_v2_graduated"` in the standard API error body. |
 | Send `"settings_v2"` in `labs_seen` | Older clients can send it alongside other Labs IDs. The Manager accepts it as an ordinary receipt ID. |
 | Roll back the Manager binary | The old binary reads its original saved Labs preference. A GA Manager keeps the stored false, unset, and true states for rollback. |
-| Prepare a Node | The GA Manager sends `settings_v2: true` explicitly in `assistant.prepare` so older Nodes select the Settings skill. Nodes still accept the field being omitted by a pre-GA Manager. |
+| Prepare a Node | The GA Manager still sends `settings_v2: true` in `assistant.prepare` for older Nodes. A Node advertising `assistant_settings_skill_default` in `node.info` selects the built-in `persona-settings` skill when the field is omitted, `null` or `true`. Explicit `false` disables only the built-in for that workspace. |
+
+This optional capability describes the default, not proof of installation. User and extension skills still take
+precedence, and the second runtime gets a link only when the managed copy is present. Without the capability, a
+Manager cannot assume the Node selects the built-in on omission. The Node protocol floor is unchanged.
 
 ### Single-session existence probes
 
@@ -301,6 +305,12 @@ run under the unpacked original name, so the security boundary is unchanged.
 Registration and historical recognition are separate: transcript readers, task completion and supervision folding
 continue accepting `mcp__persona__*` and `mcp__jarvis__*` forever. Extension namespaces and their permission rules are
 unchanged. Guest allow lists remain restricted to their configured tools; namespace selection grants no extra tools.
+
+### Agent third-party MCP exposure rollout (#29958)
+
+The Agent MCP exposure policy is node-local: it adds no session-start field, node capability or hub feature, so an old hub with a new Node and a new hub with an old Node keep their existing RPC contract. A new Node enforces the configured policy only on native Claude Code terminal starts. An old Node ignores the policy file and continues inheriting user/project MCP registrations; a new Node talking to an old hub still protects a newly started session because the decision needs no hub data.
+
+The session-state row gains optional `mcp_policy`. A new manager stores it as opaque node state and returns it on `state.load`; an old Node ignores the unknown field. An older manager's typed state record does not know the field and therefore drops it: after a Node restart against that older manager the row is treated as legacy `inherit` until the manager is upgraded, while resumes within the same Node process retain the in-memory policy. A row without the field means `inherit` on resume, preserving sessions started before the upgrade. A new session records its resolved policy before its first launch and keeps it through resume, launcher switch and herdr restore. Removing the policy file never widens an existing session: its recorded allowlist remains until a new Agent is started. Other runtimes are currently unchanged, as recorded in [the Claude integration support matrix](../integrations/claude-integration.md#third-party-mcp-exposure-for-agents-29958).
 
 ### Conditional automatic stop
 
@@ -748,6 +758,20 @@ client's `context.ui_version`, with version 1 assumed if omitted.
 
 An earlier manager may reject a decision attachment with new fields or a graph. Use ordinary question text and options
 as the portable source of the decision. See [UI v15 visibility, graphs, and tables](../assistant/assistant-views.md#ui-v15-visibility-graphs-and-tables).
+
+### UI v17 charts (#30085)
+
+The View schema adds optional chart fields: `reference_lines`, `reference_bands` and `right_unit` on a chart, `kind` and
+`axis` on a series, and `missing` on a point. A point's `value` stays a required number; a missing point carries 0,
+and the hub fills that 0 in when a producer leaves the value out. The UI version still comes from the client's
+`context.ui_version`, with version 1 assumed if omitted.
+
+| Pair | What happens |
+| --- | --- |
+| Client advertising 17, v17 hub | Extension views carry the new chart fields after validation. |
+| Client advertising up to 16, v17 hub | Extension fitting removes the new fields. It leaves out, in every series, the labels where any series has a missing point, and turns a chart with no label left into a text item. A chart with mixed series kinds or a right-axis series becomes one chart per (axis, kind) group: left before right, each axis in the order of its first series, the right charts in `right_unit`, keys suffixed `#1`, `#2`. Earlier fallbacks still apply, such as an area drawn as a line below 6. |
+| Client advertising 17, hub up to 16 | The hub negotiates to its own supported version. Its schema refuses a view that carries the new fields, so producers write them only for a v17 hub. |
+| Native stream protocol 1 | The stream input keeps its narrower chart vocabulary and rejects the new fields. Fitting applies the older-client chart fallback regardless of the client's UI version. |
 
 ### A live card pinned to the top of its conversation (#23000)
 

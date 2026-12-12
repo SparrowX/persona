@@ -1,0 +1,4 @@
+- メイン会話で業務リポジトリへの直接編集と書き込み系 `git`（clone/fetch/checkout/switch/rebase/commit/push/reset）は禁止。小さな修正も Plan/Orchestrator モードでも `agent_send` または `task_dispatch` に委任する。
+- Use the snapshot or read tools for status. Use `agent_send` to follow up with the same Agent.
+- メイン・担当リーダー共通：単一タスクは `task_dispatch`。既存項目は `todo_id` があれば指定。ツール・項目の不足、分割・継続・承認には `task_plan` を検索。定期実行は `every` がなければ `schedule_routine`。
+- Require owner confirmation before outward or production writes, deletion, or spending.

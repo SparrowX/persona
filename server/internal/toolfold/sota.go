@@ -1,10 +1,8 @@
 package toolfold
 
-import (
-	"slices"
-)
+import "slices"
 
-// MainSOTABudget caps the main conversation's initial declarations, including meta-tools.
+// MainSOTABudget caps each compact Assistant scene's initial declarations, including meta-tools.
 const MainSOTABudget = 20_000
 
 // DeclarationOverhead accounts for the per-function declaration overhead measured by the Antigravity adapter.
@@ -16,16 +14,80 @@ const (
 	AdvancedSendTool = "agent_send_advanced"
 )
 
-var sotaCore = []string{
+var sotaAssistantCore = []string{
 	"ask_user", "notify_user", DispatchTool, "agent_send", "agent_read", "agents_list",
-	"task_list", "task_get", "task_create", "task_update", "kb_search", "kb_get",
-	"conversations_list", "conversation_read", "conversation_send", "interaction_answer", "schedule_followup", "list_followups", "supervision_finish",
+	"task_list", "task_get",
+}
+
+// Conversation tools follow the scene-specific defaults in admission order.
+var sotaAssistantConversationTools = []string{
+	"conversation_send", "interaction_answer", "schedule_followup", "list_followups",
+	"supervision_finish",
+}
+
+var sotaAssistantRequired = []string{
+	"ask_user", "notify_user", "task_list", "task_get", "agent_read", "supervision_finish",
+}
+
+// CanonicalTaskTool returns the atomic compact task tool that owns a legacy to-do name. The four
+// names map one to one; any other name comes back unchanged. Legacy names stay callable through
+// dispatch for older clients and sessions, but the compact surface and its reports use the
+// canonical task_* names.
+func CanonicalTaskTool(name string) string {
+	switch name {
+	case "todo_list":
+		return "task_list"
+	case "todo_get":
+		return "task_get"
+	case "todo_create":
+		return "task_create"
+	case "todo_update":
+		return "task_update"
+	default:
+		return name
+	}
+}
+
+// LegacyTaskTool reports whether name is a legacy to-do alias of a compact task tool.
+func LegacyTaskTool(name string) bool { return CanonicalTaskTool(name) != name }
+
+type sotaSurface struct {
+	core     []string
+	required []string
+}
+
+var sotaSurfaces = map[Scene]sotaSurface{
+	SceneMain: {
+		core: slices.Concat(sotaAssistantCore, []string{
+			"task_create", "task_update", "kb_search", "kb_get", "conversations_list", "conversation_read",
+		}, sotaAssistantConversationTools),
+		required: sotaAssistantRequired,
+	},
+	SceneLeader: {
+		// Leaders keep progress and the atomic task writes direct. task_list and task_get already
+		// arrive with the shared core; the legacy todo_get and todo_list aliases stay callable
+		// through dispatch but are not advertised twice on the compact surface.
+		core:     slices.Concat(sotaAssistantCore, []string{"leader_progress", "task_create", "task_update"}, sotaAssistantConversationTools),
+		required: slices.Concat(sotaAssistantRequired, []string{DispatchTool, "leader_progress"}),
+	},
+}
+
+// SupportsSOTASurface reports whether the scene has a compact Assistant surface.
+func (s Scene) SupportsSOTASurface() bool {
+	_, ok := sotaSurfaces[s]
+	return ok
 }
 
 // SOTACore returns the main surface's direct-connect tools in admission priority order.
-func SOTACore() []string { return slices.Clone(sotaCore) }
+func SOTACore() []string { return SOTACoreForScene(SceneMain) }
 
-// SOTABudget caps the main design budget by a positive limit declared by the client.
+// SOTACoreForScene returns the scene's direct-connect tools in admission priority order.
+func SOTACoreForScene(scene Scene) []string { return slices.Clone(sotaSurfaces[scene].core) }
+
+// SOTARequiredForScene returns the scene's direct-connect tools protected from pinning and discovery.
+func SOTARequiredForScene(scene Scene) []string { return slices.Clone(sotaSurfaces[scene].required) }
+
+// SOTABudget caps the compact Assistant budget by a positive limit declared by the client.
 func SOTABudget(clientBytes int) int {
 	if clientBytes > 0 {
 		return min(clientBytes, MainSOTABudget)

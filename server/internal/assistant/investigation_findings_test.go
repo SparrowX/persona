@@ -206,7 +206,8 @@ func TestInvestigationGuardSupervisorHTTP(t *testing.T) {
 
 func TestInvestigationFindingsParkAndAcceptRequireEveryDisposition(t *testing.T) {
 	ctx := context.Background()
-	s, todo := findingTask(t, todoTestDB(t))
+	s, f, todo := findingTaskWithHub(t, todoTestDB(t))
+	f.setSessions("box", reviewWorker(proto.StatusIdle))
 	park := waitingPark()
 	accept := map[string]any{"verdict": reviewAccepted, "note": "The report is delivered."}
 	mustBlock := func(args map[string]any, reason string) {
@@ -402,7 +403,8 @@ func TestInvestigationFindingsFreshReportAndOwnerDrop(t *testing.T) {
 }
 
 func TestInvestigationFindingsExplicitEmptyAndLegacy(t *testing.T) {
-	s, todo := findingTask(t, nil)
+	s, f, todo := findingTaskWithHub(t, nil)
+	f.setSessions("box", reviewWorker(proto.StatusIdle))
 	r := reportFindings(t, s, todo, []investigationFinding{})
 	if _, err := confirmTestFindings(s, todo.ID, r.Version); err != nil {
 		t.Fatal(err)

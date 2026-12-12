@@ -150,6 +150,29 @@ export function readSidebarOmitted(raw: Object | undefined): string[] {
   return cleanKeyList(raw).filter((key: string) => key !== 'settings');
 }
 
+export interface SidebarLayoutRows {
+  pages: string[];
+  omitted: string[];
+}
+
+export function sidebarLayoutRows(config: SidebarPagesConfig, mask: string[]): SidebarLayoutRows {
+  const omitted = readSidebarOmitted(mask);
+  const excluded = new Set(normalizeNavigationOrderList([...omitted, ...config.hidden]));
+  const pages = orderNavigationKeys(DEFAULT_HARMONY_SIDEBAR_KEYS, normalizeNavigationOrderList(config.order))
+    .filter((key: string) => key === 'settings' || !excluded.has(key));
+  return { pages, omitted };
+}
+
+export function moveSidebarPage(config: SidebarPagesConfig, rows: SidebarLayoutRows, key: string,
+  delta: -1 | 1): SidebarPagesConfig | undefined {
+  const index = rows.pages.indexOf(key);
+  const neighbor = rows.pages[index + delta];
+  if (index < 0 || !neighbor) return undefined;
+  const existing = normalizeNavigationOrderList(config.order);
+  const order = preserveReorderedNavigationKeys(existing, orderNavigationKeys(DEFAULT_HARMONY_SIDEBAR_KEYS, existing));
+  return { ...config, order: order.map((page: string) => page === key ? neighbor : page === neighbor ? key : page) };
+}
+
 function cleanPageAssignments(raw: Object | undefined): Record<string, string> | undefined {
   const assign = asObj(raw);
   if (!assign) return undefined;
@@ -311,7 +334,8 @@ function navigationPassthrough(record: Record<string, Object>): Record<string, O
 
 export function buildNavigationPutPayload(
   options: NavigationPatchOptions,
-  current: Record<string, Object> = {}
+  current: Record<string, Object> = {},
+  separateVisibility: boolean = false
 ): Record<string, Object> {
   const payload: Record<string, Object> = {};
   if (options.start !== undefined) {
@@ -328,7 +352,9 @@ export function buildNavigationPutPayload(
   if (Object.keys(payload).length === 0) {
     throw new Error('navigation_empty_patch');
   }
-  return { ...navigationPassthrough(current), ...payload };
+  const fields = navigationPassthrough(current);
+  if (separateVisibility) delete fields['sidebar_omitted'];
+  return { ...fields, ...payload };
 }
 
 /**

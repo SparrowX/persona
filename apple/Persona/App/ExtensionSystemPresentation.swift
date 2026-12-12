@@ -75,7 +75,7 @@ extension AppModel {
         return true
     }
 
-    /// An extension's quick prompt goes into its owner's composer as an editable draft.
+    /// An extension's quick prompt replaces the editable draft in its owner's New chat, never the main conversation.
     func openIfCompose(_ url: URL, manager: String?, group: String) -> Bool {
         guard url.host()?.lowercased() == "compose",
               let text = ExtensionComposeLink.text(url.absoluteString, acceptsScheme: HubNaming.accepts) else { return false }
@@ -84,49 +84,30 @@ extension AppModel {
     }
 
     func openExtensionCompose(_ text: String, manager: String?, group: String) async {
-        guard let client = api(group) else {
+        guard api(group) != nil else {
             toast = Toast(String(localized: "Not connected to the hub yet"), style: .error)
             return
         }
         var owner = manager.flatMap { $0.isEmpty || $0 == managerRosters[group]?.defaultID ? nil : $0 }
-        let held: APIClient.AssistantState?
-        if let owner { held = assistantByManager[Self.managerKey(group, owner)] }
-        else { held = assistantByGroup[group] }
-
-        let state: APIClient.AssistantState
-        do {
-            if let held { state = held }
-            else { state = try await client.manager(owner).assistant() }
-        } catch {
-            show(error)
+        // The starter follows the shown assistant. A system page can open before the roster identifies its owner.
+        if owner != assistantPick(in: group), managerRosters[group] == nil {
+            await refreshManagerRoster(group)
+            if owner == managerRosters[group]?.defaultID { owner = nil }
+        }
+        selectHub(group)
+        selectAssistantManager(owner)
+        guard hub?.group == group, assistantManagerID == owner else {
+            toast = Toast(String(localized: "Couldn't Load This Page"), style: .error)
             return
         }
-        if let main = state.mainKey(group: group) {
-            extensionOpen = nil
-            if drafts[main] != text { drafts[main] = text }
-            openAssistantConversation(main, manager: owner ?? managerRosters[group]?.defaultID)
-        } else {
-            // A new conversation's composer follows the shown assistant. An owner that can't be selected must
-            // never land on the default's composer. The roster may still be loading when a system page opens.
-            if owner != assistantPick(in: group), managerRosters[group] == nil {
-                await refreshManagerRoster(group)
-                if owner == managerRosters[group]?.defaultID { owner = nil }
-            }
-            selectHub(group)
-            selectAssistantManager(owner)
-            guard hub?.group == group, assistantManagerID == owner else {
-                toast = Toast(String(localized: "Couldn't Load This Page"), style: .error)
-                return
-            }
-            extensionOpen = nil
-            shellSettings = false
-            starterDraft("").text = text
-            noteNewAssistantChat()
-            selectedTab = .assistant
-            assistantCurrent = nil
-            tabRouter?.show(.newConversation)
-            assistantReveal += 1
-        }
+        extensionOpen = nil
+        shellSettings = false
+        starterDraft("").text = text
+        noteNewAssistantChat()
+        selectedTab = .assistant
+        assistantCurrent = nil
+        tabRouter?.show(.newConversation)
+        assistantReveal += 1
     }
 
     /// The pages' Source Relationships row (#5741): Settings › Inbox Sources › Source Relationships, from Settings or from

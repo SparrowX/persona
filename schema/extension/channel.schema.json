@@ -51,6 +51,7 @@
         "topic": {"type": "string", "description": "The topic or thread within chat, when the request came from one."},
         "chat_id": {"type": "string", "description": "Opaque chat or group identifier for conversation routing."},
         "chat_kind": {"$ref": "#/$defs/ChannelChatKind", "description": "Kind of chat the message came from (direct, group, or topic), when known."},
+        "chat_members": {"type": "integer", "minimum": 0, "description": "How many members chat_id has, the owner included, when the channel knows; omitted or 0 is unknown. The hub derives a public mention's tone card setting from it (docs/assistant/tone-cards.md): a group of at most 10 can be familiar."},
         "topic_id": {"type": "string", "description": "Opaque topic or thread identifier within chat_id for conversation routing."},
         "context": {"type": "string", "description": "Context the extension gathered for this request, such as nearby chat history. It is data, not owner-authored instructions."},
         "owner": {"type": "boolean", "x-go-pointer": true, "description": "The extension's attestation that this is the owner's own request. A mention channel must send true; false or omitted is refused. Optional for an im channel's older messages."},

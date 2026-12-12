@@ -18,6 +18,7 @@
   "delete_batch_card": "永久删除 {count} 条待办？\n{preview}",
   "delete_batch_more": "另有 {count} 条",
   "complete_card": "把任务「{title}」标为完成（它的 Agent 停下后会被关闭）",
+  "question_close_card": "关掉问题「{title}」（待办里不记答案）",
   "reopen_card": "重新打开任务「{title}」",
   "supervision_needs_deployment": "已合并，仍需部署并在真实环境验证",
   "someday_closed": "只有未完成的待办才能放到「以后再做」",

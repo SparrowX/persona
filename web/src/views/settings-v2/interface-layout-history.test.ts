@@ -3,11 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setPairedToken } from "../../lib/api";
 import { clearFeedCache, feedCacheScope, scopedKey } from "../../lib/feed-cache";
 import {
+  uIPlacementEntryVariantID,
   uIPlacementID,
   uIPlacementManagerID,
   uIPlacementRegionID,
   uIPlacementRevision,
   uIPlacementScope,
+  uIPlacementSlotID,
   uIPlacementVariantID,
   type UIPlacementOwnerRef,
   type UIPlacementVisibility,
@@ -18,16 +20,20 @@ import {
   savedPromptPlacementID,
 } from "../chat/composer-saved-prompt-placements";
 import {
+  buildLayoutRollbackPlan,
   buildPrivateRollbackOps,
   buildRollbackOps,
+  buildSingleEditUndo,
   canonicalizeLayoutPayload,
   captureLayoutHistoryPayload,
+  captureTargetBeforeCopy,
   createLayoutHistoryStore,
   fingerprintLayoutPayload,
   LAYOUT_HISTORY_COOLDOWN_MS,
   LAYOUT_HISTORY_MAX_ENTRIES,
   LAYOUT_HISTORY_STORAGE_PREFIX,
   layoutHistoryStore,
+  retryFailedLayoutSources,
   summarizeLayoutPayload,
   type LayoutHistoryPayload,
 } from "./interface-layout-history";
@@ -183,6 +189,267 @@ function makePrivateSnapshot(overrides: PrivatePlacements["layout"]["overrides"]
     },
   };
 }
+
+describe("layout history v2", () => {
+  const scope = uIPlacementScope("web:regular");
+  const region_id = uIPlacementRegionID("core/conversation.header");
+  const id = uIPlacementID("core/conversation.tasks");
+  const target = { region_id, id };
+  const slot = uIPlacementSlotID("bottom-bar");
+  const variant = uIPlacementEntryVariantID("compact");
+  const managerId = "m-owner";
+  const sidebarPrefs = { order: ["home"], shown: [], hidden: [] };
+  const overviewPrefs = [{ section: "computers", hidden: true }];
+  const current = { scope, managerId, sidebarPrefs, overviewPrefs, privateSnapshot: undefined };
+
+  function presented(overrides: PublicPlacements["layout"]["overrides"] = []) {
+    const snapshot = makePublicSnapshot(overrides);
+    snapshot.effective = snapshot.layout.baseline.map((bucket) => ({ ...bucket, scope }));
+    snapshot.recommendation.entry_choices = [
+      { ...target, scope: uIPlacementScope("global"), slots: [slot] },
+      { ...target, scope, variants: [variant] },
+    ];
+    return snapshot;
+  }
+
+  it("keeps both v1 formats readable after a v2 write without clearing unrecorded presentation leaves", () => {
+    const key = `${LAYOUT_HISTORY_STORAGE_PREFIX}${scope}`;
+    const legacy = [makePayload("tasks"), makePayload("")].map((payload, index) => ({
+      scope, payload, id: `old-${index}`, createdAt: 100 - index, reason: "settled",
+    }));
+    const publicSnapshot = presented([{ scope, region_id, entries: [{ id, slot, variant, visibility: "more" }] }]);
+    for (const raw of [legacy, { version: 1, entries: legacy }]) {
+      const storage = makeMemoryStorage();
+      storage.setItem(key, JSON.stringify(raw));
+      const store = createLayoutHistoryStore({ storage });
+      expect(store.getEntries(scope)).toHaveLength(2);
+      const payload = captureLayoutHistoryPayload({ ...current, publicSnapshot });
+      store.captureBeforeAction(scope, payload, "before_restore");
+      expect(JSON.parse(storage.getItem(key)!)).toMatchObject({ version: 2 });
+      const reloaded = createLayoutHistoryStore({ storage }).getEntries(scope);
+      expect(reloaded).toHaveLength(3);
+      expect(reloaded[0]).toMatchObject({
+        schemaVersion: 2, scope, owner: { kind: "hub_public", managerId },
+        payload: { publicOverrides: [{ region_id, entries: [{ id, visibility: "more", slot, entry_variant: variant }] }] },
+        summary: { publicRegions: 1, publicOverrides: 3 },
+      });
+      expect(reloaded.slice(1).map((entry) => entry.id)).toEqual(["old-0", "old-1"]);
+      expect(buildRollbackOps(publicSnapshot, scope, reloaded[1].payload.publicOverrides)).toEqual([
+        { op: "set_visibility", target, visibility: "hidden" },
+      ]);
+      expect(buildLayoutRollbackPlan(reloaded[2], { ...current, publicSnapshot }).public).toEqual([
+        { op: "clear_override", target, leaf: "visibility" },
+      ]);
+    }
+  });
+
+  it("distinguishes inherited from untouched, merges split leaves, and skips withdrawn or unnegotiated choices", () => {
+    const customized = presented([{ scope, region_id, entries: [{ id, slot }, { id, variant }] }]);
+    const saved = captureLayoutHistoryPayload({ ...current, publicSnapshot: customized });
+    const inherited = captureLayoutHistoryPayload({ ...current, publicSnapshot: presented() });
+    expect(saved.publicOverrides).toEqual([{ region_id, entries: [{ id, slot, entry_variant: variant }] }]);
+    expect(summarizeLayoutPayload(inherited)).toMatchObject({ publicRegions: 0, publicOverrides: 0, regionIds: [] });
+    expect(fingerprintLayoutPayload(saved)).not.toBe(fingerprintLayoutPayload(inherited));
+    expect(buildRollbackOps(presented(), scope, saved.publicOverrides)).toEqual([
+      { op: "set_slot", target, slot }, { op: "set_entry_variant", target, variant },
+    ]);
+    expect(buildRollbackOps(customized, scope, inherited.publicOverrides)).toEqual([
+      { op: "clear_override", target, leaf: "slot" }, { op: "clear_override", target, leaf: "entry_variant" },
+    ]);
+    expect(buildRollbackOps(customized, scope, saved.publicOverrides)).toEqual([]);
+    expect(buildRollbackOps(customized, scope, [{ region_id, entries: [{ id, slot: null }] }])).toEqual([
+      { op: "clear_override", target, leaf: "slot" },
+    ]);
+    expect(buildRollbackOps(makePublicSnapshot(), scope, saved.publicOverrides)).toEqual([]);
+    customized.recommendation.entry_choices!.push({ ...target, scope, slots: [] });
+    expect(buildRollbackOps(customized, scope, inherited.publicOverrides)).toEqual([
+      { op: "clear_override", target, leaf: "entry_variant" },
+    ]);
+  });
+
+  it("partitions reads, pending edits, retention and deletion by private Manager and persists only placement data", () => {
+    let active = managerId;
+    const storage = makeMemoryStorage();
+    const store = createLayoutHistoryStore({ storage, managerId: () => active, maxEntries: 2 });
+    const prompt = savedPromptPlacementID("prompt-a");
+    function privatePayload(manager: string, visibility: UIPlacementVisibility): LayoutHistoryPayload {
+      const entry = { id: prompt, visibility, text: "private draft", prompt: "private draft" };
+      const override = {
+        region_id: COMPOSER_SAVED_PROMPTS_REGION, entries: [entry, { ...entry, id: "private draft" }],
+        order: [prompt, "private draft"], body: "private draft",
+      };
+      return { publicOverrides: [], privateSavedPrompts: { managerId: manager, override } };
+    }
+    const first = privatePayload(active, "more");
+    store.recordEdit(scope, first, privatePayload(active, "hidden"));
+    const firstId = store.getEntries(scope)[0].id;
+    active = "other";
+    expect(store.getEntries(scope)).toEqual([]);
+    expect(store.hasActiveSession(scope)).toBe(false);
+    expect(store.captureBeforeAction(scope, first, "before_restore")).toBe(false);
+    expect(store.removeEntry(scope, firstId)).toBe(false);
+    const second = privatePayload(active, "pinned");
+    store.updatePending(scope, second);
+    expect(store.recordEdit(scope, second, privatePayload(active, "more")).capturedBaseline).toBe(true);
+    store.sealSession(scope);
+    expect(store.getEntries(scope)).toHaveLength(2);
+    expect(storage.getItem(`${LAYOUT_HISTORY_STORAGE_PREFIX}${scope}`)).not.toContain("private draft");
+    store.clearScope(scope);
+    active = managerId;
+    const reloaded = createLayoutHistoryStore({ storage, managerId: () => active });
+    expect(reloaded.getEntries(scope).map((entry) => entry.payload.privateSavedPrompts)).toEqual(
+      ["hidden", "more"].map((visibility) => ({
+        kind: "assistant_private", managerId,
+        override: { region_id: COMPOSER_SAVED_PROMPTS_REGION, entries: [{ id: prompt, visibility }], order: [prompt] },
+      })),
+    );
+    expect(createLayoutHistoryStore({ storage }).getEntries(scope)).toEqual([]);
+    expect(fingerprintLayoutPayload({ publicOverrides: [], privateSavedPrompts: { managerId, override: null } }))
+      .not.toBe(fingerprintLayoutPayload({ publicOverrides: [], privateSavedPrompts: { managerId: "other", override: null } }));
+    store.dispose();
+  });
+
+  it("preserves private v1 records only for their Manager and never treats a missing public sheet as a reset", () => {
+    const storage = makeMemoryStorage();
+    const key = `${LAYOUT_HISTORY_STORAGE_PREFIX}${scope}`;
+    const prompt = savedPromptPlacementID("prompt-a");
+    const override = { region_id: COMPOSER_SAVED_PROMPTS_REGION, entries: [{ id: prompt, visibility: "hidden" }] };
+    const legacy = {
+      id: "old", scope, createdAt: 1, reason: "settled",
+      payload: { publicOverrides: [], privateSavedPrompts: { managerId, override } },
+    };
+    storage.setItem(key, JSON.stringify({ version: 1, entries: [
+      { ...legacy, id: "invalid", payload: { publicOverrides: 1 } },
+      { ...legacy, id: "wrong-scope", scope: "compact" }, legacy,
+    ] }));
+    const store = createLayoutHistoryStore({ storage, managerId: () => managerId });
+    expect(store.getEntries(scope).map((entry) => entry.id)).toEqual(["old"]);
+    const privateSnapshot = makePrivateSnapshot();
+    const privateOnly = captureLayoutHistoryPayload({ ...current, privateSnapshot, publicSnapshot: undefined });
+    store.captureBeforeAction(scope, privateOnly, "before_restore");
+    const [latest, previous] = createLayoutHistoryStore({ storage, managerId: () => managerId }).getEntries(scope);
+    expect(latest.owner).toEqual({ kind: "assistant_private", managerId });
+    const live = { ...current, publicSnapshot: makePublicSnapshot([{ region_id, scope, limit: 1 }]), privateSnapshot };
+    expect(buildLayoutRollbackPlan(latest, live).public).toEqual([]);
+    expect(buildLayoutRollbackPlan(previous, live).private).toEqual([{
+      op: "set_visibility", target: { region_id: COMPOSER_SAVED_PROMPTS_REGION, id: prompt }, visibility: "hidden",
+    }]);
+    expect(createLayoutHistoryStore({ storage, managerId: () => "other" }).getEntries(scope)).toEqual([]);
+  });
+
+  it("plans only matching owners and selected sources, then retries only explicit failures", () => {
+    const prompt = savedPromptPlacementID("prompt-a");
+    const privateSnapshot = makePrivateSnapshot([{
+      scope, region_id: COMPOSER_SAVED_PROMPTS_REGION, entries: [{ id: prompt, visibility: "pinned" }],
+    }]);
+    const publicSnapshot = makePublicSnapshot([{ scope, region_id, limit: 2 }]);
+    const live = { ...current, publicSnapshot, privateSnapshot };
+    const entry = { scope, payload: captureLayoutHistoryPayload({
+      ...current, publicSnapshot: makePublicSnapshot(), privateSnapshot: makePrivateSnapshot(),
+      sidebarPrefs: { order: [], shown: [], hidden: [] }, overviewPrefs: [],
+    }) };
+    const plan = buildLayoutRollbackPlan(entry, live);
+    expect(plan.public).toEqual([{ op: "clear_override", target: { region_id }, leaf: "limit" }]);
+    expect(plan.private).toEqual([{
+      op: "clear_override", target: { region_id: COMPOSER_SAVED_PROMPTS_REGION, id: prompt }, leaf: "visibility",
+    }]);
+    expect(plan).toMatchObject({ scope, managerId, sidebar: [], overview: [] });
+    const all = buildLayoutRollbackPlan(entry, { ...live, sources: ["public", "private", "sidebar", "overview"] });
+    expect(all.sidebar).toEqual([{ op: "reset" }]);
+    expect(all.overview).toEqual([{ op: "reset" }]);
+    expect(retryFailedLayoutSources(all, { public: "succeeded", private: "failed", sidebar: "conflict" }))
+      .toEqual({ ...plan, public: [] });
+    expect(retryFailedLayoutSources(all, { sidebar: "failed" })).toEqual({ ...plan, public: [], private: [], sidebar: all.sidebar });
+    expect(buildLayoutRollbackPlan(entry, { ...live, managerId: "other" }).private).toEqual([]);
+    expect(buildLayoutRollbackPlan(entry, { ...live, privateSnapshot: publicSnapshot }).private).toEqual([]);
+    expect(buildLayoutRollbackPlan(entry, { ...live, scope: uIPlacementScope("compact") }))
+      .toMatchObject({ public: [], private: [], sidebar: [], overview: [] });
+    expect(captureLayoutHistoryPayload({ ...live, managerId: "other" }).privateSavedPrompts).toBeUndefined();
+    const changedOwner = makePrivateSnapshot(privateSnapshot.layout.overrides);
+    changedOwner.layout.owner = { ...PRIVATE_OWNER, manager_id: uIPlacementManagerID("other") };
+    expect(buildLayoutRollbackPlan(entry, { ...live, privateSnapshot: changedOwner }).private).toEqual([]);
+    const navigation = buildLayoutRollbackPlan({ scope, payload: captureLayoutHistoryPayload(live) }, {
+      ...live, sources: ["sidebar", "overview"], sidebarPrefs: { order: [], shown: [], hidden: [] }, overviewPrefs: [],
+    });
+    expect(navigation.sidebar).toEqual([{ op: "restore", value: sidebarPrefs }]);
+    expect(navigation.overview).toEqual([{ op: "restore", value: overviewPrefs }]);
+    expect(buildLayoutRollbackPlan(entry, { ...live, sources: ["overview"] }))
+      .toMatchObject({ public: [], private: [], sidebar: [], overview: [{ op: "reset" }] });
+  });
+
+  it("snapshots the destination before a copy even during an edit session, without touching the source", () => {
+    const destination = uIPlacementScope("ios:compact");
+    const publicSnapshot = makePublicSnapshot([{ scope, region_id, limit: 3 }, { scope: destination, region_id, limit: 1 }]);
+    const store = createLayoutHistoryStore({ storage: null });
+    store.recordEdit(destination, makePayload(""));
+    const copy = captureTargetBeforeCopy({ ...current, targetScope: destination, publicSnapshot });
+    store.captureBeforeAction(copy.scope, copy.payload, "pre_edit");
+    expect(store.getEntries(destination)[0]).toMatchObject({
+      scope: destination, reason: "pre_edit", payload: { publicOverrides: [{ region_id, limit: 1 }] },
+    });
+    expect(store.getEntries(scope)).toEqual([]);
+    expect(store.hasActiveSession(destination)).toBe(false);
+    store.dispose();
+  });
+
+  it("restores only choices and bindings applicable on the destination host", () => {
+    const targetScope = uIPlacementScope("ios:compact");
+    const mobile = presented([{ region_id, scope: targetScope, entries: [{ id, variant }] }]);
+    const files = uIPlacementID("core/conversation.files");
+    mobile.recommendation.entry_choices = [{ ...target, scope: targetScope, variants: [variant] }];
+    mobile.recommendation.baseline[0].entries![0].binding = { hosts: ["ios"] };
+    mobile.effective = [{ scope: targetScope, region_id, entries: [{ id, binding: { hosts: ["ios"] } }] }];
+    const copy = captureTargetBeforeCopy({ ...current, publicSnapshot: mobile, targetScope });
+    mobile.layout.overrides = [{ scope: targetScope, region_id, entries: [{ id: files, visibility: "hidden" }] }];
+    expect(buildLayoutRollbackPlan(copy, { ...current, publicSnapshot: mobile, scope: targetScope }).public)
+      .toEqual([{ op: "set_entry_variant", target, variant }]);
+    const otherOwner = { ...mobile.layout.owner, manager_id: uIPlacementManagerID("replacement") };
+    mobile.layout = { ...mobile.layout, owner: otherOwner };
+    expect(buildLayoutRollbackPlan(copy, { ...current, publicSnapshot: mobile, scope: targetScope }).public).toEqual([]);
+  });
+
+  it("undoes a reorder, visibility and region style without adopting or resetting another entry", () => {
+    const files = uIPlacementID("core/conversation.files");
+    const owner = { kind: "hub_public" as const, managerId };
+    const undo = buildSingleEditUndo(scope, owner, [
+      { target: { region_id }, leaf: "order", before: [id, files], after: [files, id] },
+      { target, leaf: "visibility", before: "pinned", after: "hidden" },
+      { target: { region_id }, leaf: "variant", before: null, after: uIPlacementVariantID("compact") },
+    ]);
+    expect(undo.operations).toEqual([
+      { op: "move_before", target, before_id: files },
+      { op: "set_visibility", target, visibility: "pinned" },
+      { op: "clear_override", target: { region_id }, leaf: "variant" },
+    ]);
+    expect(buildSingleEditUndo(scope, owner, [
+      { target: { region_id }, leaf: "order", before: null, after: [files, id] },
+    ]).operations).toEqual([files, id].map((entryId) => ({
+      op: "clear_override", target: { region_id, id: entryId }, leaf: "order",
+    })));
+  });
+
+  it("inverts just one edit independently of the pending ten-minute baseline", () => {
+    const store = createLayoutHistoryStore({ storage: null });
+    store.recordEdit(scope, makePayload(""), makePayload("files"));
+    store.recordEdit(scope, makePayload("files"), makePayload("tasks"));
+    const owner = { kind: "hub_public" as const, managerId };
+    const undo = buildSingleEditUndo(scope, owner, [
+      { target, leaf: "slot", before: null, after: slot },
+      { target, leaf: "entry_variant", before: variant, after: null },
+      { target, leaf: "visibility", before: "more", after: "more" },
+      { target: { region_id }, leaf: "limit", before: 0, after: 3 },
+    ]);
+    expect(undo).toEqual({ scope, owner, operations: [
+      { op: "clear_override", target, leaf: "slot" }, { op: "set_entry_variant", target, variant },
+      { op: "set_limit", target: { region_id }, limit: 0 },
+    ] });
+    expect(store.hasActiveSession(scope)).toBe(true);
+    expect(store.getEntries(scope)).toHaveLength(1);
+    expect(store.sealSession(scope)).toBe(true);
+    expect(store.getEntries(scope)).toHaveLength(2);
+    store.dispose();
+  });
+});
 
 describe("interface-layout-history store & anti-churn coalescing", () => {
   afterEach(() => {

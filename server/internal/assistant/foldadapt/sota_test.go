@@ -11,18 +11,26 @@ import (
 	"github.com/nwverse/persona/server/internal/toolschema"
 )
 
-func TestMainSurfaceBudgetAndSchemas(t *testing.T) {
+func TestSOTASurfaceBudgetAndSchemas(t *testing.T) {
+	for _, scene := range []toolfold.Scene{toolfold.SceneMain, toolfold.SceneLeader} {
+		t.Run(scene.Name(), func(t *testing.T) { testSOTASurfaceBudgetAndSchemas(t, scene) })
+	}
+}
+
+func testSOTASurfaceBudgetAndSchemas(t *testing.T, scene toolfold.Scene) {
+	t.Helper()
 	for _, lang := range []string{"en", "zh-Hans", "ja"} {
 		t.Run(lang, func(t *testing.T) {
-			legacy := toolfold.Core(toolfold.SceneMain)
-			names := append(slices.DeleteFunc(toolfold.SOTACore(), func(name string) bool { return name == toolfold.DispatchTool }), "task_plan", "schedule_routine")
+			legacy := toolfold.Core(scene)
+			core := toolfold.SOTACoreForScene(scene)
+			names := append(slices.DeleteFunc(slices.Clone(core), func(name string) bool { return name == toolfold.DispatchTool }), "task_plan", "task_review", "schedule_routine")
 			original := prompts.LocalizeWireTools(prompts.WireTools(names, true), lang)
-			sota := MainSurface(original, lang)
+			sota := Surface(scene, original, lang)
 			var baseline, meta int
 			weights := make(map[string]int, len(sota))
 			var candidates []toolfold.SOTACandidate
 			legacy = append(legacy, "task_list", "task_get", "task_create", "task_update")
-			legacyPlan := toolfold.Decide(toolfold.NewInput(toolfold.SceneMain, legacy, toolfold.WithFolding(true), toolfold.WithTaskKernel(true)))
+			legacyPlan := toolfold.Decide(toolfold.NewInput(scene, legacy, toolfold.WithFolding(true), toolfold.WithTaskKernel(true)))
 			for _, name := range legacyPlan.EagerNames() {
 				tool := prompts.Tool(name, lang)
 				baseline += toolfold.WeightedDefinitionBytes(name, tool.Description, toolschema.Portable(tool.InputSchema))
@@ -44,6 +52,10 @@ func TestMainSurfaceBudgetAndSchemas(t *testing.T) {
 					if !tool.DeferLoading || !bytes.Equal(tool.InputSchema, prompts.RoleDispatchTool(tool.Name, lang).InputSchema) {
 						t.Errorf("task_plan was eager or changed schema")
 					}
+				case "task_review":
+					if !tool.DeferLoading || !bytes.Equal(tool.InputSchema, prompts.Tool(tool.Name, lang).InputSchema) {
+						t.Errorf("task_review was eager or changed schema")
+					}
 				case toolfold.DispatchTool, "agent_send", "schedule_followup":
 					var schema struct {
 						Properties map[string]json.RawMessage
@@ -51,7 +63,7 @@ func TestMainSurfaceBudgetAndSchemas(t *testing.T) {
 					}
 					wantFields := 6
 					if tool.Name == toolfold.DispatchTool {
-						wantFields = 10
+						wantFields = 11
 					}
 					if err := json.Unmarshal(tool.InputSchema, &schema); err != nil || len(schema.Properties) != wantFields || tool.DeferLoading {
 						t.Errorf("%s: want %d direct properties, got %d, defer=%v (%v)", tool.Name, wantFields, len(schema.Properties), tool.DeferLoading, err)
@@ -66,15 +78,29 @@ func TestMainSurfaceBudgetAndSchemas(t *testing.T) {
 					}
 				}
 			}
-			selected := toolfold.SelectMainSurface(candidates, 26_000, meta, nil)
-			for _, name := range toolfold.SOTACore() {
+			selected := toolfold.SelectSurface(scene, candidates, 26_000, meta, nil)
+			startupBytes := meta
+			for _, name := range core {
+				startupBytes += weights[name]
 				if !selected.Eager(name) {
 					t.Errorf("%s (%d B) was not direct", name, weights[name])
 				}
 			}
-			t.Logf("legacy %d B; SOTA %d B (%d declarations)", baseline, selected.UsedBytes(), len(toolfold.SOTACore())+2)
-			if selected.UsedBytes() > toolfold.MainSOTABudget {
-				t.Fatalf("main surface exceeds %d B: %v", toolfold.MainSOTABudget, weights)
+			for _, name := range []string{"task_plan", "task_review"} {
+				expanded := toolfold.SelectSurface(scene, candidates, 26_000, meta, []string{name})
+				t.Logf("full %s expansion: %d weighted B (26000 B limit)", name, expanded.UsedBytes())
+				if !slices.Equal(expanded.PromotedNames(), []string{name}) {
+					t.Errorf("could not discover full %s under the client budget", name)
+				}
+				for _, required := range toolfold.SOTARequiredForScene(scene) {
+					if !expanded.Eager(required) {
+						t.Errorf("discovery of %s evicted required %s", name, required)
+					}
+				}
+			}
+			t.Logf("legacy %d B; compact startup %d weighted B (%d declarations)", baseline, startupBytes, len(core)+2)
+			if startupBytes > toolfold.MainSOTABudget || selected.UsedBytes() != startupBytes {
+				t.Fatalf("budget %d B, expected to advertise all %d B, advertised %d B: %v", toolfold.MainSOTABudget, startupBytes, selected.UsedBytes(), weights)
 			}
 		})
 	}

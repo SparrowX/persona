@@ -3,12 +3,9 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,7 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/githubdiag"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -280,12 +277,7 @@ func (s *Service) deployGateText(ctx context.Context, r deployResult) string {
 	return i18n.T(l, "assistant-reports.deploy_gate_unknown")
 }
 
-func shortSHA(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
-}
+func shortSHA(sha string) string { return textfmt.Short(sha) }
 
 // heldDelivery is the delivery of work the check holds short of deployed.
 func (s *Service) heldDelivery(ctx context.Context, r deployResult, previouslyMerged bool) TodoDelivery {
@@ -675,74 +667,14 @@ func (s *Service) forge() prForge {
 }
 
 var (
-	errForgeNotFound      = errors.New("not found")
-	errForgeUnprocessable = errors.New("unprocessable entity")
-	errGitHubUnconfigured = errors.New("GitHub authentication unavailable")
+	errForgeNotFound      = githubdiag.ErrNotFound
+	errForgeUnprocessable = githubdiag.ErrUnprocessable
+	errGitHubUnconfigured = githubdiag.ErrUnconfigured
+	hasGitHubCLI          = githubdiag.HasCLI
 )
 
-// connectorNotFound: the connector's error for a 404 or 422 ("GitHub GET <path>: 404 …").
-var connectorNotFound = lazyre.New(`: (404|422)\b`)
-
 func (g githubForge) get(ctx context.Context, path string, out any) error {
-	if g.via != nil {
-		if ok, err := g.via(ctx, path, out); ok {
-			if err != nil {
-				if m := connectorNotFound.FindStringSubmatch(err.Error()); m != nil {
-					if m[1] == "422" {
-						return errForgeUnprocessable
-					}
-					return errForgeNotFound
-				}
-			}
-			return err
-		}
-	}
-	token := ""
-	if g.base == "https://api.github.com" {
-		cli, err := hasGitHubCLI(ctx)
-		if err != nil {
-			return fmt.Errorf("GitHub CLI identification interrupted: %w", err)
-		}
-		if cli {
-			return githubCLIGet(ctx, path, out)
-		}
-		token = strings.TrimSpace(os.Getenv("GH_TOKEN"))
-		if token == "" {
-			token = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
-		}
-		if token == "" {
-			return fmt.Errorf("%w: authenticated GitHub CLI unavailable and no environment authorization (no anonymous fallback)", errGitHubUnconfigured)
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.base+path, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "persona-hub")
-	client := g.client
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-		// Environment authorization is only for this host, never a redirected request.
-		authenticated := *client
-		authenticated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &authenticated
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("GitHub network error: %s", githubdiag.Diagnostic(err.Error()))
-	}
-	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusNotFound:
-		// Preserve diagnostics while keeping the compare endpoint's missing-commit semantics.
-		return fmt.Errorf("%w: %w", errForgeNotFound, githubdiag.ResponseError(resp))
-	case resp.StatusCode == http.StatusUnprocessableEntity:
-		return fmt.Errorf("%w: %w", errForgeUnprocessable, githubdiag.ResponseError(resp))
-	case resp.StatusCode != http.StatusOK:
-		return githubdiag.ResponseError(resp)
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
+	return githubdiag.Get(ctx, g.base, g.client, g.via, path, out)
 }
 
 func (g githubForge) IsPR(ctx context.Context, repo string, number int) (bool, error) {

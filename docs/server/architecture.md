@@ -1574,7 +1574,8 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   `conversation_history.go` and `conversation_history_archive.go` moved with the codemod
   (`server/scripts/assistant_extract/durablehistory.map` has the replay command). Its book (the change counts, probes,
   retries, settled revisions, last looks and the stores in flight) is the component's; the root reaches it through
-  `s.durableHistory()` (`durablehistory_wire.go`), made on first use. The shared read marks (a source read, a logical
+  `s.durableHistory()` (`durablehistory_wire.go`), made on first use, and `New` binds its routes itself
+  (`s.durableHistory().Routes()`). The shared read marks (a source read, a logical
   conversation's physical source, a logical-only sweep, an inline view's read) and the page meta's channel are
   `histguard`'s, so both sides set and read the same context keys and the component imports no other component; the
   page meta itself stays in the root, since files of #19908's lane read its fields. What the component reads of the
@@ -2241,7 +2242,10 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   through one-line forwarders in the wire file. The root's integration tests run the cards through a whole `Service`
   (the fleet rig, the hand-off rig) and reach the outcome's shape, its statuses and the store's arguments through
   `hooks.go`; the checks before the card, the card's summary, its endings and the approved writes kept across the
-  component's uses are the component's own tests, on a `platformtest.FakeBase`.
+  component's uses are the component's own tests, on a `platformtest.FakeBase`. What `agent_start`'s answer says of a
+  secret hand-off's variables once their values are read after its card (`handoff.go`: each failure's cause in words,
+  the others `not_handed`, the `granted` list) joined the component later (#30248), with its tests; the root's
+  `secret_handoff.go` keeps the card, the reading and the staging.
 - **The built-in manager's own database** is the leaf `assistant/owndb` (#7891): where the built-in manager runs (its
   own database once its data moved there, else the hub's), the provisioning of that database (a second database in the
   hub's Postgres server or a container of its own), the one move of its data with its free-space check, the share a
@@ -2316,6 +2320,34 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   not copied). No wire file, `Service` field or forwarder comes with it. The root's `logical_navigation_test.go` reads
   across segments through a whole `Service`; the component's own test holds the requests' refusals to a
   `platformtest.FakeBase`.
+- **The BotMux Owner Union ID** is `assistant/botmuxowner` (#7891): the id the computers' botmux sends speak for when
+  botmux takes actor "owner" (Settings › Agents, `docs/integrations/engines.md` "botmux"), kept with the other Agents
+  display settings: its read and save, the hub-wide read for a manager that is not the default one, `node.configure`
+  on each new connection (the models' `NodeConnectCalls`, through their `Host`'s `BotmuxOwnerNodeCall`) and on each
+  change to every computer online, and `GET /api/v1/agents/botmux-owner-candidates`, the suggestions merged from the
+  computers' `bots.json`. `agents_botmux_owner.go` moved with the codemod
+  (`server/scripts/assistant_extract/botmuxowner.map` has the replay command and the hand edits), and the root keeps
+  no file for it. Its one state is the lock that serializes a change's pushes: the `Service` holds the component in
+  the field that held the lock, made on first use through `s.botmuxOwner()` (`agents_display.go`, with its `Host` over
+  `platform.Base` and `platform.Routes`: whether the assistant runs a fleet, whether a computer waits to be confirmed,
+  and the computers' list and node calls). The adapter reads the `Service`'s devices when it is called, never when the
+  component is made. The display settings' routes, `agentRoutes` and the models' `Host` name the component
+  themselves, with no forwarder left. The three `TestBotmuxOwner*` tests stay in the root, in
+  `agents_display_test.go`: they run the display settings' `PUT` and the models' new-connection calls on a whole
+  `Service`, and `scripts/ci/server.sh`'s `persona_without_lark` step runs the root's tests that match `Bot`; they
+  read the suggestions' type and wait through `hooks.go`. The suggestions' merge and the hand-over are the
+  component's own tests, on a `platformtest.FakeBase`.
+- **The question rail's read marks** are `assistant/questionreads` (#7891, #13021): `GET` and `POST
+  /api/v1/sessions/{mid}/{sid}/question-reads`, which answer and add the marks of a chat's answers the owner opened
+  (`docs/protocol/protocol.md` "Question reads"). The routes, their checks and the store's marks interface moved with
+  the codemod (`server/scripts/assistant_extract/questionreads.map` has the replay command and the hand edits). It
+  holds no state, so the root makes it at each use through `s.questionReads()` and the `Service` gains no field. The
+  root keeps `question_reads.go` for its side: the question cancel's error, declared there since #29912, which the
+  work card's and the fleet's question paths return; the accessor; the `Host` over `platform.Base` and
+  `platform.Routes` (beyond those, the id of the fleet's machine a path names, read when a route asks); and
+  `questionReadRoutes`, the one-line forwarder `New` calls. The root's `TestQuestionReadsRoutes` runs the routes on a
+  whole `Service` with the fleet's fake store and reads the bounds of one `POST` through `hooks.go`; the routes' own
+  test is the component's, on a `platformtest.FakeBase`.
 
 - **The ratchet**: `TestAssistantRootOnlyShrinks` (`server/internal/archguard/assistant_root_test.go`) counts the root
   package from its source, every file whatever its build constraints, against

@@ -232,6 +232,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 			s.logf("task %s: closed while judged done: no review asked", t.ID)
 			return
 		}
+		bindDeliveryEvidence(ctx, s, t.ID, c.DeliveryVerification, reviewKey(&v))
 		s.logf("task %s: waits for review: %s", t.ID, detail)
 		s.signal(superviseSignal{Todo: t.ID, Kind: sigReview, Key: reviewKey(&v), Detail: detail})
 		return

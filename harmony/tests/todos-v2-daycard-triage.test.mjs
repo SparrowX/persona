@@ -298,12 +298,7 @@ test('Capabilities, hub default with todosV2=true, opt-out fallback, and directi
   assert.equal(sections[1].title, 'todo_direction_uncategorized');
 });
 
-test('LabsSettings: todos_v2 CAS payload, 409 configuration_conflict, 6 SLA prefs, X-Persona-Manager, labs_seen, and WS events', async () => {
-  assert.equal(labs.isTodosV2Supported({ manager: 'work' }), false);
-  assert.equal(labs.isTodosV2Supported({ manager: 'work', todos_v2: false }), true);
-  assert.equal(labs.resolveTodosV2Enabled({}, true), true);
-  assert.equal(labs.resolveTodosV2Enabled({ todos_v2: false }, true), false);
-  assert.deepEqual(labs.buildTodosV2TogglePayload(false, true), { todos_v2: false, expected_todos_v2: true });
+test('LabsSettings: six task preferences, manager scoping and Labs reminders', async () => {
   assert.deepEqual(labs.managerHeader('work'), { 'X-Persona-Manager': 'work' });
   assert.equal(labs.isConfigurationConflict(409, ''), true);
   assert.equal(labs.isConfigurationConflict(400, 'configuration_conflict'), true);
@@ -331,29 +326,20 @@ test('LabsSettings: todos_v2 CAS payload, 409 configuration_conflict, 6 SLA pref
     todos_v2_digest_window_minutes: 60
   });
 
-  // DemoRepository exercises full /api/v1/assistant CAS lock, SLA validation, labs_seen, and X-Persona-Manager
+  // DemoRepository exercises /api/v1/assistant preferences, labs_seen, and X-Persona-Manager
   const demo = new DemoRepository();
   const initial = await demo.call('/api/v1/assistant?manager=demo', 'GET', {}, '', undefined, false, undefined, false, undefined, { 'X-Persona-Manager': 'demo' });
   assert.equal(initial.todos_v2, true);
 
   // Wrong manager header fails with 403
   await assert.rejects(
-    demo.call('/api/v1/assistant?manager=demo', 'PUT', { todos_v2: false, expected_todos_v2: true }, '', undefined, false, undefined, false, undefined, { 'X-Persona-Manager': 'other' }),
+    demo.call('/api/v1/assistant?manager=demo', 'PUT', { todos_v2_fold_children: false }, '', undefined, false, undefined, false, undefined, { 'X-Persona-Manager': 'other' }),
     (err) => err.status === 403
   );
 
-  // Stale expected_todos_v2 raises 409 configuration_conflict
-  await assert.rejects(
-    demo.call('/api/v1/assistant?manager=demo', 'PUT', { todos_v2: false, expected_todos_v2: false }, '', undefined, false, undefined, false, undefined, { 'X-Persona-Manager': 'demo' }),
-    (err) => err.status === 409 && err.code === 'configuration_conflict'
-  );
-
-  // Matching expected_todos_v2 commits & persists
-  const toggled = await demo.call('/api/v1/assistant?manager=demo', 'PUT', labs.buildTodosV2TogglePayload(false, true), '', undefined, false, undefined, false, undefined, labs.managerHeader('demo'));
-  assert.equal(toggled.todos_v2, false);
-
   // Update all 6 SLA attention prefs & labs_seen
   const prefsPatch = labs.buildTodosV2AttentionPatchPayload(resolvedPrefs);
+  assert.deepEqual(prefsPatch, resolvedPrefs);
   const updatedPrefs = await demo.call('/api/v1/assistant?manager=demo', 'PUT', prefsPatch, '', undefined, false, undefined, false, undefined, labs.managerHeader('demo'));
   assert.equal(updatedPrefs.todos_v2_auto_seen, 'subtasks');
   assert.equal(updatedPrefs.todos_v2_pending_review_sla_hours, 12);
@@ -362,8 +348,8 @@ test('LabsSettings: todos_v2 CAS payload, 409 configuration_conflict, 6 SLA pref
   assert.equal(updatedPrefs.todos_v2_quiet_hours, '23:00-07:00');
   assert.equal(updatedPrefs.todos_v2_digest_window_minutes, 60);
 
-  const seenRes = await demo.call('/api/v1/assistant?manager=demo', 'PUT', labs.buildLabsSeenPayload(['todos_v2']), '', undefined, false, undefined, false, undefined, labs.managerHeader('demo'));
-  assert.deepEqual(seenRes.labs_seen, ['todos_v2']);
+  const seenRes = await demo.call('/api/v1/assistant?manager=demo', 'PUT', labs.buildLabsSeenPayload(['timeline_highlights']), '', undefined, false, undefined, false, undefined, labs.managerHeader('demo'));
+  assert.deepEqual(seenRes.labs_seen, ['timeline_highlights']);
 
   // Verify Settings -> Advanced -> Labs navigation route & search catalog
   assert.ok(nav.phoneSettingsRows(true, 'assistant', true).includes('labs'));
@@ -576,7 +562,7 @@ test('UI architectural guards & 4-locale todos_v2_daycard.json parity (base, en_
   const keyMaps = new Map();
   for (const loc of locales) {
     const entries = JSON.parse(readFileSync(new URL(`../entry/src/main/resources/${loc}/element/todos_v2_daycard.json`, import.meta.url), 'utf8')).string;
-    assert.ok(Array.isArray(entries) && entries.length === 75, `${loc} unexpected entry count`);
+    assert.ok(Array.isArray(entries) && entries.length === 68, `${loc} unexpected entry count`);
     const map = new Map();
     for (const e of entries) {
       assert.ok(e.name && typeof e.value === 'string' && e.value.length > 0, `${loc} invalid entry ${e.name}`);

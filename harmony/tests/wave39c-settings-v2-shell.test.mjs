@@ -81,7 +81,6 @@ test('Settings v2 classifies all four connection states and parses assistant sna
     next_suggestions: false,
     default_permission_mode: 'acceptEdits'
   });
-  assert.equal(snap.todos_v2, true);
   assert.equal(snap.next_suggestions, false);
   assert.equal(snap.default_permission_mode, 'acceptEdits');
   assert.equal(modifiedSettingsV2Categories(snap, {}).has('labs'), false);
@@ -272,7 +271,6 @@ test('modified only detects customized assistant and device settings with zero d
   // Untouched default server assistant response (`profile.go` view defaults).
   const defaultAssistantRecord = assistantSnapshotFromRecord({
     settings_v2: true,
-    todos_v2: true,
     memory_dreaming: false,
     agents_highlights: false,
     timeline_highlights: false,
@@ -352,14 +350,14 @@ test('modified only detects customized assistant and device settings with zero d
   assert.ok(!modifiedSettingsV2Categories({ orchestration_policy: 'guided' }, {}).has('automation'));
   assert.ok(!modifiedSettingsV2Categories({ orchestration_policy: 'model_led' }, {}).has('automation'));
   assert.ok(modifiedSettingsV2Categories({ agents_highlights: true }, {}).has('labs'));
-  assert.ok(modifiedSettingsV2Categories({ todos_v2: false }, {}).has('labs'));
+  assert.ok(!modifiedSettingsV2Categories(assistantSnapshotFromRecord({ todos_v2: false }), {}).has('labs'));
 
   const filtered = settingsV2Sections(ctx, true, modified);
   assert.deepEqual(filtered.map((s) => s.group.id), ['preferences', 'intelligence', 'system']);
 
   // Selective lab only -> only System group appears when Modified only is active; older-Hub settings_v2: false is ignored.
   assert.equal(modifiedSettingsV2Categories(assistantSnapshotFromRecord({ settings_v2: false }), {}).size, 0);
-  const labsOnly = modifiedSettingsV2Categories({ todos_v2: false }, {});
+  const labsOnly = modifiedSettingsV2Categories({ timeline_highlights: true }, {});
   assert.deepEqual([...labsOnly], ['labs']);
   const labsOnlySections = settingsV2Sections(ctx, true, labsOnly);
   assert.equal(labsOnlySections.length, 1);
@@ -511,6 +509,8 @@ test('SettingsV2View, SettingsPage, Index, and LabsSettingsPage obey design syst
   // Labs retires settings_v2 switch and duplicate SettingsCopySheet while keeping assistant snapshot sync.
   assert.doesNotMatch(labsSrc, /settings\.labs\.settings_v2/);
   assert.doesNotMatch(labsSrc, /toggleSettingsV2/);
+  assert.doesNotMatch(labsSrc, /settings\.labs\.todos_v2|\.todosV2(?:Supported|\b)/);
+  assert.match(labsSrc, /labs_todos_v2_prefs_title/);
   assert.doesNotMatch(labsSrc, /SettingsCopySheet/);
   assert.match(labsSrc, /settingsV2StateStore\.ingestAssistantRecord\(/);
 

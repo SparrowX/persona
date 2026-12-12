@@ -61,10 +61,6 @@ func codexArgsForHome(bin, key, home string, legacyMCP bool, windows ...int) []s
 		// The assistant's memory is the one the app's "Memory" page shows, shared with Claude (codexMemoryPrompt); Codex's
 		// own (~/.codex/memories) is one store for every Codex on the machine, so it stays off here.
 		"-c", "features.memories=false",
-		// The ChatGPT apps of a ChatGPT sign-in (codex_apps: every connector of that account) are declared in full in
-		// every request, inside code mode's exec tool: measured at ~140k tokens of a ~195k request on one install, for
-		// tools the assistant never calls (it has Persona's own). Off here; the machine's own Codex keeps them (#10275).
-		"-c", "features.apps=false",
 	}
 	if len(windows) > 0 && windows[0] > 0 {
 		args = append(args, "-c", fmt.Sprintf("model_auto_compact_token_limit=%d", windows[0]))
@@ -73,6 +69,15 @@ func codexArgsForHome(bin, key, home string, legacyMCP bool, windows ...int) []s
 		return compat.CodexMCPAliases(args)
 	}
 	return args
+}
+
+// codexAppServerScript starts an unmanaged Codex for Assistant or model discovery.
+// An absolute executable bypasses the shell function that forwards the subcommand and configuration.
+func (n *Node) codexAppServerScript(name string) string {
+	if argv, ok := n.codexArgv(name); ok && len(argv) == 1 && filepath.IsAbs(argv[0]) {
+		return scriptPath(argv[0]) + ` app-server "$@"`
+	}
+	return codexShell(n.launcherForScript(name))
 }
 
 // codexShell runs the launcher with `codex` turned into `codex <its flags> app-server <ours>`: the launcher's
@@ -163,7 +168,7 @@ func (n *Node) codexAssistantCommand(shell, launcher string, args []string) *exe
 			script = codexShellRestoreEnv + script
 		}
 	} else {
-		script = codexShell(n.launcherForScript(launcher))
+		script = n.codexAppServerScript(launcher)
 	}
 
 	cmd := exec.Command(shell, append([]string{shellFlag(shell), script, "persona"}, args...)...)

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -185,6 +187,9 @@ func (s *Service) logicalSwitchRoutes() {
 			"supervision_required": role, "blocked_input": s.logicalBlockedInput(ctx, st, c),
 			"direction_clear": enabled && s.directionClearEligible(ctx, id) && s.supportsDirectionClear(physicalMachine)}
 		if enabled && c != nil {
+			if r.URL.Query().Get("agy_fallback_status") == "1" && s.convswitch().AgyFallbackHandoffPending(ctx, machine, id, epoch) {
+				view["agy_fallback_handoff_pending"] = true
+			}
 			if segment, ok := s.autoFresh().LastSegment(ctx, c); ok {
 				view["last_auto_fresh_segment"] = segment.Ordinal
 				view["last_auto_fresh_segment_after_seq"] = segment.Offset
@@ -886,14 +891,12 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 			}
 		}
 		method := "assistant.segment.receipt"
-		var policy string
-		var wireRole assistantwire.SupervisionRole
+		instructions := make(map[string]any)
 		if !claimed {
-			var policyErr error
-			policy, wireRole, policyErr = s.supervisionInstructionsWithRole(ctx, c.MachineID, c.SessionID)
+			policyErr := s.putSupervisionInstructions(ctx, c.MachineID, c.SessionID, instructions)
 			var preparedPolicy string
 			if s.isLeader(ctx, c.SessionID) {
-				preparedPolicy = policy
+				preparedPolicy, _ = instructions["supervision_instructions"].(string)
 			}
 			var won bool
 			won, err = st.ClaimConversationPreparation(ctx, c.MachineID, c.SessionID, op.OperationID, preparedPolicy)
@@ -908,8 +911,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 				method = "assistant.segment.prepare"
 			}
 		}
-		cfg := s.settings(ctx)
-		params := map[string]any{"operation_id": logicalNodeOperation(c, op.OperationID), "launcher": p.Launcher, "model": p.Model, "effort": p.Effort, "permission_mode": p.PermissionMode, "is_main": c.SessionID == cfg.Main}
+		params := map[string]any{"operation_id": logicalNodeOperation(c, op.OperationID), "launcher": p.Launcher, "model": p.Model, "effort": p.Effort, "permission_mode": p.PermissionMode}
 		s.withSwitchExec(ctx, params, p)
 		if err := s.fingerprintSegmentTurn(ctx, params); err != nil {
 			s.logf("[%s] %s: prepared segment's model: %v", c.MachineID, short(c.SessionID), err)
@@ -917,11 +919,9 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		if method == "assistant.segment.prepare" {
 			row, _ := s.session(ctx, c.MachineID, c.SessionID)
 			params["title"] = row.Title
-			// Keep the prepared process on the same policies the first input will carry.
-			putSessionProcessPolicies(cfg, params, s.isLeader(ctx, c.SessionID) || s.isBackground(ctx, c.SessionID))
-			if clear != nil {
-				putMainCompactWindow(cfg, params, true)
-			}
+			params["origin"], params["origin_known"] = s.managerOriginDecision(ctx, c.MachineID, c.SessionID, "", false)
+			maps.Copy(params, instructions)
+			s.putSegmentProcessPolicies(ctx, c, params, clear != nil)
 			if p.ConfigDir != "" {
 				params["config_dir"] = p.ConfigDir
 			}
@@ -931,14 +931,6 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 				return err
 			}
 			params["cwd"] = cwd
-			// A policy change on the first send would recycle a prepared Codex thread before it has a resumable turn.
-			if policy != "" {
-				params["supervision_instructions"] = policy
-			}
-			if wireRole != assistantwire.SupervisionRoleNone {
-				params["supervision_role"] = string(wireRole)
-			}
-			putDirectLeader(params, wireRole == assistantwire.SupervisionRoleLeader && s.leaderDirectOn(ctx, c.SessionID))
 		}
 		// The durable claim allows one start. A saved positive receipt survives
 		// manager and node restarts. The node prepares an empty, private session
@@ -1290,6 +1282,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 			delete(queued.Params, key)
 		}
 		queued.Params["launcher"], queued.Params["model"], queued.Params["effort"], queued.Params["permission_mode"] = a.Launcher, a.Model, a.Effort, a.PermissionMode
+		s.putSegmentProcessPolicies(ctx, c, queued.Params, h.Clear)
 		route := c.Route(a.ID)
 		s.withSwitchExec(ctx, queued.Params, logicalSwitchRequest{Runtime: route.Runtime, Channel: route.Channel, Model: a.Model, Effort: a.Effort})
 		// Fingerprinted like the preparation and a direct send: a choice that no longer checks goes on as before
@@ -1314,7 +1307,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 	}
 	preparedApplied := false
 	if hasHandoff {
-		preparedApplied = s.applyPreparedLeadPolicy(ctx, c.SessionID, queued.Params, h)
+		preparedApplied = h.applyPreparedLeadPolicy(queued.Params, s.isLeader(ctx, c.SessionID))
 		if !h.Clear {
 			text, _ := queued.Params["text"].(string)
 			queued.Params["text"] = renderLogicalHandoff(string(s.lang(ctx)), h.mainHandoff, text)
@@ -1384,7 +1377,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 		operation = c.Switch.OperationID
 	}
 	startupRefused := outcome == "rejected" && logicalStartupRefused(sendErr)
-	if startupRefused && operation == "" {
+	if startupRefused {
 		outcome = db.ConversationDeliveryStartupRefused
 	}
 	if err = delivery.ResolveClaimedConversationDelivery(ctx, c.MachineID, c.SessionID, c.Epoch, *input, operation, outcome); err != nil {
@@ -1396,7 +1389,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 			return err
 		}
 		s.logicalRebind(ctx, next)
-		if operation != "" && outcome == "rejected" && clearIntent(c.Switch) == nil {
+		if operation != "" && (outcome == "rejected" || startupRefused) && clearIntent(c.Switch) == nil {
 			detail := "first turn refused"
 			if sendErr != nil {
 				if text := strings.TrimSpace(logicalSwitchErrorText(sendErr)); text != "" {
@@ -1408,6 +1401,9 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 		}
 	}
 	s.historyWake()
+	if startupRefused || outcome == "rejected" {
+		s.logicalInputFailed(ctx, st, c.MachineID, c.SessionID, input.ClientMsgID)
+	}
 	if startupRefused {
 		s.logf("assistant: queued input %s of %s/%s refused before startup completed", short(input.ClientMsgID), c.MachineID, short(c.SessionID))
 		return nil
@@ -1432,9 +1428,30 @@ func logicalStartupRefused(err error) bool {
 	}
 }
 
+// Prepare, direct sends and queued sends share the public conversation's process
+// settings. Resolve them after routing so queue identity never includes a refresh.
+func (s *Service) putSegmentProcessPolicies(ctx context.Context, c *db.LogicalConversation, p map[string]any, clear bool) {
+	cfg := s.settings(ctx)
+	main := c.SessionID == cfg.Main && c.MachineID == cfg.mainRouteMachine()
+	leader := s.isLeader(ctx, c.SessionID)
+	p["is_main"] = main
+	// A queued source has crossed JSON. Preserve explicit task and routine
+	// attribution in either representation, but reconstruct an empty source.
+	source, _ := p["model_source"].(modelhttp.Source)
+	if raw, ok := p["model_source"].(map[string]any); ok {
+		source.Role, _ = raw["role"].(string)
+	}
+	if strings.TrimSpace(source.Role) == "" {
+		p["model_source"] = s.conversationModelSource(ctx, c.MachineID, c.SessionID)
+	}
+	putSessionProcessPolicies(cfg, p, leader || s.isBackground(ctx, c.SessionID))
+	putMainCompactWindow(cfg, p, leader || clear)
+	s.putCacheKeepalive(ctx, c.MachineID, c.SessionID, main, p)
+}
+
 // Keep the prepared lead's policy for the first input. The current manager role still controls eligibility.
-func (s *Service) applyPreparedLeadPolicy(ctx context.Context, id string, params map[string]any, handoff segmentHandoff) bool {
-	if policy, _ := params["supervision_instructions"].(string); policy != "" && handoff.PreparedSupervision != "" && s.isLeader(ctx, id) {
+func (handoff segmentHandoff) applyPreparedLeadPolicy(params map[string]any, leader bool) bool {
+	if policy, _ := params["supervision_instructions"].(string); policy != "" && handoff.PreparedSupervision != "" && leader {
 		params["supervision_instructions"] = handoff.PreparedSupervision
 		return true
 	}

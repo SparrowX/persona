@@ -106,6 +106,8 @@ export interface Task {
   last_run?: string;
   last_session_id?: string;
   last_status?: string;
+  last_phase?: string;
+  last_phase_at?: string;
   last_error?: string;
   /** A briefing (the default morning and evening routines): the run's fixed part is Persona's `brief` (docs/protocol/protocol.md `/assistant/tasks`). */
   facts?: boolean;
@@ -154,7 +156,21 @@ export function grantKinds(task: Pick<Task, "start_grant">): GrantKind[] {
   });
 }
 
+export interface RunHistory {
+  runs?: Run[];
+  /** Complete, newest first. Older readers only understand the terminal rows in runs. */
+  run_states?: Run[];
+}
+
+export function historyRuns(reply: RunHistory): Run[] {
+  return reply.run_states ?? reply.runs ?? [];
+}
+
 export interface Run {
+  phase?: string;
+  delivery_unknown?: boolean;
+  origin_machine_id?: string;
+  origin_session_id?: string;
   conversation?: "source" | "resumed" | "new";
   conversation_reason?: string;
   compatibility_fallback?: "legacy_task_execution";
@@ -332,10 +348,10 @@ export function nextText(task: Task, now: Date): string {
 
 /** The last run in a few words, null when it never ran: "Last Today 09:03 · Ran". */
 export function lastRunText(task: Task, now: Date): { text: string; failed: boolean } | null {
-  const at = parseTime(task.last_run);
+  const at = parseTime(task.last_phase_at ?? task.last_run);
   if (!at) return null;
-  const word = task.last_status === "failed" ? t("lib-routines.status_failed") : task.last_status === "skipped" ? t("lib-routines.status_skipped") : t("lib-routines.status_ran");
-  return { text: t("lib-routines.last", { moment: momentLabel(at, now), status: word }), failed: task.last_status === "failed" };
+  const run = { status: task.last_status ?? "", phase: task.last_phase };
+  return { text: t("lib-routines.last", { moment: momentLabel(at, now), status: runStatusWord(run) }), failed: runPhase(run) === "failed" };
 }
 
 // ── what a run starts claude with ───────────────────────
@@ -703,16 +719,40 @@ export function upcoming(tasks: Task[], limit = 3): Upcoming[] {
 
 // ── runs ────────────────────────────────────────────────
 
-export function runStatusWord(r: Pick<Run, "status" | "owner_skipped" | "quiet">): string {
-  if (r.status === "skipped" && r.owner_skipped) return t("lib-routines.status_owner_skipped");
-  if (r.status === "ok" && r.quiet) return t("lib-routines.status_quiet");
-  return r.status === "ok" ? t("lib-routines.status_ran") : r.status === "skipped" ? t("lib-routines.status_skipped") : t("lib-routines.status_failed");
+export type RunPhase = "accepted" | "running" | "unconfirmed" | "succeeded" | "failed" | "skipped" | "legacy";
+type RunEvidence = Pick<Run, "status" | "phase" | "delivery_unknown" | "owner_skipped" | "quiet">;
+
+/** Old hubs use ok both at receipt and after completion. Keep their timing, without a success mark. */
+export function runPhase(r: RunEvidence): RunPhase {
+  if (r.delivery_unknown) return "unconfirmed";
+  switch (r.phase) {
+    case "accepted": case "running": case "succeeded": case "failed": case "skipped": case "unconfirmed": return r.phase;
+    case undefined:
+      if (r.status === "failed" || r.status === "skipped") return r.status;
+      if (r.status === "ok") return r.quiet ? "succeeded" : "legacy";
+      return "unconfirmed";
+    default: return "unconfirmed";
+  }
+}
+
+export function runStatusWord(r: RunEvidence): string {
+  switch (runPhase(r)) {
+    case "accepted": return t("lib-routines.status_accepted");
+    case "running": return t("lib-routines.status_running");
+    case "unconfirmed": return t("lib-routines.status_unconfirmed");
+    case "succeeded": return r.quiet ? t("lib-routines.status_quiet") : t("lib-routines.status_succeeded");
+    case "failed": return t("lib-routines.status_failed");
+    case "skipped": return r.owner_skipped ? t("lib-routines.status_owner_skipped") : t("lib-routines.status_skipped");
+    case "legacy": return t("lib-routines.status_ran");
+  }
 }
 
 /** "Run manually" / the error / "On time" / "21 seconds late" / "3 minutes late" / "2 hours late". */
 export function runDetail(r: Run): string {
   let detail: string;
-  if (r.status !== "ok") detail = r.owner_skipped ? runStatusWord(r) : r.error || runStatusWord(r);
+  const phase = runPhase(r);
+  if (phase === "accepted" || phase === "running" || phase === "unconfirmed") detail = runStatusWord(r);
+  else if (phase === "failed" || phase === "skipped") detail = r.owner_skipped ? runStatusWord(r) : r.error || runStatusWord(r);
   else if (r.quiet) detail = r.summary ? `${runStatusWord(r)} · ${r.summary}` : runStatusWord(r);
   else if (r.manual) detail = t("lib-routines.run_manual");
   else {

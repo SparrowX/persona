@@ -63,6 +63,56 @@ func TestWatchCheckMatchBeyondSummaryAcrossChunks(t *testing.T) {
 	}
 }
 
+func TestWatchCheckMatchIsLiteralNotAlternation(t *testing.T) {
+	for _, tc := range []struct {
+		match string
+		want  bool
+	}{
+		{match: "failed", want: true},
+		{match: "succeed|failed|killed|stopped|abort", want: false},
+	} {
+		raw, _ := json.Marshal(proto.RoutineCheckParams{Command: "printf failed", Timeout: 30, Match: tc.match})
+		got, err := executeRoutineCheck(t.Context(), raw, true)
+		if err != nil || got.Matched != tc.want {
+			t.Errorf("match %q: result=%+v err=%v, want matched=%t", tc.match, got, err, tc.want)
+		}
+	}
+}
+
+func TestWatchCheckExplicitPatterns(t *testing.T) {
+	for _, tc := range []struct {
+		any   []string
+		regex string
+		want  bool
+	}{
+		{any: []string{"success", "failed"}, want: true},
+		{any: []string{"success", "cancelled"}},
+		{regex: `(?:success|failed)$`, want: true},
+		{regex: `(?:success|cancelled)$`},
+	} {
+		raw, _ := json.Marshal(proto.RoutineCheckParams{Command: "printf '%s' " + shellQuote(strings.Repeat("x", 3000)+"failed"), Timeout: 30, MatchAny: tc.any, MatchRegex: tc.regex})
+		got, err := executeRoutineCheck(t.Context(), raw, true)
+		if err != nil || got.Matched != tc.want {
+			t.Errorf("%+v: matched=%t, err=%v", tc, got.Matched, err)
+		}
+	}
+	raw, _ := json.Marshal(proto.RoutineCheckParams{Command: "printf must-not-run", Timeout: 30, MatchRegex: "[invalid"})
+	got, err := executeRoutineCheck(t.Context(), raw, true)
+	if err == nil || !strings.Contains(err.Error(), "[invalid") || got.OutputHash != "" {
+		t.Fatalf("invalid regex: %+v %v", got, err)
+	}
+}
+
+func TestWatchCheckAnyAcrossChunks(t *testing.T) {
+	out := routineCheckOutput{marker: []byte("boundary"), digest: sha256.New(), matchAny: []string{"ok", "finished"}, matchTail: 7}
+	for _, part := range []string{"startupboundary" + strings.Repeat("x", 4096) + "fin", "ished"} {
+		_, _ = out.Write([]byte(part))
+	}
+	if !out.matched || len(out.summary) != 2048 {
+		t.Fatal("any-of missed a split match beyond the summary")
+	}
+}
+
 func TestWatchCheckRefusesNinthExecution(t *testing.T) {
 	for i := 0; i < proto.WatchCheckConcurrency; i++ {
 		watchCheckSlots <- struct{}{}

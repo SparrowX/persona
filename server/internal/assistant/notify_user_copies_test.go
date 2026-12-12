@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -124,8 +125,8 @@ func TestNotifyUserCopyNotConfirmedInTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		<-entered
-		if waited := time.Since(start); waited != notifyCopyWait {
-			t.Fatalf("waited %v for the copy, want %v", waited, notifyCopyWait)
+		if waited := time.Since(start); waited != pushgrade.NotifyCopyWait {
+			t.Fatalf("waited %v for the copy, want %v", waited, pushgrade.NotifyCopyWait)
 		}
 		want := i18n.T(l, "assistant-notify.then", i18n.Args{"first": i18n.T(l, "assistant-notify.no_device_copied"),
 			"second": i18n.T(l, "assistant-notify.copy_pending", i18n.Args{"name": i18n.T(l, "assistant-channels_runs.feishu")})})

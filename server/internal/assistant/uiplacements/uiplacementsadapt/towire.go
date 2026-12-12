@@ -60,15 +60,22 @@ type entryWire struct {
 	value assistantwire.UIPlacementEntry
 }
 
-func (v *entryWire) VisitEntry(key uiplacements.Key, binding opt.Option[uiplacements.Binding], visibility opt.Option[uiplacements.Visibility]) {
+func (v *entryWire) VisitEntry(key uiplacements.Key, binding opt.Option[uiplacements.Binding]) {
 	v.value.ID = assistantwire.UIPlacementID(key.Wire())
 	binding.Match(func(value uiplacements.Binding) {
 		b := bindingWire{value: assistantwire.UIPlacementBinding{Hosts: []string{}}}
 		value.Accept(&b)
 		v.value.Binding = &b.value
 	}, func() {})
+}
+
+func (v *entryWire) VisitPresentation(visibility opt.Option[uiplacements.Visibility], slot opt.Option[uiplacements.Slot], variant opt.Option[uiplacements.EntryVariant]) {
 	visibility.Match(func(value uiplacements.Visibility) {
 		v.value.Visibility = assistantwire.UIPlacementVisibility(value.Wire())
+	}, func() {})
+	slot.Match(func(value uiplacements.Slot) { v.value.Slot = assistantwire.UIPlacementSlotID(value.Wire()) }, func() {})
+	variant.Match(func(value uiplacements.EntryVariant) {
+		v.value.Variant = assistantwire.UIPlacementEntryVariantID(value.Wire())
 	}, func() {})
 }
 

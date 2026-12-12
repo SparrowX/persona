@@ -13,6 +13,7 @@ import { cx, Menu, useMenu, type MenuItem } from "../atoms";
 import { Icon } from "../icons";
 import { PriceDetails } from "./Price";
 import { ProviderMark } from "./ProviderMark";
+import { AgyProfileBadge } from "./AgyProfileBadge";
 import { SpeedMark } from "./SpeedMark";
 
 /** The left column's entry for the saved setups (favorites, then recent) and the presets. */
@@ -154,7 +155,10 @@ export function LauncherColumn({
         className={cx(ENTRY, chosen && "bg-hover-2 font-medium", why && !chosen && "text-ink-3", hideable && "flex-1 group-hover/side:pr-6 group-focus-within/side:pr-6 [@media(pointer:coarse)]:pr-6")}
       >
         <ProviderMark engine={p.engine} label={p.engineLabel} size={16} />
-        <span className="min-w-0 flex-1 truncate">{label}</span>
+        <span className="min-w-0 flex-1 flex items-center gap-1">
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          <AgyProfileBadge id={p.id} engine={p.engine} />
+        </span>
         {current && <span aria-label={t("ui-modelpanel.current_launcher")} title={t("ui-modelpanel.current_launcher")} className="size-1.5 shrink-0 rounded-full bg-accent" />}
         {quota && (
           <span

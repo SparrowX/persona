@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/secrets"
 	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -36,9 +37,10 @@ import (
 //     remembered answer or an older hub can only say no. "Always" keeps an Always rule per reference × launcher ×
 //     computer (extmgr secret_handoff_rules.go), and a later hand-off they all cover asks nothing.
 //   - After the approval (handoffResolve, handoffValues.stage): the values are resolved (purpose agent_run, approved by
-//     the device or "rule"), sealed to a one-time key of the node and staged there over the manager's own connection
-//     (secret.stage), and the start carries the ticket alone. They are never in the model's context, the tool's
-//     answer, a log or an error, and the manager's copies are zeroed once the start is sent.
+//     the device or "rule") and checked before the start's to-do is made, so one that fails leaves nothing behind
+//     (#30248); right before the start they are sealed to a one-time key of the node and staged there over the
+//     manager's own connection (secret.stage), and the start carries the ticket alone. They are never in the model's
+//     context, the tool's answer, a log or an error, and the manager's copies are zeroed once the start is sent.
 
 // handoffSecrets is what a hand-off asks of the provider extensions (extmgr.Manager).
 type handoffSecrets interface {
@@ -63,14 +65,6 @@ var errHandoffElsewhere = i18n.Err("hub-secret_handoff.approve_elsewhere")
 // handoffCardWait is how long a hand-off card waits for its answer.
 var handoffCardWait = 10 * time.Minute
 
-// The statuses of a variable in agent_start's answer.
-const (
-	handoffGranted  = "granted"
-	handoffDeclined = "declined"
-	handoffExpired  = "expired"
-	handoffFailed   = "failed"
-)
-
 // handoffVar is one variable to hand over.
 type handoffVar struct {
 	Name, Reference string
@@ -86,19 +80,6 @@ type secretHandoff struct {
 	launcherKind  proto.HandoffLauncherKind
 	launcherShown string
 	vars          []handoffVar
-}
-
-// handoffResult is one variable's outcome, for the model: never a value or a reference.
-type handoffResult struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Code   string `json:"code,omitempty"`
-}
-
-// handoffAnswer is agent_start's answer when the hand-off stopped the start.
-func handoffAnswer(results []handoffResult, why string) string {
-	b, _ := json.Marshal(results)
-	return why + " No agent was started. secret_env: " + string(b)
 }
 
 func (s *Service) handoffSecrets() handoffSecrets {
@@ -685,40 +666,29 @@ type handoffValues struct {
 	env     []proto.SecretEnvVar
 }
 
-// handoffResolve resolves h's values, approved by approvedBy. A variable that fails stops the start: the answer says
-// which, with its provider's code.
+// handoffResolve resolves and checks h's values, approved by approvedBy. A variable that fails stops the start: the
+// answer (secrets.HandoffCheck) names each one with its cause in words and its code, and marks the others not_handed
+// (nothing was handed over), never with a value.
 func (s *Service) handoffResolve(ctx context.Context, h *secretHandoff, approvedBy string) (*handoffValues, string) {
 	hs := s.handoffSecrets()
 	out := &handoffValues{s: s, machine: h.machine}
-	results := make([]handoffResult, 0, len(h.vars))
-	failed := false
+	var check secrets.HandoffCheck
 	for _, v := range h.vars {
+		code := ""
 		if p, ok := hs.SecretProviderOf(v.Reference); !ok || p.Extension != v.Provider.Extension {
 			// The provider the card named was switched off or another claims the scheme now: not the one approved.
-			failed = true
-			results = append(results, handoffResult{Name: v.Name, Status: handoffFailed, Code: "provider_changed"})
-			continue
-		}
-		val, err := hs.ResolveSecret(ctx, v.Reference, wire.SecretPurpose{Kind: "agent_run", ID: h.launcher, Machine: h.machine}, approvedBy)
-		code := sharedelegation.ValidateSecretValue(val)
-		if err != nil {
-			code = "failed"
-			var se *extmgr.SecretError
-			if errors.As(err, &se) {
-				code = se.Code
+			code = "provider_changed"
+		} else {
+			val, err := hs.ResolveSecret(ctx, v.Reference, wire.SecretPurpose{Kind: "agent_run", ID: h.launcher, Machine: h.machine}, approvedBy)
+			if code = secrets.HandoffValueCode(val, err); code == "" {
+				out.env = append(out.env, proto.SecretEnvVar{Name: v.Name, Value: []byte(val)})
 			}
 		}
-		if code != "" {
-			failed = true
-			results = append(results, handoffResult{Name: v.Name, Status: handoffFailed, Code: code})
-			continue
-		}
-		out.env = append(out.env, proto.SecretEnvVar{Name: v.Name, Value: []byte(val)})
-		results = append(results, handoffResult{Name: v.Name, Status: handoffGranted})
+		check.Note(v.Name, code, v.Provider.Name)
 	}
-	if failed {
+	if answer := check.Answer(); answer != "" {
 		out.wipe()
-		return nil, handoffAnswer(results, "A secret could not be read from its provider after the approval.")
+		return nil, answer
 	}
 	return out, ""
 }
@@ -756,12 +726,11 @@ func (v *handoffValues) wipe() {
 }
 
 func (h *secretHandoff) granted(approvedBy string) string {
-	results := make([]handoffResult, 0, len(h.vars))
+	names := make([]string, 0, len(h.vars))
 	for _, v := range h.vars {
-		results = append(results, handoffResult{Name: v.Name, Status: handoffGranted})
+		names = append(names, v.Name)
 	}
-	b, _ := json.Marshal(results)
-	return sharedelegation.FormatHandoffGranted(b, approvedBy)
+	return secrets.HandoffGranted(names, approvedBy)
 }
 
 func checkSecretEnvArg(args json.RawMessage) error { return sharedelegation.CheckSecretEnvArg(args) }

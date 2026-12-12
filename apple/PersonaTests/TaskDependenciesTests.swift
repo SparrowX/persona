@@ -214,7 +214,7 @@ struct TaskDependenciesTests {
         func meta(_ entry: DispatchedTasks.Entry = entry, todo: TodoItem? = todo, failure: String? = nil,
                   waitingFor: [String]?) -> DispatchHandoffCard.Meta {
             DispatchHandoffCard.resolveUnstartedMeta(entry: entry, todo: todo, superseded: nil, startFailureCard: failure,
-                                                     fallbackFailure: nil, hasLoadedTodos: true, waitingFor: waitingFor)
+                                                     fallbackFailure: nil, sync: .init(loaded: true), waitingFor: waitingFor)
         }
         #expect(meta(waitingFor: ["Organize the test data"]) == .waitingPrerequisites(["Organize the test data"]))
         #expect(meta(waitingFor: []) == .waitingPrerequisites([]))

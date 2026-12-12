@@ -20,6 +20,7 @@ import { t } from "../../i18n";
 import { Button, cx, Pill, Spinner, toast } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { ROW_ICON, ViewMarkdown } from "./ViewBody";
+import { useImage } from "./ViewBody6";
 import { nativeIcon } from "../../ui/ExtensionNative";
 import { scopeLocal, useNativeState, type NativeLocal } from "./native-state";
 import "./code-view.css";
@@ -76,32 +77,59 @@ const iconOf = (name?: string): IconName | undefined => {
 
 // ── header ────────────────────────────────────────────
 
-export function Header({ item, native = false }: { item: UIItem; native?: boolean }) {
+export function Header({ item, native = false, onImageFailed }: { item: UIItem; native?: boolean; onImageFailed?: () => void }) {
+  // UI version 16: cover thumbnail is mutually exclusive with avatar and omitted on native stream protocol 1.
+  const thumbnail = !native && !item.avatar ? item.thumbnail : undefined;
+  const thumb = useImage(thumbnail, onImageFailed);
+  const hasThumb = !!thumb.url;
+  const wideThumb = hasThumb && thumbnail?.aspect === "wide";
   return (
-    <div className="flex gap-3 px-4 py-4 sm:px-5">
-      {item.avatar && <Avatar avatar={item.avatar} name={item.title ?? ""} size={40} />}
-      <div className="min-w-0 flex-1">
-        <h2 className="text-[18px] leading-snug font-semibold break-words text-ink select-text sm:text-[20px]">{item.title}</h2>
-        {item.subtitle && <p className="mt-0.5 truncate text-[12.5px] text-ink-3 select-text">{item.subtitle}</p>}
-        {(item.badges?.length || item.facts?.length) && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-x-3.5 gap-y-1.5">
-            {item.badges?.map((b, i) => (
-              <Pill key={`b${i}`} tone={PILL[toneOf(b.tone)]}>
-                {b.text}
-              </Pill>
-            ))}
-            {item.facts?.map((f, i) => {
-              const icon = native && f.icon ? nativeIcon(f.icon) : iconOf(f.icon);
-              return (
-                <span key={`f${i}`} className="flex min-w-0 items-center gap-1 text-[12.5px] whitespace-nowrap text-ink-2" title={f.label}>
-                  {icon && <Icon name={icon} size={13} className="shrink-0 text-ink-3" />}
-                  {f.label && !icon && <span className="text-ink-3">{f.label}</span>}
-                  <span className="truncate font-medium text-ink select-text">{f.value}</span>
-                </span>
-              );
-            })}
-          </div>
+    <div className="@container">
+      <div className={cx("flex px-4 py-4 sm:px-5", wideThumb ? "flex-col gap-3.5 @md:flex-row @md:items-start @md:gap-4" : hasThumb ? "items-start gap-3.5 @md:gap-4" : "gap-3")}>
+        {item.avatar && <Avatar avatar={item.avatar} name={item.title ?? ""} size={40} />}
+        {hasThumb && (
+          <span
+            data-header-thumbnail={wideThumb ? "wide" : "square"}
+            className={cx(
+              "block shrink-0 overflow-hidden rounded-control bg-inset shadow-hairline",
+              wideThumb ? "aspect-video w-full @md:w-44 @lg:w-48" : "aspect-square size-20 @md:size-24",
+            )}
+          >
+            <img
+              src={thumb.url}
+              alt=""
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+              onError={thumb.onError}
+              className="size-full object-cover"
+            />
+          </span>
         )}
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[18px] leading-snug font-semibold break-words text-ink select-text sm:text-[20px]">{item.title}</h2>
+          {item.subtitle && <p className="mt-1 line-clamp-3 text-[12.5px] leading-relaxed break-words whitespace-normal text-ink-3 select-text">{item.subtitle}</p>}
+          {(item.badges?.length || item.facts?.length) && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-3.5 gap-y-1.5">
+              {item.badges?.map((b, i) => (
+                <Pill key={`b${i}`} tone={PILL[toneOf(b.tone)]}>
+                  {b.text}
+                </Pill>
+              ))}
+              {item.facts?.map((f, i) => {
+                const icon = native && f.icon ? nativeIcon(f.icon) : iconOf(f.icon);
+                return (
+                  <span key={`f${i}`} className="flex min-w-0 items-center gap-1 text-[12.5px] whitespace-nowrap text-ink-2" title={f.label}>
+                    {icon && <Icon name={icon} size={13} className="shrink-0 text-ink-3" />}
+                    {f.label && !icon && <span className="text-ink-3">{f.label}</span>}
+                    <span className="truncate font-medium text-ink select-text">{f.value}</span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ package archguard
 
 import (
 	"encoding/json"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -49,7 +50,7 @@ func serverGoFiles(t *testing.T) []goFile {
 var serverGoFilesOnce = sync.OnceValues(func() ([]goFile, error) { return readGoFiles(filepath.Join("..", "..")) })
 
 // scanGoFiles reads the imports of every .go file under root (the server module's root), testdata, vendor and hidden
-// directories left out.
+// directories left out except under extensions, where even explicitly imported packages must be portable.
 func scanGoFiles(t *testing.T, root string) []goFile {
 	t.Helper()
 	files, err := readGoFiles(root)
@@ -62,13 +63,15 @@ func scanGoFiles(t *testing.T, root string) []goFile {
 func readGoFiles(root string) ([]goFile, error) {
 	var out []goFile
 	fset := token.NewFileSet()
+	extensions := filepath.Join(root, "extensions") + string(filepath.Separator)
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if path != root && (name == "testdata" || name == "vendor" || name == "node_modules" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+			if path != root && !strings.HasPrefix(path, extensions) && (name == "testdata" || name == "vendor" ||
+				name == "node_modules" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -90,6 +93,32 @@ func readGoFiles(root string) ([]goFile, error) {
 		return nil
 	})
 	return out, err
+}
+
+func standardExtensionImportProblems(files []goFile) []string {
+	var problems []string
+	for _, file := range files {
+		if !under(file.pkg, "extensions") {
+			continue
+		}
+		for _, dep := range file.imports {
+			if under(dep, repoPath+"sdk/go") {
+				continue
+			}
+			pkg, err := build.Import(dep, "", build.FindOnly|build.IgnoreVendor)
+			if err != nil || !pkg.Goroot {
+				problems = append(problems, "server/"+file.pkg+"/"+file.name+" imports "+dep+
+					": standard built-in extensions may import only the Go standard library and public sdk/go/*")
+			}
+		}
+	}
+	return problems
+}
+
+func TestStandardExtensionImports(t *testing.T) {
+	for _, problem := range standardExtensionImportProblems(serverGoFiles(t)) {
+		t.Error(problem)
+	}
 }
 
 // coreModuleImports are the core's imports of a module, as "<package> <module package>" (a test file's as
@@ -261,6 +290,21 @@ func TestModuleGuardsSeeEveryBuild(t *testing.T) {
 		}
 	}
 	imp := func(p string) string { return strconv.Quote(modulePath + p) }
+	t.Run("standard extensions use only public imports", func(t *testing.T) {
+		write("extensions/sample/nested/main_windows.go", "package nested\nimport (\n\t_ \"net/http\"\n\t_ \""+
+			repoPath+"sdk/go/wire\"\n\t_ "+imp("internal/hub")+"\n)")
+		write("extensions/sample/main_test.go", "package sample\nimport _ \"example.com/private\"")
+		write("extensions/sample/other.go", "package sample\nimport _ \""+repoPath+"sdk/goextra\"")
+		write("extensions/testdata/sample.go", "package sample\nimport _ \"local/private\"")
+		write("extensions_other/main.go", "package other\nimport _ "+imp("internal/hub"))
+		problems := standardExtensionImportProblems(scanGoFiles(t, root))
+		if len(problems) != 4 || !strings.Contains(problems[0], "main_test.go imports example.com/private") ||
+			!strings.Contains(problems[1], "extensions/sample/nested/main_windows.go imports "+modulePath+"internal/hub") ||
+			!strings.Contains(problems[2], "other.go imports "+repoPath+"sdk/goextra") ||
+			!strings.Contains(problems[3], "testdata/sample.go imports local/private") {
+			t.Fatalf("unexpected standard extension import problems: %q", problems)
+		}
+	})
 	write("internal/assistant/core_only.go", "//go:build persona_core_only\n\npackage assistant\n\nimport _ "+imp("internal/modules/briefing")+"\n")
 	write("internal/assistant/task/events/import_windows.go", "package events\n\nimport _ "+imp("internal/modules/all")+"\n")
 	write("internal/assistant/x_test.go", "package assistant\n\nimport _ "+imp("internal/modules/all")+"\n")

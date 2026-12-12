@@ -322,12 +322,12 @@ func TestResolveInteractionSessionTitleNilHubAndZeroIOHotPath(t *testing.T) {
 	hot := withKnowledge(&Service{hub: hubSpy, devs: devs})
 	var fn func() Store = func() Store { return storeSpy }
 	hot.storeFn.Store(&fn)
-	hot.prefs.cached = &Settings{
+	hot.prefs.cached = new(storedSettings{}.With(Settings{
 		MachineID:     "mac",
 		Main:          "main-chat",
 		MainMachineID: "mac",
 		Leaders:       []string{"dir-1", "leader-no-rec", "main-chat"},
-	}
+	}))
 	hot.titles.loaded = true
 	hot.titles.m = map[string]*convTitle{
 		"dir-1": {Title: "Stored conv title", MachineID: "mac"},

@@ -1,4 +1,4 @@
-import type { ModelRoles } from "./model-profiles";
+import type { ModelProfileTier, ModelProfileTierCandidate, ModelRoles } from "./model-profiles";
 import { stripToolResultTimestampHeaders } from "./turns";
 
 export interface RoleIdentity {
@@ -15,6 +15,34 @@ export function normalizeRoleHandle(value: unknown): string | undefined {
 }
 
 export const roleMention = (name: string): string => `@${name.trim().replace(/^@+/, "")}`;
+
+export type RoleDelegationMode = "prefer" | "always";
+
+/** The role's delegation mode; an absent or unknown stored value is the default "prefer". */
+export function roleDelegationMode(role?: Pick<ModelProfileTier, "delegation_mode">): RoleDelegationMode {
+  return role?.delegation_mode === "always" ? "always" : "prefer";
+}
+
+/** The fallback policy the role editor should show; an absent value is the default quota-aware "pace". */
+export function roleFallbackPolicy(role?: Pick<ModelProfileTier, "candidate_policy">): "pace" | "ordered" {
+  return role?.candidate_policy === "ordered" ? "ordered" : "pace";
+}
+
+/**
+ * Whether a fallback chain shares one point of failure: every candidate on the same source, or every named model
+ * identical. It is advisory only: a shared-source chain can still be saved.
+ */
+export function fallbackDiversityIssue(
+  candidates: Pick<ModelProfileTierCandidate, "launcher" | "model">[],
+): "source" | "model" | undefined {
+  const filled = candidates.filter((candidate) => Boolean(candidate.launcher || candidate.model));
+  if (filled.length < 2) return;
+  const launchers = new Set(filled.map((candidate) => candidate.launcher).filter(Boolean));
+  if (launchers.size === 1) return "source";
+  const models = filled.map((candidate) => candidate.model?.trim()).filter(Boolean);
+  if (models.length === filled.length && new Set(models).size === 1) return "model";
+  return;
+}
 
 /** Undefined means the live catalog has yet to answer. Null means the hub has no role catalog. */
 export function resolveCollaborationRole(identity: RoleIdentity, catalog?: ModelRoles | null) {

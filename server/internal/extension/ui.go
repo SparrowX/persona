@@ -146,9 +146,10 @@ var UIIcons = wire.NavIcons
 // graph (#9727); 11 a scene (#12544); 12 a map (#14730); 13 a code's navigate, go to definition; 14 reactive
 // DataModel, $expr bindings, Action.set, display_mode, and cell_strip / matrix_grid / diagram / formula / control_bar
 // primitives; 15 conditional visibility, graph edge labels and tones, graph steps, and sortable tables with sparse
-// cell styles; 16 a header's thumbnail. An app says which it draws (context.ui_version, 1 when it says nothing);
+// cell styles; 16 a header's thumbnail; 17 a chart's reference lines and bands, a series' own kind and axis, the right
+// axis's unit and missing points (#30085). An app says which it draws (context.ui_version, 1 when it says nothing);
 // the hub leaves out of a View what the app does not know, or draws it with what it knows (Fit).
-const UIVersion = 16
+const UIVersion = 17
 
 // PageSlot says whether placement is the extension's own page: extension_page, or plugin_page as it was called.
 func PageSlot(placement string) bool {
@@ -204,14 +205,15 @@ type UIParams struct {
 	Placement    string `json:"placement"`
 	Size         string `json:"size"`
 	// UIVersion is what the app that asks draws (UIVersion at most): a plugin may draw an older app something it knows.
-	UIVersion      int                 `json:"ui_version"`
-	TZ             string              `json:"tz,omitempty"`     // the user's time zone ("Asia/Shanghai"); "" when unknown
-	Locale         string              `json:"locale,omitempty"` // the app's language ("zh-Hans-CN")
-	Platform       string              `json:"platform,omitempty"`
-	ViewerDeviceID wire.ViewerDeviceID `json:"viewer_device_id,omitempty"` // authenticated viewing device id (dev_<12hex>), omitted when unknown
-	Machine        *UIMachine          `json:"machine,omitempty"`
-	Launcher       *UILauncher         `json:"launcher,omitempty"`
-	Item           *UIInboxItem        `json:"item,omitempty"`
+	UIVersion                 int                          `json:"ui_version"`
+	ConversationPresentations []wire.WorkspacePresentation `json:"conversation_presentations,omitempty"`
+	TZ                        string                       `json:"tz,omitempty"`     // the user's time zone ("Asia/Shanghai"); "" when unknown
+	Locale                    string                       `json:"locale,omitempty"` // the app's language ("zh-Hans-CN")
+	Platform                  string                       `json:"platform,omitempty"`
+	ViewerDeviceID            wire.ViewerDeviceID          `json:"viewer_device_id,omitempty"` // authenticated viewing device id (dev_<12hex>), omitted when unknown
+	Machine                   *UIMachine                   `json:"machine,omitempty"`
+	Launcher                  *UILauncher                  `json:"launcher,omitempty"`
+	Item                      *UIInboxItem                 `json:"item,omitempty"`
 }
 
 // BadgeEvent is ui.badge, sent by a plugin: the badge on its nav_page's entry (no text clears it).

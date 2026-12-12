@@ -266,8 +266,10 @@ func TestLegacyBranchKeyNames(t *testing.T) {
 
 	// Work Guide flags the catalog members; a clean round removes task_plan and grant-safe tools from the flag.
 	p = decide(legacyFacts{deferring: true, guide: true})
-	if _, g := mark(p, "todo_get"); !g {
-		t.Error("workGuide: todo_get must be WorkGuideTool")
+	for _, name := range []string{"task_get", "task_list", "todo_get"} {
+		if _, g := mark(p, name); !g {
+			t.Errorf("workGuide: %s must be WorkGuideTool", name)
+		}
 	}
 	if _, g := mark(p, "inbox_move"); g {
 		t.Error("workGuide: inbox_move must not be WorkGuideTool")

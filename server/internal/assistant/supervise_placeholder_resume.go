@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -251,13 +252,13 @@ func (s *Service) placeholderTargetState(ctx context.Context, t Todo, last proto
 			target, found = c, true
 			if c.Starting || c.State == proto.StateWorking || c.Status == proto.StatusWorking ||
 				c.State == proto.StateNeedsYou || c.PendingInteractions > 0 ||
-				len(c.Queued) > 0 || c.QueuedRelayed > 0 || (c.Undelivered != nil && len(*c.Undelivered) > 0) {
+				len(c.Queued) > 0 || c.QueuedRelayed > 0 || logicalrow.HasPendingInput(&c) {
 				return proto.Session{}, placeholderDefer
 			}
 			continue
 		}
 		if !taskAgentSettledIn(t, active, c) || c.Starting ||
-			len(c.Queued) > 0 || c.QueuedRelayed > 0 || (c.Undelivered != nil && len(*c.Undelivered) > 0) {
+			len(c.Queued) > 0 || c.QueuedRelayed > 0 || logicalrow.HasPendingInput(&c) {
 			return proto.Session{}, placeholderDefer
 		}
 	}

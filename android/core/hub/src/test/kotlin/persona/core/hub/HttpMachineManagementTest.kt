@@ -38,6 +38,18 @@ class HttpMachineManagementTest {
         assertEquals("not_movable", refused.code)
     }
 
+    @Test fun gatewayQuotasKeepPartialFailuresAndIgnoreLauncherMetadata() = withHub { server, machines ->
+        server.enqueue(MockResponse().setBody("""{"gateways":[
+            {"launchers":[{"name":"one"},{"name":"two"}],"quota":{"gateway":"example","budget":[{"used_ratio":0.8}]}},
+            {"error":"offline"}]}"""))
+        val answers = machines.gatewayQuotas()
+        assertEquals("/api/v1/launchers/quotas", server.takeRequest().path)
+        assertEquals(0.8, answers.first().quota?.budget?.single()?.usedRatio)
+        assertEquals("offline", answers.last().error)
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertEquals(404, (runCatching { machines.gatewayQuotas() }.exceptionOrNull() as HubFailure).status)
+    }
+
     @Test fun herdrStatusUsesTheDedicatedGet() = withHub { server, machines ->
         server.enqueue(MockResponse().setBody("""{"autostart":true,"running":false,"known":true}"""))
         assertEquals(HerdrState(true, false, true), machines.herdr("desk"))
@@ -475,8 +487,10 @@ class HttpModelConfigurationTest {
 
     @Test fun loadsAndPatchesOnePurposeWithNullAndRevision() = withHub { server, models ->
         server.enqueue(MockResponse().setBody("""{"purposes":[],"providers":[]}"""))
+        server.enqueue(MockResponse().setBody("""{"purposes":[]}"""))
         assertTrue(models.catalog().purposes.isEmpty())
         assertEquals("/api/v1/model-config", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/model-config?view=inheritance", (server.takeRequest().path).zhAny())
         server.enqueue(MockResponse().setBody(detail))
         val purpose = models.purpose("lark.agent").purpose
         assertEquals("/api/v1/model-config/purposes/lark.agent", (server.takeRequest().path).zhAny())

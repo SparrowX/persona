@@ -193,7 +193,7 @@ func TestSettingsSkillSyncFollowsSelection(t *testing.T) {
 	var legacyList string
 	var legacyStamps []string
 	for _, enabled := range []bool{false, true, false} {
-		selection.SettingsV2 = enabled
+		selection.SettingsSkill = enabled
 		var stamps []string
 		for _, dir := range []string{claude, codex} {
 			if err := Sync(dir, user, selection, t.Logf); err != nil {
@@ -225,7 +225,7 @@ func TestSettingsSkillSyncFollowsSelection(t *testing.T) {
 		}
 		listed := List(user, selection)
 		if got := slices.ContainsFunc(listed, func(s Skill) bool { return s.Name == settingsSkillName && s.Source == "builtin" }); got != enabled {
-			t.Fatalf("settings_v2=%t, List contains guide: %t", enabled, got)
+			t.Fatalf("SettingsSkill=%t, List contains guide: %t", enabled, got)
 		}
 		entries, err := LocalCatalog([]Root{{Path: claude, Source: "project"}, {Path: codex, Source: "project"}})
 		if err != nil {
@@ -233,7 +233,7 @@ func TestSettingsSkillSyncFollowsSelection(t *testing.T) {
 		}
 		entries = slices.DeleteFunc(entries, func(e Entry) bool { return e.Name != settingsSkillName })
 		if enabled && len(entries) != 1 || !enabled && len(entries) != 0 {
-			t.Fatalf("settings_v2=%t, native catalog entries: %+v", enabled, entries)
+			t.Fatalf("SettingsSkill=%t, native catalog entries: %+v", enabled, entries)
 		}
 		if !enabled {
 			encoded, err := json.Marshal(listed)
@@ -243,16 +243,77 @@ func TestSettingsSkillSyncFollowsSelection(t *testing.T) {
 			if legacyStamps == nil {
 				legacyList, legacyStamps = string(encoded), stamps
 			} else if string(encoded) != legacyList || !slices.Equal(stamps, legacyStamps) {
-				t.Fatal("turning off Settings v2 changed the legacy skill list or installation stamps")
+				t.Fatal("disabling the settings guide changed the legacy skill list or installation stamps")
 			}
 		}
+	}
+}
+
+func TestSettingsSkillYieldsToOverrides(t *testing.T) {
+	for _, source := range []string{"user", "plugin"} {
+		t.Run(source, func(t *testing.T) {
+			cwd, user, plugins := t.TempDir(), t.TempDir(), t.TempDir()
+			t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", plugins)
+			selection := Selection{SettingsSkill: true}
+			var want string
+			if source == "user" {
+				skill(t, user, settingsSkillName, "My guide")
+				want = readString(t, filepath.Join(user, settingsSkillName, "SKILL.md"))
+			} else {
+				want = "Extension guide"
+				guide := PluginSkill{Name: settingsSkillName, Plugin: "example", Digest: "v1", Files: map[string][]byte{"SKILL.md": []byte(want)}}
+				if need, err := ApplyPlugins(plugins, []PluginSkill{guide}); err != nil || len(need) != 0 {
+					t.Fatal(need, err)
+				}
+			}
+			for _, root := range []string{".claude", ".agents"} {
+				dir := filepath.Join(cwd, root, "skills")
+				if err := Sync(dir, user, selection, t.Logf); err != nil {
+					t.Fatal(err)
+				}
+				if got := readString(t, filepath.Join(dir, settingsSkillName, "SKILL.md")); got != want {
+					t.Fatalf("%s: expected %s guide, got %q", root, source, got)
+				}
+			}
+			var sources []string
+			for _, entry := range List(user, selection) {
+				if entry.Name == settingsSkillName {
+					sources = append(sources, entry.Source)
+				}
+			}
+			if !slices.Equal(sources, []string{source}) || SettingsSkillReady(cwd) {
+				t.Fatalf("expected only the %s guide, got %v, managed: %t", source, sources, SettingsSkillReady(cwd))
+			}
+		})
+	}
+}
+
+func TestSettingsSkillLinkRequiresInstalledGuide(t *testing.T) {
+	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
+	cwd, user := t.TempDir(), t.TempDir()
+	claude := filepath.Join(cwd, ".claude", "skills")
+	codex := filepath.Join(cwd, ".agents", "skills")
+	selection := Selection{SettingsSkill: true}
+	for _, dir := range []string{claude, codex} {
+		if err := Sync(dir, user, selection, t.Logf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(claude, settingsSkillName, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Sync(codex, user, selection, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(codex, settingsSkillName)); !os.IsNotExist(err) || SettingsSkillReady(cwd) {
+		t.Fatalf("missing managed file still considered installed: link error %v", err)
 	}
 }
 
 func TestSettingsSkillSyncKeepsLocalReplacement(t *testing.T) {
 	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
 	dir, user := t.TempDir(), t.TempDir()
-	if err := Sync(dir, user, Selection{SettingsV2: true}, t.Logf); err != nil {
+	if err := Sync(dir, user, Selection{SettingsSkill: true}, t.Logf); err != nil {
 		t.Fatal(err)
 	}
 	at := filepath.Join(dir, settingsSkillName)
@@ -263,11 +324,11 @@ func TestSettingsSkillSyncKeepsLocalReplacement(t *testing.T) {
 	path := filepath.Join(at, "SKILL.md")
 	want := readString(t, path)
 	for _, enabled := range []bool{false, true} {
-		if err := Sync(dir, user, Selection{SettingsV2: enabled}, t.Logf); err != nil {
+		if err := Sync(dir, user, Selection{SettingsSkill: enabled}, t.Logf); err != nil {
 			t.Fatal(err)
 		}
 		if got := readString(t, path); got != want {
-			t.Fatalf("settings_v2=%t replaced the local skill", enabled)
+			t.Fatalf("SettingsSkill=%t replaced the local skill", enabled)
 		}
 	}
 }

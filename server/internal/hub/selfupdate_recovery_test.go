@@ -400,7 +400,7 @@ func TestDevelopmentFailedRestoreRetainsRecovery(t *testing.T) {
 	u.rollback(p, "fixture: missing preimage")
 	// A refused retry of the same build also must not delete retained staging.
 	u.installCandidate(context.Background(), false, &update.Published{
-		Manifest: &update.Manifest{Build: p.ToBuild}, Development: p.Development})
+		Manifest: &update.Manifest{Build: p.ToBuild}, Development: p.Development}, nil)
 	// A normal startup must not discard material retained by a failed restore.
 	u.pruneDownloads(0)
 	for _, path := range []string{update.PendingPath(u.dir), update.DevelopmentAdoptionPath(u.dir), artifact} {

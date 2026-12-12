@@ -137,6 +137,10 @@ func TestReadonlyReportingSocketToolGate(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux Codex reporting channel")
 	}
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	if _, err := ensureLaunchKey(nodeclient.LaunchKeyPath()); err != nil {
+		t.Fatal(err)
+	}
 	n, hub := runtimeNode(t)
 	const verified = "50000000-0000-4000-8000-000000000001"
 	n.panes = map[string]string{"w1:p2": verified, "w1:p3": "fake-session"}
@@ -227,6 +231,9 @@ func TestReadonlyReportingWorkerMCP(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	t.Setenv("PERSONA_HOME", home)
+	if _, err := ensureLaunchKey(nodeclient.LaunchKeyPath()); err != nil {
+		t.Fatal(err)
+	}
 	socket := nodeclient.SocketPath()
 	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
 		t.Fatal(err)

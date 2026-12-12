@@ -51,7 +51,8 @@ func autoRetryableStart(err error) bool {
 		reqBlocked *requestBlocked
 		problem    *taskworkspace.Problem
 	)
-	if errors.As(err, &blocked) || errors.As(err, &quota) || errors.As(err, &quotaState) || errors.As(err, &wsWait) ||
+	var duplicate *errDuplicateQueuedStart
+	if errors.As(err, &blocked) || errors.As(err, &duplicate) || errors.As(err, &quota) || errors.As(err, &quotaState) || errors.As(err, &wsWait) ||
 		errors.As(err, &reqBlocked) || isAdmissionDenied(err) || errors.Is(err, errGatewayTaskHandled) {
 		return false
 	}

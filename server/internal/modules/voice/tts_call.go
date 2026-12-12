@@ -248,11 +248,11 @@ func (c *conversation) onTTSDone(gen uint64, cancelled bool, _ error) {
 }
 
 // ttsRoute decides, once, whether turn t is spoken by the avatar (mu held): it is when the avatar is live as the turn
-// starts.
+// starts and the app has not said it does not show it (avatarRoutes).
 func (c *conversation) ttsRoute(t *ttsCallTurn) bool {
 	if !t.routed {
 		t.routed = true
-		t.avatar = c.avatarLive()
+		t.avatar = c.avatarRoutes()
 	}
 	return t.avatar
 }

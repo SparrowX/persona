@@ -41,6 +41,7 @@ const (
 	cutoverNext     = "persona-cutover-drill-build-2"
 	cutoverToken    = "cutover-drill-access"
 	cutoverFixture  = "PERSONA_CUTOVER_DRILL_CANDIDATE"
+	cutoverPolicy   = "PERSONA_CUTOVER_DRILL_POLICY"
 )
 
 func referenceBuild(stamp string) update.Build {
@@ -83,7 +84,8 @@ func runCutoverFixture() (int, bool) {
 	case "hub":
 		switch os.Args[2] {
 		case "preflight":
-			err = installupgrade.ServeHubPreflightWithRegistry(ctx, os.Stdin, os.Stdout, build.Number, referenceSplitRegistry(), referenceSplitCompatibility)
+			err = installupgrade.ServeHubPreflightWithRegistry(ctx, os.Stdin, os.Stdout, build.Number,
+				[]byte(os.Getenv(cutoverPolicy)), referenceSplitRegistry(), referenceSplitCompatibility)
 		case "run":
 			err = Serve(ctx, build)
 		case "slot":
@@ -268,11 +270,6 @@ func TestReferenceHubBuiltinSplitTableCutover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Publishing a launcher keeps the release fixture small even when the test program has race instrumentation.
-	// The launcher execs the candidate Hub in the same process that the real Edge or Watchdog starts.
-	launcher := []byte("#!/bin/sh\nexport " + cutoverFixture + "=" + cutoverNext + " GORACE=atexit_sleep_ms=0\nexec '" + strings.ReplaceAll(exe, "'", "'\"'\"'") + "' \"$@\"\n")
-	compressed := gz(launcher)
-	digest := fmt.Sprintf("%x", sha256.Sum256(launcher))
 	previous := append(binary, cutoverPrevious...)
 
 	for _, tc := range []struct {
@@ -286,7 +283,12 @@ func TestReferenceHubBuiltinSplitTableCutover(t *testing.T) {
 		{name: "committed_restore_starts_previous_program", hub: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runSplitTableDrill(t, base, previous, compressed, digest, tc.hub, tc.dumpFails, tc.assertFails, tc.noEdge)
+			// Publishing a launcher keeps the release fixture small even when the test program has race instrumentation.
+			// The launcher execs the candidate Hub in the same process that the real Edge or Watchdog starts.
+			launcher := []byte("#!/bin/sh\nexport " + cutoverFixture + "=" + cutoverNext + " GORACE=atexit_sleep_ms=0\nexport " +
+				cutoverPolicy + "='" + drillRequirements(tc.hub) + "'\nexec '" + strings.ReplaceAll(exe, "'", "'\"'\"'") + "' \"$@\"\n")
+			digest := fmt.Sprintf("%x", sha256.Sum256(launcher))
+			runSplitTableDrill(t, base, previous, gz(launcher), digest, tc.hub, tc.dumpFails, tc.assertFails, tc.noEdge)
 		})
 	}
 }
@@ -455,14 +457,18 @@ func runSplitTableDrill(t *testing.T, base string, previous, compressed []byte, 
 	waitDrillFile(t, filepath.Join(root, "manager-v1.0.0"), "first,last")
 }
 
+func drillRequirements(includeHub bool) string {
+	if includeHub {
+		// This branch exercises failure after both receipts committed. The fixture's Hub still requires generation 1.
+		return `{"format":1,"hub_from_generation":1,"manager_from_generation":1}`
+	}
+	return `{"format":1,"manager_from_generation":1}`
+}
+
 func drillPublisher(t *testing.T, includeHub bool, compressed []byte, digest string) string {
 	t.Helper()
 	build := referenceBuild(cutoverNext)
-	requirements := `{"format":1,"manager_from_generation":1}`
-	if includeHub {
-		// This branch exercises failure after both receipts committed. The fixture's Hub still requires generation 1.
-		requirements = `{"format":1,"hub_from_generation":1,"manager_from_generation":1}`
-	}
+	requirements := drillRequirements(includeHub)
 	file := update.File{Name: "personad-linux-" + runtime.GOARCH + ".gz", Size: int64(len(compressed)),
 		SHA256: fmt.Sprintf("%x", sha256.Sum256(compressed)), BinarySHA256: digest}
 	file.Served = update.ThisEdition.Served(file.Name)

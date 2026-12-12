@@ -140,14 +140,14 @@ func TestAskTodoWaitsInTheBriefingAndTheSnapshot(t *testing.T) {
 
 type askRunOrderStore struct {
 	DB       *db.DB
-	askMu    *sync.Mutex
+	askBook  *askTodoBook
 	unlocked bool
 }
 
 func (s *askRunOrderStore) ReadTodoRun(ctx context.Context, id string) (db.TodoRun, error) {
-	s.unlocked = s.askMu.TryLock()
+	s.unlocked = s.askBook.TryLock()
 	if s.unlocked {
-		s.askMu.Unlock()
+		s.askBook.Unlock()
 	}
 	return s.DB.ReadTodoRun(ctx, id)
 }
@@ -156,7 +156,7 @@ func TestInlineDefaultFailureLeavesNoEvidenceAndReadsRunBeforeClaimLock(t *testi
 	database := todoTestDB(t)
 	store := &askRunOrderStore{DB: database}
 	e := newAskTodoEnv(t, overrideDB(store.DB, store))
-	store.askMu = &e.s.askTodos.mu
+	store.askBook = &e.s.askTodos
 	e.expireWith(strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", "6h", 1), "%s", "true", 1))
 	todo := e.onlyAskTodo()
 	rejectExpiredAnswerWrite(t, database, "todos", `NEW.done_at IS NOT NULL AND OLD.done_at IS NULL`)
@@ -299,10 +299,10 @@ func TestAskTodoAnswerLostInARestartLetsTheNextOneGo(t *testing.T) {
 	if _, ok := e.s.claimAskTodo(ctx, todo.ID, true); !ok { // claimed, then the process went away
 		t.Fatal("no claim")
 	}
-	e.s.askTodos.mu.Lock()
-	e.s.askTodos.list[0].ClaimedAt = time.Now().Add(-askClaimHold - time.Second)
+	e.s.askTodos.Lock()
+	e.s.askTodos.List()[0].ClaimedAt = time.Now().Add(-askClaimHold - time.Second)
 	err := e.s.saveAskTodosLocked(ctx)
-	e.s.askTodos.mu.Unlock()
+	e.s.askTodos.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,18 +458,18 @@ func TestClaimAskTodoCheckedMissingRunAfterInterleavedDelete(t *testing.T) {
 
 	// Mark the question dropped first in the live book (the winning terminal outcome), as the interleaving
 	// close/delete does; the claim path reads the already-loaded in-memory list.
-	e.s.askTodos.mu.Lock()
-	idx := slices.IndexFunc(e.s.askTodos.list, func(a askTodo) bool { return a.TodoID == todo.ID })
+	e.s.askTodos.Lock()
+	idx := slices.IndexFunc(e.s.askTodos.List(), func(a askTodo) bool { return a.TodoID == todo.ID })
 	if idx < 0 {
-		e.s.askTodos.mu.Unlock()
+		e.s.askTodos.Unlock()
 		t.Fatal("ask todo missing from live book")
 	}
-	e.s.askTodos.list[idx].DroppedAt = time.Now().UTC()
+	e.s.askTodos.List()[idx].DroppedAt = time.Now().UTC()
 	if err := e.s.saveAskTodosLocked(ctx); err != nil {
-		e.s.askTodos.mu.Unlock()
+		e.s.askTodos.Unlock()
 		t.Fatal(err)
 	}
-	e.s.askTodos.mu.Unlock()
+	e.s.askTodos.Unlock()
 	// The interleaving DELETE removes the todo row, so ReadTodoRun returns db.ErrTodoNotFound.
 	if err := database.DeleteTodo(ctx, todo.ID); err != nil {
 		t.Fatal(err)

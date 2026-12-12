@@ -1,7 +1,9 @@
-import { acceptedPlacementOrder, projectUIPlacements, scopeLayers } from "./ui-placements-projection";
+import { acceptedPlacementOrder, scopeLayers } from "./ui-placements-projection";
+import { effectiveUIPlacements } from "./ui-placements-effective";
+import type { PublicPlacements } from "./ui-placements-client";
 import type {
-  UIPlacementAdoptRecommendation, UIPlacementBucket, UIPlacementConfirmation, UIPlacementID, UIPlacementLayout,
-  UIPlacementLeaf, UIPlacementOp, UIPlacementRecommendation, UIPlacementRegionID, UIPlacementScope, UIPlacementTarget,
+  UIPlacementAdoptRecommendation, UIPlacementBucket, UIPlacementConfirmation, UIPlacementID,
+  UIPlacementLeaf, UIPlacementOp, UIPlacementRegionID, UIPlacementScope, UIPlacementTarget,
 } from "./ui-placements-wire";
 
 type LocalTarget = Omit<UIPlacementTarget, "scope">;
@@ -22,8 +24,6 @@ export function scopePlacementEdit(edit: UIPlacementEdit, scope: UIPlacementScop
   return { ...edit, target: { ...edit.target, scope } };
 }
 
-type CanonicalState = { layout: UIPlacementLayout; recommendation: UIPlacementRecommendation };
-
 function placementHostsMatchScope(scope: UIPlacementScope, hosts: readonly string[]): boolean {
   const separator = scope.indexOf(":");
   return separator < 0 ? hosts.length > 0 : hosts.includes(scope.slice(0, separator));
@@ -32,7 +32,7 @@ function placementHostsMatchScope(scope: UIPlacementScope, hosts: readonly strin
 /** Copy selected entries present in both scopes and defined styles available in the destination. Moves preserve the
  * relative order of entries outside the selection. */
 export function copyUIPlacementRegion(
-  state: CanonicalState,
+  state: PublicPlacements,
   { region_id, from, to, entryIDs }: {
     region_id: UIPlacementRegionID;
     from: UIPlacementScope;
@@ -42,7 +42,7 @@ export function copyUIPlacementRegion(
 ): { scope: UIPlacementScope; operations: UIPlacementEdit[] } {
   const operations: UIPlacementEdit[] = [];
   const forScope = (scope: UIPlacementScope) =>
-    projectUIPlacements(state.layout, state.recommendation, scope).find((bucket) => bucket.region_id === region_id);
+    effectiveUIPlacements(state, scope).find((bucket) => bucket.region_id === region_id);
   const source = forScope(from);
   const destination = forScope(to);
   const scopes = scopeLayers(to);
@@ -107,7 +107,7 @@ const editedLeaf = {
   set_slot: "slot", set_entry_variant: "entry_variant",
 } as const satisfies Record<Exclude<LeafEdit["op"], "clear_override">, UIPlacementLeaf>;
 
-function observedLeaf(state: CanonicalState, edit: LeafEdit, leaf: UIPlacementLeaf) {
+function observedLeaf(state: PublicPlacements, edit: LeafEdit, leaf: UIPlacementLeaf) {
   const { scope, region_id, id } = edit.target;
   const scopes = scopeLayers(scope);
   const atScope = (sheet: UIPlacementBucket[]) => scopes.map((layer) =>
@@ -128,7 +128,8 @@ function observedLeaf(state: CanonicalState, edit: LeafEdit, leaf: UIPlacementLe
   if (leaf === "order") {
     const buckets = layers.filter((bucket) => bucket !== undefined);
     const ids = buckets.flatMap((bucket) => bucket.entries?.map((entry) => entry.id) ?? []);
-    values = [acceptedPlacementOrder(ids, buckets), overrides.at(-1)?.order ?? []];
+    const effective = state.effective?.find((bucket) => bucket.scope === scope && bucket.region_id === region_id);
+    values = [acceptedPlacementOrder(ids, buckets), overrides.at(-1)?.order ?? [], effective?.entries?.map((entry) => entry.id)];
   } else if (leaf === "visibility") {
     values = layers.map((bucket) => bucket?.entries?.find((entry) => entry.id === id)?.visibility);
   } else if (leaf === "limit" || leaf === "variant") {
@@ -139,7 +140,7 @@ function observedLeaf(state: CanonicalState, edit: LeafEdit, leaf: UIPlacementLe
   return { values: JSON.stringify([values, entryBinding, anchor]), anchorAvailable };
 }
 
-export function canReplayPlacementEdits(previous: CanonicalState, latest: CanonicalState, operations: readonly UIPlacementOp[]) {
+export function canReplayPlacementEdits(previous: PublicPlacements, latest: PublicPlacements, operations: readonly UIPlacementOp[]) {
   return operations.every((edit) => {
     if (edit.op === "adopt_recommendation") return false;
     const leaf = edit.op === "clear_override" ? edit.leaf : editedLeaf[edit.op];

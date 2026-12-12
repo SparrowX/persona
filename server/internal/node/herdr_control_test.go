@@ -245,7 +245,10 @@ func TestHerdrStartInTheProjectsWorkspace(t *testing.T) {
 
 // No workspace for the directory: one is made there, not focused; a resume (session.start with resume_session_id,
 // answered when ready) runs the launcher with --resume and prompts no first message, and herdr's restore resumes it
-// through the same launcher (#1879).
+// through the same launcher (#1879). The transcript is one Persona did not start, so the resumed session keeps that
+// attribution (StartedByPersona false) while its launcher names the process Persona runs: a same-ID resume keeps the
+// original session's attribution (#29071's open choice, made by #29959 and kept by the owner on 2026-12-12 at 19:54
+// UTC+8, #30316).
 func TestHerdrStartCreatesTheWorkspaceAndResumes(t *testing.T) {
 	knownProbes(t, "work_claude")
 	n, f, home := herdrNode(t)
@@ -264,7 +267,7 @@ func TestHerdrStartCreatesTheWorkspaceAndResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s := decodeSessions(t, []any{res["session"]})[0]; s.SessionID != startID || s.PaneID != "w7:p1" || s.Status != proto.StatusDone ||
-		s.SpaceKind != "herdr" || !s.StartedByPersona || s.Launcher != "work_claude" {
+		s.SpaceKind != "herdr" || s.StartedByPersona || s.Launcher != "work_claude" {
 		t.Errorf("session %+v", s)
 	}
 	if spaces := callsOf(f, "workspace.create"); len(spaces) != 1 || spaces[0].Params["cwd"] != cwd || spaces[0].Params["focus"] != false {

@@ -23,7 +23,13 @@ export async function retryUndelivered(mid: string, sid: string, m: Kept): Promi
   await api(`${keptPath(mid, sid, m)}/retry`, { method: "POST", json: {} });
   const row = getSession(mid, sid);
   if (row?.undelivered) {
-    upsertSession({ ...row, undelivered: row.undelivered.map((x) => (x.id === m.id ? { ...x, state: "waiting" as const, error: undefined } : x)) }, { undelivered: true });
+    // A successful resend requeues the input. A newer receipt may already have updated the row.
+    const undelivered = row.undelivered.map((x) => {
+      if (x.id !== m.id || x.state !== "failed") return x;
+      const reason = x.reason === "receipt_expired" ? "queued" as const : x.reason;
+      return { ...x, state: "waiting" as const, reason, error: undefined };
+    });
+    upsertSession({ ...row, undelivered }, { undelivered: true });
   }
 }
 

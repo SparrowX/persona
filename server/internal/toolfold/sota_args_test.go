@@ -10,14 +10,15 @@ import (
 
 func TestDispatchPlanTranslatesOneWorker(t *testing.T) {
 	for _, tc := range []struct {
-		name, extra, workspace string
+		name, extra, workspace, todoID string
 	}{
-		{"existing", `,"cwd":"/workspace/project","workspace":"existing"`, `{"existing":"/workspace/project"}`},
-		{"new", `,"cwd":"/workspace/project","workspace":"new"`, `"new"`},
-		{"none", `,"cwd":"/workspace/project","workspace":"none"`, `"none"`},
-		{"automatic checkout", `,"cwd":"/workspace/project"`, ``},
-		{"managed scratch", ``, `"scratch"`},
-		{"none without cwd", `,"workspace":"none"`, `"scratch"`},
+		{"existing", `,"cwd":"/workspace/project","workspace":"existing"`, `{"existing":"/workspace/project"}`, ""},
+		{"new", `,"cwd":"/workspace/project","workspace":"new"`, `"new"`, ""},
+		{"none", `,"cwd":"/workspace/project","workspace":"none"`, `"none"`, ""},
+		{"automatic checkout", `,"cwd":"/workspace/project"`, ``, ""},
+		{"managed scratch", ``, `"scratch"`, ""},
+		{"none without cwd", `,"workspace":"none"`, `"scratch"`, ""},
+		{"existing to-do", `,"todo_id":" todo_example "`, `"scratch"`, `"todo_example"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name, raw, err := AdaptSOTACall(DispatchTool, json.RawMessage(`{"title":"Inspect","prompt":"Inspect material","readonly":false,"user_requested":false,"tier":"coding","machine":"local","done_when":["Record results"],"goal":"Explain behavior"`+tc.extra+`}`))
@@ -30,7 +31,7 @@ func TestDispatchPlanTranslatesOneWorker(t *testing.T) {
 			}
 			for field, want := range map[string]string{
 				"role": `"worker"`, "readonly": `false`, "user_requested": `false`, "workspace": tc.workspace,
-				"tier": `"coding"`, "machine": `"local"`, "done_when": `["Record results"]`, "goal": `"Explain behavior"`,
+				"tier": `"coding"`, "machine": `"local"`, "done_when": `["Record results"]`, "goal": `"Explain behavior"`, "todo_id": tc.todoID,
 			} {
 				if got := string(plan.Tasks[0][field]); got != want {
 					t.Errorf("%s got %q, want %q", field, got, want)
@@ -46,6 +47,13 @@ func TestDispatchPlanRejectsInvalidCompactArguments(t *testing.T) {
 		{`null`, "argument object"},
 		{`{"title":"A","prompt":"P","readonly":false}`, "user_requested"},
 		{request + `,"role":"leader"}`, "task_plan"},
+		{request + `,"continues":"todo_example"}`, "task_plan"},
+		{request + `,"todo_id":""}`, "todo_id must be"},
+		{request + `,"todo_id":"   "}`, "todo_id must be"},
+		{request + `,"todo_id":null}`, "todo_id must be"},
+		{request + `,"todo_id":42}`, "todo_id must be"},
+		{request + `,"todo_id":["todo_example"]}`, "todo_id must be"},
+		{request + `,"todo_id":"todo_\u0000"}`, "todo_id must be"},
 		{request + `,"workspace":"scratch"}`, "workspace must be"},
 		{request + `,"workspace":"existing"}`, "requires cwd"},
 		{request + `,"workspace":"new"}`, "requires a repository cwd"},

@@ -23,12 +23,13 @@ import (
 
 // fakeAvatar dials fake sessions; its next dial can fail or wait.
 type fakeAvatar struct {
-	mu       sync.Mutex
-	fail     error
-	block    chan struct{}
-	dials    int
-	sessions chan *fakeAvatarSession
-	pl       *Plugin // whose calls dial it (attach)
+	mu        sync.Mutex
+	fail      error
+	block     chan struct{}
+	dials     int
+	cancelled int // dials whose context ended while they waited (block)
+	sessions  chan *fakeAvatarSession
+	pl        *Plugin // whose calls dial it (attach)
 }
 
 func newFakeAvatar() *fakeAvatar { return &fakeAvatar{sessions: make(chan *fakeAvatarSession, 8)} }
@@ -48,6 +49,9 @@ func (f *fakeAvatar) dial(ctx context.Context, ep AvatarEndpoint, rate int, ev a
 		select {
 		case <-block:
 		case <-ctx.Done():
+			f.mu.Lock()
+			f.cancelled++
+			f.mu.Unlock()
 			return nil, ctx.Err()
 		}
 	}
@@ -63,6 +67,12 @@ func (f *fakeAvatar) dialCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.dials
+}
+
+func (f *fakeAvatar) cancelledCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cancelled
 }
 
 // session waits for the next session the call dials, and for the call to take it: the dial returns before the call

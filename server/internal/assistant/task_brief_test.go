@@ -79,6 +79,7 @@ func TestTaskBriefContractWithSavedLabsPreferences(t *testing.T) {
 func testTaskBriefContractWithSavedLabsPreferences(t *testing.T, store Store) {
 	t.Helper()
 	s, _, _ := briefServiceOn(t, store, "prepare the weekly report")
+	setDeliveryGate(t, s, deliveryGateOff)
 	ctx := t.Context()
 	plan, failed := tool(t, s, "task_plan", briefTask(map[string]any{
 		"goal": "Prepare the weekly report", "done_when": []string{"A draft report is available"},
@@ -124,7 +125,18 @@ func testTaskBriefContractWithSavedLabsPreferences(t *testing.T, store Store) {
 		t.Fatalf("scope change was not audited: %+v", event)
 	}
 
-	setTodosV2Enabled(t, s, false)
+	setDeliveryGate(t, s, deliveryGateMerged)
+	if _, err := runJSON(t, s, "conv1", "task_scope", map[string]any{
+		"todo_id": todo.ID, "change": "Extend the estimate", "expect_minutes": 60, "why": "Allow time for review",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range []PlanTask{{ReuseTodo: todo.ID}, {Continues: todo.ID}} {
+		tasks := []PlanTask{task}
+		if err := s.planBriefs(ctx, "server", "conv1", tasks); err != nil || tasks[0].Brief.CompletionModeNow != assistantwire.CompletionModeReady {
+			t.Fatalf("reusing a legacy contract: %v, %+v", err, tasks[0].Brief)
+		}
+	}
 	for _, on := range []bool{false, true} {
 		setTodosV2Enabled(t, s, on)
 		raw, err := s.todoView(ctx, todo.ID)
@@ -171,6 +183,18 @@ func testTaskBriefContractWithSavedLabsPreferences(t *testing.T, store Store) {
 func TestTaskBriefContractToolValidationAndAdoption(t *testing.T) {
 	s, f, _ := briefService(t, "prepare the weekly report")
 	secretary(f)
+	for _, mode := range []string{"draft", "ready", "landed"} {
+		if mode == "landed" {
+			setDeliveryGate(t, s, deliveryGateLive)
+		}
+		if got, failed := tool(t, s, "task_plan", briefTask(map[string]any{"completion_mode": mode, "user_requested": true, "audience": "autonomous"})); !failed || !strings.Contains(got, "inherit") {
+			t.Fatalf("task_plan %s: %s", mode, got)
+		}
+		if got, failed := tool(t, s, "agent_supervise", map[string]any{"machine": "box", "session_id": "sec00001", "completion_mode": mode}); !failed || !strings.Contains(got, "inherit") {
+			t.Fatalf("agent_supervise %s: %s", mode, got)
+		}
+	}
+	setDeliveryGate(t, s, deliveryGateMerged)
 	for field, value := range map[string]string{"work_mode": "code", "completion_mode": ""} {
 		if got, failed := tool(t, s, "task_plan", briefTask(map[string]any{field: value})); !failed || !strings.Contains(got, field) {
 			t.Fatalf("task_plan %s = %s", field, got)
@@ -195,10 +219,12 @@ func TestTaskBriefContractToolValidationAndAdoption(t *testing.T) {
 		brief.CompletionMode != assistantwire.CompletionModeVerified || brief.CompletionModeNow != brief.CompletionMode {
 		t.Fatalf("adopted brief = %+v", brief)
 	}
-	if got, failed := tool(t, s, "task_scope", map[string]any{
-		"todo_id": todo.ID, "change": "Revisit the mode", "why": "The scope changed", "completion_mode": "released",
-	}); !failed || !strings.Contains(got, "completion_mode") {
-		t.Fatalf("task_scope with an invalid mode: %s", got)
+	for _, mode := range []string{"released", "inherit", "landed", "draft", "ready"} {
+		if got, failed := tool(t, s, "task_scope", map[string]any{
+			"todo_id": todo.ID, "change": "Revisit the mode", "why": "The owner requested it", "completion_mode": mode,
+		}); !failed || !strings.Contains(got, "completion_mode") {
+			t.Fatalf("task_scope %s: %s", mode, got)
+		}
 	}
 	if got, _ := s.briefOfTodo(todo.ID); len(got.Log) != len(brief.Log) || got.CompletionModeNow != brief.CompletionModeNow {
 		t.Fatalf("invalid scope change was recorded: %+v", got)
@@ -207,6 +233,7 @@ func TestTaskBriefContractToolValidationAndAdoption(t *testing.T) {
 
 func TestScopeContractKeepsOwnerApproval(t *testing.T) {
 	s, f, asked := briefService(t, "Prepare a draft PR. Do not merge it.")
+	setDeliveryGate(t, s, deliveryGateOff)
 	if got, failed := tool(t, s, "task_plan", briefTask(map[string]any{
 		"work_mode": "coordinate", "completion_mode": "draft",
 		"goal": "Prepare a draft PR", "done_when": []string{"A draft PR is available"},

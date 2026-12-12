@@ -77,7 +77,6 @@ func (s *Service) historyCall(ctx context.Context, machine, method string, raw j
 func (s *Service) historyKnown(ctx context.Context, machine, sid string) bool {
 	return s.durableHistory().Known(ctx, machine, sid)
 }
-func (s *Service) historyRoutes() { s.durableHistory().Routes() }
 func (s *Service) historySharedRead(ctx context.Context, machine string, params map[string]any) (historyPage, error) {
 	return s.durableHistory().SharedRead(ctx, machine, params)
 }

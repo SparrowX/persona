@@ -5,7 +5,7 @@
 // is that item's, not code, unless it is four columns past the item's content, as CommonMark reads it. One past
 // channel.ImagesMost, or one that is not sent, becomes a line naming it with its address, so it is not lost.
 //
-// Where a picture comes from is the caller's (the assistant's channels_images.go): a web address goes through
+// Where a picture comes from is described in fetch.go: a web address goes through
 // remoteimage as the apps' pictures do; a file on the manager's own computer is read only through Root (local.go).
 //
 //persona:layer library

@@ -3,7 +3,9 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,7 +32,9 @@ func (reportQuotaDevices) Session(machine, session string) (proto.Session, bool)
 
 type reportQuotaStore struct {
 	*backlogStore
-	agents []db.TodoAgentRow
+	agents      []db.TodoAgentRow
+	failReceipt atomic.Bool
+	reports     []db.FeedRow
 }
 
 func (s *reportQuotaStore) ListAllTodoAgents(context.Context) ([]db.TodoAgentRow, error) {
@@ -53,7 +57,37 @@ func (s *reportQuotaStore) SetTodoRepositoryLinks(context.Context, string, strin
 	return repository.TaskSet{}, nil
 }
 
-func TestReportToSupervisorRejectedCallsDoNotBurnQuotaAndRateLimitIsStructured(t *testing.T) {
+func (s *reportQuotaStore) PutSetting(ctx context.Context, key string, v any) error {
+	if strings.HasPrefix(key, "assistant.worker_report.") && s.failReceipt.Load() {
+		return errors.New("temporary storage error")
+	}
+	return s.backlogStore.PutSetting(ctx, key, v)
+}
+
+func (s *reportQuotaStore) AppendFeed(_ context.Context, row db.FeedRow) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if row.Kind == "report" {
+		s.reports = append(s.reports, row)
+	}
+	return nil
+}
+
+func (s *reportQuotaStore) FeedItem(_ context.Context, id string) (*db.FeedRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, row := range s.reports {
+		if row.ID == id {
+			return &row, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *reportQuotaStore) reportCount() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.reports) }
+
+func reportClient(t *testing.T) (*reportQuotaStore, func(string) proto.ToolResult) {
+	t.Helper()
 	ctx := t.Context()
 	now := time.Now().UTC()
 	base := newBacklogStore(false)
@@ -114,6 +148,31 @@ func TestReportToSupervisorRejectedCallsDoNotBurnQuotaAndRateLimitIsStructured(t
 		return res
 	}
 
+	return st, report
+}
+
+func TestWorkerReportReceiptRetryKeepsOneEntry(t *testing.T) {
+	st, report := reportClient(t)
+	args := map[string]any{"kind": "blocked", "text": "Waiting for feedback", "report_id": "10000000-0000-4000-8000-000000000003", "reported_at": time.Now().UTC(), "report_todo_id": "other"}
+	submit := func() proto.ToolResult { raw, _ := json.Marshal(args); return report(string(raw)) }
+	if !submit().IsError || st.reportCount() != 0 {
+		t.Fatal("another task received a report")
+	}
+	args["report_todo_id"] = "todo_agy_quota"
+	st.failReceipt.Store(true)
+	if res := submit(); !res.IsError || res.ErrorKind != proto.ToolErrorUnavailable || st.reportCount() != 1 {
+		t.Fatalf("expected retryable result after feed write: %+v", res)
+	}
+	st.failReceipt.Store(false)
+	for range 2 {
+		if res := submit(); res.IsError || st.reportCount() != 1 {
+			t.Fatalf("duplicate or lost report: %+v", res)
+		}
+	}
+}
+
+func TestReportToSupervisorRejectedCallsDoNotBurnQuotaAndRateLimitIsStructured(t *testing.T) {
+	_, report := reportClient(t)
 	// Repeated malformed and late-rejected reports must return actionable errors and must NOT consume the 10-in-10m quota.
 	rejected := []struct {
 		name      string
@@ -139,9 +198,9 @@ func TestReportToSupervisorRejectedCallsDoNotBurnQuotaAndRateLimitIsStructured(t
 			wantParts: []string{"kind must be progress, question, blocked or done"},
 		},
 		{
-			name:      "late rejection external wait missing until",
-			payload:   `{"kind":"progress","phase":"waiting","text":"waiting for deploy","wait_state":{"waiting_on":"external","wait_target":{"ref":"staging-build"},"reason":"waiting for build"}}`,
-			wantParts: []string{"external wait requires an explicit until"},
+			name:      "late rejection invalid criterion number",
+			payload:   `{"kind":"progress","text":"checking criteria","criteria":[{"number":0,"state":"pending"}]}`,
+			wantParts: []string{"criteria: number must be between"},
 		},
 		{
 			name:      "late rejection findings on ordinary task",

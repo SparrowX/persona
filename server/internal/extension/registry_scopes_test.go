@@ -306,3 +306,41 @@ func TestDeviceRelayNamedChannelScopeIsolationAndConsent(t *testing.T) {
 		t.Fatal("adding a second device.relay channel must require consent")
 	}
 }
+
+// A setting the extensions the user granted a scope by name keep (the tone cards' internal_sources): an extension that
+// holds the scope only through the legacy full-hub grant, a disabled or broken one, and a value that is no list of
+// strings count for nothing; each string comes once, sorted.
+func TestRegistryGrantedSettingStrings(t *testing.T) {
+	r := NewRegistry(t.TempDir(), nil, nil, 1)
+	write := Permissions{Hub: []string{ScopeStyleWrite}}
+	for _, tc := range []struct {
+		id              string
+		grant           Permissions
+		enabled         bool
+		problem, config string
+	}{
+		{"cards", write, true, "", `{"internal_sources":["lark","larksync"],"months":3}`},
+		{"other", write, true, "", `{"internal_sources":["mail","lark"]}`},
+		{"reader", Permissions{Hub: []string{ScopeStyleRead}}, true, "", `{"internal_sources":["wechat"]}`},
+		{"legacy", Permissions{HubAPI: true}, true, "", `{"internal_sources":["wechat"]}`},
+		{"disabled", write, false, "", `{"internal_sources":["wechat"]}`},
+		{"broken", write, true, "incompatible", `{"internal_sources":["wechat"]}`},
+		{"wrong", write, true, "", `{"internal_sources":"wechat"}`},
+		{"unset", write, true, "", ``},
+	} {
+		m := &Manifest{ID: tc.id, Version: "1.0.0", Permissions: Permissions{Hub: []string{ScopeStyleRead, ScopeStyleWrite}}}
+		if err := r.AddBuiltin(m, t.TempDir(), tc.enabled); err != nil {
+			t.Fatal(err)
+		}
+		r.mu.Lock()
+		r.extensions[tc.id].Record.Granted, r.extensions[tc.id].Problem = tc.grant, tc.problem
+		r.extensions[tc.id].Record.Config = json.RawMessage(tc.config)
+		r.mu.Unlock()
+	}
+	if got := r.GrantedSettingStrings(ScopeStyleWrite, "internal_sources"); !slices.Equal(got, []string{"lark", "larksync", "mail"}) {
+		t.Fatalf("internal sources: %q", got)
+	}
+	if got := r.GrantedSettingStrings(ScopeStyleWrite, "missing"); len(got) != 0 {
+		t.Fatalf("a setting no extension has: %q", got)
+	}
+}

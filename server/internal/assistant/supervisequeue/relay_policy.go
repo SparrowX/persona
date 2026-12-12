@@ -57,13 +57,18 @@ func RelayInDoubt(err error) bool {
 	if errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten) {
 		return false
 	}
-	return ReplyInDoubt(err) || errors.Is(err, rpc.ErrClosed)
+	var re *rpc.Error
+	return ReplyInDoubt(err) || errors.Is(err, rpc.ErrClosed) ||
+		errors.As(err, &re) && retryableStartup(re.Code) && callerror.Delivered(err) == "yes"
 }
 
 // ClassifyRelayFailure classifies a non-nil relay send error into one of the Failure* classes.
 func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, machineOfflineCode, nodeClosedCode string) int {
 	if RelayInDoubt(err) {
 		return FailureInDoubt
+	}
+	if retryableStartup(code) {
+		return FailureNotNow
 	}
 	if strings.Contains(err.Error(), "is gone") {
 		return FailureGone

@@ -36,6 +36,15 @@ function changesTurnOptions(row: Session, next?: TurnOptions): boolean {
   );
 }
 
+/** Older hubs can flag an idle row as needs_you solely for expired receipts. Those inputs have left the queue. */
+function onlyExpiredReceipts(row: Session): boolean {
+  return (row.status === "idle" || row.status === "done") &&
+    !row.starting && row.state !== "working" && !row.background_working && !row.background_waiting &&
+    !row.pending_interactions && row.view?.reason?.kind !== "cards" && !row.attention_reason &&
+    !row.pending_switch && !row.switching && !row.bypass_pending && !row.pending_input && !row.queued?.length &&
+    Boolean(row.undelivered?.length && row.undelivered.every((m) => m.state === "failed" && m.reason === "receipt_expired"));
+}
+
 /** Pre-send UI prediction from the visible row and settings. The receipt owns races and runtime-only fallbacks. */
 export function followUpDeliveryMode(row: Session | undefined, {
   assistant, interject, backgroundEnded, heldBackground, cardWaits, next, claudeVersion,
@@ -50,7 +59,8 @@ export function followUpDeliveryMode(row: Session | undefined, {
 }): FollowUpDeliveryMode {
   if (!row) return "send";
   const state = activityOf(row);
-  if (row.compaction?.state === "running" || state === "needs_you" || (cardWaits && state !== "offline")) return "queue";
+  if (row.compaction?.state === "running" || (cardWaits && state !== "offline")) return "queue";
+  if (state === "needs_you") return !heldBackground && onlyExpiredReceipts(row) ? "send" : "queue";
   if (state !== "working") return "send";
   if (heldBackground) return "queue";
   if (backgroundEnded) return "send";

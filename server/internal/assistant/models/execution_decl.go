@@ -158,6 +158,46 @@ func agentModelsToChannelModels(models []proto.AgentModel) []proto.ChannelModel 
 	return concrete
 }
 
+// launcherOwnModels is l's model list with the models l names itself and the list leaves out: its default, small,
+// subagent and custom models and its tier slots. l runs them (with no model named it starts its default), Settings
+// shows its default as checked and the pickers offer every one of them (offeredGatewayModels), so a start that names
+// one must not be refused as a model l does not have. A Claude Code alias in a slot ("opus", "default") is no model
+// of its own and is left out. A launcher that lists no models stays as it was: its channel lists none, stays
+// passthrough and takes the computer's rows.
+func launcherOwnModels(l StoredLauncher) []proto.ProviderModel {
+	if len(l.Models) == 0 {
+		return nil
+	}
+	listed := make(map[string]bool, len(l.Models))
+	for _, m := range l.Models {
+		listed[strings.ToLower(proto.TrimModelWindow(m.ID))] = true
+	}
+	out := l.Models
+	for _, id := range []string{l.Model, l.SmallModel, l.SubagentModel, l.CustomModel, l.OpusModel, l.SonnetModel, l.HaikuModel, l.FableModel} {
+		id = proto.TrimModelWindow(strings.TrimSpace(id))
+		key := strings.ToLower(id)
+		if id == "" || listed[key] || claudeCodeAlias(id) || !proto.ValidModelID(id) {
+			continue
+		}
+		listed[key] = true
+		out = append(slices.Clip(out), proto.ProviderModel{ID: id})
+	}
+	return out
+}
+
+// claudeCodeAlias reports whether id is one of the names Claude Code resolves itself rather than a model id: a tier
+// alias, or one of its own ("default", "best", "opusplan", "inherit"), in any case.
+func claudeCodeAlias(id string) bool {
+	if claudePickAlias(id) != "" {
+		return true
+	}
+	switch strings.ToLower(id) {
+	case "default", "best", "opusplan", "inherit":
+		return true
+	}
+	return false
+}
+
 // hydrateChannelModels fills missing Models (keeping passthrough policy) from cached node model rows.
 func hydrateChannelModels(ch proto.ChannelSupply, rows []proto.AgentModel) proto.ChannelSupply {
 	if len(ch.Models) > 0 {
@@ -261,7 +301,7 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 			// nothing else starts on it.
 			p := managedProtocol(l.ManagedLauncher, d.Runtimes)
 			sup := proto.ChannelSupply{Name: channel, DisplayName: l.DisplayName, Kind: proto.ChannelManaged,
-				Runtime: runtime, Models: channelModels(l.Models, p), Rev: l.SavedRev()}
+				Runtime: runtime, Models: channelModels(launcherOwnModels(l), p), Rev: l.SavedRev()}
 			if p != "" {
 				sup.Endpoints = []proto.WireProtocol{p}
 			}

@@ -4,12 +4,17 @@ package assistant
 
 import (
 	"context"
-	"strings"
-	"testing"
-	"time"
-
+	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/repositorywire"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
 )
 
 // judgedTask is a started task whose agent (s1 on box) worked and stopped saying text, the judge answering judge: the
@@ -72,7 +77,7 @@ func TestAutoFinishKeepsTheCheck(t *testing.T) {
 			if c == nil || c.Verdict != tc.verdict || c.Reason != tc.reason || !c.WorkSince.Equal(work) || c.At.Before(work) {
 				t.Fatalf("check = %+v, want %s %q since %v", c, tc.verdict, tc.reason, work)
 			}
-			if kept := keptCheck(s, todo.ID); kept == nil || *kept != *c {
+			if kept := keptCheck(s, todo.ID); kept == nil || !reflect.DeepEqual(*kept, *c) {
 				t.Fatalf("kept check = %+v, on the todo %+v", kept, c)
 			}
 			if closed := got.DoneAt != nil; closed != tc.closed || tc.closed && got.DoneReason != tc.reason {
@@ -80,6 +85,103 @@ func TestAutoFinishKeepsTheCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEnsureDeliveryEvidenceReusesCurrentBinding(t *testing.T) {
+	report := &assistantwire.DeliveryVerification{SchemaVersion: 1, Binding: "review:current"}
+	s := &Service{}
+	todo := Todo{Check: &TodoCheck{DeliveryVerification: report}}
+	if got := ensureDeliveryEvidence(context.Background(), s, todo, "review:current", "", ""); got != report {
+		t.Fatalf("fresh report = %p, want reused %p", got, report)
+	}
+}
+
+func newDeliveryVerifyFixture(t *testing.T, prURL, sha string) (*Service, *fakeHub, Todo, *fakeForge, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	st := newMemRepoStore()
+	s, f, todo := newSupervisedServiceOn(t, st)
+	if _, err := st.SetTodoRepositoryLinks(context.Background(), todo.ID, "repo_o_r", repository.LinksInput{
+		Links: []repository.LinkInput{{URL: prURL, Role: repository.LinkRoleDelivery}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	forge := &fakeForge{merged: true, sha: sha}
+	s.deploy.forge = forge
+	var commitCalls, gateCalls atomic.Int32
+	f.answerNode(repositorywire.MethodDeliveryCommitExists, func(string, json.RawMessage) (any, error) {
+		commitCalls.Add(1)
+		return repositorywire.DeliveryCommitExistsResult{Exists: true, FullSHA: repositorywire.CommitOID(sha), HeadSHA: repositorywire.CommitOID(sha)}, nil
+	})
+	f.answerNode(repositorywire.MethodDeliveryGateStatus, func(string, json.RawMessage) (any, error) {
+		gateCalls.Add(1)
+		return repositorywire.DeliveryGateStatusResult{State: repositorywire.DeliveryGatePassed, Summary: "all passed", Output: "exit=0"}, nil
+	})
+	return s, f, todo, forge, &commitCalls, &gateCalls
+}
+
+func assertSingleVerifyAndReview(t *testing.T, s *Service, id string, forge *fakeForge, commitCalls, gateCalls *atomic.Int32, wantBinding string) {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{"todo_id": id, "verdict": "rework", "note": "verify details"})
+	if _, err := s.toolTaskReview(context.Background(), "conv1", raw); err != nil {
+		t.Fatalf("toolTaskReview: %v", err)
+	}
+	forge.mu.Lock()
+	prCalls := forge.calls
+	forge.mu.Unlock()
+	if prCalls != 1 || commitCalls.Load() != 1 || gateCalls.Load() != 1 {
+		t.Fatalf("expected single verification pass, got forge=%d commit=%d gate=%d", prCalls, commitCalls.Load(), gateCalls.Load())
+	}
+	revs := todoNow(s, id).Supervision.Reviews
+	if len(revs) == 0 || revs[len(revs)-1].DeliveryVerification == nil || len(revs[len(revs)-1].DeliveryVerification.Checks) != 3 {
+		t.Fatalf("review ledger missing delivery verification: %+v", revs)
+	}
+	if wantBinding != "" && revs[len(revs)-1].DeliveryVerification.Binding != wantBinding {
+		t.Fatalf("review binding = %q, want %q", revs[len(revs)-1].DeliveryVerification.Binding, wantBinding)
+	}
+}
+
+func TestEnsureDeliveryEvidenceApplyTaskDoneAndReviewReuse(t *testing.T) {
+	ctx, sha := context.Background(), "0123456789abcdef0123456789abcdef01234567"
+	s, f, todo, forge, commitCalls, gateCalls := newDeliveryVerifyFixture(t, "https://github.com/o/r/pull/42", sha)
+	agentTurn(s, f, proto.StatusWorking, "", 0)
+	f.setItems(proto.Item{Kind: proto.KindText, Role: "assistant", Text: "finished\ncommit: " + sha})
+	agentTurn(s, f, proto.StatusDone, "finished\ncommit: "+sha, 0)
+	waitFor(t, "review pending with delivery evidence", func() bool {
+		cur := todoNow(s, todo.ID)
+		return cur.Supervision.State == reviewPending && cur.Check != nil && cur.Check.DeliveryVerification != nil && len(f.notices()) >= 1
+	})
+	cur := todoNow(s, todo.ID)
+	wantBinding := "review:" + reviewKey(cur.Supervision)
+	if cur.Check.DeliveryVerification.Binding != wantBinding || keptCheck(s, todo.ID) == nil || keptCheck(s, todo.ID).DeliveryVerification.Binding != wantBinding {
+		t.Fatalf("check = %+v, kept = %+v, want %q", cur.Check, keptCheck(s, todo.ID), wantBinding)
+	}
+	for _, want := range []string{"pr: verified", "gate: verified", "commit: verified"} {
+		if !strings.Contains(f.notices()[0], want) {
+			t.Fatalf("notice missing %q:\n%s", want, f.notices()[0])
+		}
+	}
+	entry, ok := s.digestEntryRecheck(ctx, superviseSignal{Todo: todo.ID, Kind: sigReview, Key: reviewKey(cur.Supervision), Detail: "done"}, "", false)
+	if !ok || !strings.Contains(entry.DeliveryEvidence, "pr: verified") || !strings.Contains(entry.DeliveryEvidence, "gate: verified") {
+		t.Fatalf("digest entry = %+v, ok=%v", entry, ok)
+	}
+	assertSingleVerifyAndReview(t, s, todo.ID, forge, commitCalls, gateCalls, wantBinding)
+}
+
+func TestEnsureDeliveryEvidenceReportDonePersistsAndReviewReuses(t *testing.T) {
+	ctx, sha := context.Background(), "fedcba9876543210fedcba9876543210fedcba98"
+	s, f, todo, forge, commitCalls, gateCalls := newDeliveryVerifyFixture(t, "https://github.com/o/r/pull/77", sha)
+	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Status: proto.StatusDone})
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	s.noteProgress(ctx, todo.ID, TaskProgress{Kind: upReportDone, Text: "shipped", Evidence: []string{"commit: " + sha}, At: now})
+	sig := superviseSignal{Todo: todo.ID, Kind: sigReport, Report: upReportDone, Key: now.Format(time.RFC3339Nano), At: now, Detail: "shipped", Evidence: []string{"commit: " + sha}}
+	entry, ok := s.digestEntryRecheck(ctx, sig, "", false)
+	if !ok || !strings.Contains(entry.DeliveryEvidence, "pr: verified") || !strings.Contains(entry.DeliveryEvidence, "commit: verified") {
+		t.Fatalf("report digest entry = %+v, ok=%v", entry, ok)
+	}
+	if cur := todoNow(s, todo.ID); cur.Check == nil || cur.Check.DeliveryVerification == nil {
+		t.Fatalf("report digest did not persist check: %+v", cur.Check)
+	}
+	assertSingleVerifyAndReview(t, s, todo.ID, forge, commitCalls, gateCalls, "")
 }
 
 // No model to ask (or a model error): no verdict, nothing kept.
@@ -125,7 +227,6 @@ func TestTaskCheckClearedByANewTurnAndAReopen(t *testing.T) {
 	if got := todoNow(s, todo.ID); got.Check != nil || keptCheck(s, todo.ID) != nil || got.Stage != "develop" {
 		t.Fatalf("after a new turn: %+v %+v", got.Check, keptCheck(s, todo.ID))
 	}
-
 	s2, f2 := newTaskService(t)
 	todo, work = judgedTask(t, s2, f2, "PR 已合并", `{"verdict":"done","reason":"PR 已合并"}`)
 	s2.autoFinishTask(todo, work, true)
@@ -160,7 +261,6 @@ func TestSupervisedTaskKeepsTheCheck(t *testing.T) {
 	if n := f.notices()[0]; !strings.Contains(n, "在等别人或别的事：等 App 审核") {
 		t.Fatalf("message:\n%s", n)
 	}
-
 	f.judge = `{"verdict":"done","reason":"PR 已合并"}`
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	if c := todoNow(s, todo.ID).Check; c != nil {

@@ -36,7 +36,9 @@ func newBatchTestHub(locale string, autoApproveReversible bool, devices ...assis
 }
 
 func (h *batchTestHub) Hello(context.Context) (assistant.Hello, error) {
+	h.mu.Lock()
 	loc := h.locale
+	h.mu.Unlock()
 	if loc == "" {
 		loc = "en"
 	}

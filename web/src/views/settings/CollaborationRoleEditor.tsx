@@ -1,12 +1,13 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { collaborationAgentName } from "../../lib/agent-kind";
+import { fallbackDiversityIssue, roleDelegationMode, roleFallbackPolicy } from "../../lib/collaboration-roles";
 import { sameManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
 import { launcherBindingState, useCanonicalLauncherBinding } from "../../lib/launcher-model-binding";
 import { takesEffort } from "../../lib/launcher-models";
 import type { ModelProvider } from "../../lib/model-config";
-import { resolvedEffortFallback } from "../../lib/model-config-execution";
+import { permissionModesForLauncher, resolvedEffortFallback } from "../../lib/model-config-execution";
 import { profileLauncherAgent, profileLauncherEfforts } from "../../lib/model-profile-editor";
 import { groupRoleSources, launcherId, modelProviderAgent, roleLauncherSources, roleSourceLabels } from "../../lib/model-provider-labels";
 import {
@@ -58,6 +59,9 @@ export function CollaborationRoleEditor({ manager, id, role, configuredDefault, 
   const [prompt, setPrompt] = useState(role?.prompt ?? "");
   const [makeDefault, setMakeDefault] = useState(configuredDefault ?? false);
   const [inherit, setInherit] = useState(Boolean(role?.inherited));
+  const [candidatePolicy, setCandidatePolicy] = useState<"pace" | "ordered">(roleFallbackPolicy(role));
+  const [delegationMode, setDelegationMode] = useState<"prefer" | "always">(roleDelegationMode(role));
+  const [readonly, setReadonly] = useState(Boolean(role?.readonly));
   const [bindings, setBindings] = useState<Binding[]>(() =>
     (role?.candidates?.length ? role.candidates : [primaryFields(role)]).map((fields, key) => ({ fields, key })));
   const nextKey = useRef(bindings.length);
@@ -71,6 +75,15 @@ export function CollaborationRoleEditor({ manager, id, role, configuredDefault, 
   const machines = useStore((state) => state.machines);
   const provider = providers.find((item) => item.id === `launcher.${bindings[0].fields.launcher}`);
   const availableOn = provider?.machines;
+  const primaryAgent = provider ? modelProviderAgent(provider) : "";
+  const permissionOptions = useMemo(() => permissionModesForLauncher(provider, primaryAgent || "claude"), [provider, primaryAgent]);
+  const canSetPermission = permissionOptions.length > 0;
+  const readonlyPermission = permissionOptions.some((mode) => mode.id === "plan") ? "plan" : "";
+  const displayedPermission = readonly ? readonlyPermission : (bindings[0].fields.permission_mode ?? "");
+  const diversity = useMemo(
+    () => fallbackDiversityIssue(bindings.length > 1 ? bindings.map(({ fields }) => fields) : []),
+    [bindings],
+  );
   const uncovered = !system && !inherit && availableOn !== undefined && machines.some((machine) =>
     machine.online && sameManager(machine.manager, manager) && !availableOn.includes(machine.id));
 
@@ -93,11 +106,21 @@ export function CollaborationRoleEditor({ manager, id, role, configuredDefault, 
     const name = displayName.trim();
     const about = description.trim();
     const instruction = prompt.trim();
-    const candidates = bindings.map(({ fields }) => ({
+    let candidates = bindings.map(({ fields }) => ({
       ...fields,
       model: fields.model?.trim() || undefined,
       speed: fields.speed === "standard" ? undefined : fields.speed,
     }));
+    if (readonly) {
+      // A read-only role may only carry a read-only permission. Keep an explicit Plan, clear anything else rather
+      // than letting a hidden fallback conflict with the role.
+      candidates = candidates.map((candidate) => ({
+        ...candidate,
+        permission_mode: candidate.permission_mode === "plan" || candidate.permission_mode === "readonly"
+          ? candidate.permission_mode : undefined,
+      }));
+      candidates[0] = { ...candidates[0], permission_mode: readonlyPermission || undefined };
+    }
     const invalid = !TIER_NAME_RE.test(cleanHandle) ? t("settings-collaborationroles.invalid_handle")
       : cleanHandle !== id && handles.includes(cleanHandle) ? t("settings-collaborationroles.duplicate_handle")
       : runeLength(name) > MAX_ROLE_DISPLAY_NAME ? t("settings-collaborationroles.invalid_display_name", { max: MAX_ROLE_DISPLAY_NAME })
@@ -118,7 +141,11 @@ export function CollaborationRoleEditor({ manager, id, role, configuredDefault, 
       ...(canSetDefault && makeDefault !== configuredDefault ? { default: makeDefault } : {}),
       aliases: role?.aliases,
       host: role?.host,
-      candidate_policy: !inherit && candidates.length > 1 ? "ordered" : role?.candidate_policy,
+      ...(!inherit && !system ? {
+        delegation_mode: delegationMode,
+        readonly,
+        ...(candidates.length > 1 ? { candidate_policy: candidatePolicy } : {}),
+      } : {}),
     });
   };
 
@@ -201,10 +228,68 @@ export function CollaborationRoleEditor({ manager, id, role, configuredDefault, 
                     </DisclosureBody>
                   </div>
                 )}
+                {diversity && (
+                  <p data-role-fallback-diversity className="mt-2 rounded-control bg-inset px-3 py-2 text-submeta text-ink-2">
+                    {t(diversity === "source" ? "settings-collaborationroles.fallback_diversity_source" : "settings-collaborationroles.fallback_diversity_model")}
+                  </p>
+                )}
                 <Button tone="quiet" size="sm" icon="plus" className="mt-1 pointer-coarse:min-h-11" disabled={busy || bindings.length >= MAX_TIER_CANDIDATES} onClick={addFallback}>{t("settings-collaborationroles.add_fallback")}</Button>
               </>}
             </div>
           </fieldset>
+          {!system && !inherit && (
+            <fieldset className="min-w-0" disabled={busy}>
+              <legend className={groupTitle}>{t("settings-collaborationroles.policy")}</legend>
+              <div className="flex flex-col gap-3 rounded-control bg-inset px-3 pt-2 pb-2.5">
+                {bindings.length > 1 && (
+                  <label className="min-w-0">
+                    <span className={fieldTitle}>{t("settings-collaborationroles.fallback_strategy")}</span>
+                    <select className={`${pickerInputClass} pointer-coarse:min-h-11`} value={candidatePolicy}
+                      onChange={(event) => setCandidatePolicy(event.target.value === "ordered" ? "ordered" : "pace")}>
+                      <option value="pace">{t("settings-collaborationroles.fallback_strategy_pace")}</option>
+                      <option value="ordered">{t("settings-collaborationroles.fallback_strategy_ordered")}</option>
+                    </select>
+                    <span className="mt-1 block text-submeta text-ink-2">
+                      {t(candidatePolicy === "pace" ? "settings-collaborationroles.fallback_strategy_pace_hint" : "settings-collaborationroles.fallback_strategy_ordered_hint")}
+                    </span>
+                  </label>
+                )}
+                <label className="min-w-0">
+                  <span className={fieldTitle}>{t("settings-collaborationroles.delegation")}</span>
+                  <select className={`${pickerInputClass} pointer-coarse:min-h-11`} value={delegationMode}
+                    onChange={(event) => setDelegationMode(event.target.value === "always" ? "always" : "prefer")}>
+                    <option value="prefer">{t("settings-collaborationroles.delegation_prefer")}</option>
+                    <option value="always">{t("settings-collaborationroles.delegation_always")}</option>
+                  </select>
+                  {delegationMode === "always" && (
+                    <span className="mt-1 block text-submeta text-ink-2">{t("settings-collaborationroles.delegation_always_hint")}</span>
+                  )}
+                </label>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="block text-label text-ink">{t("settings-collaborationroles.readonly")}</span>
+                    <span className="block text-submeta text-ink-2">{t("settings-collaborationroles.readonly_hint")}</span>
+                  </div>
+                  <Switch label={t("settings-collaborationroles.readonly")} on={readonly} onChange={setReadonly} disabled={busy} />
+                </div>
+                {canSetPermission && (
+                  <label className="min-w-0">
+                    <span className={fieldTitle}>{t("settings-collaborationroles.permission")}</span>
+                    <select className={`${pickerInputClass} pointer-coarse:min-h-11`} value={displayedPermission} disabled={readonly}
+                      onChange={(event) => patchBinding(bindings[0].key, { permission_mode: event.target.value || undefined })}>
+                      <option value="">{t("settings-collaborationroles.permission_default")}</option>
+                      {(readonly ? permissionOptions.filter((mode) => mode.id === "plan") : permissionOptions)
+                        .map((mode) => <option key={mode.id} value={mode.id}>{mode.title}</option>)}
+                    </select>
+                    {readonly && <span className="mt-1 block text-submeta text-ink-2">{t("settings-collaborationroles.readonly_permission_hint")}</span>}
+                  </label>
+                )}
+                {readonly && !canSetPermission && (
+                  <p className="text-submeta text-ink-2">{t("settings-collaborationroles.readonly_permission_hint")}</p>
+                )}
+              </div>
+            </fieldset>
+          )}
           <label>
             <span className={groupTitle}>{t("settings-collaborationroles.prompt")}</span>
             <textarea className={`${proseClass} pointer-coarse:min-h-11`} rows={2} value={prompt} disabled={busy} onChange={(event) => setPrompt(event.target.value)} />
@@ -234,7 +319,7 @@ function RoleBinding({ manager, role, binding, providers, busy, onChange }: {
   const sourceLabels = useMemo(() => roleSourceLabels(sources ?? []), [sources]);
   const changeSource = (nextId: string) => onChange({
     launcher: launcherId(nextId), runtime: undefined, channel: undefined, model: undefined, effort: undefined,
-    orchestrator: undefined, speed: undefined,
+    orchestrator: undefined, speed: undefined, permission_mode: undefined,
   });
   const { list, reload, hasPicker } = useLauncherModels(providerId, { manager });
   const agent = profileLauncherAgent(providerId, list.list?.agent || provider?.agent);

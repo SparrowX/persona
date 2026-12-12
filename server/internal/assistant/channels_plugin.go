@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/channelimages"
+	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -31,14 +33,14 @@ import (
 // asked answered in text, pushes and the sync mirror.
 
 // channelSend sends text to channel id's owner: in pieces its messages hold, each once by its ref. To a channel that
-// sends pictures, an answer's or a push's pictures on lines of their own go with the last piece (channels_images.go).
+// sends pictures, an answer's or a push's pictures on lines of their own go with the last piece.
 func (s *Service) channelSend(ctx context.Context, id, ref, text, kind, replyTo string) error {
-	return s.channelSendFrom(ctx, id, ref, text, kind, replyTo, "", proto.ToneCardRef{})
+	return s.channelSendFrom(ctx, id, channel.SendParams{Ref: ref, Text: text, Kind: kind, ReplyTo: replyTo}, "", proto.ToneCardRef{}, nil)
 }
 
 // channelSendFrom is channelSend for an answer of a conversation on machine, whose pictures may also be files there,
 // written with tone card card (the ledger row of a mention channel's answer names it).
-func (s *Service) channelSendFrom(ctx context.Context, id, ref, text, kind, replyTo, machine string, card proto.ToneCardRef) error {
+func (s *Service) channelSendFrom(ctx context.Context, id string, reply channel.SendParams, machine string, card proto.ToneCardRef, current func() bool) error {
 	v, ok, err := s.pluginChannelNow(ctx, id)
 	if err != nil {
 		return err
@@ -46,38 +48,31 @@ func (s *Service) channelSendFrom(ctx context.Context, id, ref, text, kind, repl
 	if !ok {
 		return fmt.Errorf("%w %s", errNoChannel, id)
 	}
-	text = channel.TrimAnswer(text)
-	var images []channel.Blob
-	if v.Capabilities.ImagesOut && (kind == channel.OutAnswer || kind == channel.OutPush) {
+	collect := func(text string) (string, []channel.Blob) {
 		var local channelimages.Root
-		if kind == channel.OutAnswer && v.Kind != channel.KindMention {
+		if reply.Kind == channel.OutAnswer && v.Kind != channel.KindMention {
 			local = s.channelLocalRoot(ctx, machine)
 		}
-		text, images = s.channelImages(ctx, id, text, local)
+		return channelimages.Collect(ctx, id, text, s.lang(ctx), local, s.remoteImages, s.channelPicture, s.logf)
 	}
-	if text == "" && len(images) == 0 {
-		return nil
-	}
-	pieces := channel.Split(text, v.Capabilities.MaxText)
-	for i, piece := range pieces {
-		p := channel.SendParams{Ref: ref, Text: piece, Kind: kind, ReplyTo: replyTo}
-		if len(pieces) > 1 {
-			p.Ref = fmt.Sprintf("%s#%d", ref, i)
-		}
-		params := map[string]any{"channel": id, "ref": p.Ref, "text": p.Text, "kind": p.Kind, "reply_to": p.ReplyTo, "tone_card": card}
-		if i == len(pieces)-1 && len(images) > 0 {
-			params["images"] = images
+	return channelroute.SendPieces(v, reply, card, collect, func(params map[string]any) error {
+		if current != nil && !current() {
+			return errChannelAdmissionChanged
 		}
 		err := s.appCall(ctx, AppChannels, ChannelsSend, params, nil)
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == CodeCannotSend {
 			return cannotSendError{msg: strings.TrimSpace(re.Message)}
 		}
-		if err != nil {
-			return err
-		}
+		return err
+	})
+}
+
+func (s *Service) channelLocalRoot(ctx context.Context, machine string) channelimages.Root {
+	if d, ok := s.device(ctx, machine); ok && d.Kind == "local" {
+		return channelimages.NewRoot(s.assistantCwd(d), d.Home)
 	}
-	return nil
+	return channelimages.Root{}
 }
 
 // channelTell sends a line to channel id's owner, logging a failure (never the text).
@@ -110,7 +105,8 @@ func (e extensionSink) answer(ctx context.Context, r *channel.Run, answer, note 
 	if channel.PrivateReply(e.s.runExts(r, "public", "chat_kind", "chat", "chat_id", "thread", "topic_id", "reply_scope")) {
 		machine = r.MachineID
 	}
-	err := e.s.channelSendFrom(ctx, e.id, ref, text, channel.OutAnswer, r.ReplyTo, machine, r.ToneCard)
+	reply := channel.SendParams{Ref: ref, Text: text, Kind: channel.OutAnswer, ReplyTo: r.ReplyTo}
+	err := e.s.channelSendFrom(ctx, e.id, reply, machine, r.ToneCard, nil)
 	if errors.Is(err, errCannotSend) || errors.Is(err, errNoChannel) {
 		e.s.logf("channels: %s: an answer could not be sent: %v", e.id, err)
 		return nil
@@ -400,10 +396,10 @@ func (s *Service) prepareChannelTurn(ctx context.Context, binding threadBindingR
 	// new one starts there).
 	ext, root := m.PluginRunExt(v), s.channelLocalRoot(ctx, rt.machine)
 	local := caps.ImagesOut && channel.PrivateReply(ext) && root.Reads() && (rt.isNew || root.IsDir(rt.session.Cwd))
-	toneBlock, toneCard := s.tonecards().MentionBlock(ctx, v.Kind == channel.KindMention, v.ID, string(m.ChatKind), m.ChatID)
+	toneBlock, toneCard := s.tonecards().MentionBlock(ctx, v.Kind == channel.KindMention, v.ID, string(m.ChatKind), m.ChatID, m.ChatMembers)
 	in := prompts.ChannelMessage{Persona: true, Name: v.Name, Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Plain: caps.Format == channel.FormatPlain,
 		Asks: caps.Asks != channel.AsksNone, ImagesOut: caps.ImagesOut, LocalImages: local, Public: v.Kind == channel.KindMention, Language: answerLanguage(hello.Locale),
-		Chat: m.Chat, Topic: m.Topic, Context: m.Context, Text: strings.TrimSpace(m.Text), Quote: m.Quote, Forward: m.Forward,
+		Chat: m.Chat, Topic: m.Topic, Context: m.Context, Text: strings.TrimSpace(m.Text), Quote: m.Quote, Forward: m.Forward, Anchor: channelroute.AnchorID(id, m.ID),
 		Unsupported: slices.Clone(m.Unsupported), ToneCard: toneBlock}
 	if in.Public && !rt.isNew { // the main chat's card for the owner stays in its system layer: say it is not for this reply
 		_, owner, _ := s.toneSessionBlock(ctx, rt.machine, rt.session.SessionID, nil, false)
@@ -959,6 +955,21 @@ func (s *Service) channelPush(machine, session, title, body string) {
 	_, _ = s.channelPushTo(context.Background(), machine, session, title, body, "", nil)
 }
 
+func (s *Service) channelsCopied(machine, session, title, body string) *pushgrade.CopyReport {
+	return s.channelsCopiedFor("", machine, session, title, body)
+}
+
+func (s *Service) channelsCopiedFor(notifID, machine, session, title, body string) *pushgrade.CopyReport {
+	report := pushgrade.NewCopyReport(2)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = s.feishuPushToldFor(ctx, notifID, machine, session, title, body, "", report)
+	}()
+	go func() { _, _ = s.channelPushTold(context.Background(), machine, session, title, body, "", nil, report) }()
+	return report
+}
+
 // channelPushTo is channelPush, each channel's send with its own channelSendTimeout from parent, for a push that may
 // be sent again when ref is set: it goes to every channel with ref and the channel's id (ref:id, which that channel
 // takes once: a program of several channels tells their copies apart), and to none that took is true of. It returns
@@ -969,24 +980,24 @@ func (s *Service) channelPushTo(parent context.Context, machine, session, title,
 }
 
 // channelPushTold is channelPushTo telling r which channels the push goes to and how each send went (notify_user's
-// answer, channels_copies.go).
+// answer, pushgrade/copies.go).
 func (s *Service) channelPushTold(parent context.Context, machine, session, title, body, ref string, took func(id string) bool,
-	r *copyReport) (map[string]error, error) {
+	r *pushgrade.CopyReport) (map[string]error, error) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	if _, err := s.channelsNow(ctx); err != nil && !answered(err) {
-		r.going()
+		r.Going()
 		return nil, err
 	}
 	var to []string
-	var copies []pushCopy
+	var copies []pushgrade.Copy
 	for _, v := range s.textChannels(ctx) {
 		if v.Capabilities.Push && featureOn(v, channel.FeaturePushes) && (took == nil || !took(v.ID)) {
 			to = append(to, v.ID)
-			copies = append(copies, pushCopy{channel: v.ID, name: cmp.Or(v.Name, v.ID)})
+			copies = append(copies, pushgrade.Copy{Channel: v.ID, Name: cmp.Or(v.Name, v.ID)})
 		}
 	}
-	r.going(copies...)
+	r.Going(copies...)
 	text := strings.TrimSpace("🔔 " + title + "\n\n" + body)
 	var mu sync.Mutex
 	out := map[string]error{}
@@ -1000,7 +1011,7 @@ func (s *Service) channelPushTold(parent context.Context, machine, session, titl
 		if err == nil {
 			s.markPushed(id, machine, session)
 		}
-		r.went(id, err)
+		r.Went(id, err)
 		mu.Lock()
 		out[id] = err
 		mu.Unlock()

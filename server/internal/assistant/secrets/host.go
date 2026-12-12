@@ -3,7 +3,9 @@
 // computer's node runs with the password the user typed, and secret_store, the card that approves one write of
 // sealed fields to 1Password, prepared and then committed by the Agent's CLI. It moved out of the root package as one
 // component (docs/server/architecture.md "The assistant root package"): it reaches the rest of the assistant only
-// through its Host, and the root reaches it only through its exported names.
+// through its Host, and the root reaches it only through its exported names. It also says what agent_start's answer
+// tells of a hand-off of secret values to one Agent run once they are read after its card (handoff.go), whose card
+// and values stay in the root's secret_handoff.go.
 //
 //persona:layer application
 package secrets

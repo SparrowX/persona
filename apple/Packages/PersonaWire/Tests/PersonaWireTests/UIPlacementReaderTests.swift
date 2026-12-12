@@ -3,6 +3,16 @@ import PersonaWire
 import Testing
 
 @MainActor struct UIPlacementReaderTests {
+    @Test func presentationRequiresBothFeatures() throws {
+        let base = "ui_placements_v1"
+        let view = "ui_placements_entry_presentation_v1"
+        for features in [[], [base], [view], [view, base]] {
+            let data = try JSON.encoder.encode(["features": features])
+            let hello = try JSON.decoder.decode(UIPlacementHello.self, from: data)
+            #expect(hello.publicView == (features.count == 2 ? view : nil))
+        }
+    }
+
     @Test func legacyHelloAndOfflineOwnerUseNativeFallbackWithoutFetching() async throws {
         let reader = makeReader()
         let legacy = try JSON.decoder.decode(UIPlacementHello.self, from: Data(#"{"type":"hello","features":[]}"#.utf8))
