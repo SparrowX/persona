@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/githubdiag"
 )
 
 type noAnonymousGitHub struct{ calls int }
@@ -44,25 +45,6 @@ func fakeDeliveryGH(t *testing.T, response string, exit int) string {
 	t.Setenv("PATH", dir)
 	t.Setenv("PERSONA_TEST_GH_ARGS", args)
 	return args
-}
-
-func TestGitHubUsesAuthorizedCLIWhenConnectorUnavailable(t *testing.T) {
-	argsPath := fakeDeliveryGH(t, "HTTP/2.0 200 OK\nX-RateLimit-Limit: 5000\nTransfer-Encoding: chunked\n\n"+
-		`{"merged":true,"merge_commit_sha":"`+mergeSHA+`"}`, 0)
-	transport := &noAnonymousGitHub{}
-	g := githubForge{base: "https://api.github.com", client: &http.Client{Transport: transport},
-		via: func(context.Context, string, any) (bool, error) { return false, nil }}
-	merged, sha, err := g.PRMerge(context.Background(), "o/r", 9)
-	if err != nil || !merged || sha != mergeSHA || transport.calls != 0 {
-		t.Fatalf("authorized route: merged=%v sha=%s error=%v anonymous_calls=%d", merged, sha, err, transport.calls)
-	}
-	args, err := os.ReadFile(argsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(args) != "api\n--include\n--method\nGET\n--hostname\ngithub.com\n/repos/o/r/pulls/9\n" {
-		t.Fatalf("not the fixed read-only authenticated CLI request: %q", args)
-	}
 }
 
 func TestGitHubSameNamedProgramUsesUnconfiguredPath(t *testing.T) {
@@ -107,64 +89,6 @@ exit 1
 	}
 }
 
-func TestGitHubCLIUnavailableNeverFallsBackAnonymously(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-	transport := &noAnonymousGitHub{}
-	g := githubForge{base: "https://api.github.com", client: &http.Client{Transport: transport}}
-	_, _, err := g.PRMerge(context.Background(), "o/r", 9)
-	if err == nil || !strings.Contains(err.Error(), "no anonymous fallback") || transport.calls != 0 {
-		t.Fatalf("unavailable auth: %v anonymous_calls=%d", err, transport.calls)
-	}
-}
-
-func TestGitHubWithoutCLIUsesExplicitEnvironmentAuthorization(t *testing.T) {
-	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("PATH", t.TempDir())
-			t.Setenv("GH_TOKEN", "")
-			t.Setenv("GITHUB_TOKEN", "")
-			t.Setenv(name, "synthetic-test-credential")
-			calls := 0
-			client := &http.Client{Transport: probeRoundTrip(func(r *http.Request) (*http.Response, error) {
-				calls++
-				if r.URL.Host != "api.github.com" || r.Method != http.MethodGet ||
-					r.Header.Get("Authorization") != "Bearer synthetic-test-credential" {
-					t.Fatal("request must use explicit authorization on the fixed GitHub host")
-				}
-				return &http.Response{StatusCode: 200, Header: make(http.Header),
-					Body: io.NopCloser(strings.NewReader(`{"merged":true,"merge_commit_sha":"` + mergeSHA + `"}`))}, nil
-			})}
-			g := githubForge{base: "https://api.github.com", client: client}
-			merged, sha, err := g.PRMerge(context.Background(), "o/r", 9)
-			if err != nil || !merged || sha != mergeSHA || calls != 1 {
-				t.Fatalf("environment authorization: merged=%v sha=%s error=%v calls=%d", merged, sha, err, calls)
-			}
-		})
-	}
-}
-
-func TestGitHubCLIFailureRetainsHTTPDiagnostics(t *testing.T) {
-	fakeDeliveryGH(t, "HTTP/2.0 403 Forbidden\nX-RateLimit-Limit: 5000\nX-RateLimit-Remaining: 0\n"+
-		"X-RateLimit-Resource: core\nX-GitHub-Request-Id: ABCD:1234:5678:90AB\nRetry-After: 120\n\n"+
-		`{"message":"API rate limit exceeded for 192.0.2.10"}`, 1)
-	var out json.RawMessage
-	err := githubCLIGet(context.Background(), "/repos/o/r/pulls/9", &out)
-	if err == nil {
-		t.Fatal("accepted a failed CLI request")
-	}
-	for _, want := range []string{"403", "rate_limit", "API rate limit exceeded", "X-RateLimit-Limit=5000", "X-RateLimit-Remaining=0",
-		"X-RateLimit-Resource=core", "X-GitHub-Request-Id=ABCD:1234:5678:90AB", "Retry-After=120"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("missing %q: %v", want, err)
-		}
-	}
-	if strings.Contains(err.Error(), "192.0.2.10") {
-		t.Fatalf("leaked client address: %v", err)
-	}
-}
-
 func TestGitHubCLIAuthenticationFailureDoesNotUseHTTP(t *testing.T) {
 	fakeDeliveryGH(t, "", 1)
 	t.Setenv("GH_TOKEN", "synthetic-test-credential")
@@ -173,32 +97,6 @@ func TestGitHubCLIAuthenticationFailureDoesNotUseHTTP(t *testing.T) {
 	_, _, err := g.PRMerge(context.Background(), "o/r", 9)
 	if err == nil || !strings.Contains(err.Error(), "authenticated GitHub CLI unavailable") || transport.calls != 0 {
 		t.Fatalf("authentication failure: %v anonymous_calls=%d", err, transport.calls)
-	}
-}
-
-// gh printed the headers of a 200, then the context killed it: that is a timeout, not an authentication or CLI failure.
-func TestGitHubCLITimeoutAfterHeadersIsReportedAsTimeout(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	dir := t.TempDir()
-	script := "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\nX-RateLimit-Limit: 5000\\n\\n{\"status\":\"ahead\"'\nexec /bin/sleep 30\n"
-	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+":/bin:/usr/bin")
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	var out json.RawMessage
-	err := githubCLIGet(ctx, "/repos/o/r/compare/a...b", &out)
-	if err == nil {
-		t.Fatal("accepted a response cut off by the deadline")
-	}
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("not reported as a timeout: %v", err)
-	}
-	if strings.Contains(err.Error(), "CLI failed") {
-		t.Fatalf("a timeout reported as a CLI failure: %v", err)
 	}
 }
 
@@ -265,7 +163,7 @@ func TestGitHubCLINetworkFailureIsNotUnconfigured(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				fakeDeliveryGHStderr(t, tc.stderr, 1)
 				var out json.RawMessage
-				err := githubCLIGet(context.Background(), "/repos/o/r/pulls/9", &out)
+				err := githubdiag.CLIGet(context.Background(), "/repos/o/r/pulls/9", &out)
 				if err == nil {
 					t.Fatal("expected CLI network error")
 				}
@@ -296,7 +194,7 @@ func TestGitHubCLINetworkFailureIsNotUnconfigured(t *testing.T) {
 	t.Run("missing auth stderr is classified as unconfigured", func(t *testing.T) {
 		fakeDeliveryGHStderr(t, "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.", 4)
 		var out json.RawMessage
-		err := githubCLIGet(context.Background(), "/repos/o/r/pulls/9", &out)
+		err := githubdiag.CLIGet(context.Background(), "/repos/o/r/pulls/9", &out)
 		if err == nil || !errors.Is(err, errGitHubUnconfigured) {
 			t.Fatalf("missing auth stderr = %v, want errors.Is(_, errGitHubUnconfigured)", err)
 		}

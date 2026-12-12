@@ -4,12 +4,18 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { IconButton, Menu, useMenu } from "../../ui/atoms";
+import { uIPlacementEntryVariantID, uIPlacementID, uIPlacementRegionID, uIPlacementScope } from "../../lib/ui-placements-wire";
 import { ChatHeaderActions } from "./ChatHeaderActions";
 import {
   CONVERSATION_FILES,
+  CONVERSATION_HEADER_REGION,
   CONVERSATION_LOCATE_IN_SIDEBAR,
+  CONVERSATION_NEW_CHAT,
   CONVERSATION_SESSION_OVERVIEW,
+  CONVERSATION_SHARE,
   CONVERSATION_TASKS,
+  CONVERSATION_TERMINAL,
+  projectHeaderBucket,
   resolveChatHeaderPlacement,
   resolveConversationHeaderPlacements,
   type PlacementID,
@@ -121,4 +127,80 @@ it("renders multi-action toolbar order, custom tooltip, and overview badge with 
   expect(request).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();
+});
+
+it("renders icon-label variants for the 6 high-frequency header actions, falls back on unknown/unlisted variants, and keeps overflow native", async () => {
+  const bucket = projectHeaderBucket({
+    scope: uIPlacementScope("web:regular"),
+    region_id: uIPlacementRegionID(CONVERSATION_HEADER_REGION),
+    limit: 6,
+    entries: [
+      { id: uIPlacementID(CONVERSATION_TASKS), visibility: "pinned", binding: { hosts: ["web"] }, variant: uIPlacementEntryVariantID("icon-label") },
+      { id: uIPlacementID(CONVERSATION_LOCATE_IN_SIDEBAR), visibility: "pinned", binding: { hosts: ["web"] }, variant: uIPlacementEntryVariantID("icon-label") },
+      { id: uIPlacementID(CONVERSATION_SESSION_OVERVIEW), visibility: "pinned", binding: { hosts: ["web"] }, variant: uIPlacementEntryVariantID("icon-label") },
+      { id: uIPlacementID(CONVERSATION_FILES), visibility: "pinned", binding: { hosts: ["web"] }, variant: uIPlacementEntryVariantID("icon-label") },
+      { id: uIPlacementID(CONVERSATION_NEW_CHAT), visibility: "pinned", binding: { hosts: ["web"] }, variant: uIPlacementEntryVariantID("icon-label") },
+      { id: uIPlacementID(CONVERSATION_TERMINAL), visibility: "pinned", binding: { hosts: ["web"] }, variant: uIPlacementEntryVariantID("icon-label") },
+      { id: uIPlacementID(CONVERSATION_SHARE), visibility: "pinned", binding: { hosts: ["web"] }, variant: uIPlacementEntryVariantID("icon-label") },
+    ],
+  });
+  // Unlisted action (share) ignores icon-label; spilled past limit stays clean in overflow.
+  expect(bucket.entries.find((e) => e.id === CONVERSATION_SHARE)?.variant).toBeUndefined();
+
+  const { toolbar, overflow } = resolveConversationHeaderPlacements(
+    1024,
+    [
+      { id: CONVERSATION_TASKS, pressed: false, onSelect: () => {} },
+      {
+        id: CONVERSATION_LOCATE_IN_SIDEBAR,
+        title: null,
+        testId: "chat-locate-in-sidebar",
+        tooltip: { text: t("chat-chatview.locate_in_sidebar"), testId: "chat-locate-in-sidebar-tip" },
+        onSelect: () => {},
+      },
+      { id: CONVERSATION_SESSION_OVERVIEW, overviewTrigger: true, pressed: false, badgeCount: 2, onSelect: () => {} },
+      { id: CONVERSATION_FILES, active: true, onSelect: () => {} },
+      { id: CONVERSATION_NEW_CHAT, onSelect: () => {} },
+      { id: CONVERSATION_TERMINAL, attentionDot: { title: "Needs you", terminalWaits: true }, onSelect: () => {} },
+      { id: CONVERSATION_SHARE, onSelect: () => {} },
+    ],
+    { regular: bucket, compact: { entries: [] } },
+  );
+
+  expect(toolbar).toHaveLength(6);
+  expect(toolbar.every((a) => a.variant === "icon-label")).toBe(true);
+  expect(overflow.map((a) => a.key)).toEqual([CONVERSATION_SHARE]);
+  expect(overflow[0].variant).toBeUndefined();
+
+  await act(async () => root.render(<ChatHeaderActions actions={toolbar} />));
+  const labels = [...host.querySelectorAll<HTMLElement>("[data-header-action-label]")];
+  expect(labels.map((el) => el.textContent)).toEqual([
+    t("sidepanel.conversation_tasks"),
+    t("chat-chatview.locate_in_sidebar"),
+    t("chat-chatview.session_overview"),
+    t("chat-chatview.files"),
+    t("chat-chatview.new_chat"),
+    t("lib-terminals.terminal"),
+  ]);
+  expect(labels.every((el) => el.className.includes("@max-[680px]:hidden"))).toBe(true);
+  expect(host.querySelectorAll('[data-ui-variant="icon-label"]')).toHaveLength(6);
+  expect(host.querySelector("[data-background-count]")?.textContent).toBe("2");
+  expect(host.querySelector('[data-testid="chat-locate-in-sidebar-tip"]')).not.toBeNull();
+  expect(host.querySelector("[data-terminal-waits]")).not.toBeNull();
+
+  // Unknown variant safely falls back to pure icon without label span or variant marker.
+  const unknownBucket = projectHeaderBucket({
+    scope: uIPlacementScope("web:regular"),
+    region_id: uIPlacementRegionID(CONVERSATION_HEADER_REGION),
+    entries: [
+      { id: uIPlacementID(CONVERSATION_TASKS), visibility: "pinned", binding: { hosts: ["web"] }, variant: uIPlacementEntryVariantID("mega-pill") },
+    ],
+  });
+  const fallback = resolveConversationHeaderPlacements(1024, [{ id: CONVERSATION_TASKS, onSelect: () => {} }], {
+    regular: unknownBucket,
+    compact: { entries: [] },
+  });
+  await act(async () => root.render(<ChatHeaderActions actions={fallback.toolbar} />));
+  expect(host.querySelector("[data-header-action-label]")).toBeNull();
+  expect(host.querySelector("[data-ui-variant]")).toBeNull();
 });

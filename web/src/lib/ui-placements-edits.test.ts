@@ -28,6 +28,22 @@ function state() {
 }
 
 describe("copying effective host bindings", () => {
+  it("uses negotiated order for copy and refuses to replay across a changed interleaving", () => {
+    const source = state();
+    const to = uIPlacementScope("web:compact");
+    const baseline = source.layout.baseline[0];
+    const entries = baseline.entries!.toReversed();
+    const original = { ...source, effective: [{ ...baseline, scope: from }, { ...baseline, scope: to }] };
+    const reordered = { ...source, effective: [{ ...baseline, scope: from, entries }, { ...baseline, scope: to }] };
+    expect(copyUIPlacementRegion(original, { region_id, from, to, entryIDs }).operations).toEqual([]);
+    expect(copyUIPlacementRegion(reordered, { region_id, from, to, entryIDs }).operations).toContainEqual(
+      expect.objectContaining({ op: "move_before" }),
+    );
+    expect(canReplayPlacementEdits(original, reordered, [
+      { op: "move_before", target: { region_id, scope: from, id: model }, before_id: meter },
+    ])).toBe(false);
+  });
+
   it("excludes Web-only entries from visibility, moves and anchors on iOS", () => {
     expect(copyUIPlacementRegion(state(), { region_id, from, to: ios, entryIDs }).operations).toEqual([
       { op: "set_visibility", target: { region_id, id: model }, visibility: "more" },

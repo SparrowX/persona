@@ -3348,16 +3348,6 @@ func replyPolicySetReviewSnapshot(it *InboxItem, cfg *assistantwire.InboxReplyPo
 	}
 }
 
-func TestInboxReplyPolicyClassifierRejectsOtherwiseValidRouteField(t *testing.T) {
-	category, reason, err := strictReplyPolicyClassifierOutput(`{"category":"ordinary_coordination","reason":"otherwise valid","route":"owner_draft"}`)
-	if err == nil {
-		t.Fatalf("otherwise valid classification accepted a model-supplied route: category=%q reason=%q", category, reason)
-	}
-	if category != "ordinary_coordination" || reason != "otherwise valid" {
-		t.Fatalf("route rejection did not retain diagnostic category/reason: category=%q reason=%q err=%v", category, reason, err)
-	}
-}
-
 func TestInboxReplyPolicyIndependentReviewSurvivesDurableSendAttempt(t *testing.T) {
 	t.Run("successful send and reload", func(t *testing.T) {
 		h, lark, it := handledHub(t)

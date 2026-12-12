@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -157,7 +158,7 @@ type logicalTransportKey struct{}
 // fenced public identity; it never re-applies a physical session's model or role.
 // It takes no plain context: pc names the basis of the call (an execution lease, a
 // switch-protocol step or a read), and is refused without one (physical_ctx.go).
-func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params any) (json.RawMessage, error) {
+func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params any) (result json.RawMessage, err error) {
 	ctx, err := pc.admit(method)
 	if err != nil {
 		return nil, err
@@ -180,6 +181,9 @@ func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params
 	ctx = context.WithValue(ctx, logicalSourceKey{}, true)
 	if err := s.checkRoutedWake(ctx, method); err != nil {
 		return nil, err
+	}
+	if logicalSendMethod(method) || method == "assistant.segment.prepare" {
+		defer func() { err = callerror.WithStartupDelivery(err) }()
 	}
 	if d := s.physicalDevices(); d != nil {
 		if original, ok := ctx.Value(logicalTransportKey{}).(devicewire.NodeCall); ok {
@@ -334,6 +338,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 	if withDiagnostic {
 		p["text"] = diagnostic.plain
 	}
+	ownerMsg, _ := p["client_msg_id"].(string) // before a relay's once_id acquires a synthetic queue id
 	dispatched := false
 	deliver := func(lease *heldLease, current *db.LogicalConversation) error {
 		ctx := lease.ctx
@@ -512,6 +517,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 			if !ok {
 				return logicalRefusal(ctx, "unavailable")
 			}
+			s.putSegmentProcessPolicies(ctx, current, physical, false)
 			// A node send without a message ID bypasses the queue. Its first dispatch still uses the prepared policy.
 			client, _ := physical["client_msg_id"].(string)
 			if switches, ok := st.(logicalSwitchStore); ok && client == "" && logicalSendMethod(method) && s.isLeader(ctx, id) {
@@ -582,6 +588,13 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		return nil, true, logicalRefusal(ctx, "busy")
 	}
 	if err != nil {
+		// The send lease is released. A refused owner input starts no turn,
+		// so relays waiting for it need an explicit idle check.
+		if ownerMsg != "" && dispatched && logicalSendMethod(method) && logicalNotTaken(err) {
+			if queue, ok := st.(logicalSwitchStore); ok {
+				s.logicalInputFailed(ctx, queue, machine, id, ownerMsg)
+			}
+		}
 		if a2aMachine != "" && !dispatched {
 			return nil, true, logicalRefusal(ctx, "busy")
 		}
@@ -605,7 +618,7 @@ func (s *Service) applyPreparedPolicyToDirectInput(ctx context.Context, st logic
 	if err := json.Unmarshal(raw, &h); err != nil {
 		return false, err
 	}
-	return s.applyPreparedLeadPolicy(ctx, c.SessionID, params, h), nil
+	return h.applyPreparedLeadPolicy(params, s.isLeader(ctx, c.SessionID)), nil
 }
 
 // Automatic role context is resolved again at delivery and must not change a
@@ -680,7 +693,7 @@ func logicalNotTaken(err error) bool {
 	if err == nil || relayInDoubt(err) {
 		return false
 	}
-	switch nodeDelivered(err) {
+	switch nodeDelivered(callerror.WithStartupDelivery(err)) {
 	case "none":
 		return true
 	case "unknown", "yes":

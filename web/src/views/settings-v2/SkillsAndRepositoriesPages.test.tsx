@@ -149,7 +149,7 @@ function installHubFetch(opts?: {
             kind: "tool",
             name,
             source: "persona",
-            loading_scene: url.searchParams.get("scene") === "all" ? "main" : (url.searchParams.get("scene") || "main"),
+            loading_scene: url.searchParams.get("scene") || "main",
             default_state: name === "mail_delete_all" ? "folded" : "eager",
             effective_state: name === "mail_delete_all" ? "folded" : "eager",
             pin_override: "default",
@@ -212,7 +212,7 @@ function installHubFetch(opts?: {
           start_day: "2026-12-04",
           end_day: "2026-12-10",
           scene: sc,
-          loading_scene: sc === "all" ? "main" : sc,
+          loading_scene: sc,
           eager_context_bytes: 12288,
           recommended_budget_bytes: 16384,
           totals: {
@@ -1020,7 +1020,7 @@ describe("Settings v2 SkillsPage", () => {
       expect.objectContaining({
         method: "PUT",
         path: "/api/v1/assistant/capabilities/pinning",
-        body: { kind: "tool", name: "calendar_search", mode: "pinned" },
+        body: { kind: "tool", name: "calendar_search", scene: "main", mode: "pinned" },
       }),
     );
 
@@ -1066,6 +1066,66 @@ describe("Settings v2 SkillsPage", () => {
         body: { reset_all: true },
       }),
     );
+  });
+
+  it("defaults to the editable main scene and renders all scenes as a read-only aggregate", async () => {
+    const { requests } = installHubFetch({
+      onUsage: (_window, scene) => {
+        const aggregate = scene === "all";
+        return json({
+          window: "7d", scene: scene || "main", loading_scene: scene || "main",
+          eager_context_bytes: aggregate ? 0 : 12_288,
+          recommended_budget_bytes: aggregate ? 0 : 16_384,
+          totals: {
+            calls_total: 42, calls_direct: 30, calls_folded: 12, calls_error: 2,
+            fold_rate: 12 / 42, error_rate: 2 / 42, avg_duration_ms: 185,
+          },
+          items: [{
+            name: "inbox_list", kind: "tool", source: "persona", calls_total: 20, calls_direct: 20,
+            calls_folded: 0, calls_error: 0, fold_rate: 0, error_rate: 0, avg_duration_ms: 110, schema_bytes: 2048,
+            effective_state: aggregate ? "aggregate" : "eager",
+            default_state: aggregate ? "aggregate" : "eager",
+            pin_override: "default", sensitive_locked: false, recommendation: "none",
+            visibility: "allowed",
+          }],
+        });
+      },
+    });
+    history.replaceState(null, "", "/settings?tab=skills");
+    await act(async () => {
+      root.render(<Suspense fallback={null}><SettingsV2Shell onToggleSidebar={() => {}} /></Suspense>);
+    });
+    await flush();
+
+    expect(requests).toContainEqual(expect.objectContaining({
+      path: "/api/v1/assistant/capabilities/usage?window=7d&scene=main",
+    }));
+    expect(host.querySelector("[data-cap-budget-used]")).not.toBeNull();
+    expect(host.querySelector('[data-cap-pin-control="inbox_list"]')).not.toBeNull();
+
+    const sceneSelect = host.querySelector<HTMLSelectElement>("[data-cap-scene-select]")!;
+    await act(async () => {
+      sceneSelect.value = "all";
+      sceneSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    expect(requests).toContainEqual(expect.objectContaining({
+      path: "/api/v1/assistant/capabilities/usage?window=7d&scene=all",
+    }));
+    expect(host.querySelector("[data-cap-aggregate-summary]")).not.toBeNull();
+    expect(host.querySelector("[data-cap-budget-used]")).toBeNull();
+    expect(host.querySelector('[data-testid="cap-reset-defaults"]')).toBeNull();
+    expect(host.querySelector('[data-cap-pin-control="inbox_list"]')).toBeNull();
+    expect(host.querySelector('[data-cap-tool-row="inbox_list"] [role="switch"]')).toBeNull();
+    expect(host.querySelector("[data-cap-aggregate-note]")?.textContent).toContain("read-only");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="cap-aggregate-edit-main"]')!.click());
+    await flush();
+    expect(requests).toContainEqual(expect.objectContaining({
+      path: "/api/v1/assistant/capabilities/usage?window=7d&scene=main",
+    }));
+    expect(host.querySelector("[data-cap-budget-used]")).not.toBeNull();
   });
 
   it.each([
@@ -1405,7 +1465,7 @@ describe("Settings v2 SkillsPage", () => {
     expect(requests).toContainEqual(
       expect.objectContaining({
         method: "GET",
-        path: "/api/v1/assistant/capabilities/inspect?kind=tool&name=mail_delete_all&scene=all",
+        path: "/api/v1/assistant/capabilities/inspect?kind=tool&name=mail_delete_all&scene=main",
         manager: "assistant",
       }),
     );

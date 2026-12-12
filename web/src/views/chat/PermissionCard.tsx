@@ -371,9 +371,10 @@ export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource, comp
 }
 
 /** The outgoing message of a single send/reply, up front: who or which chat it goes to, who it @-mentions, and its
- *  whole text with its line breaks (a long one scrolls inside this box, never cut here: the node flags a cut as
- *  `truncated`). The raw command and technical parameters stay in Details. Display only; Allow and Deny are unchanged,
- *  and a card without `message_preview` draws exactly as before. */
+ *  text with its line breaks. A long one folds to its first lines like every card text, and its own Details open the
+ *  whole of it (#24195: nothing scrolls inside a waiting card); the node flags a body it cut as `truncated`. The raw
+ *  command and technical parameters stay in the card's Details. Display only; Allow and Deny are unchanged, and a card
+ *  without `message_preview` draws exactly as before. */
 function MessagePreviewBlock({ ix }: { ix: Interaction }) {
   const preview = ix.message_preview;
   if (!preview) return null;
@@ -398,13 +399,8 @@ function MessagePreviewBlock({ ix }: { ix: Interaction }) {
         </p>
       )}
       {body.trim() && (
-        <div
-          data-message-preview-body=""
-          role="group"
-          aria-label={t("approval-action.message_preview_body")}
-          className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words text-meta leading-relaxed text-ink"
-        >
-          {body}
+        <div role="group" aria-label={t("approval-action.message_preview_body")}>
+          <CardText id={`${ix.id}:message-preview`} title={t("approval-action.message_preview_body")} text={body} lines={6} outward data-message-preview-body="" />
         </div>
       )}
       {preview.truncated === true && <p data-message-preview-truncated="" className="text-submeta text-ink-3">{t("approval-action.message_preview_truncated")}</p>}

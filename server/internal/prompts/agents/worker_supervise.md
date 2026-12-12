@@ -14,6 +14,7 @@ Persona · supervision: {{if eq $workers (len .Entries)}}{{len .Entries}} of the
    Its evidence:{{range .}}
    - {{.}}{{end}}{{end}}{{with $e.Last}}
    Its last reply:
+{{chomp (indent "   " .)}}{{end}}{{with $e.DeliveryEvidence}}
 {{chomp (indent "   " .)}}{{end}}
 {{end}}{{if or $workers (not .Entries)}}
 What to do (you own these tasks; do not just pass them on):

@@ -1,6 +1,6 @@
 {
   "name": "task_plan",
-  "description": "Main/lead, readonly, user_requested or preapproved start now. Others and owner steps need 开始. Queued≠started. Edits need readonly=false. Honor org readonly. Explicit repo wins. Lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate dispatch for up to 50s: completed(reply for this input), question(interaction_id), timeout/cancelled/unavailable/interrupted/failed, and known input/session IDs. task_review applies. Older nodes time out.",
+  "description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out (no wrong reply).",
   "input_schema": {
     "type": "object",
     "required": [
@@ -18,7 +18,7 @@
       },
       "preview_parents": {
         "type": "boolean",
-        "description": "Read-only parent suggestions with evidence."
+        "description": "Read-only parent candidates + evidence"
       },
       "tasks": {
         "type": "array",
@@ -63,8 +63,7 @@
               "description": "id/alias"
             },
             "machine": {
-              "type": "string",
-              "description": "id"
+              "type": "string"
             },
             "machine_policy": {
               "type": "string",
@@ -116,7 +115,7 @@
             },
             "cwd": {
               "type": "string",
-              "description": "abs or ~/ dir"
+              "description": "绝对路径或 ~/；空间可省略"
             },
             "workspace": {
               "type": [
@@ -269,8 +268,7 @@
               "description": "legacy alias"
             },
             "host": {
-              "type": "string",
-              "description": "agy or engine"
+              "type": "string"
             },
             "model": {
               "type": "string",
@@ -339,7 +337,7 @@
                 "landed",
                 "verified"
               ],
-              "description": "inherit: settings"
+              "description": "Omit by default"
             },
             "user_requested": {
               "type": "boolean",
@@ -383,7 +381,7 @@
             },
             "continues": {
               "type": "string",
-              "description": "same delivery; original todo id with continues_why"
+              "description": "same delivery; original todo id + continues_why"
             },
             "scope_revision": {
               "type": "string",
@@ -475,12 +473,10 @@
                 "standard",
                 "fast",
                 "ultrafast"
-              ],
-              "description": "speed: standard/fast/ultrafast"
+              ]
             },
             "effort": {
-              "type": "string",
-              "description": "omit: default"
+              "type": "string"
             }
           }
         }

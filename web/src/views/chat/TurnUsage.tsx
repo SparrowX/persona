@@ -15,6 +15,7 @@ import { formatTokens } from "../../lib/tokens";
 import { formatCost, parseUsage, turnCost, usageLines, usageTotals, usePrices } from "../../lib/turn-cost";
 import { cx, EASE, EXIT_MS, useExit } from "../../ui/atoms";
 import { placeMenu, useEscapeClose } from "../../ui/overlay";
+import type { TurnUsageVariant } from "./message-footer-placements";
 import { TurnUsageDetails } from "./TurnUsageDetails";
 
 type Mode = "closed" | "hover" | "pinned";
@@ -35,7 +36,7 @@ const EDGE = 8;
  *  the icons; on the touch row it follows the row's own gap. */
 const TEXT = "relative top-[0.5px] inline-flex h-6 cursor-default items-center whitespace-nowrap text-[12px]";
 
-export function TurnUsage({ usage: key, ms, ttftMs, persona, model, touch, onOpen, onPriced }: {
+export function TurnUsage({ usage: key, ms, ttftMs, persona, model, touch, variant, onOpen, onPriced }: {
   /** lib/turn-usage.ts usageKey. */
   usage: string;
   /** The exchange's work time, the work summary's "Worked for" (absent when it has none, or several). */
@@ -48,6 +49,8 @@ export function TurnUsage({ usage: key, ms, ttftMs, persona, model, touch, onOpe
   model?: string;
   /** The touch screen's row: a tap opens the card. */
   touch?: boolean;
+  /** Presentation variant from `core/message.turn-usage` (`summary` default, `compact` abbreviated readout). */
+  variant?: TurnUsageVariant;
   /** The card is open (the bar stays while it is). */
   onOpen?: (open: boolean) => void;
   /** Whether the exchange has a cost card: undefined while its prices are asked. */
@@ -66,15 +69,17 @@ export function TurnUsage({ usage: key, ms, ttftMs, persona, model, touch, onOpe
   if (persona && !priced) return null;
   const total = usageTotals(usage.models).total;
   if (!priced && total <= 0) return null;
-  const label = priced ? t(persona ? "chat-replybar.approx" : "chat-replybar.worth", { cost: formatCost(priced.total) }) : t("chat-replybar.tokens", { tokens: formatTokens(total) });
+  const compact = variant === "compact";
+  const fullLabel = priced ? t(persona ? "chat-replybar.approx" : "chat-replybar.worth", { cost: formatCost(priced.total) }) : t("chat-replybar.tokens", { tokens: formatTokens(total) });
+  const label = compact ? (priced ? (persona ? `≈${formatCost(priced.total)}` : formatCost(priced.total)) : formatTokens(total)) : fullLabel;
   const lines = usageLines(usage, priced, ms, ttftMs, persona);
   // a priced exchange's card is drawn to be read at a glance, the same in an Agent's chat and a Persona conversation
   // (a Persona reply's value says it is an estimate); the tooltip stays text
   const details = priced ? <TurnUsageDetails usage={usage} cost={priced} ms={ms} ttftMs={ttftMs} estimate={persona} model={model} /> : undefined;
-  return <UsageTrigger label={label} lines={lines} details={details} title={t("chat-replybar.details_title")} tip={!priced} touch={touch} onOpen={onOpen} />;
+  return <UsageTrigger label={label} fullLabel={compact ? fullLabel : undefined} compact={compact} lines={lines} details={details} title={t("chat-replybar.details_title")} tip={!priced} touch={touch} onOpen={onOpen} />;
 }
 
-function UsageTrigger({ label, lines, details, title, tip, touch, onOpen }: { label: string; lines: string[]; details?: ReactNode; title: string; tip: boolean; touch?: boolean; onOpen?: (open: boolean) => void }) {
+function UsageTrigger({ label, fullLabel, compact, lines, details, title, tip, touch, onOpen }: { label: string; fullLabel?: string; compact?: boolean; lines: string[]; details?: ReactNode; title: string; tip: boolean; touch?: boolean; onOpen?: (open: boolean) => void }) {
   const button = useRef<HTMLButtonElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<Mode>("closed");
@@ -121,8 +126,15 @@ function UsageTrigger({ label, lines, details, title, tip, touch, onOpen }: { la
       <button
         ref={button}
         type="button"
-        className={cx(TEXT, touch ? "touch-hit text-ink-3" : "ml-1.5")}
+        className={cx(
+          TEXT,
+          touch ? "touch-hit text-ink-3" : "ml-1.5",
+          compact && "h-5 rounded-chip bg-field/70 px-1.5 text-submeta font-medium tabular-nums text-ink-2 transition-colors hover:bg-hover hover:text-ink",
+        )}
         data-turn-usage={tip ? "tokens" : "cost"}
+        data-turn-usage-variant={compact ? "compact" : undefined}
+        aria-label={fullLabel}
+        title={fullLabel}
         aria-haspopup={tip ? undefined : "dialog"}
         aria-expanded={tip ? undefined : open}
         aria-controls={!tip && open ? id : undefined}

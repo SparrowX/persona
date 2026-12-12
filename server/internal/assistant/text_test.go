@@ -2,71 +2,11 @@ package assistant
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestTranscriptTextByteLimit(t *testing.T) {
-	const prefix = "head\n\nAgent: "
-	for _, tc := range []struct {
-		requested, limit int
-	}{
-		{0, 9000}, {-1, 9000}, {1, 256}, {800, 800}, {12000, 12000}, {40000, 40000}, {50000, 40000},
-	} {
-		t.Run(fmt.Sprint(tc.requested), func(t *testing.T) {
-			for _, size := range []int{tc.limit - 1, tc.limit, tc.limit + 1} {
-				const conclusion = "\nMerged https://example.com/pull/42\n\n"
-				body := strings.Repeat("a", size-len(prefix)-len(conclusion)) + strings.TrimSuffix(conclusion, "\n\n")
-				items := []proto.Item{{Kind: proto.KindText, Role: "assistant", Text: body}}
-				got := readTranscriptText(t.Context(), "head", "", items, transcriptReadOptions{MaxBytes: tc.requested})
-				if len(got) != min(size, tc.limit) || !strings.HasSuffix(got, conclusion) {
-					t.Fatalf("at %d bytes, got %d bytes with conclusion=%v", size, len(got), strings.HasSuffix(got, conclusion))
-				}
-				if size <= tc.limit && got != prefix+body+"\n\n" {
-					t.Fatal("text within the budget was modified")
-				}
-				if size > tc.limit && !strings.HasPrefix(got, "head\n\n… (omitted ") {
-					t.Fatal("over-budget result is missing the session header or omission notice")
-				}
-			}
-		})
-	}
-}
-
-func TestTranscriptTextTruncatesAtRuneBoundary(t *testing.T) {
-	const header = "head\n\n"
-	const marker = "… (omitted %d earlier bytes. Increase max_bytes or use turns=1.)\n"
-	earlier := strings.Repeat("x", 400)
-	recent := strings.Repeat("y", 400) + "结论：完成 😀"
-	for _, char := range []string{"a", "é", "界", "あ", "😀"} {
-		for keepBytes := 0; keepBytes <= len(char); keepBytes++ {
-			t.Run(fmt.Sprintf("%s/keep_%d_bytes", char, keepBytes), func(t *testing.T) {
-				items := []proto.Item{{Kind: proto.KindText, Role: "assistant", Text: earlier + char + recent}}
-				omitted := len("Agent: ") + len(earlier) + len(char)
-				limit := len(header) + len(fmt.Sprintf(marker, omitted)) + keepBytes + len(recent) + 2
-				wantTail := recent + "\n\n"
-				if keepBytes == len(char) {
-					wantTail = char + wantTail
-					omitted -= len(char)
-				}
-				got := readTranscriptText(t.Context(), "head", "", items, transcriptReadOptions{MaxBytes: limit})
-				if !utf8.ValidString(got) {
-					t.Fatal("truncation produced invalid UTF-8")
-				}
-				if want := header + fmt.Sprintf(marker, omitted) + wantTail; got != want {
-					t.Fatalf("transcript did not preserve the expected complete suffix: got %q, want %q", got, want)
-				}
-				if len(got) > limit {
-					t.Fatal("transcript exceeds the byte limit")
-				}
-			})
-		}
-	}
-}
 
 func TestTranscriptTextFiltersPrivateLinesBeforeTruncation(t *testing.T) {
 	const private = "private view"
@@ -78,36 +18,6 @@ func TestTranscriptTextFiltersPrivateLinesBeforeTruncation(t *testing.T) {
 	}
 	if got := readTranscriptText(withOutwardReader(t.Context()), "head", "", items, opts); !strings.Contains(got, public) || strings.Contains(got, private) {
 		t.Fatal("outward read lost the public conclusion or exposed part of the private line")
-	}
-}
-
-func TestTranscriptTextFoldsToolRuns(t *testing.T) {
-	items := []proto.Item{
-		{Kind: proto.KindText, Role: "user", From: "Reviewer", Text: "First question"},
-		{Kind: proto.KindToolUse, ToolName: "Read", ToolInput: json.RawMessage(`{"path":"main.go"}`)},
-		{Kind: proto.KindToolResult, Text: "Successful output"},
-		{Kind: proto.KindToolUse, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"go test"}`)},
-		{Kind: proto.KindToolResult, IsError: true, Text: "The test failed"},
-		{Kind: proto.KindText, Role: "assistant", Text: "First answer"},
-		{Kind: proto.KindText, Role: "user", Text: "Second question"},
-		{Kind: proto.KindNotice, Text: "Compacted"},
-		{Kind: proto.KindToolUse, ToolName: "Read", ToolInput: json.RawMessage(`{"path":"result.txt"}`)},
-	}
-	const start = "head\n\nMessage from Reviewer: First question\n\n"
-	const between = "Agent: First answer\n\nUser: Second question\n\n(Compacted)\n"
-	for _, tc := range []struct {
-		name         string
-		includeTools bool
-		want         string
-	}{
-		{"compact", false, start + "[2 tool calls, 1 failed]\n" + between + "[1 tool call]\n"},
-		{"detail", true, start + "→ Read main.go\n→ Bash go test\n  ✗ The test failed\n" + between + "→ Read result.txt\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := readTranscriptText(t.Context(), "head", "", items, transcriptReadOptions{IncludeTools: tc.includeTools}); got != tc.want {
-				t.Fatalf("transcript = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -164,14 +74,6 @@ func TestReadToolsApplyTranscriptOptions(t *testing.T) {
 				t.Fatalf("summary missed metadata or latest user prompt: %q", got)
 			}
 		})
-	}
-}
-
-func TestTranscriptTextLabelsThinkingAsProgressSummary(t *testing.T) {
-	got := readTranscriptText(t.Context(), "head", "", []proto.Item{{Role: "assistant", Kind: proto.KindThinking, Text: "Summary, not verbatim"}}, transcriptReadOptions{})
-	want := "head\n\n(agent, progress summary) Summary, not verbatim\n"
-	if got != want {
-		t.Fatalf("thinking label: got %q, want %q", got, want)
 	}
 }
 

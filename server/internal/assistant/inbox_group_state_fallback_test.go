@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/extension"
 )
 
 // A fallback plan may assign new messages to a handled candidate. The manager accepts the assignment and reopens
@@ -35,11 +34,5 @@ func TestInboxGroupStateFallbackReopensHandledEvent(t *testing.T) {
 	}
 	if len(h.Service.inbox.items) != 2 || h.Service.inbox.items["lark:F1:1060"] != nil {
 		t.Fatalf("the assignment opened another event: %v", h.Service.inbox.items)
-	}
-}
-
-func TestInboxGroupStateCapabilityAdvertised(t *testing.T) {
-	if !slices.Contains(extension.HubCapabilities(), extension.HubInboxGroupState) {
-		t.Fatalf("initialize capabilities %v", extension.HubCapabilities())
 	}
 }

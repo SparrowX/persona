@@ -95,6 +95,7 @@ func TestOutsideDirectionCreateProgressReadAndEvent(t *testing.T) {
 		t.Fatalf("read-only create: %d %s", w.Code, w.Body)
 	}
 
+	readBack := probeProfileWrite(t, st)
 	bound := outsideLeader(t, outsideRequest(t, e, roleExtension, http.MethodPost, "/api/v1/assistant/directions",
 		`{"name":"Release parity","project":"release","machine_id":"box","session_id":"agent-1"}`))
 	if !strings.HasPrefix(bound.ID, "dir_") || !bound.External || bound.MachineID != "box" || bound.SessionID != "agent-1" ||
@@ -106,7 +107,7 @@ func TestOutsideDirectionCreateProgressReadAndEvent(t *testing.T) {
 	if !standalone.External || standalone.MachineID != "" || standalone.SessionID != "" {
 		t.Fatalf("created standalone direction: %+v", standalone)
 	}
-	if got := e.s.settings(context.Background()).Leaders; !slices.Equal(got, []string{bound.ID, standalone.ID}) {
+	if got := e.s.settings(context.Background()).Leaders; !slices.Equal(got, []string{bound.ID, standalone.ID}) || !slices.Equal(got, readBack().Leaders) {
 		t.Fatalf("current directions: %q", got)
 	}
 	if w := outsideRequest(t, e, roleExtension, http.MethodPost, "/api/v1/assistant/directions",

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,11 +15,51 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/upgrade"
 )
 
+func TestMain(main *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "hub" {
+		if len(os.Args) != 4 || os.Args[2] != "preflight" || os.Args[3] != upgrade.PreflightDatabaseLedgerArg {
+			os.Exit(1)
+		}
+		if err := upgrade.ServeHubPreflight(context.Background(), os.Stdin, os.Stdout, 10); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(main.Run())
+}
+
+func TestCandidatePreflightLegacyWebDevManifest(t *testing.T) {
+	manifest, err := update.ParseManifest([]byte(`{"version":"web-dev-legacy","build":10,
+		"files":{"linux-amd64":{}},"hub_preflight":{"format":1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := hubPolicy(t, string(manifest.HubPreflight)).WithClientFloors(manifest.MinAppBuild, manifest.MinClientProtocol)
+	snapshot := policy.NewSnapshot(manifest.Build, manifest.Protocol)
+	for _, track := range []db.MigrationTrack{db.HubMigrationTrack(), db.ManagerMigrationTrack()} {
+		snapshot.RequireDatabaseStartup(track, 1, db.MigrationCompatibilitySnapshot{Generation: 1, LatestMigration: 419})
+	}
+	checks, err := upgrade.RunHubPreflight(t.Context(), os.Args[0], policy, snapshot)
+	if err != nil || len(checks) != 0 {
+		t.Fatalf("legacy web-dev preflight: %v, %v", checks, err)
+	}
+}
+
+func publishedCandidateRequest(t *testing.T, facts string) string {
+	t.Helper()
+	declaration, err := upgrade.PublishedHubPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf(`{"format":1,"policy":%s,"snapshot":{"build":10,"protocol":%d%s}}`, declaration, proto.Protocol, facts)
+}
+
 func TestCandidatePreflightChecksProjectedMilestones(t *testing.T) {
-	const snapshot = `"build":10,"protocol":1,"database_generations":{"hub":2,"manager":1}`
+	const generations = `,"database_generations":{"hub":2,"manager":1}`
 	const ledgers = `,"database_ledgers":{
 		"hub":{"generation":1,"latest_migration":419,"unified_versions":[419]},
 		"manager":{"generation":1,"latest_migration":419,"unified_versions":[419]}}`
@@ -44,9 +85,9 @@ func TestCandidatePreflightChecksProjectedMilestones(t *testing.T) {
 		{"legacy generation-only caller", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request := `{"format":1,"policy":{"format":1},"snapshot":{` + snapshot + tc.facts + `}}`
+			request := publishedCandidateRequest(t, generations+tc.facts)
 			var out bytes.Buffer
-			err := upgrade.ServeHubPreflightWithRegistry(t.Context(), strings.NewReader(request), &out, 10, upgrade.Registry{}, compatibility)
+			err := upgrade.ServeHubPreflightWithChecks(t.Context(), strings.NewReader(request), &out, 10, upgrade.Registry{}, compatibility, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,6 +171,58 @@ func TestReferenceHubChecksAreOptIn(t *testing.T) {
 	}
 }
 
+func TestPublishedPolicyAndCandidateAgree(t *testing.T) {
+	declaration, err := upgrade.PublishedHubPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := hubPolicy(t, string(declaration))
+	enabled := proto.MinClientProtocol > 0 || proto.MinAppBuild > 0
+	if !policy.Declared() || policy.ReadsClients() != enabled {
+		t.Fatalf("unexpected preflight or client inventory requirement: %s", declaration)
+	}
+	for _, protocol := range []int{0, proto.Protocol} {
+		payload := fmt.Sprintf(`{"format":1,"policy":%s,"snapshot":{"build":10,"protocol":%d,"clients":[
+			{"initiating":true},{"active":true,"build":%d,"protocol":%d,"min_hub_protocol":%d}]}}`,
+			declaration, protocol, proto.MinAppBuild, proto.MinClientProtocol, proto.Protocol)
+		var output bytes.Buffer
+		if err := upgrade.ServeHubPreflight(t.Context(), strings.NewReader(payload), &output, 10); err != nil ||
+			strings.Contains(output.String(), "initiating_client") != enabled || strings.Contains(output.String(), "active_clients") {
+			t.Fatalf("published declaration with protocol %d: %s, %v", protocol, &output, err)
+		}
+	}
+}
+
+func TestCandidateRejectsInconsistentDeclarations(t *testing.T) {
+	declaration, err := upgrade.PublishedHubPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, policy string
+		protocol     int
+	}{
+		{"missing declaration", `{}`, proto.Protocol},
+		{"null declaration", `null`, proto.Protocol},
+		{"unknown format", `{"format":2}`, proto.Protocol},
+		{"missing declaration with legacy protocol", `{}`, 0},
+		{"different protocol", string(declaration), proto.Protocol + 1},
+		{"different build floor", fmt.Sprintf(`{"format":1,"client":{"min_app_build":%d}}`, proto.MinAppBuild+1), proto.Protocol},
+		{"different protocol floor", fmt.Sprintf(`{"format":1,"client":{"min_client_protocol":%d}}`, proto.MinClientProtocol+1), proto.Protocol},
+		{"different reverse check", `{"format":1,"client":{"check_client_hub_floor":true}}`, proto.Protocol},
+		{"different extension check", `{"format":1,"extensions":true}`, proto.Protocol},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			payload := fmt.Sprintf(`{"format":1,"policy":%s,"snapshot":{"build":10,"protocol":%d}}`, test.policy, test.protocol)
+			var output bytes.Buffer
+			err := upgrade.ServeHubPreflight(t.Context(), strings.NewReader(payload), &output, 10)
+			if err == nil || output.Len() != 0 {
+				t.Fatalf("expected refusal without a verdict, got %s, %v", &output, err)
+			}
+		})
+	}
+}
+
 func TestReferenceInstalledExtensionConflicts(t *testing.T) {
 	policy := hubPolicy(t, `{"format":1,"extensions":true,"extension_capabilities":{"feature-consumer":["future_capability"]}}`)
 	snapshot := policy.NewSnapshot(202612011300, 1)
@@ -164,7 +257,69 @@ func TestReferenceClientFloorsInBothDirections(t *testing.T) {
 	assertHubChecks(t, policy, snapshot,
 		expectedCheck{proto.HubUpgradeCodeClientIncompatible, proto.HubUpgradeSeverityBlocking, proto.HubUpgradeAffectedInitiatingClient},
 		expectedCheck{proto.HubUpgradeCodeClientIncompatible, proto.HubUpgradeSeverityBlocking, proto.HubUpgradeAffectedActiveClients},
-		expectedCheck{proto.HubUpgradeCodeClientIncompatible, proto.HubUpgradeSeverityWarning, proto.HubUpgradeAffectedOfflineClients})
+		expectedCheck{proto.HubUpgradeCodeClientIncompatible, proto.HubUpgradeSeverityBlocking, proto.HubUpgradeAffectedOfflineClients})
+}
+
+func TestHubUpgradeDecision(t *testing.T) {
+	client := proto.HubUpgradeCheck{Category: proto.HubUpgradeCategoryClient, Code: proto.HubUpgradeCodeClientIncompatible, Severity: proto.HubUpgradeSeverityBlocking}
+	legacyOffline := client
+	legacyOffline.Severity = proto.HubUpgradeSeverityWarning
+	advisory := proto.HubUpgradeCheck{Category: proto.HubUpgradeCategoryExtension, Code: proto.HubUpgradeCodeExtensionIncompatible, Severity: proto.HubUpgradeSeverityWarning}
+	for _, checks := range [][]proto.HubUpgradeCheck{nil, {advisory}} {
+		if risk := upgrade.DecideHubUpgrade(checks, nil); risk != "" {
+			t.Fatalf("ordinary checks %v produced %q", checks, risk)
+		}
+	}
+	for _, check := range []proto.HubUpgradeCheck{client, legacyOffline} {
+		if risk := upgrade.DecideHubUpgrade([]proto.HubUpgradeCheck{advisory, check}, nil); risk != proto.HubUpgradeRiskClientCompatWarning {
+			t.Fatalf("client finding %v produced %q", check, risk)
+		}
+	}
+	for _, blocker := range []proto.HubUpgradeCheck{
+		{Category: proto.HubUpgradeCategoryDb, Code: proto.HubUpgradeCodeDatabaseIncompatible},
+		{Category: proto.HubUpgradeCategoryConfig, Code: proto.HubUpgradeCodeCheckRequired},
+		{Category: proto.HubUpgradeCategoryDb, Code: proto.HubUpgradeCodeTopologyUnsupported},
+		{Category: proto.HubUpgradeCategoryDb, Code: proto.HubUpgradeCodeBackupUnavailable},
+		{Category: proto.HubUpgradeCategoryClient, Code: proto.HubUpgradeCodeCheckRequired},
+		{Category: proto.HubUpgradeCategoryConfig, Code: proto.HubUpgradeCodeClientIncompatible},
+	} {
+		blocker.Severity = proto.HubUpgradeSeverityBlocking
+		for _, checks := range [][]proto.HubUpgradeCheck{{blocker}, {client, blocker}, {blocker, legacyOffline}} {
+			if risk := upgrade.DecideHubUpgrade(checks, nil); risk != proto.HubUpgradeRiskHardBlock {
+				t.Fatalf("downgraded %v to %q", checks, risk)
+			}
+		}
+	}
+	recovery := &proto.HubUpgradeAttempt{Phase: proto.HubUpgradePhaseRecoveryBlocked}
+	if risk := upgrade.DecideHubUpgrade([]proto.HubUpgradeCheck{client}, recovery); risk != proto.HubUpgradeRiskHardBlock {
+		t.Fatalf("recovery produced %q", risk)
+	}
+}
+
+func TestCheckClientCompatibility(t *testing.T) {
+	var noFloors upgrade.HubPolicy
+	if noFloors.CheckClient(1, 0, 0, 0) != upgrade.ClientCompatible() || noFloors.CheckClient(1, 0, 0, 2) != upgrade.HubTooOld() {
+		t.Fatal("disabled client floors must not reject a legacy app or hide its Hub requirement")
+	}
+	policy := noFloors.WithClientFloors(10, 2)
+	for _, test := range []struct {
+		name                    string
+		build, protocol, minHub int
+		want                    upgrade.ClientCompatibility
+	}{
+		{"matching floors", 10, 2, 1, upgrade.ClientCompatible()},
+		{"newer client", 11, 3, 1, upgrade.ClientCompatible()},
+		{"missing protocol", 10, 0, 1, upgrade.ClientTooOld()},
+		{"old protocol", 10, 1, 1, upgrade.ClientTooOld()},
+		{"missing build", 0, 2, 1, upgrade.ClientTooOld()},
+		{"old build", 9, 2, 1, upgrade.ClientTooOld()},
+		{"old Hub", 10, 2, 2, upgrade.HubTooOld()},
+		{"both too old", 9, 1, 2, upgrade.ClientTooOld()},
+	} {
+		if got := policy.CheckClient(1, test.build, test.protocol, test.minHub); got != test.want {
+			t.Errorf("%s: got %v, want %v", test.name, got, test.want)
+		}
+	}
 }
 
 func TestReferenceRetiredAPIAndMCPReferences(t *testing.T) {
@@ -215,11 +370,10 @@ func assertHubChecks(t *testing.T, policy upgrade.HubPolicy, snapshot upgrade.Hu
 }
 
 func TestCandidatePreflightProtocolIsReadOnlyAndBounded(t *testing.T) {
-	payload := `{"format":1,"policy":{"format":1,"client":{"min_app_build":50}},"snapshot":{
-		"build":10,"protocol":1,"clients":[{"build":2,"initiating":true}]}}`
+	payload := publishedCandidateRequest(t, "")
 	var output bytes.Buffer
 	if err := upgrade.ServeHubPreflight(t.Context(), strings.NewReader(payload), &output, 10); err != nil ||
-		!strings.Contains(output.String(), "initiating_client") {
+		!strings.Contains(output.String(), `"checks":[]`) {
 		t.Fatalf("serve: %v %s", err, &output)
 	}
 	for _, invalid := range []string{payload + "{}", strings.Repeat(" ", 65<<10), strings.Replace(payload, "\"build\":10", "\"build\":11", 1)} {
@@ -264,7 +418,7 @@ printf '%s' '{"format":1,"checks":[]}'`, true, false},
 }
 
 func TestCandidatePreflightChecksActiveDatabaseWrites(t *testing.T) {
-	const payload = `{"format":1,"policy":{"format":1},"snapshot":{"build":10,"protocol":1,
+	const payload = `{"format":1,"policy":{"format":1,"client":{}},"snapshot":{"build":10,"protocol":0,
 		"database_generations":{"hub":1,"manager":2}}}`
 	var out bytes.Buffer
 	if err := upgrade.ServeHubPreflight(t.Context(), strings.NewReader(payload), &out, 10); err != nil {
@@ -310,8 +464,7 @@ func TestCandidatePreflightChecksActiveDatabaseWrites(t *testing.T) {
 }
 
 func TestCandidatePreflightBlocksContractMigrationDDL(t *testing.T) {
-	const payload = `{"format":1,"policy":{"format":1},"snapshot":{"build":10,"protocol":1,
-		"database_generations":{"hub":1,"manager":1}}}`
+	payload := publishedCandidateRequest(t, `,"database_generations":{"hub":1,"manager":1}`)
 	contractCheck := func(track db.MigrationTrack) ([]db.MigrationContractViolation, error) {
 		if track == db.ManagerMigrationTrack() {
 			return []db.MigrationContractViolation{{

@@ -162,8 +162,8 @@ func (s *Service) machineFallbackConversations(ctx context.Context) [][2]string 
 func (s *Service) machineFallbackCandidate(ctx context.Context, current models.ConversationExecution) (targetMachine, targetLauncher, passed string) {
 	cfg := s.settings(ctx)
 	fallbacks := machineFallbacksOf(cfg)
-	if len(fallbacks) == 0 {
-		return "", "", "none configured"
+	if len(fallbacks) == 0 || proto.IsAgyAccountLauncher(current.Launcher) {
+		return "", "", "no eligible backup computer"
 	}
 	var skipped []string
 	for _, cand := range fallbacks {
@@ -207,7 +207,7 @@ func (s *Service) machineFallbackLauncher(ctx context.Context, machine, preferre
 	if list, known := s.models().LaunchersHere(ctx, machine); known {
 		agentOf := s.models().CandidateAgentLookup(ctx, machine, list, known)
 		for _, l := range list {
-			if l.Source != proto.ExternalLauncherSource {
+			if l.Source != proto.ExternalLauncherSource && !l.IsAgyProfile() {
 				discovered = append(discovered, discoveredFallback{name: l.Name, agent: cmp.Or(l.Agent, agentOf(l.Name))})
 			}
 		}

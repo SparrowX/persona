@@ -300,7 +300,6 @@ function TaskWorkspaceSettingsForManager({
         >
           <TodosV2AttentionPrefs
             manager={manager}
-            alwaysShow
             standalone
             prefsOverride={attentionPrefs}
             onSaveDigestWindow={saveDigestWindow}

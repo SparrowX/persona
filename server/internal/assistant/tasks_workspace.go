@@ -1,22 +1,26 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchworkspace/dispatchworkspaceadapt"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -25,163 +29,22 @@ import (
 )
 
 const (
-	workspaceBackend   = "backend"
-	workspaceContainer = "container"
-	workspaceNew       = "new"
-	workspaceExisting  = "existing"
-	workspaceNone      = "none"
-	workspaceScratch   = "scratch"
+	workspaceBackend   = assistantwire.WorkspaceModeBackend
+	workspaceContainer = assistantwire.WorkspaceModeContainer
+	workspaceNew       = assistantwire.WorkspaceModeNew
+	workspaceExisting  = assistantwire.WorkspaceModeExisting
+	workspaceNone      = assistantwire.WorkspaceModeNone
+	workspaceScratch   = assistantwire.WorkspaceModeScratch
+	workspaceSpace     = assistantwire.WorkspaceModeSpace
 	preferExisting     = "prefer-existing"
 	preferNew          = "prefer-new"
 )
 
-// TaskWorkspace is a task-level policy, separate from its resolved checkout. The
-// object variants leave room for future repository entries without changing cwd.
-type TaskWorkspace struct {
-	Mode      string
-	Existing  string
-	Queue     bool
-	Branch    string
-	Backend   *BackendWorkspaceSelection
-	Container *ContainerWorkspaceSelection
-}
-
-// BackendWorkspaceSelection references a saved naming plan for the target to-do.
-type BackendWorkspaceSelection struct {
-	OperationID string `json:"operation_id"`
-	Host        string `json:"host,omitempty"`
-}
-
-// ContainerWorkspaceSelection selects a multi-repository container backend workspace:
-// saved repository IDs to plan/prepare on the target machine, an existing saved/prepared
-// container operation_id on todo_id, or both to pin a stable operation_id.
-type ContainerWorkspaceSelection struct {
-	SelectedRepoIDs []string `json:"selected_repo_ids,omitempty"`
-	OperationID     string   `json:"operation_id,omitempty"`
-	Host            string   `json:"host,omitempty"`
-}
-
-func (w *TaskWorkspace) UnmarshalJSON(raw []byte) error {
-	*w = TaskWorkspace{}
-	if err := w.parseJSON(raw); err != nil {
-		return fmt.Errorf(`invalid workspace: %w. Examples: "none", "scratch", {"new":{"branch":"task/example"}}, {"existing":"/path/to/checkout","queue":false}, {"backend":{"operation_id":"op-example"}}, or {"container":{"selected_repo_ids":["repo-example"]}}`, err)
-	}
-	return nil
-}
-
-func (w *TaskWorkspace) parseJSON(raw []byte) error {
-	var mode string
-	if json.Unmarshal(raw, &mode) == nil {
-		if mode != workspaceNew && mode != workspaceNone && mode != workspaceScratch {
-			return fmt.Errorf("unknown workspace mode %q", mode)
-		}
-		w.Mode = mode
-		return nil
-	}
-	var in struct {
-		Backend   *BackendWorkspaceSelection   `json:"backend"`
-		Container *ContainerWorkspaceSelection `json:"container"`
-		Existing  string                       `json:"existing"`
-		Queue     bool                         `json:"queue"`
-		None      json.RawMessage              `json:"none"`
-		Scratch   json.RawMessage              `json:"scratch"`
-		New       *struct {
-			Branch string `json:"branch"`
-		} `json:"new"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		return err
-	}
-	if in.None != nil || in.Scratch != nil {
-		mode := workspaceNone
-		if in.None == nil {
-			mode = workspaceScratch
-		}
-		// Check field presence, including duplicate keys and explicit false or null values.
-		fields := json.NewDecoder(bytes.NewReader(raw))
-		_, _ = fields.Token() // opening brace
-		_, _ = fields.Token() // first key
-		var enabled bool
-		if err := fields.Decode(&enabled); err != nil || !enabled || fields.More() {
-			return fmt.Errorf("workspace.%s shorthand must be true and the only field", mode)
-		}
-		w.Mode = mode
-		return nil
-	}
-	in.Existing = strings.TrimSpace(in.Existing)
-	if in.Backend != nil {
-		if in.Container != nil || in.New != nil || in.Existing != "" || in.Queue || !workspacenaming.ValidOperationID(in.Backend.OperationID) {
-			return fmt.Errorf("workspace.backend requires a single saved operation_id")
-		}
-		w.Mode, w.Backend = workspaceBackend, in.Backend
-		return nil
-	}
-	if in.Container != nil {
-		if in.New != nil || in.Existing != "" || in.Queue {
-			return errors.New("workspace must select exactly one mode")
-		}
-		sel := &ContainerWorkspaceSelection{
-			OperationID: strings.TrimSpace(in.Container.OperationID),
-			Host:        strings.TrimSpace(in.Container.Host),
-		}
-		if sel.OperationID != "" && !workspacenaming.ValidOperationID(sel.OperationID) {
-			return fmt.Errorf("workspace.container.operation_id is invalid")
-		}
-		if len(in.Container.SelectedRepoIDs) > repository.MaxTaskRepositories {
-			return fmt.Errorf("workspace.container.selected_repo_ids exceeds maximum of %d repositories", repository.MaxTaskRepositories)
-		}
-		if len(in.Container.SelectedRepoIDs) > 0 {
-			seen := make(map[string]bool, len(in.Container.SelectedRepoIDs))
-			sel.SelectedRepoIDs = make([]string, 0, len(in.Container.SelectedRepoIDs))
-			for _, id := range in.Container.SelectedRepoIDs {
-				id = strings.TrimSpace(id)
-				if id == "" || len(id) > 80 {
-					return fmt.Errorf("workspace.container.selected_repo_ids contains an invalid repository id")
-				}
-				if seen[id] {
-					return fmt.Errorf("workspace.container.selected_repo_ids contains duplicate repository id %q", id)
-				}
-				seen[id] = true
-				sel.SelectedRepoIDs = append(sel.SelectedRepoIDs, id)
-			}
-		}
-		if len(sel.SelectedRepoIDs) == 0 && sel.OperationID == "" {
-			return fmt.Errorf("workspace.container requires selected_repo_ids or operation_id")
-		}
-		w.Mode, w.Container = workspaceContainer, sel
-		return nil
-	}
-	if in.Existing != "" && in.New == nil {
-		w.Mode, w.Existing, w.Queue = workspaceExisting, in.Existing, in.Queue
-		return nil
-	}
-	if in.New != nil && in.Existing == "" && !in.Queue {
-		w.Mode, w.Branch = workspaceNew, strings.TrimSpace(in.New.Branch)
-		return nil
-	}
-	return errors.New("workspace must select exactly one mode")
-}
-
-func (w TaskWorkspace) MarshalJSON() ([]byte, error) {
-	switch w.Mode {
-	case workspaceBackend:
-		return json.Marshal(map[string]any{"backend": w.Backend})
-	case workspaceContainer:
-		return json.Marshal(map[string]any{"container": w.Container})
-	case workspaceExisting:
-		if w.Queue {
-			return json.Marshal(map[string]any{"existing": w.Existing, "queue": true})
-		}
-		return json.Marshal(map[string]string{"existing": w.Existing})
-	case workspaceNew:
-		if w.Branch != "" {
-			return json.Marshal(map[string]any{"new": map[string]string{"branch": w.Branch}})
-		}
-	}
-	return json.Marshal(w.Mode)
-}
+// TaskWorkspace and its selection types are the assistantwire contract so their JSON parsing stays out of the
+// assistant root package.
+type TaskWorkspace = assistantwire.TaskWorkspace
+type BackendWorkspaceSelection = assistantwire.BackendWorkspaceSelection
+type ContainerWorkspaceSelection = assistantwire.ContainerWorkspaceSelection
 
 type BackendLaunchRepository struct {
 	workspacenaming.RepositoryPlan
@@ -196,18 +59,22 @@ type TaskWorkspaceResolved struct {
 	Repositories       []BackendLaunchRepository      `json:"repositories,omitempty"`
 	Machine            string                         `json:"machine"`
 	Path               string                         `json:"path"`
+	SpaceDir           string                         `json:"space_dir,omitempty"`
+	TargetDir          string                         `json:"target_dir,omitempty"`
 	Branch             string                         `json:"branch,omitempty"`
 	WorkspaceID        string                         `json:"workspace_id,omitempty"`
 	Origin             repositorywire.WorkspaceOrigin `json:"origin,omitempty"`
 	Created            bool                           `json:"created,omitempty"`
 	Reused             bool                           `json:"reused,omitempty"`
-	// Shared: the engine could not prepare a checkout for an inferred new workspace, so the task runs in a cwd
-	// another active task also writes in, as every task did before workspaces existed.
-	Shared bool `json:"shared,omitempty"`
+	Shared             bool                           `json:"shared,omitempty"`
 }
 
 func (t *PlanTask) scratchWorkspace() bool {
 	return t.Workspace != nil && t.Workspace.Mode == workspaceScratch
+}
+
+func (t *PlanTask) spaceWorkspace() bool {
+	return t.Workspace != nil && t.Workspace.Mode == workspaceSpace
 }
 
 func scratchUnsupportedError(ctx context.Context, lang i18n.Lang, machine string) error {
@@ -223,6 +90,8 @@ func isUnknownScratchMethodErr(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "unknown method "+nodeproto.MethodWorkspaceScratchPrepare) ||
+		strings.Contains(msg, "unknown method "+nodeproto.MethodWorkspaceSpacePrepare) ||
+		strings.Contains(msg, "unknown method: "+nodeproto.MethodWorkspaceSpacePrepare) ||
 		strings.Contains(msg, "method not found")
 }
 
@@ -264,6 +133,214 @@ func (s *Service) prepareScratchWorkspace(ctx context.Context, t *PlanTask, dryR
 	return res, nil
 }
 
+// normalizeDispatchWorkspace is the one entry shared by task_plan, task start admission and agent_start. A Space
+// caller's omitted cwd, Space root and Space subdirectories become a managed space selection; main-assistant and
+// foreign-Space paths are refused before the older directory guards run.
+func (s *Service) normalizeDispatchWorkspace(ctx context.Context, hintMachine, session string, t *PlanTask) error {
+	if t == nil {
+		return nil
+	}
+	caller, _ := s.selfSpace(ctx, session)
+	host := s.conversationMachine(ctx, session, hintMachine)
+	hostMachine, hasHost := s.machineByName(ctx, host)
+	spaceDir := ""
+	if caller != "" && hasHost {
+		if track, ok := s.trackEntryOf(ctx, caller); ok {
+			spaceDir = spaceDirOn(hostMachine, track.DirName)
+		}
+	}
+	targetID := firstNonEmpty(t.Machine, host)
+	m, hasMachine := s.machineByName(ctx, targetID)
+	cwd := t.Cwd
+	if hasMachine {
+		cwd = proto.ExpandHome(cwd, m.Home)
+	}
+	workspace := ""
+	if t.Workspace != nil {
+		workspace = t.Workspace.Mode
+	}
+	if t.spaceWorkspace() {
+		if caller == "" {
+			return i18n.Err("rpc-errors.agent_assistant_workspace")
+		}
+		if t.Workspace.Space != caller {
+			return i18n.Err("assistant-tasks_workspace.space_cross")
+		}
+		if failure := dispatchworkspaceadapt.ValidateSpaceTarget(t.Workspace.TargetSubpath); failure.Failure != "" {
+			return i18n.Err("assistant-tasks_workspace.space_system_path")
+		}
+		if t.Cwd != "" {
+			w := t.WorkspaceResolved
+			if w == nil || (!w.Created && !w.Reused) || w.Path == "" || !nodePathWithin(t.Cwd, w.Path) {
+				return i18n.Err("assistant-tasks_workspace.space_system_path")
+			}
+		}
+		if host == "" || spaceDir == "" {
+			return i18n.Err("assistant-tasks_workspace.space_dir_unknown")
+		}
+		t.Cwd = ""
+		t.Workspace.SpaceDir = spaceDir
+		t.Machine, t.MachinePolicy = host, machineFixed
+		if hasHost {
+			s.pinSpaceTaskToHost(ctx, hostMachine, t)
+		}
+		return nil
+	}
+	ownSpaceCwd := identity.SpaceAt(cwd) == caller
+	if hasHost {
+		ownSpaceCwd = ownSpaceCwd || s.spaceSlugAt(ctx, hostMachine, cwd) == caller
+	}
+	if caller != "" && spaceDir == "" && (t.Cwd == "" || ownSpaceCwd) {
+		return i18n.Err("assistant-tasks_workspace.space_dir_unknown")
+	}
+	foreignSpace := ""
+	if hasMachine {
+		foreignSpace = s.spaceSlugAt(ctx, m, cwd)
+	} else {
+		foreignSpace = identity.SpaceAt(cwd)
+	}
+	mainAssistant := identity.IsMainAssistantDir(cwd) || hasMachine && mainAssistantWorkspace(m, cwd)
+	result := dispatchworkspaceadapt.Resolve(dispatchworkspaceadapt.Record{
+		CallerSpace: caller, SpaceDir: spaceDir, Cwd: cwd, Workspace: workspace,
+		ForeignSpace: foreignSpace, MainAssistant: mainAssistant,
+	})
+	switch result.Failure {
+	case "":
+	case "dispatchworkspace.cwd.required":
+		return nil // the existing title/prompt/cwd check keeps its message
+	case "dispatchworkspace.cwd.main_assistant":
+		return i18n.Err("rpc-errors.agent_assistant_workspace")
+	case "dispatchworkspace.cwd.cross_space":
+		if caller == "" {
+			return i18n.Err("rpc-errors.agent_assistant_workspace")
+		}
+		return i18n.Err("assistant-tasks_workspace.space_cross")
+	case "dispatchworkspace.scratch_with_cwd":
+		return fmt.Errorf("workspace %q cannot be combined with cwd; omit cwd to use a managed scratch directory", workspaceScratch)
+	case "dispatchworkspace.space_dir_unknown":
+		return i18n.Err("assistant-tasks_workspace.space_dir_unknown")
+	default:
+		return i18n.Err("assistant-tasks_workspace.space_system_path")
+	}
+	switch result.Mode {
+	case "space":
+		if host == "" || spaceDir == "" {
+			return i18n.Err("assistant-tasks_workspace.space_dir_unknown")
+		}
+		t.Cwd = ""
+		t.Workspace = &TaskWorkspace{Mode: workspaceSpace, Space: result.Space, TargetSubpath: result.TargetSubpath, SpaceDir: spaceDir}
+		t.Machine, t.MachinePolicy = host, machineFixed
+		if hasHost {
+			s.pinSpaceTaskToHost(ctx, hostMachine, t)
+		}
+	case "scratch":
+		if caller != "" && t.Machine == "" && t.MachinePolicy != machineFlexible && hasHost && hostMachine.ScratchWorkspace {
+			s.pinSpaceTaskToHost(ctx, hostMachine, t)
+		}
+	}
+	return nil
+}
+
+func (s *Service) pinSpaceTaskToHost(ctx context.Context, m Device, t *PlanTask) {
+	t.Machine, t.MachinePolicy = m.ID, machineFixed
+	if s.isHubDevice(ctx, m) && (t.PlacementConstraints == nil || len(t.PlacementConstraints.CandidateMachines) == 0) {
+		if t.PlacementConstraints == nil {
+			t.PlacementConstraints = &assistantwire.PlacementConstraints{}
+		}
+		t.PlacementConstraints.RequireHub = true
+	}
+}
+
+func spaceDirOn(m Device, dirName string) string {
+	base := m.DataDir
+	if base == "" && m.Home != "" {
+		base = path.Join(m.Home, ".persona")
+	}
+	if base == "" || dirName == "" {
+		return ""
+	}
+	return proto.NodeClean(path.Join(base, dirName))
+}
+
+// prepareSpaceWorkspace asks the Space host for the sibling-isolated cwd. A node from before the capability uses
+// scratch on that same machine, never a different computer.
+func (s *Service) prepareSpaceWorkspace(ctx context.Context, t *PlanTask, dryRun bool) (nodeproto.SpaceWorkspaceResult, error) {
+	id := firstNonEmpty(t.TodoID, t.ReuseTodo, t.ReservedTodoID)
+	if !nodeproto.ValidScratchID(id) {
+		return nodeproto.SpaceWorkspaceResult{}, &rpc.Error{Code: "invalid_scratch_id", Message: fmt.Sprintf("invalid space workspace identifier %q", id)}
+	}
+	m, hasMachine := s.machineByName(ctx, t.Machine)
+	if hasMachine && !m.SpaceWorkspace {
+		return s.prepareSpaceScratchFallback(ctx, t, dryRun)
+	}
+	spaceDir := t.Workspace.SpaceDir
+	if spaceDir == "" && hasMachine {
+		if track, ok := s.trackEntryOf(ctx, t.Workspace.Space); ok {
+			spaceDir = spaceDirOn(m, track.DirName)
+			t.Workspace.SpaceDir = spaceDir
+		}
+	}
+	if spaceDir == "" {
+		return nodeproto.SpaceWorkspaceResult{}, i18n.ErrEnglish("assistant-tasks_workspace.space_dir_unknown")
+	}
+	var categories []string
+	categoriesKnown := false
+	if track, ok := s.trackEntryOf(ctx, t.Workspace.Space); ok {
+		categories, categoriesKnown = track.DefaultCategories, true
+	}
+	categories = append(categories, t.MemoryTopic...)
+	var res nodeproto.SpaceWorkspaceResult
+	callCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	err := s.call(callCtx, t.Machine, nodeproto.MethodWorkspaceSpacePrepare, nodeproto.SpaceWorkspaceRequest{
+		TodoID: nodeproto.ScratchID(id), Slug: t.Workspace.Space, SpaceDir: spaceDir,
+		TargetSubpath: t.Workspace.TargetSubpath, Categories: categories, CategoriesKnown: categoriesKnown,
+		Readonly: t.Readonly, DryRun: dryRun,
+	}, &res)
+	if err != nil {
+		if isUnknownScratchMethodErr(err) {
+			return s.prepareSpaceScratchFallback(ctx, t, dryRun)
+		}
+		return nodeproto.SpaceWorkspaceResult{}, err
+	}
+	if !proto.NodeAbs(res.Path) {
+		return nodeproto.SpaceWorkspaceResult{}, i18n.ErrEnglish("assistant-tasks_workspace.scratch_path")
+	}
+	if res.SpaceDir == "" {
+		res.SpaceDir = spaceDir
+	}
+	if res.TargetDir == "" && t.Workspace.TargetSubpath != "" {
+		res.TargetDir = proto.NodeClean(path.Join(spaceDir, t.Workspace.TargetSubpath))
+	}
+	if hasMachine && assistantWorkspace(m, res.Path) {
+		return nodeproto.SpaceWorkspaceResult{}, i18n.Err("rpc-errors.agent_assistant_workspace")
+	}
+	return res, nil
+}
+
+func (s *Service) prepareSpaceScratchFallback(ctx context.Context, t *PlanTask, dryRun bool) (nodeproto.SpaceWorkspaceResult, error) {
+	scratch, err := s.prepareScratchWorkspace(ctx, t, dryRun)
+	if err != nil {
+		return nodeproto.SpaceWorkspaceResult{}, err
+	}
+	res := nodeproto.SpaceWorkspaceResult{Path: scratch.Path, SpaceDir: t.Workspace.SpaceDir, Created: scratch.Created, Reused: scratch.Reused}
+	if t.Workspace.SpaceDir != "" && t.Workspace.TargetSubpath != "" {
+		res.TargetDir = proto.NodeClean(path.Join(t.Workspace.SpaceDir, t.Workspace.TargetSubpath))
+	}
+	return res, nil
+}
+
+// withSpaceTaskPrompt adds the Space data-access boundary to a worker's first prompt. The paths come from the
+// node-verified preparation result or the stored resolved workspace, never from the model.
+func (s *Service) withSpaceTaskPrompt(ctx context.Context, prompt string, ws *TaskWorkspace, res nodeproto.SpaceWorkspaceResult, readonly bool) string {
+	if ws == nil || ws.Mode != workspaceSpace || res.SpaceDir == "" {
+		return prompt
+	}
+	return prompt + "\n\n" + prompts.RenderSpaceTaskWorkspace(prompts.SpaceTaskWorkspace{
+		Language: answerLanguage(s.hello(ctx).Locale), SpaceDir: res.SpaceDir, TargetDir: res.TargetDir, Readonly: readonly,
+	})
+}
+
 func validWorkspacePreference(v string) bool {
 	return v == preferExisting || v == preferNew
 }
@@ -279,8 +356,6 @@ func workspacePreferenceOf(cfg Settings) string {
 	return preferExisting
 }
 
-// taskWorkspaceResolve resolves a directory binding on machine with terminal spelling, deduplicating concurrent
-// in-flight lookups and caching only valid available absolute answers for taskDirCacheTTL.
 func (s *Service) taskWorkspaceResolve(ctx context.Context, machine, path string) (proto.Workspace, error) {
 	key := taskDirCacheKey(machine, path)
 	return s.tasks.dirMeta.workspace.getOrFetch(
@@ -308,8 +383,6 @@ func (s *Service) taskWorkspaceResolve(ctx context.Context, machine, path string
 	)
 }
 
-// resolveTaskWorkspace is metadata-only: it must never create a checkout on a
-// waiting card. Re-resolving after an edit or a machine change asks that machine.
 func (s *Service) resolveTaskWorkspace(ctx context.Context, t *PlanTask) error {
 	return s.resolveTaskWorkspaceForDispatch(ctx, t, true)
 }
@@ -324,7 +397,7 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 		return s.resolveBackendTask(ctx, t)
 	}
 	t.dispatchedWorkspace = nil
-	if w := t.WorkspaceResolved; t.Workspace != nil && (t.Workspace.Mode == workspaceNew || t.Workspace.Mode == workspaceScratch) && w != nil &&
+	if w := t.WorkspaceResolved; t.Workspace != nil && (t.Workspace.Mode == workspaceNew || t.Workspace.Mode == workspaceScratch || t.Workspace.Mode == workspaceSpace) && w != nil &&
 		(w.Created || w.Reused || t.nodeDispatchedWorkspace()) {
 		if w.Machine != t.Machine {
 			return i18n.ErrEnglish("assistant-tasks_workspace.machine_local", i18n.Args{"from": w.Machine, "to": t.Machine})
@@ -353,7 +426,6 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 			if err != nil {
 				return fmt.Errorf("%s: %w", i18n.T(s.lang(ctx), "assistant-tasks_workspace.infer", i18n.Args{"machine": t.Machine}), err)
 			}
-			// What the machine says of t.Cwd, for resolveTaskRepo: used only while t runs in that folder (or its checkout).
 			t.cwdStatus, t.cwdStatusOf = &st, t.Machine+"\x00"+proto.NodeClean(t.Cwd)
 			if st.Path != "" {
 				mode = workspaceExisting
@@ -362,9 +434,6 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 				var source proto.Workspace
 				var sourceErr error
 				if eagerPrepare {
-					// With prefer-new and no shared-branch repository overrides, mode is guaranteed workspaceNew;
-					// overlap workspace.resolve and worktree.prepare to save a serial round-trip. A node that prepares
-					// the workspace itself never gets the engine call (previewDispatchedWorkspace's rule, asked first).
 					prepared = true
 					var engineSkipped bool
 					prepCtx, cancelPrep := context.WithCancel(ctx)
@@ -422,6 +491,12 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 			return err
 		}
 		res.Path = proto.NodeClean(scratchRes.Path)
+	case workspaceSpace:
+		spaceRes, err := s.prepareSpaceWorkspace(ctx, t, true)
+		if err != nil {
+			return err
+		}
+		res.Path, res.SpaceDir, res.TargetDir = proto.NodeClean(spaceRes.Path), spaceRes.SpaceDir, spaceRes.TargetDir
 	case workspaceExisting:
 		selected := t.Workspace.Existing
 		if selected == "" {
@@ -455,8 +530,6 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 				return i18n.ErrEnglish("assistant-tasks_workspace.not_found", i18n.Args{"workspace": selected, "machine": t.Machine})
 			}
 		}
-		// terminal: the directory as the Agent's terminal opens it (a home reached through a link keeps its own
-		// spelling, #10365); older nodes answer the physical path as before.
 		resolved, err := s.taskWorkspaceResolve(ctx, t.Machine, selected)
 		if err != nil {
 			return fmt.Errorf("%s: %w", i18n.T(s.lang(ctx), "assistant-tasks_workspace.resolve", i18n.Args{"path": selected}), err)
@@ -488,7 +561,6 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 		}
 		if prepErr != nil {
 			if repositoryWithoutCommits(prepErr) {
-				// Nothing is committed, so no checkout can be made; the folder itself is the only workspace (#5548).
 				if !t.WorkspaceInferred || sourceCwd == "" {
 					return i18n.ErrEnglish("assistant-tasks_workspace.no_commits", i18n.Args{"machine": t.Machine, "path": t.Cwd})
 				}
@@ -501,8 +573,6 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 				break
 			}
 			if t.WorkspaceInferred && sourceCwd != "" && engineCannotPrepare(prepErr) {
-				// An engine without checkouts (Paseo, Cindy, or a host without checkout support) runs the task in its cwd,
-				// as tasks did before workspaces: a busy cwd is shared rather than claimed, a free one is reused.
 				res.Branch = ""
 				if owner != nil {
 					t.Workspace, res.Shared = &TaskWorkspace{Mode: workspaceNone}, true
@@ -523,14 +593,11 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 	return nil
 }
 
-// engineCannotPrepare: the machine's engine has no checkouts to prepare (a runtime such as Paseo or Cindy, or a host
-// without checkout support), as the node's error code says; any other failure, a missing host included, stays an error.
 func engineCannotPrepare(err error) bool {
 	var re *rpc.Error
 	return errors.As(err, &re) && re.Code == proto.CodeWorktreeUnsupported
 }
 
-// repositoryWithoutCommits: the node refused a checkout because the cwd's repository has no commit yet.
 func repositoryWithoutCommits(err error) bool {
 	if p, ok := errors.AsType[*taskworkspace.Problem](err); ok {
 		return p.Code == "no_commits"
@@ -539,15 +606,11 @@ func repositoryWithoutCommits(err error) bool {
 	return errors.As(err, &re) && re.Code == proto.CodeWorktreeNoCommits
 }
 
-// taskWorkspaceOwner is the open to-do occupying a folder overlapping cwd on machine (#22426).
 func (s *Service) taskWorkspaceOwner(ctx context.Context, machine, cwd, except string) *Todo {
 	owner, _ := s.taskWorkspaceOccupant(ctx, machine, cwd, except, false)
 	return owner
 }
 
-// taskWorkspaceOccupant returns the open to-do and occupying path overlapping cwd on machine.
-// When isolated is true (dedicated task worktree or scratch directory), only the same directory
-// or a path inside it conflicts; a plain ancestor directory never locks descendant worktrees.
 func (s *Service) taskWorkspaceOccupant(ctx context.Context, machine, cwd, except string, isolated bool) (*Todo, string) {
 	key, container := s.taskDirScope(ctx, machine)
 	machine, want := s.effectiveBoardMachine(machine), key(cwd)
@@ -588,7 +651,6 @@ func (s *Service) taskWorkspaceOccupant(ctx context.Context, machine, cwd, excep
 	return nil, ""
 }
 
-// taskAgentHoldsWorkspace: a, an Agent of an open to-do, still holds its folder.
 func (s *Service) taskAgentHoldsWorkspace(ctx context.Context, a TodoAgent) bool {
 	if a.ReleasedAt != nil || a.DismissedAt != nil || a.StartError != "" {
 		return false
@@ -597,7 +659,6 @@ func (s *Service) taskAgentHoldsWorkspace(ctx context.Context, a TodoAgent) bool
 	return !stopped
 }
 
-// taskDirScope is taskDirKey, and which keyed folders on machine are containers rather than workspaces.
 func (s *Service) taskDirScope(ctx context.Context, machine string) (key func(string) string, container func(string) bool) {
 	m, ok := s.machineByName(ctx, machine)
 	if effective := s.effectiveBoardMachine(machine); !ok && effective != machine {
@@ -613,8 +674,6 @@ func (s *Service) taskDirKey(ctx context.Context, machine string) func(string) s
 
 func homeDirKey(dir, home, real string) string { return managedworkspace.HomeDirKey(dir, home, real) }
 
-// admitTaskWorkspace resolves at the final placement and claims the actual cwd
-// before any session can start.
 func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return err
@@ -642,27 +701,33 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 	if prepared && t.WorkspaceResolved.Machine != t.Machine {
 		return i18n.ErrEnglish("assistant-tasks_workspace.machine_local", i18n.Args{"from": t.WorkspaceResolved.Machine, "to": t.Machine})
 	}
-	if t.scratchWorkspace() {
+	if t.scratchWorkspace() || t.spaceWorkspace() {
 		if t.ReservedTodoID == "" {
 			t.ReservedTodoID = firstNonEmpty(t.ReuseTodo, t.TodoID, "todo_"+randomHex(8))
 		}
-		scratchRes, err := s.prepareScratchWorkspace(ctx, t, false)
-		if err != nil {
-			var re *rpc.Error
-			var line *i18n.Message
-			if (errors.As(err, &re) && (re.Code == "scratch_unsupported" || re.Code == "agent_assistant_workspace")) ||
-				(errors.As(err, &line) && line.Key == "rpc-errors.agent_assistant_workspace") {
+		var resolved TaskWorkspaceResolved
+		if t.spaceWorkspace() {
+			spaceRes, err := s.prepareSpaceWorkspace(ctx, t, false)
+			if err != nil {
 				return err
 			}
-			return fmt.Errorf("%s: %w", i18n.T(s.lang(ctx), "assistant-tasks_workspace.scratch_create"), err)
+			resolved = TaskWorkspaceResolved{Machine: t.Machine, Path: proto.NodeClean(spaceRes.Path),
+				SpaceDir: spaceRes.SpaceDir, TargetDir: spaceRes.TargetDir, Created: spaceRes.Created, Reused: spaceRes.Reused}
+		} else {
+			scratchRes, err := s.prepareScratchWorkspace(ctx, t, false)
+			if err != nil {
+				var re *rpc.Error
+				var line *i18n.Message
+				if (errors.As(err, &re) && (re.Code == "scratch_unsupported" || re.Code == "agent_assistant_workspace")) ||
+					(errors.As(err, &line) && line.Key == "rpc-errors.agent_assistant_workspace") {
+					return err
+				}
+				return fmt.Errorf("%s: %w", i18n.T(s.lang(ctx), "assistant-tasks_workspace.scratch_create"), err)
+			}
+			resolved = TaskWorkspaceResolved{Machine: t.Machine, Path: proto.NodeClean(scratchRes.Path),
+				Created: scratchRes.Created, Reused: scratchRes.Reused}
 		}
-		t.WorkspaceResolved = &TaskWorkspaceResolved{
-			Machine: t.Machine,
-			Path:    proto.NodeClean(scratchRes.Path),
-			Created: scratchRes.Created,
-			Reused:  scratchRes.Reused,
-		}
-		// Once allocated on disk it is machine-local, including automatic and explicit retries.
+		t.WorkspaceResolved = &resolved
 		t.MachinePolicy = machineFixed
 	} else if !prepared {
 		if err := s.resolveTaskWorkspaceForDispatch(ctx, t, t.planID != "" && t.inPane == ""); err != nil {
@@ -678,8 +743,6 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 			var reused bool
 			var err error
 			if t.dispatchedWorkspace != nil && t.dispatchedWorkspace.ExistingPath() != "" {
-				// An explicit branch already has a checkout. Recheck its
-				// usability without letting a missing checkout trigger creation.
 				wt, reused, err = s.findTaskWorktree(ctx, t)
 				if err == nil && !reused {
 					err = taskworkspace.Failure("resource_conflict", "admission", "", "", t.WorkspaceResolved.Path)
@@ -698,23 +761,17 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 			if reused && t.Workspace.Branch != "" {
 				t.WorkspaceResolved.Origin = repositorywire.WorkspaceOriginBorrowedLocal
 			}
-			// Once allocated it is machine-local, including automatic and explicit retries.
 			t.MachinePolicy = machineFixed
 		}
 	}
 	t.Cwd = t.WorkspaceResolved.Path
-	// A shared fallback has mode none, but its resolved marker must still survive the start.
 	keep := t.Workspace.Mode != workspaceNone || t.WorkspaceResolved.Shared
-	// The repository is the one this folder is in, not the one the plan was made from: an existing workspace, or the
-	// checkout the engine made, can be another repository (#8259). Saved below with the admitted cwd, and what
-	// "start these directly" remembers. A task without a workspace runs where it was planned: nothing to ask again
-	// unless it is to be remembered.
 	repo := t.Repo
 	if t.repoOf != t.Machine+"\x00"+proto.NodeClean(t.Cwd) && (keep || t.rememberKind || t.grantSchedule != "") {
 		s.resolveTaskRepo(ctx, t)
 	}
 	if t.Workspace.Mode != workspaceNone {
-		isolated := t.Workspace.Mode == workspaceNew || t.Workspace.Mode == workspaceScratch
+		isolated := t.Workspace.Mode == workspaceNew || t.Workspace.Mode == workspaceScratch || t.Workspace.Mode == workspaceSpace
 		if owner, _ := s.taskWorkspaceOccupant(ctx, t.Machine, t.Cwd, t.TodoID, isolated); owner != nil {
 			if s.shouldQueueExistingWorkspace(ctx, *t, owner) {
 				return &workspaceBusyQueueError{
@@ -737,7 +794,6 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 		}
 	}
 	if t.planID != "" && keep {
-		// Persist the engine's answer before starting, so a retry never creates a second tree.
 		return s.patchPlanTask(ctx, t.planID, t.planIndex, func(pt *PlanTask) {
 			pt.Cwd, pt.Repo, pt.Workspace, pt.WorkspaceResolved = t.Cwd, t.Repo, t.Workspace, t.WorkspaceResolved
 			pt.WorkspaceInferred, pt.ReservedTodoID, pt.MachinePolicy = t.WorkspaceInferred, t.ReservedTodoID, t.MachinePolicy
@@ -756,9 +812,6 @@ func (s *Service) prepareTaskWorktree(ctx context.Context, t *PlanTask, params m
 	return s.call(ctx, t.Machine, DeviceWorktreePrepare, params, out)
 }
 
-// findTaskWorktree reuses the idle checkout of its branch. Explicit branches must be clean
-// (#8357). The to-do's generated branch can retain untracked files in the checkouts folder. A node that cannot
-// look up the branch still falls back to normal creation.
 func (s *Service) findTaskWorktree(ctx context.Context, t *PlanTask) (proto.WorktreeCreateResult, bool, error) {
 	branch, own := t.Workspace.Branch, false
 	if branch == "" {
@@ -778,7 +831,6 @@ func (s *Service) findTaskWorktree(ctx context.Context, t *PlanTask) (proto.Work
 			if !proto.NodeAbs(at.Path) || at.Branch != branch {
 				return proto.WorktreeCreateResult{}, false, i18n.ErrEnglish("assistant-tasks_workspace.engine_checkout")
 			}
-			// in_checkouts from the node; an older one leaves it out, and its path then says it as written.
 			if own && !at.InCheckouts && !nodePathWithin(at.Path, prep.Path) {
 				return proto.WorktreeCreateResult{}, false, i18n.ErrEnglish("assistant-tasks_workspace.own_checkout_elsewhere",
 					i18n.Args{"branch": branch, "path": at.Path})
@@ -808,8 +860,6 @@ func (s *Service) newTaskWorktree(ctx context.Context, t *PlanTask) (proto.Workt
 	return wt, false, err
 }
 
-// ownCheckoutRefusal is the hub's sentence for the node's coded refusal of the to-do's own leftover checkout (dirty,
-// in use, changed or unverifiable), naming its path and what to do next; nil for any other failure.
 func ownCheckoutRefusal(err error) error {
 	var re *rpc.Error
 	if !errors.As(err, &re) {
@@ -838,8 +888,6 @@ func ownCheckoutRefusal(err error) error {
 	return taskCheckoutRefusal{i18n.ErrEnglish("assistant-tasks_workspace."+key, args).(*i18n.Message), err}
 }
 
-// pathTaken: the node refused to make the checkout because its folder already holds something (code
-// worktree_path_taken), and where.
 func pathTaken(err error) (string, bool) {
 	var re *rpc.Error
 	if !errors.As(err, &re) || re.Code != proto.CodeWorktreePathTaken {
@@ -850,8 +898,6 @@ func pathTaken(err error) (string, bool) {
 	return data.Path, data.Path != ""
 }
 
-// taskCheckoutRefusal reads as the hub's sentence and keeps the node's coded refusal under it, so the task's error
-// still carries that code (errors.As) for the clients that map codes first.
 type taskCheckoutRefusal struct {
 	*i18n.Message
 	node error
@@ -859,7 +905,6 @@ type taskCheckoutRefusal struct {
 
 func (e taskCheckoutRefusal) Unwrap() []error { return []error{e.Message, e.node} }
 
-// nodePathWithin: the node's path p is dir or lies under it, compared as the node's paths are (proto.NodeKey).
 func nodePathWithin(p, dir string) bool {
 	if dir == "" {
 		return false
@@ -893,8 +938,6 @@ func (s *Service) releaseTaskWorkspace(todoID string) {
 	}
 }
 
-// Preview uses the saved task as its trusted base, applying only card-editable
-// fields. It neither changes the saved plan nor allocates a host workspace.
 func (s *Service) previewPlanWorkspaces(w http.ResponseWriter, r *http.Request) {
 	if !fullRole(r) {
 		apierr.Write(w, http.StatusForbidden, fmt.Errorf("read-only role cannot edit task workspaces"))

@@ -42,4 +42,24 @@
     <string name="settings_roles_primary_setup">主設定</string>
     <string name="settings_roles_fallback_summary">代替候補：%1$s</string>
     <string name="settings_roles_fallback_order">メイン設定を利用できないときは、下の代替設定を上から順に試します。</string>
+    <string name="settings_roles_policy">ロールの動作</string>
+    <string name="settings_roles_fallback_strategy">フォールバック戦略</string>
+    <string name="settings_roles_fallback_strategy_pace">残りのクォータで均等化</string>
+    <string name="settings_roles_fallback_strategy_ordered">順番に試す</string>
+    <string name="settings_roles_fallback_strategy_pace_hint">Persona は余裕が最も多いフォールバックを選ぶため、1 つのアカウントが混雑していても作業が止まりません。</string>
+    <string name="settings_roles_fallback_strategy_ordered_hint">Persona は常にメイン設定を先に試し、実行できない場合だけ次に進みます。</string>
+    <string name="settings_roles_delegation">引き継ぎ</string>
+    <string name="settings_roles_delegation_prefer">必要に応じて引き継ぐ</string>
+    <string name="settings_roles_delegation_always">常に引き継ぐ</string>
+    <string name="settings_roles_delegation_always_hint">Persona はこのロールの作業を会話内で行わず、Agent に引き継ぎます。</string>
+    <string name="settings_roles_readonly">読み取り専用ロール</string>
+    <string name="settings_roles_readonly_hint">このロールが受けるすべてのタスクは読み取り専用で実行されます。Persona は権限を広げず、書き込み要求を拒否します。</string>
+    <string name="settings_roles_readonly_permission_hint">読み取り専用ロールは Plan 権限で実行されます。ハブは書き込み権限と書き込みの実行依頼を拒否します。</string>
+    <string name="settings_roles_permission">権限</string>
+    <string name="settings_roles_permission_default">Agent のデフォルトを使用</string>
+    <string name="settings_roles_readonly_badge">読み取り専用</string>
+    <string name="settings_roles_always_badge">常に引き継ぐ</string>
+    <string name="settings_roles_ordered_badge">順番どおり</string>
+    <string name="settings_roles_fallback_diversity_source">すべてのフォールバックが同じソースを使っています。別のソースにすると、このソースが使えないときも実行を続けられます。</string>
+    <string name="settings_roles_fallback_diversity_model">すべてのフォールバックが同じモデルを使っています。別のモデルにすると、このロールにもう一度機会が生まれます。</string>
 </resources>

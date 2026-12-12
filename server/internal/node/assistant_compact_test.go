@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -332,11 +333,12 @@ func TestHandoffCanLeaveTheBackgroundRoundsOut(t *testing.T) {
 }
 
 // Compacting a meeting's room whose process is not running (#8253: the hub compacts long meetings' rooms) starts it as
-// any resume of the room does: no built-in tools, the strict MCP config with only its meeting tools, the project's
-// setting sources and its own settings, never the assistant's flags. The hub asks only_running, which refuses
-// not_running instead: its process exited since the hub saw it running, and it is not started only to be compacted.
+// any resume of the room does: the strict MCP config with only its meeting tools, exactly the built-ins the room is
+// granted (#29908: web lookups, never a shell or file tool), the project's setting sources and its own settings, never
+// the assistant's flags. The hub asks only_running, which refuses not_running instead: its process exited since the
+// hub saw it running, and it is not started only to be compacted.
 func TestCompactingAStoppedRoomKeepsItsRestrictions(t *testing.T) {
-	fakeClaudeHome(t, "for a in \"$@\"; do printf ' [%s]' \"$a\"; done > \"$HOME/args-$$\"\nread line\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
+	fakeClaudeHomeBash(t, fakeClaudeSignedIn+"for a in \"$@\"; do printf ' [%s]' \"$a\"; done > \"$HOME/args-$$\"\nread line\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
 	n := codexTestNode(t)
 	n.dir = filepath.Join(os.Getenv("HOME"), ".persona")
 	if err := os.MkdirAll(n.dir, 0o700); err != nil {
@@ -354,6 +356,7 @@ func TestCompactingAStoppedRoomKeepsItsRestrictions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { n.stopAssistant(room) })
+	started := startedArgs(t, "[--session-id] ["+room+"]") // the room's own start, before anything else runs
 	st, _ := n.state.get(room)
 	transcript := filepath.Join(n.assistantConfigPath(st.ConfigDir), "projects", claudeProjectName(cwd), room+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
@@ -379,10 +382,42 @@ func TestCompactingAStoppedRoomKeepsItsRestrictions(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := startedArgs(t, "[--resume] ["+room+"]")
-	for _, want := range []string{"[--tools] []", "[--strict-mcp-config]", "[--setting-sources] [project]",
-		"[--allowedTools] [" + strings.Join(compat.MCPToolNames(canonicalGuestTools(tools)), ",") + "]"} {
+	for _, want := range []string{"[--strict-mcp-config]", "[--setting-sources] [project]"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("the room's process for its compaction has no %s: %s", want, line)
+		}
+	}
+	// The same --tools and --allowedTools as every process of the room: what its own state grants it, read the way any
+	// resume of it reads it, and what it got when it started.
+	st, _ = n.state.get(room)
+	_, _, kind, granted, _ := n.guestSessionInfo(room, cwd)
+	roomFlags := n.guestMCPAndTools(room, kind, granted, meetingWebReadAllowed(kind, st.GuestWebRead), !n.hubSupportsPersonaContracts())
+	for _, flag := range []string{"--tools", "--allowedTools"} {
+		want := flagAfter(t, roomFlags, flag)
+		if got := argsLineFlag(t, line, flag); got != want {
+			t.Fatalf("the room's process for its compaction has %s %q, the room's own %q: %s", flag, got, want, line)
+		}
+		if got := argsLineFlag(t, started, flag); got != want {
+			t.Fatalf("the room started with %s %q, its state grants %q: %s", flag, got, want, started)
+		}
+	}
+	// Every meeting tool the room was given, and nothing beyond them but the built-ins --tools grants: no shell or file
+	// tool, and none of the assistant's own.
+	builtins := strings.Split(argsLineFlag(t, line, "--tools"), ",")
+	allowed := strings.Split(argsLineFlag(t, line, "--allowedTools"), ",")
+	for _, mcp := range compat.MCPAllowedToolNames(canonicalGuestTools(tools), !n.hubSupportsPersonaContracts()) {
+		if !slices.Contains(allowed, mcp) {
+			t.Fatalf("the room's process for its compaction is not allowed %s: %s", mcp, line)
+		}
+	}
+	for _, name := range allowed {
+		if !strings.HasPrefix(name, "mcp__") && !slices.Contains(builtins, name) {
+			t.Fatalf("the room's process for its compaction is allowed %s, a built-in it is not given: %s", name, line)
+		}
+	}
+	for _, name := range append(builtins, allowed...) {
+		if slices.Contains([]string{"Bash", "PowerShell", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Monitor", "Skill", "Agent"}, name) {
+			t.Fatalf("the room's process for its compaction has the shell or file tool %s: %s", name, line)
 		}
 	}
 	if strings.Contains(line, claudeShellBuiltins(runtime.GOOS, assistantBuiltinTools)) {
@@ -392,6 +427,29 @@ func TestCompactingAStoppedRoomKeepsItsRestrictions(t *testing.T) {
 	if st, _ := n.state.get(room); st.Compaction == nil || st.Compaction.State != proto.CompactionRunning {
 		t.Fatalf("compaction %+v", st.Compaction)
 	}
+}
+
+// flagAfter is the value following flag in a process's flags, which hold it once.
+func flagAfter(t *testing.T, flags []string, flag string) string {
+	t.Helper()
+	i := slices.Index(flags, flag)
+	if i < 0 || i+1 >= len(flags) || slices.Contains(flags[i+1:], flag) {
+		t.Fatalf("%s is not given exactly once with a value: %q", flag, flags)
+	}
+	return flags[i+1]
+}
+
+// argsLineFlag is the value following flag in an arguments line ("[a] [b]…") a fake claude of fakeClaudeHome wrote,
+// which holds it once: a second one would override the first.
+func argsLineFlag(t *testing.T, line, flag string) string {
+	t.Helper()
+	marker := "[" + flag + "] ["
+	if strings.Count(line, marker) != 1 {
+		t.Fatalf("%s is not given exactly once with a value: %s", flag, line)
+	}
+	_, after, _ := strings.Cut(line, marker)
+	value, _, _ := strings.Cut(after, "]")
+	return value
 }
 
 // A guest whose process is not running and whose launcher runs another agent by now (a meeting's room, an

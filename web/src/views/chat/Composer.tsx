@@ -6,13 +6,14 @@ import { storedValue } from "../../lib/compatibility";
 // Its bottom row is cindy's toolbar (#5324, at the owner's request): a bare round + that opens the + / @ panel
 // (ComposerPanel.tsx) and the `leading` permission picker on the left; the model pill, a module's action, dictation,
 // and the Stop and Send / Queue controls on the right.
-import { Fragment, memo, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { Fragment, memo, Suspense, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useQuickPrompts } from "../../lib/extension-declared";
 import { promptCommands, type ComposerCommand as Command } from "../../lib/extension-prompts";
 import { shownManager, useShownManager } from "../../lib/manager-choice";
 import { useSavedPromptRowSnapshot } from "../../lib/saved-prompt-rows";
-import { privatePlacementsGeneration, usePrivateUIPlacements, usePrivateUIPlacementsGeneration, usePublicUIPlacements } from "../../lib/ui-placements-client";
-import { getContextMeterOverflow, resolveComposerActionsPlacements, subscribeContextMeterOverflow } from "./composer-actions-placements";
+import { privatePlacementsGeneration, usePrivateUIPlacements, usePrivateUIPlacementsGeneration } from "../../lib/ui-placements-client";
+import { ComposerLayout, StandaloneLayout, StatusControl } from "./composer-layout/host";
+import { isMenuAction, isStatusControl } from "./composer-layout/resolve";
 import {
   COMPOSER_SAVED_PROMPTS_REGION,
   projectPinnedComposerSavedPrompts,
@@ -168,7 +169,13 @@ function joinDrafts(first: InlineDocument, second: InlineDocument): InlineDocume
 }
 
 // memo: a chat renders again for each transcript item, and this box takes none of them (ChatView keeps its props stable)
-export const Composer = memo(function Composer({
+export const Composer = memo(function Composer(props: React.ComponentProps<typeof ComposerBody>) {
+  const plan = useContext(ComposerLayout);
+  const body = <ComposerBody {...props} />;
+  return plan ? body : <StandaloneLayout>{body}</StandaloneLayout>;
+});
+
+function ComposerBody({
   draftKey,
   commentImagesRef,
   editor,
@@ -747,15 +754,11 @@ export const Composer = memo(function Composer({
 
   const quickPrompts = useQuickPrompts(draft.startsWith("/"));
   const activeManager = useShownManager();
-  const publicPlacements = usePublicUIPlacements();
+  const composerPlacements = useContext(ComposerLayout)!;
   const privatePlacements = usePrivateUIPlacements();
   const privateGeneration = usePrivateUIPlacementsGeneration();
   const phoneViewport = useMedia(PHONE);
   const placementFormFactor = phoneViewport ? "compact" : "regular";
-  const composerPlacements = useMemo(
-    () => resolveComposerActionsPlacements(publicPlacements, placementFormFactor),
-    [publicPlacements, placementFormFactor],
-  );
   const [overflowDictating, setOverflowDictating] = useState(false);
   const handleDictationActive = useCallback((active: boolean) => {
     setDictating(active);
@@ -764,13 +767,7 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     setOverflowDictating(false);
   }, [draftKey]);
-  const wantsOverflowMeter = composerPlacements.live && composerPlacements.overflowToolbarOrder.includes("core/composer.context-meter");
-  const overflowMeter = useSyncExternalStore(
-    subscribeContextMeterOverflow,
-    () => (wantsOverflowMeter ? getContextMeterOverflow(draftKey) : null),
-    () => (wantsOverflowMeter ? getContextMeterOverflow(draftKey) : null),
-  );
-  const hasPlusTrigger = composerPlacements.showOpenAttachments || composerPlacements.pinnedMenuActions.some((id) =>
+  const hasPlusTrigger = composerPlacements.needsOverflowTrigger || composerPlacements.inComposer.some(({ id }) =>
     id === "core/composer.reference-file" || id === "core/composer.reference-session" || id === "core/composer.reference-skill",
   );
   useEffect(() => {
@@ -1350,55 +1347,18 @@ export const Composer = memo(function Composer({
             attach={editor ? undefined : machineId ? "files" : "images"}
             plan={planMode}
             menuPlacements={composerPlacements}
-            overflowControls={composerPlacements.live && composerPlacements.overflowToolbarOrder.length > 0 ? (() => {
-              const items: ReactNode[] = [];
-              for (const id of composerPlacements.overflowToolbarOrder) {
-                if (id === "core/composer.model" && trailing) {
-                  items.push(
-                    <span key={id} data-ui-placement={id} className="inline-flex shrink-0 items-center">
-                      {trailing}
-                    </span>,
-                  );
-                } else if (id === "module/voice/dictation" && !compact && !editor && !disabled && !blocked && !loadingDraft) {
-                  items.push(
-                    <OverflowDictationButton
-                      key={id}
-                      onStart={() => {
-                        setPlusOpen(false);
-                        setOverflowDictating(true);
-                      }}
-                    />,
-                  );
-                } else if (id === "core/composer.context-meter" && overflowMeter) {
-                  items.push(
-                    // ui-placement-ok: projected context meter in the attachment menu
-                    <button
-                      key={id}
-                      type="button"
-                      data-ui-placement={id}
-                      aria-label={overflowMeter.tip}
-                      title={overflowMeter.tip}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        setPlusOpen(false);
-                        overflowMeter.open();
-                      }}
-                      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control px-2 text-xs text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-                    >
-                      <Icon name="gauge" size={14} stroke={2} className="shrink-0" />
-                      <span className="tabular-nums">{overflowMeter.label}</span>
-                    </button>,
-                  );
-                } else if (id === "core/composer.permission-mode" && leading) {
-                  items.push(
-                    <span key={id} data-ui-placement={id} className="inline-flex shrink-0 items-center">
-                      {leading}
-                    </span>,
-                  );
-                }
-              }
-              return items.length ? items : undefined;
-            })() : undefined}
+            overflowControls={composerPlacements.overflow.filter(({ id }) => !isMenuAction(id)).map((entry) => {
+              const { id } = entry;
+              if (id === "module/voice/dictation") return !compact && !editor && !disabled && !blocked && !loadingDraft && (
+                <OverflowDictationButton key={id} onStart={() => {
+                  setPlusOpen(false);
+                  setOverflowDictating(true);
+                }} />
+              );
+              if (isStatusControl(id)) return <StatusControl key={id} entry={entry} />;
+              const control = id === "core/composer.model" ? trailing : leading;
+              return <Fragment key={id}>{control}</Fragment>;
+            })}
             onPick={(p) => pickPanel(p, null)}
             onClose={closePlus}
           />
@@ -1712,7 +1672,7 @@ export const Composer = memo(function Composer({
             ))}
           </div>
         )}
-        <div data-dictating={dictating || undefined} className={cx("flex items-center gap-1 [@media(pointer:coarse)]:gap-2", dictating && "[&>*:not([data-dictation-control])]:!hidden")}>
+        <div data-dictating={dictating || undefined} className={cx("flex items-center gap-1 [@media(pointer:coarse)]:gap-2", composerPlacements.inComposer.some(({ id }) => isStatusControl(id)) && "flex-wrap", dictating && "[&>*:not([data-dictation-control])]:!hidden")}>
           <input
             ref={fileInput}
             type="file"
@@ -1728,7 +1688,7 @@ export const Composer = memo(function Composer({
             }}
           />
           {/* cindy's +: bare until hover, as the model pill; it opens the + / @ panel (files, Plan mode, sessions…) */}
-          {composerPlacements.showOpenAttachments && (
+          {composerPlacements.needsOverflowTrigger && (
             // ui-placement-ok: projected attachment menu trigger
             <button
               type="button"
@@ -1748,7 +1708,7 @@ export const Composer = memo(function Composer({
               {uploading ? <Spinner /> : <Icon name="plus" size={15} stroke={2} />}
             </button>
           )}
-          {composerPlacements.showPermissionMode && leading}
+          {composerPlacements.leadingPermission && leading}
           {/* not overflow-hidden: the chips' tap areas reach past this row (touch-hit); the footer truncates its own text */}
           <div className="min-w-0 flex-1 px-1 text-[11.5px] whitespace-nowrap text-ink-3">{footer}</div>
           {(() => {
@@ -1790,20 +1750,15 @@ export const Composer = memo(function Composer({
               />
             ) : null);
             const dictationNode = makeDictationNode(false);
-            if (!composerPlacements.live) {
-              return (
-                <>
-                  {trailing}
-                  {actionNode}
-                  {dictationNode}
-                </>
-              );
-            }
-            const modelInBar = composerPlacements.toolbarOrder.includes("core/composer.model");
-            const dictationInBar = composerPlacements.toolbarOrder.includes("module/voice/dictation");
+            const toolbar = composerPlacements.inComposer;
+            const modelInBar = toolbar.some(({ id }) => id === "core/composer.model");
+            const dictationInBar = toolbar.some(({ id }) => id === "module/voice/dictation");
             return (
               <>
-                {composerPlacements.toolbarOrder.map((id) => {
+                {toolbar.map((entry) => {
+                  const { id } = entry;
+                  if (isStatusControl(id)) return <StatusControl key={id} entry={entry} />;
+                  if (id === "core/composer.permission-mode") return !composerPlacements.leadingPermission && <Fragment key={id}>{leading}</Fragment>;
                   if (id === "core/composer.model") {
                     return (
                       <Fragment key={id}>
@@ -1815,6 +1770,7 @@ export const Composer = memo(function Composer({
                   if (id === "module/voice/dictation") {
                     return <Fragment key={id}>{dictationNode}</Fragment>;
                   }
+                  if (!isMenuAction(id)) return null;
                   return (
                     <Suspense key={id} fallback={null}>
                       <ComposerPinnedTool
@@ -1929,7 +1885,7 @@ export const Composer = memo(function Composer({
       </div>
     </>
   );
-});
+}
 
 // The toolbar uses bare tools and a solid primary action (#5324).
 const TOOL = "touch-hit flex size-[30px] shrink-0 items-center justify-center rounded-full border border-transparent transition-colors duration-150 hover:border-line-strong hover:bg-hover aria-expanded:border-line-strong aria-expanded:bg-hover";

@@ -130,16 +130,6 @@ func (s *Service) interactionSameMachine(ixMachine, otherMachine, defaultMachine
 	return s.canonical(otherMachine) == canonIx
 }
 
-// cachedSettingsRead returns the last in-memory Settings snapshot without DB or hub RPC.
-func (s *Service) cachedSettingsRead() (Settings, bool) {
-	s.prefs.mu.Lock()
-	defer s.prefs.mu.Unlock()
-	if s.prefs.cached == nil {
-		return Settings{}, false
-	}
-	return *s.prefs.cached, true
-}
-
 // safeInteractionSettings returns settings without panicking when s.hub is nil (e.g. unit fixtures).
 func (s *Service) safeInteractionSettings(ctx context.Context) (Settings, bool) {
 	if s.hub != nil {

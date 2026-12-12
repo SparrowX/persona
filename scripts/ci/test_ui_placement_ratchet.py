@@ -147,6 +147,48 @@ class GuardTests(unittest.TestCase):
         path, = [path for path, text in catalog_sources(self.root).items() if before in text]
         self.replace(path, before, after)
 
+    def test_fixture_only_change_checks_the_candidate_not_the_checkout(self):
+        self.git("init", "-qb", "main")
+        base = self.commit("Cover every placement scope")
+        self.replace(parity.BEHAVIOR, '"ios:compact"', '"macos:regular"')
+        head = self.commit("Offer mobile choices on the wrong platform")
+        self.assertIn("mobile scopes", self.run_guard()[1])
+        self.git("restore", "--source", base, "--", parity.BEHAVIOR)
+        failures, _, _ = changed_ratchets.check(self.root, base, head)
+        self.assertIn(f"{parity.BEHAVIOR}: mobile scopes", "\n".join(failures))
+
+    def test_incomplete_or_inconsistent_behavior_cannot_pass(self):
+        original = (self.root / parity.BEHAVIOR).read_text()
+        for change, diagnostic in (
+            (lambda data: data["web"]["choices"].pop(), "six distinct"),
+            (lambda data: data["web"]["entry_choices"].pop(), "Web entry choices"),
+            (lambda data: data["web"]["entry_choices"][1].update(id="core/conversation.share"), "Web entry choices"),
+            (lambda data: data["web"]["entry_choices"][0].update(slots=["bottom-bar"]), "unexpected Web entry fields"),
+            (lambda data: data["web"]["entry_choices"][0].update(scope="ios:regular"), "unexpected Web entry fields"),
+            (lambda data: data["web"]["entry_choices"][-1]["variants"].reverse(), "wrong Web variants or default"),
+            (lambda data: data["web"]["entry_choices"][-2]["visibilities"].insert(1, "more"), "unsupported Web visibility"),
+            (lambda data: data["cases"].pop(), "four distinct"),
+            (lambda data: data["cases"][0]["after"].clear(), "non-minimal"),
+            (lambda data: data["mixed"]["after"].pop(), "status reorder"),
+            (lambda data: data["mixed"]["steps"][0].update(legacy="hidden"), "V1 fallback"),
+            (lambda data: data["sidebar"]["expected"]["sidebar_omitted"].clear(), "sidebar mask"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                data = json.loads(original)
+                change(data)
+                self.write(parity.BEHAVIOR, json.dumps(data))
+                status, output = self.run_guard()
+                self.assertEqual(status, 1, output)
+                self.assertIn(diagnostic, output)
+
+    def test_scoped_model_binding_must_match_the_behavior_matrix(self):
+        self.replace_catalog('"core/composer.model", pinned, "web", "android", "harmony", "ios"',
+                             '"core/composer.model", pinned, "web", "android", "harmony"')
+        status, output = self.run_guard()
+        self.assertEqual(status, 1, output)
+        self.assertIn(f"{parity.BEHAVIOR}: mobile scopes", output)
+        self.assertIn("ios: no server binding for core/composer.actions: core/composer.model", output)
+
     def test_both_gates_reject_missing_extra_and_misspelled_registrations(self):
         self.git("init", "-qb", "main")
         base = self.commit("Register the current public placements")

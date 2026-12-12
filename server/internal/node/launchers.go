@@ -170,6 +170,11 @@ type launcherFetchObserverKey struct{}
 // A forced refresh requires a discovery newer than the one visible when the request arrived, and reports
 // a failed scan even when an older list exists.
 func (n *Node) launchers(ctx context.Context, refresh ...bool) ([]proto.Launcher, error) {
+	list, err := n.shellLaunchers(ctx, refresh...)
+	return n.withAgyProfileLaunchers(list), err
+}
+
+func (n *Node) shellLaunchers(ctx context.Context, refresh ...bool) ([]proto.Launcher, error) {
 	forced := len(refresh) > 0 && refresh[0]
 	launcherCache.Lock()
 	observed := launcherCache.generation
@@ -540,7 +545,7 @@ func codexAliasNames(out string) map[string]bool {
 // one) and starts a refresh in the background when the list is missing or old.
 func (n *Node) cachedLaunchers() []proto.Launcher {
 	list, _ := n.cachedLaunchersWithSettings()
-	return list
+	return n.withAgyProfileLaunchers(list)
 }
 
 func (n *Node) cachedLaunchersWithSettings() ([]proto.Launcher, map[string]string) {
@@ -590,6 +595,51 @@ func (n *Node) inferLauncher(id string) string {
 		return name
 	}
 	return matchLauncher(managed, env.BaseURL, env.Model, env.ConfigDir)
+}
+
+// profileLauncher names the launcher of a stopped Claude session nothing else names (Persona did not start it, or its
+// record lost the launcher) from the profile directory its transcript lives in: the one Claude launcher on this
+// computer, shell or managed, whose CLAUDE_CONFIG_DIR is that directory. Plain claude reads another profile, which may
+// not be signed in and does not hold the transcript (#30251). "" when there is no transcript, it lives in Claude
+// Code's default profile (which every launcher without a directory of its own shares), or no launcher or several
+// name the directory.
+func (n *Node) profileLauncher(id string) string {
+	profile := claudeTranscriptProfile(n.claudeTranscript(id, true))
+	if profile == "" || sameScopePath(profile, filepath.Join(n.home, ".claude")) {
+		return ""
+	}
+	return matchLauncherByConfigDir(slices.Concat(n.cachedLaunchers(), n.managedInferLaunchers()), profile)
+}
+
+// matchLauncherByConfigDir picks the one Claude launcher in list whose config directory is dir, whatever its endpoint
+// and model. Returns "" when none or several do.
+func matchLauncherByConfigDir(list []proto.Launcher, dir string) string {
+	home := userHome()
+	want := normalizeConfigDir(dir, home)
+	matched := ""
+	for _, l := range list {
+		if l.Agent != "" && l.Agent != "claude" || l.ConfigDir == "" || normalizeConfigDir(l.ConfigDir, home) != want {
+			continue
+		}
+		if matched != "" && matched != l.Name {
+			return ""
+		}
+		matched = l.Name
+	}
+	return matched
+}
+
+// claudeLauncherNames lists the Claude Code launchers this computer offers besides plain claude, shell and managed,
+// sorted, for a refusal that asks for the one a session ran on.
+func (n *Node) claudeLauncherNames() []string {
+	names := []string{}
+	for _, l := range slices.Concat(n.cachedLaunchers(), n.managedInferLaunchers()) {
+		if (l.Agent == "" || l.Agent == "claude") && l.Name != "claude" && !isDesktopLauncher(l.Name) {
+			names = append(names, l.Name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // managedInferLaunchers returns the cached Claude managed-launcher projection so a terminal session started manually

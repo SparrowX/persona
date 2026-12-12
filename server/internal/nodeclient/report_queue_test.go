@@ -1,12 +1,16 @@
 package nodeclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -170,5 +174,40 @@ func TestReportCallerLineageRejectsRecycledProcess(t *testing.T) {
 	req := Request{Input: json.RawMessage(`[{"pid":2,"start":"linux:0"}]`)}
 	if got := ReportCallerLineage(req); len(got) != 0 {
 		t.Fatalf("recycled process accepted: %v", got)
+	}
+}
+
+func TestReadOnlyWorkerReportHandoff(t *testing.T) {
+	if os.Geteuid() == 0 || runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("requires Unix directory permissions")
+	}
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	if err := os.Mkdir(ReportQueuePath(), 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ReportQueuePath(), 0700) })
+	req := Request{Kind: "cli.call", Name: "report_to_supervisor", CodexThreadID: "thread",
+		Args: json.RawMessage(`{"kind":"done","text":"Complete"}`)}
+	calls := 0
+	line, err := DurableReportCall(t.Context(), req, func(_ context.Context, raw any) ([]byte, error) {
+		calls++
+		in := raw.(Request)
+		if in.Kind != "report.submit" || in.CodexThreadID != req.CodexThreadID || in.SessionID != "" || len(in.Input) != 0 || string(in.Args) != string(req.Args) {
+			t.Fatal("unexpected report handoff")
+		}
+		return json.Marshal(proto.TextResult("Recorded", false))
+	})
+	if err != nil || calls != 1 || !bytes.Contains(line, []byte("Recorded")) {
+		t.Fatalf("report was not handed off: calls=%d, err=%v", calls, err)
+	}
+	for cause, outcome := range map[error]string{ErrNoNode: "not queued", io.EOF: "unconfirmed"} {
+		line, err := DurableReportCall(t.Context(), req, func(context.Context, any) ([]byte, error) {
+			return nil, cause
+		})
+		var res proto.ToolResult
+		if err != nil || json.Unmarshal(line, &res) != nil || !res.IsError || len(res.Content) == 0 ||
+			!strings.Contains(res.Content[0].Text, outcome) {
+			t.Fatalf("wrong outcome for %v: %s, %v", cause, line, err)
+		}
 	}
 }

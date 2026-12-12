@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
+	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/maincompact"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
@@ -156,7 +157,7 @@ func (s *Component) autoFreshEligibleSession(ctx context.Context, st ports.Logic
 		(row.Status != proto.StatusIdle && row.Status != proto.StatusDone) || row.Compaction.Running() ||
 		row.State == proto.StateWorking || row.State == proto.StateNeedsYou || row.State == proto.StateOffline || row.State == proto.StateUnknown ||
 		row.PendingInteractions > 0 || row.BackgroundWorking || row.BackgroundWaiting || todoruntime.BackgroundRunning(row) || len(row.Queued) > 0 ||
-		(row.Undelivered != nil && len(*row.Undelivered) > 0) || s.host.ConversationSwitchBusy(logicalMachine, sid, row) {
+		logicalrow.HasPendingInput(&row) || s.host.ConversationSwitchBusy(logicalMachine, sid, row) {
 		return row, nil, models.ConversationExecution{}, segmentrotate.Ref{}, false, false
 	}
 	if s.host.IsGuest(ctx, logicalMachine, sid) || s.host.QueuedFor(sid) > 0 || s.host.MeetingTurnNow(logicalMachine, sid) || s.host.HasPendingMainInteraction(logicalMachine, sid) {

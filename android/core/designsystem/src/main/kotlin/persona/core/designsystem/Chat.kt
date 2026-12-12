@@ -619,7 +619,7 @@ fun ComposerFrame(
             Column(modifier.fillMaxWidth().then(outerPadding)
                 .then(surface).then(keepsKeyboard).then(bodyInsets)) {
                 accessory?.let { ComposerAccessorySlot(horizontal = Tokens.Space.s, top = accessoryPadding, bottom = accessoryPadding, content = it) }
-                if (toolbarAbove) GlassComposerToolbar(useShellSurface, leading, trailing != null, toolbarEnd) { movableTrailing(this) }
+                if (toolbarAbove) GlassComposerToolbar(leading, trailing != null, toolbarEnd) { movableTrailing(this) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!expanded) leading?.invoke(this)
                     Box(Modifier.weight(1f).heightIn(min = fieldHeight)
@@ -627,7 +627,7 @@ fun ComposerFrame(
                         contentAlignment = Alignment.CenterStart, content = field)
                     if (!expanded && trailing != null) movableTrailing(this)
                 }
-                if (toolbarBelow) GlassComposerToolbar(useShellSurface, leading, trailing != null, toolbarEnd) { movableTrailing(this) }
+                if (toolbarBelow) GlassComposerToolbar(leading, trailing != null, toolbarEnd) { movableTrailing(this) }
             }
         }
         AppStyle.Brief -> Column(
@@ -697,7 +697,6 @@ fun ComposerFrame(
 
 @Composable
 private fun GlassComposerToolbar(
-    useShellSurface: Boolean,
     leading: (@Composable RowScope.() -> Unit)?,
     hasTrailing: Boolean,
     toolbarEnd: (@Composable RowScope.() -> Unit)?,
@@ -705,14 +704,11 @@ private fun GlassComposerToolbar(
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         leading?.invoke(this)
-        if (useShellSurface && toolbarEnd != null) {
+        if (toolbarEnd != null) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 Row(verticalAlignment = Alignment.CenterVertically, content = toolbarEnd)
             }
-        } else {
-            Spacer(Modifier.weight(1f))
-            toolbarEnd?.invoke(this)
-        }
+        } else Spacer(Modifier.weight(1f))
         if (hasTrailing) trailing()
     }
 }

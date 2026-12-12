@@ -98,28 +98,6 @@ func TestTaskTurnEndWithoutOutputIsInterrupted(t *testing.T) {
 	}
 }
 
-func TestSilentTurn(t *testing.T) {
-	prompt := proto.Item{Kind: proto.KindText, Role: "user", Text: "做吧"}
-	for _, c := range []struct {
-		name  string
-		items []proto.Item
-		want  bool
-	}{
-		{"only the prompt", []proto.Item{prompt}, true},
-		{"thinking and a blank reply", []proto.Item{prompt, {Kind: proto.KindThinking, Role: "assistant", Text: "嗯"},
-			{Kind: proto.KindText, Role: "assistant", Text: "  \n"}}, true},
-		{"a reply", []proto.Item{prompt, {Kind: proto.KindText, Role: "assistant", Text: "好了"}}, false},
-		{"tools only", []proto.Item{prompt, {Kind: proto.KindToolUse, Role: "assistant", ToolName: "Bash"},
-			{Kind: proto.KindToolResult, Role: "user", Text: "ok"}}, false},
-		{"stopped by the user", []proto.Item{prompt, {Kind: proto.KindNotice, Role: "system", Text: userStoppedNotice}}, false},
-		{"nothing read", nil, false},
-	} {
-		if got := silentTurn(c.items); got != c.want {
-			t.Errorf("%s: silentTurn = %v", c.name, got)
-		}
-	}
-}
-
 // A task Agent's turn with no output at all is not shown as done, on the Agent's row, in the task's state the apps
 // work out, in the snapshot and in agents_list (#10187). The model service answering nothing reads as interrupted
 // (worth a Continue); a turn Persona's own Stop interrupted (the owner stopped the conversation that handed the task

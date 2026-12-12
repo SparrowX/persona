@@ -145,9 +145,15 @@ func TestMCPAssistantSurfacesDispatchAndRollback(t *testing.T) {
 	}
 	leader := list(leaderID, true, true)
 	if !leader.SOTASurface || leader.SOTAScene != toolfold.SceneLeader.Name() || !hasTool(leader, toolfold.DispatchTool, false) ||
-		!hasTool(leader, "leader_progress", false) || !hasTool(leader, "todo_get", false) || !hasTool(leader, "task_plan", true) ||
+		!hasTool(leader, "leader_progress", false) || !hasTool(leader, "task_get", false) || !hasTool(leader, "task_list", false) ||
+		!hasTool(leader, "task_create", false) || !hasTool(leader, "task_update", false) || !hasTool(leader, "task_plan", true) ||
 		!hasTool(leader, toolfold.AdvancedSendTool, true) || !dispatchOffersTodo(leader) {
 		t.Fatal("direction discovery did not advertise its compact core")
+	}
+	for _, legacy := range []string{"todo_get", "todo_list", "todo_create", "todo_update"} {
+		if slices.ContainsFunc(leader.Tools, func(tool proto.Tool) bool { return tool.Name == legacy }) {
+			t.Fatalf("direction discovery still lists the legacy alias %s", legacy)
+		}
 	}
 	if reply := list(mainID, true, false); !reply.SOTASurface || reply.SOTAScene != "" ||
 		!hasTool(reply, toolfold.DispatchTool, false) || dispatchOffersTodo(reply) {

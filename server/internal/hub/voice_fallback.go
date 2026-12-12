@@ -346,7 +346,10 @@ func (h *Hub) isPeerAuthRevoked(id string) bool {
 }
 
 // isVoiceExtensionPath matches the voice extension endpoints under /api/v1/extensions/{id}/... and legacy
-// /api/v1/plugins/{id}/... that support primary-first forwarding with standby local fallback.
+// /api/v1/plugins/{id}/... that support primary-first forwarding with standby local fallback. A call's avatar video
+// socket (avatar/ws?call=<ready.avatar.token>) goes with its /ws: when the member's local voice serves the call, the
+// center's voice does not know that call and answers 404 (or the center is unreachable), so the video socket falls
+// back to the same local voice.
 func isVoiceExtensionPath(path string) (extID, leaf string, ok bool) {
 	var sub string
 	switch {
@@ -362,7 +365,7 @@ func isVoiceExtensionPath(path string) (extID, leaf string, ok bool) {
 		return "", "", false
 	}
 	switch rest {
-	case "info", "models", "voices", "speak", "ws":
+	case "info", "models", "voices", "speak", "ws", "avatar/ws":
 		return id, rest, true
 	default:
 		return "", "", false
@@ -647,7 +650,7 @@ func (h *Hub) writeCenterUnreachable(w http.ResponseWriter, r *http.Request) {
 		map[string]any{"center": map[string]any{"hub_id": c, "name": name}})
 }
 
-// serveMemberVoiceRoute handles /api/v1/{extensions,plugins}/{id}/{info,models,voices,speak,ws} on a standby member:
+// serveMemberVoiceRoute handles /api/v1/{extensions,plugins}/{id}/{info,models,voices,speak,ws,avatar/ws} on a standby member:
 // tries the primary hub first with bounded dial/header timeouts and falls back to the member's local running voice
 // extension when forwarding fails or the primary's voice is unavailable.
 func (h *Hub) serveMemberVoiceRoute(w http.ResponseWriter, r, r2 *http.Request, next http.Handler, extID, leaf string) {
@@ -817,6 +820,9 @@ func (h *Hub) serveMemberVoiceRoute(w http.ResponseWriter, r, r2 *http.Request, 
 		}
 	}
 
+	if !h.admitClient(w, r, auth.p, declaredClient(r)) {
+		return
+	}
 	// Only fall back locally when extID is an actually running local voice extension (never alias or expose non-voice extensions).
 	_, runningVoiceIDs := h.localRunningVoiceItems(r.Context(), auth.p, "extensions", r.Header.Get("Accept-Language"))
 	if !slices.Contains(runningVoiceIDs, extID) {
@@ -977,6 +983,9 @@ func (h *Hub) serveMemberExtensionList(w http.ResponseWriter, r, r2 *http.Reques
 			replayCenter()
 			return
 		}
+		if !h.admitClient(w, r, auth.p, declaredClient(r)) {
+			return
+		}
 		localVoice, localIDs := h.localRunningVoiceItems(r.Context(), auth.p, key, r.Header.Get("Accept-Language"))
 		if len(localVoice) == 0 {
 			replayCenter()
@@ -1032,6 +1041,9 @@ func (h *Hub) serveMemberExtensionList(w http.ResponseWriter, r, r2 *http.Reques
 		}
 	}
 
+	if !h.admitClient(w, r, auth.p, declaredClient(r)) {
+		return
+	}
 	localVoice, _ := h.localRunningVoiceItems(r.Context(), auth.p, key, r.Header.Get("Accept-Language"))
 	if len(localVoice) == 0 {
 		replayCenter()

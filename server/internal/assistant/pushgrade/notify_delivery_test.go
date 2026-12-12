@@ -110,11 +110,14 @@ func TestDevicesTextAndSkippedCopies(t *testing.T) {
 		})
 	}
 	// A skipped copy (a hub without that channel) is left out, so the answer equals the devices-only one.
-	devices := 1
-	res := assistantwire.NotifyResult{OK: true, Devices: &devices}
 	skipped := []Copy{{Channel: "feishu", State: CopySkipped}}
-	if got, want := AnswerText(en, res, skipped), DevicesText(en, res); got != want {
-		t.Fatalf("AnswerText with a skipped copy = %q, want %q", got, want)
+	for _, res := range []assistantwire.NotifyResult{
+		{OK: true, Devices: &one},
+		{OK: true, Devices: &zero, Reason: MissedNoDevice},
+	} {
+		if got, want := AnswerText(en, res, skipped), DevicesText(en, res); got != want {
+			t.Fatalf("AnswerText with a skipped copy = %q, want %q", got, want)
+		}
 	}
 }
 

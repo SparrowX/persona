@@ -48,13 +48,15 @@ func (b Bucket) Accept(v BucketVisitor) {
 
 // EntryVisitor receives one entry and its supplied leaves.
 type EntryVisitor interface {
-	VisitEntry(Key, opt.Option[Binding], opt.Option[Visibility])
+	VisitEntry(Key, opt.Option[Binding])
+	VisitPresentation(opt.Option[Visibility], opt.Option[Slot], opt.Option[EntryVariant])
 }
 
 // Accept visits the entry.
 func (e Entry) Accept(v EntryVisitor) {
 	e.key.known()
-	v.VisitEntry(e.key, e.binding, e.visibility)
+	v.VisitEntry(e.key, e.binding)
+	v.VisitPresentation(e.presentation.visibility, e.presentation.slot, e.presentation.variant)
 }
 
 // BindingVisitor receives the accepted group and its host applicability.

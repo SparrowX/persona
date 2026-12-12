@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/behaviorevents"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -102,10 +103,16 @@ func (s *Service) cardDecisionScopeAndMeta(ctx context.Context, ix proto.Interac
 // until the source messages verify them.
 func (s *Service) ledgerCardDecisions(ctx context.Context, ix proto.Interaction, r proto.Resolution, status string) error {
 	st := s.entriesDB()
-	if st == nil || status != "resolved" || ix.Kind != proto.IxQuestion || ix.Secret || len(ix.Fields) > 0 || r.Dismiss || r.Cancel || r.AnsweredBy != "" {
+	if st == nil || ix.Kind != proto.IxQuestion || ix.Secret || len(ix.Fields) > 0 || r.Dismiss || r.Cancel || (status != "resolved" && !(status == "expired" && r.AnsweredBy == proto.AnsweredByDefault)) {
 		return nil
 	}
 	if s.isGuest(ctx, ix.MachineID, ix.SessionID) {
+		return nil
+	}
+	if ix.ID != "" && len(r.Answers) > 0 {
+		behaviorevents.New(func() any { return s.store() }, s.logf).RecordAskBehavior(ctx, ix, r.AnsweredBy)
+	}
+	if r.AnsweredBy != "" || status != "resolved" {
 		return nil
 	}
 	for _, q := range ix.Questions {

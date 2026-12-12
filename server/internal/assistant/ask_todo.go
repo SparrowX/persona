@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -29,128 +27,60 @@ import (
 // one store. What the message needs (who asked, when, what) and whether it was told are kept in the assistant's settings
 // (askTodosKey), not on the to-do: no new column.
 
+// The book's names, kept in the root so its code and tests read as before (the component owns them now).
 const (
-	askTodosKey = "assistant.ask_todos"
-	// askTodoKeep is how long a question's record is kept after it was asked; a to-do still open after it is an ordinary
-	// to-do from then on (its decision goes to no conversation).
-	askTodoKeep = 30 * 24 * time.Hour
-	// askTodoMax bounds the records; past it the oldest go first.
-	askTodoMax = 200
-	// askAnswerTool marks a queued answer to such a question (relayMsg.Tool); relayMsg.From is then the to-do id (the
-	// card's id for a question asked without waiting, ask_later.go).
-	askAnswerTool = "ask_answer"
-	askTitleRunes = 200
-	// askSnapshotMax bounds the snapshot's line (the newest ones).
+	askAnswerTool  = "ask_answer"
+	askTitleRunes  = 200
 	askSnapshotMax = 8
+	askTodosKey    = askround.Key
+	askTodoKeep    = askround.Keep
+	askTodoMax     = askround.Max
+	askTodoPrefix  = askround.Prefix
 )
 
-// askClaimHold is how long a claimed answer holds off another before it counts as lost: longer than a send takes. A
-// variable for the tests.
-var askClaimHold = 5 * time.Minute
+var askClaimHold = askround.ClaimHold
 
-// askTodo is the record of a question that became a to-do.
-type askTodo struct {
-	TodoID      string `json:"todo_id"`
-	Interaction string `json:"interaction_id"`
-	MachineID   string `json:"machine_id"`
-	SessionID   string `json:"session_id"`
-	// Questions are the questions as asked.
-	Questions       []string         `json:"questions"`
-	QuestionDetails []proto.Question `json:"question_details,omitempty"`
-	AskedAt         time.Time        `json:"asked_at"`
-	// ClaimedAt is when the owner's call was claimed for the conversation and is being sent; AnsweredAt when it went,
-	// DroppedAt when closing the to-do without one was told: each is told once. Zero until then. A claim that did not
-	// end in AnsweredAt within askClaimHold (the assistant restarted in between) no longer holds.
-	ClaimedAt time.Time `json:"claimed_at,omitzero"`
-	// ClaimedRun is the reopen/run identity captured when the answer was claimed; it never follows a later reopen.
-	ClaimedRun *db.TodoRun `json:"claimed_run,omitempty"`
-	AnsweredAt time.Time   `json:"answered_at,omitzero"`
-	DroppedAt  time.Time   `json:"dropped_at,omitzero"`
-	// Deadline, Reversible and Recommends are the question's deadline, whether it can be undone, and each question's
-	// recommended option (#3127, decision_deadline.go). DueAt only records deadline processing: an irreversible
-	// question is reminded, not answered, and still needs the owner's decision.
-	Deadline   time.Time `json:"deadline,omitzero"`
-	Reversible bool      `json:"reversible,omitempty"`
-	Recommends []string  `json:"recommends,omitempty"`
-	DueAt      time.Time `json:"due_at,omitzero"`
-	// ByDefault reserves recommendation delivery, including recovery after a lost claim. A failed default clears it
-	// (askDefaultFailed), returning the question to the owner even though DueAt stays set.
-	ByDefault bool `json:"by_default,omitempty"`
-	// CardSource preserves the originating ask_user card's ledger source (e.g. decision_irreversible) so overdue
-	// deadline reminders keep the owner decision class instead of falling back to category-0 cardDecisionDeadline.
-	CardSource string `json:"card_source,omitempty"`
-}
+type askTodo = askround.AskTodo
+type askTodoBook = askround.AskTodoBook
 
-// held: an answer of a's is being sent.
-func (a askTodo) held(now time.Time) bool {
-	return !a.ClaimedAt.IsZero() && now.Sub(a.ClaimedAt) < askClaimHold
-}
+func askTodoID(ix proto.Interaction) string { return askround.ID(ix) }
+func isAskTodo(id string) bool              { return askround.IsAskTodo(id) }
 
-type askTodoBook struct {
-	mu     sync.Mutex
-	loaded bool
-	list   []askTodo
-	// making is held while a question's to-do is made, so two hand-overs of one expiry make one.
-	making sync.Mutex
-}
-
-const askTodoPrefix = "todo_ask_"           // prefix of every to-do a question became; the lifecycle package owns the same convention
-func askTodoID(ix proto.Interaction) string { return askTodoPrefix + strings.TrimPrefix(ix.ID, "ix_") }
-func isAskTodo(id string) bool              { return strings.HasPrefix(id, askTodoPrefix) }
-
-// askExpiredResolution: r, the end of ask_user ix, is its card expiring unanswered. The manager says so
-// (proto.DismissedExpired, askOnPhone); a hub that keeps the cards itself sends a bare dismiss, which counts once the
-// card's time is up.
+// askExpiredResolution: r, the end of ask_user ix, is its card expiring unanswered (askround.ExpiredResolution owns it).
 func (s *Service) askExpiredResolution(ix proto.Interaction, r proto.Resolution) bool {
-	if !r.Dismiss || r.Cancel || len(r.Answers) > 0 || r.AnsweredBy != "" {
-		return false
-	}
-	if r.Reason == proto.DismissedExpired {
-		return true
-	}
-	return r.Reason == "" && !s.fleetOn() && !time.Now().Before(ix.ExpiresAt)
+	return askround.ExpiredResolution(ix, r, s.fleetOn(), time.Now())
 }
 
-// ownQuestionExpired: the assistant's question ix ended unanswered because its card expired (the history says so; with
-// no history, its time is up).
+// ownQuestionExpired: the assistant's question ix ended unanswered because its card expired (askround.QuestionExpired
+// owns it; its history is read here).
 func (s *Service) ownQuestionExpired(ix proto.Interaction) bool {
 	if ix.ToolName != "ask_user" {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), historyTimeout)
 	defer cancel()
-	switch s.interactionOutcome(ctx, ix.ID) {
-	case "expired":
-		return true
-	case "resolved", "dismissed", "cancelled":
-		return false
-	}
-	// No history, or its end was not written (still "pending"): its time being up says it.
-	return !time.Now().Before(ix.ExpiresAt)
+	return askround.QuestionExpired(ix, s.interactionOutcome(ctx, ix.ID), time.Now())
 }
 
 // askExpired opens the to-do ask_user ix becomes now that its card expired (or finds the one it became already).
 func (s *Service) askExpired(ctx context.Context, ix proto.Interaction) (Todo, error) {
-	return s.questionTodo(ctx, ix, s.askTodoNotes(ctx, ix))
+	return s.questionTodo(ctx, ix, prompts.AskTodoNotes(s.lang(ctx), s.location(ctx), ix))
 }
 
 func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes string) (Todo, error) {
 	b := &s.askTodos
-	b.making.Lock()
-	defer b.making.Unlock()
+	b.Making.Lock()
+	defer b.Making.Unlock()
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return Todo{}, err
 	}
 	id := askTodoID(ix)
-	var questions []string
-	for _, q := range ix.Questions {
-		questions = append(questions, strings.TrimSpace(q.Question))
-	}
-	rec := askTodo{TodoID: id, Interaction: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
-		Questions: questions, QuestionDetails: ix.Questions, AskedAt: ix.CreatedAt, CardSource: questionOwnerSource(ix)}
+	questions := askround.Questions(ix)
+	var deadline *askround.Deadline
 	if d, ok := askDeadlineOf(ix); ok {
-		rec.Deadline, rec.Reversible, rec.Recommends = d.At, d.Reversible, d.Recommends
+		deadline = &d
 	}
+	rec := askround.TodoRecord(ix, questions, questionOwnerSource(ix), deadline)
 	if err := s.keepAskTodo(ctx, rec); err != nil {
 		return Todo{}, fmt.Errorf("keep its record: %w", err) // a to-do whose answer could go nowhere after a restart is not made
 	}
@@ -158,7 +88,8 @@ func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes 
 		return t, nil
 	}
 	title := clip(oneLine(questions[0]), askTitleRunes)
-	t, err := s.insertTodo(ctx, db.TodoRow{ID: id, Title: title, Notes: notes, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), LifecycleProtected: ix.OutwardWrite || ix.DecisionClass == proto.DecisionIrreversible || ix.DecisionClass == proto.DecisionOutward || rec.CardSource == cardDecisionIrreversible || rec.CardSource == cardDecisionOutward || !rec.Deadline.IsZero() && !rec.Reversible}) // no origin: it is no task
+	t, err := s.insertTodo(ctx, db.TodoRow{ID: id, Title: title, Notes: notes, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		LifecycleProtected: rec.Protected || rec.ProtectedBy(ix)}) // no origin: it is no task
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" { // another assistant on the store made it a moment ago
 		return Todo{ID: id, Title: title}, nil
@@ -175,86 +106,27 @@ func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes 
 	return t, nil
 }
 
-// askTodoNotes are the notes of the to-do ix becomes, in the owner's language: where and when it was asked, each question
-// with its options as written (so a "(Recommended)" stays), and how to answer.
-func (s *Service) askTodoNotes(ctx context.Context, ix proto.Interaction) string {
-	return prompts.AskTodoNotes(s.lang(ctx), s.location(ctx), ix)
-}
-
 // ---- the records ----
 
-// loadAskTodosLocked reads the records once; s.askTodos.mu is held. A failed read leaves them unloaded.
+// loadAskTodosLocked reads the records once (askround.LoadAskTodos); s.askTodos's lock is held. A failed read leaves
+// them unloaded, and the next call tries again.
 func (s *Service) loadAskTodosLocked(ctx context.Context) bool {
-	b := &s.askTodos
-	if b.loaded {
-		return true
-	}
-	var list []askTodo
-	if st := s.store(); st != nil {
-		if _, err := st.Setting(ctx, askTodosKey, &list); err != nil {
-			s.logf("ask_user to-dos: load: %v", err)
-			return false
-		}
-	}
-	b.list, b.loaded = list, true
-	return true
+	return askround.LoadAskTodos(ctx, s, &s.askTodos)
 }
 
-// saveAskTodosLocked writes the records, the ones past askTodoKeep (and past askTodoMax) dropped first.
+// saveAskTodosLocked writes the records (askround.SaveAskTodos); s.askTodos's lock is held.
 func (s *Service) saveAskTodosLocked(ctx context.Context) error {
-	b := &s.askTodos
-	now := time.Now()
-	b.list = slices.DeleteFunc(b.list, func(a askTodo) bool { return now.Sub(a.AskedAt) > askTodoKeep })
-	if n := len(b.list) - askTodoMax; n > 0 {
-		slices.SortStableFunc(b.list, func(x, y askTodo) int { return x.AskedAt.Compare(y.AskedAt) })
-		b.list = slices.Delete(b.list, 0, n)
-	}
-	st := s.store()
-	if st == nil {
-		return nil
-	}
-	list := b.list
-	if list == nil {
-		list = []askTodo{}
-	}
-	return st.PutSetting(ctx, askTodosKey, list)
+	return askround.SaveAskTodos(ctx, s, &s.askTodos)
 }
 
 // keepAskTodo records rec unless its to-do has a record already.
 func (s *Service) keepAskTodo(ctx context.Context, rec askTodo) error {
-	b := &s.askTodos
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadAskTodosLocked(ctx) {
-		return errors.New("the records can't be read")
-	}
-	if slices.ContainsFunc(b.list, func(a askTodo) bool { return a.TodoID == rec.TodoID }) {
-		return nil
-	}
-	b.list = append(b.list, rec)
-	if err := s.saveAskTodosLocked(ctx); err != nil {
-		b.list = slices.DeleteFunc(b.list, func(a askTodo) bool { return a.TodoID == rec.TodoID })
-		return err
-	}
-	return nil
+	return askround.KeepAskTodoRecord(ctx, s, &s.askTodos, rec)
 }
 
 // askTodoOf is the record of to-do id when it came from a question.
 func (s *Service) askTodoOf(ctx context.Context, id string) (askTodo, bool) {
-	if !isAskTodo(id) {
-		return askTodo{}, false
-	}
-	b := &s.askTodos
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadAskTodosLocked(ctx) {
-		return askTodo{}, false
-	}
-	i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id })
-	if i < 0 {
-		return askTodo{}, false
-	}
-	return b.list[i], true
+	return askround.FindAskTodoRecord(ctx, s, &s.askTodos, id)
 }
 
 // claimAskTodo claims the telling of to-do id's question (answered: the owner's call, else that it was dropped), written
@@ -271,91 +143,37 @@ func (s *Service) claimAskTodoChecked(ctx context.Context, id string, answered, 
 	if !isAskTodo(id) {
 		return askTodo{}, false, nil
 	}
-	var run *db.TodoRun
-	if answered {
-		var err error
-		if run, err = s.readTodoRun(ctx, id); err != nil {
-			// The todo row can be removed by an interleaving terminal action (the drop that wins the
-			// inline-answer race is issued as DELETE /todos/{id} in the review test). The claim book is
-			// still authoritative for the terminal outcome: continue with no run identity and let the
-			// locked guards below (DroppedAt/AnsweredAt/held, or the missing book entry) report "not
-			// claimed" so the route answers 409 already-handled instead of wrapping this as a store
-			// outage (503) for a request that can never succeed (#24072).
-			if !errors.Is(err, db.ErrTodoNotFound) {
-				return askTodo{}, false, err
-			}
-			run = nil
-		}
-	}
-	b := &s.askTodos
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadAskTodosLocked(ctx) {
+	// snapshotStale: the turn the answer starts must not read "still waiting for the user's call".
+	prev, claimed, err := askround.Claim(ctx, s, &s.askTodos, id, answered, inline, s.readClaimRun, s.snapshotStale, s.directionTreeSoon)
+	if errors.Is(err, askround.ErrUnreadable) {
 		return askTodo{}, false, errAcceptStore
 	}
-	i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id })
-	now := time.Now()
-	if i < 0 || !b.list[i].AnsweredAt.IsZero() || b.list[i].held(now) ||
-		answered && b.list[i].ByDefault || (!answered || inline) && !b.list[i].DroppedAt.IsZero() {
-		return askTodo{}, false, nil
+	return prev, claimed, err
+}
+
+// readClaimRun is the run identity a claim takes: the to-do's own, nil when an interleaving terminal action removed
+// the row (the drop that wins the inline-answer race is issued as DELETE /todos/{id} in the review test): the claim
+// guards then say "not claimed", so the route answers 409 already-handled rather than 503 (#24072).
+func (s *Service) readClaimRun(ctx context.Context, id string, answered bool) (*db.TodoRun, error) {
+	if !answered {
+		return nil, nil
 	}
-	prev := b.list[i]
-	if answered {
-		b.list[i].ClaimedAt = now.UTC()
-		b.list[i].ClaimedRun = run
-	} else {
-		b.list[i].DroppedAt = now.UTC()
+	run, err := s.readTodoRun(ctx, id)
+	if errors.Is(err, db.ErrTodoNotFound) {
+		return nil, nil
 	}
-	if err := s.saveAskTodosLocked(ctx); err != nil {
-		s.logf("ask_user to-do %s: save: %v", id, err)
-		if j := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id }); j >= 0 {
-			b.list[j] = prev
-		}
-		return askTodo{}, false, err
-	}
-	s.snapshotStale() // the turn the answer starts must not read "still waiting for the user's call"
-	s.directionTreeSoon()
-	return prev, true, nil
+	return run, err
 }
 
 // settleAskClaim ends an answer's claim on to-do id: sent (it was answered), or given back (it could not go anywhere).
 func (s *Service) settleAskClaim(ctx context.Context, id string, sent bool) {
-	b := &s.askTodos
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id }); i >= 0 {
-		if sent {
-			b.list[i].AnsweredAt = time.Now().UTC()
-		}
-		b.list[i].ClaimedAt = time.Time{}
-		b.list[i].ClaimedRun = nil
-		if err := s.saveAskTodosLocked(ctx); err != nil {
-			s.logf("ask_user to-do %s: save: %v", id, err)
-		}
-		s.directionTreeSoon()
-	}
+	askround.Settle(ctx, s, &s.askTodos, id, sent, s.directionTreeSoon)
 }
 
 // ---- telling the conversation ----
 
 // askChoice is one call of the owner's as the message gives it.
 type askChoice = prompts.AskTodoChoice
-
-// renderAskAnswer is the message to the conversation that asked a: the owner's choices (thread: said in the to-do's
-// topic), or that the to-do was closed without one (dropped). When it was asked is given in loc.
-func renderAskAnswer(a askTodo, loc *time.Location, choices []askChoice, thread, dropped bool) string {
-	m := prompts.AskTodoAnswer{When: a.AskedAt.In(loc).Format("01-02 15:04"), TodoID: a.TodoID, Thread: thread, Dropped: dropped,
-		Several: len(a.Questions) > 1}
-	return askround.RenderAnswer(m, a.Questions, choices, contextText)
-}
-
-// renderAskDefault is the message to the conversation that asked a when nobody decided by its deadline and its
-// recommended options were taken by default (#3127).
-func renderAskDefault(a askTodo, loc *time.Location, choices []askChoice) string {
-	m := prompts.AskTodoAnswer{When: a.AskedAt.In(loc).Format("01-02 15:04"), TodoID: a.TodoID, Defaulted: true,
-		Deadline: a.Deadline.In(loc).Format("01-02 15:04"), Several: len(a.Questions) > 1}
-	return askround.RenderAnswer(m, a.Questions, choices, contextText)
-}
 
 // askTarget is where a's message goes: the conversation that asked, else (its node says it is gone) the main
 // conversation of now. A node that can't be reached is no answer: the message waits in that conversation's queue.
@@ -372,17 +190,16 @@ func (s *Service) askTarget(ctx context.Context, a askTodo) (machine, to string,
 	return "", "", fmt.Errorf("conversation %s is gone and there is no main conversation", short(a.SessionID))
 }
 
-// tellAsker puts text into the conversation a came from: now, or queued behind its turn (the queue conversation_send
-// uses, kept across a restart).
-func (s *Service) tellAsker(ctx context.Context, a askTodo, title, text string) error {
-	return s.relayToAsker(ctx, a, "待办「"+title+"」", text, false) // i18n-ignore: a label of the relay queue, as a task notice's
-}
-
-// relayToAsker is tellAsker with the queue's label for the message given (from): a question asked without waiting has
-// no to-do to name (ask_later.go; a.TodoID is then its card's id). owner: text is the answer the owner just gave on
-// that card, which their presence in the conversation does not hold (relayMsg.Owner).
+// relayToAsker puts text into the conversation a came from: now, or queued behind its turn (the queue
+// conversation_send uses, kept across a restart), under the queue's label from. owner: text is the answer the owner
+// just gave on that card, which their presence in the conversation does not hold (relayMsg.Owner).
 func (s *Service) relayToAsker(ctx context.Context, a askTodo, from, text string, owner bool) error {
 	return s.relayToAskerMsg(ctx, a, relayMsg{From: a.TodoID, FromTitle: from, Tool: askAnswerTool, Text: text, At: time.Now().UTC(), Owner: owner})
+}
+
+// tellAsker is relayToAsker under the to-do's own label.
+func (s *Service) tellAsker(ctx context.Context, a askTodo, title, text string) error {
+	return s.relayToAsker(ctx, a, "待办「"+title+"」", text, false) // i18n-ignore: a label of the relay queue, as a task notice's
 }
 
 func (s *Service) relayToAskerMsg(ctx context.Context, a askTodo, msg relayMsg) error {
@@ -421,12 +238,18 @@ func (s *Service) relayToAskerMsg(ctx context.Context, a askTodo, msg relayMsg) 
 
 // askTodoDecided: decision row was just written by hand on its to-do (the apps' form). When the to-do came from a
 // question, is open and was not answered yet, the call is claimed now; it goes to the conversation that asked, and the
-// to-do closes, in the background (the send may wait on the node: the request that wrote the decision does not).
+// to-do closes in the background. One its asker closed with nothing told yet still hears it (#18759).
 func (s *Service) askTodoDecided(ctx context.Context, row db.TodoDecisionRow) {
 	t, ok := s.todoNow(row.TodoID)
-	if !ok || t.DoneAt != nil {
+	if a, asked := s.askTodoOf(ctx, row.TodoID); !ok || t.DoneAt != nil && !(asked && !a.AskerClosedAt.IsZero() && a.AnsweredAt.IsZero() && a.DroppedAt.IsZero()) {
 		return
 	}
+	s.relayAskDecision(ctx, row, t.Title)
+}
+
+// relayAskDecision claims to-do row.TodoID's question for the owner's decision row and sends it to the asking
+// conversation; nothing when the question is claimed or over.
+func (s *Service) relayAskDecision(ctx context.Context, row db.TodoDecisionRow, title string) {
 	run, ok := askround.ObserveRun(row.TodoID, func() (*db.TodoRun, error) { return s.readTodoRun(ctx, row.TodoID) }, s.logf)
 	if !ok {
 		return
@@ -439,7 +262,7 @@ func (s *Service) askTodoDecided(ctx context.Context, row db.TodoDecisionRow) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		choice := askChoice{Question: row.Question, Choice: row.Choice, Reason: row.Reason}
-		if err := s.returnAskTodoAnswer(ctx, a, t.Title, []askChoice{choice}, run); err != nil {
+		if err := s.returnAskTodoAnswer(ctx, a, title, []askChoice{choice}, run); err != nil {
 			s.logf("ask_user to-do %s: the decision goes nowhere: %v", row.TodoID, err)
 			s.settleAskClaim(ctx, row.TodoID, false)
 		}
@@ -449,7 +272,7 @@ func (s *Service) askTodoDecided(ctx context.Context, row db.TodoDecisionRow) {
 // returnAskTodoAnswer is the manual decision form's background delivery. Inline choices instead commit their entire
 // answer, completion and relay together (commitExpiredQuestionAnswer), before starting delivery.
 func (s *Service) returnAskTodoAnswer(ctx context.Context, a askTodo, title string, choices []askChoice, runs ...*db.TodoRun) error {
-	if err := s.tellAsker(ctx, a, title, renderAskAnswer(a, s.location(ctx), choices, false, false)); err != nil {
+	if err := s.tellAsker(ctx, a, title, askround.AnswerTo(a, s.location(ctx), choices, false, false, false)); err != nil {
 		return err
 	}
 	return askround.FinishAnswer(
@@ -470,12 +293,15 @@ func (s *Service) askTodoTopicAnswer(ctx context.Context, t Todo, text string) (
 	if !ok {
 		return "", false
 	}
-	return renderAskAnswer(a, s.location(ctx), []askChoice{{Choice: text}}, true, false), true
+	return askround.AnswerTo(a, s.location(ctx), []askChoice{{Choice: text}}, true, false, false), true
 }
 
 // askTodoClosed: to-do id was closed or deleted by the owner. When it came from a question not answered, the conversation
-// that asked is told, once, that it was dropped.
+// that asked is told, once, that it was dropped; not when that conversation closed it itself (its claim, askerClosed).
 func (s *Service) askTodoClosed(ctx context.Context, id, title string) {
+	if askround.MarkClosedIfMatch(ctx, id) {
+		return // the asking conversation's own close: nothing to tell it (askround.CloseMark records it)
+	}
 	a, ok := s.claimAskTodo(ctx, id, false)
 	if !ok {
 		return
@@ -483,49 +309,94 @@ func (s *Service) askTodoClosed(ctx context.Context, id, title string) {
 	go func() { // the send may wait on the node: the request that closed it does not
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		if err := s.tellAsker(ctx, a, title, renderAskAnswer(a, s.location(ctx), nil, false, true)); err != nil {
+		if err := s.tellAsker(ctx, a, title, askround.AnswerTo(a, s.location(ctx), nil, false, true, false)); err != nil {
 			s.logf("ask_user to-do %s: closing it goes nowhere: %v", id, err)
 		}
 	}()
 }
 
+// ownerDone is the normal owner edit path's close, as askround.OwnerDone reads it: store/validation failures go back
+// to the confirm retries.
+func (s *Service) ownerDone(ctx context.Context, id, reason string, run *db.TodoRun) error {
+	return askround.OwnerDone(func() error { return s.ensureTodosLoaded(ctx) },
+		func(e db.TodoEdit) error { _, err := s.editTodo(ctx, id, e); return err }, reason, run)
+}
+
 // ownerDoneTodo closes through the normal owner edit path and returns store/validation failures to confirm retries.
 func (s *Service) ownerDoneTodo(ctx context.Context, id, reason string) error {
-	return askround.OwnerDone(func() error { return s.ensureTodosLoaded(ctx) }, func(e db.TodoEdit) error { _, err := s.editTodo(ctx, id, e); return err }, reason, nil)
+	return s.ownerDone(ctx, id, reason, nil)
 }
 
 // closeAskTodo closes to-do id once its question's answer went to the conversation, as the owner's PATCH done would.
 func (s *Service) closeAskTodo(ctx context.Context, id string, runs ...*db.TodoRun) error {
 	a, _ := s.askTodoOf(ctx, id)
 	run := askround.FirstRun(runs, a.ClaimedRun)
-	return askround.Close(id, run, askround.RunAware(s.store()), func(run *db.TodoRun) error {
-		return askround.OwnerDone(func() error { return s.ensureTodosLoaded(ctx) }, func(e db.TodoEdit) error { _, err := s.editTodo(ctx, id, e); return err }, "", run)
-	}, s.logf)
+	return askround.Close(id, run, askround.RunAware(s.store()), func(run *db.TodoRun) error { return s.ownerDone(ctx, id, "", run) }, s.logf)
+}
+
+// userWroteSince: the owner wrote in conversation machine/session (or answered a card there) after at, as the session
+// engagement record keeps it (last_user_msg_at, persisted, so it holds across a restart).
+func (s *Service) userWroteSince(ctx context.Context, machine, session string, at time.Time) bool {
+	if machine == "" || session == "" || at.IsZero() {
+		return false
+	}
+	s.loadEngagement(ctx)
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	return s.fleet.engagement[[2]string{machine, session}].LastUserMsgAt.After(at)
 }
 
 // snapshotAsked are the open to-dos that came from questions, for the live snapshot, the oldest first.
 func (s *Service) snapshotAsked(ctx context.Context) []prompts.SnapshotAsked {
 	b := &s.askTodos
-	b.mu.Lock()
+	b.Lock()
 	if !s.loadAskTodosLocked(ctx) {
-		b.mu.Unlock()
+		b.Unlock()
 		return nil
 	}
-	list := slices.Clone(b.list)
-	b.mu.Unlock()
-	loc := s.location(ctx)
-	var out []prompts.SnapshotAsked
-	for _, a := range list {
-		t, ok := s.todoNow(a.TodoID)
-		if !ok || t.DoneAt != nil || !a.ClaimedAt.IsZero() || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() {
-			continue // over, or its answer is on its way (the to-do closes once it went)
-		}
-		out = append(out, prompts.SnapshotAsked{TodoID: a.TodoID, Question: clip(oneLine(strings.Join(a.Questions, " / ")), 160),
-			At: a.AskedAt.In(loc)})
+	list := slices.Clone(b.List())
+	b.Unlock()
+	return askround.SnapshotLines(list, s.location(ctx), time.Now(), askSnapshotMax,
+		func(id string) bool { t, ok := s.todoNow(id); return ok && t.DoneAt == nil },
+		func(a askTodo) bool { return s.userWroteSince(ctx, a.MachineID, a.SessionID, a.AskedAt) })
+}
+
+// askerCloseHost is the asking conversation's own close's Host (#18759): the Service's book, to-do and relay calls,
+// named once so askround.FinishAskerClose runs the sequence outside the root package.
+type askerCloseHost struct{ s *Service }
+
+func (h askerCloseHost) LookupAskTodo(ctx context.Context, id string) (askround.AskTodo, bool, error) {
+	a, ok, err := askround.FindAskTodoRecordChecked(ctx, h.s, &h.s.askTodos, id)
+	if errors.Is(err, askround.ErrUnreadable) {
+		return askround.AskTodo{}, false, errAcceptStore
 	}
-	slices.SortStableFunc(out, func(x, y prompts.SnapshotAsked) int { return x.At.Compare(y.At) })
-	if len(out) > askSnapshotMax {
-		out = out[len(out)-askSnapshotMax:]
+	return a, ok, err
+}
+func (h askerCloseHost) ClaimAnswer(ctx context.Context, id string) (bool, error) {
+	_, claimed, err := h.s.claimAskTodoChecked(ctx, id, true, false)
+	return claimed, err
+}
+func (h askerCloseHost) MarkAskerClosed(ctx context.Context, id string) {
+	askround.MarkAskerClosed(ctx, h.s, &h.s.askTodos, id, h.s.directionTreeSoon)
+}
+func (h askerCloseHost) ReleaseClaim(ctx context.Context, id string) {
+	askround.Settle(ctx, h.s, &h.s.askTodos, id, false, h.s.directionTreeSoon)
+}
+func (h askerCloseHost) RelayDecision(ctx context.Context, row db.TodoDecisionRow, title string) {
+	h.s.relayAskDecision(ctx, row, title)
+}
+func (h askerCloseHost) NotifyDropped(ctx context.Context, id, title string) {
+	h.s.askTodoClosed(ctx, id, title)
+}
+func (h askerCloseHost) Logf(format string, args ...any) { h.s.logf(format, args...) }
+func (h askerCloseHost) TodoClosedOrMissing(id string) bool {
+	cur, ok := h.s.todoNow(id)
+	return !ok || cur.DoneAt != nil
+}
+func (h askerCloseHost) Decisions(ctx context.Context, id string) ([]db.TodoDecisionRow, error) {
+	st := h.s.todoDB()
+	if st == nil {
+		return nil, nil
 	}
-	return out
+	return st.ListTodoDecisions(ctx, id, false)
 }

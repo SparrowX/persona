@@ -178,7 +178,7 @@ func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, 
 			v.Leaders = slices.DeleteFunc(slices.Clone(before), func(l string) bool { return l == id })
 		}
 		return nil
-	}, func(ctx context.Context, st Store, v Settings) error {
+	}, func(ctx context.Context, st Store, profile storedSettings) error {
 		if ended {
 			batch, ok := st.(interface {
 				PutSettings(context.Context, map[string]any) error
@@ -186,8 +186,8 @@ func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, 
 			if !ok {
 				return errors.New("archiving a direction needs atomic settings storage")
 			}
-			s.directionRolesChanged(ctx, before, v.Leaders)
-			if err := batch.PutSettings(ctx, map[string]any{settingsKey: v, archivedKey: next}); err != nil {
+			s.directionRolesChanged(ctx, before, profile.Value().Leaders)
+			if err := batch.PutSettings(ctx, map[string]any{settingsKey: profile, archivedKey: next}); err != nil {
 				return err
 			}
 		} else if changed {
@@ -514,6 +514,7 @@ type relayBook struct {
 
 // ownerTurn is one conversation's owner-turn gate (#6394).
 type ownerTurn struct {
+	clientMsgID       string    // latest owner input, when identified by the sending device
 	at                time.Time // when the owner last spoke during it; a later message refreshes the safety limits
 	working           bool      // a session list showed the round working
 	workingSinceInput bool      // a list showed work since the owner's latest input
@@ -740,14 +741,14 @@ func (b *relayBook) hopLocked(from, to string, now time.Time) (int, bool) {
 
 // userSpoke: the user sent a message to the conversation, which works for them again (hop 0); what the system has
 // for it waits while they talk (relay_drain.go).
-func (s *Service) userSpoke(id string) {
+func (s *Service) userSpoke(id string, clientMsgID ...string) {
 	b := &s.relays
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !s.relayLocked(context.Background()) {
 		return
 	}
-	b.ownerSpokeLocked(id, time.Now())
+	b.ownerSpokeLocked(id, time.Now(), clientMsgID...)
 	delete(b.st.Hops, id)
 	delete(b.st.Handed, id)       // the owner is in it again: what they ask for there starts as they ask (relay_lead_hold.go)
 	b.roundsFrom[id] = time.Now() // the owner is in it again: its round trips count from here (#10400)

@@ -23,8 +23,6 @@
   "today_empty": "今日の予定はありません。",
   "all_day": "終日",
   "now": "現在",
-  "ran_ok": "実行済み",
-  "ran_failed": "未実行",
   "meeting_until": "{time} まで",
   "computers": "コンピューター",
   "monitor": "モニター",

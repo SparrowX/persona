@@ -27,6 +27,7 @@ func externalDateParkArgs() map[string]any {
 	a["reason"] = "Wait for the announced release window before publishing"
 	e := a["evidence"].(map[string]any)
 	e["next_actor"], e["target"], e["wake"] = "external", "the announced release window", "The release window opens"
+	e["url"] = "https://example.com/releases/window"
 	return a
 }
 

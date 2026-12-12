@@ -1,6 +1,7 @@
 package uiplacementshttp
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -69,10 +70,29 @@ func privateRecommendation(ctx context.Context, store Store) (assistantwire.UIPl
 	return recommendation([]assistantwire.UIPlacementBucket{{Scope: "global", RegionID: privateComposer, Entries: entries}}), nil
 }
 
-func recommendation(baseline []assistantwire.UIPlacementBucket) assistantwire.UIPlacementRecommendation {
+func recommendation(baseline []assistantwire.UIPlacementBucket, choices ...assistantwire.UIPlacementEntryChoices) assistantwire.UIPlacementRecommendation {
 	rec := assistantwire.UIPlacementRecommendation{Baseline: baseline}
+	for _, choice := range choices {
+		choice.Slots = sortedChoices(choice.Slots)
+		choice.Variants = sortedChoices(choice.Variants)
+		choice.Visibilities = sortedChoices(choice.Visibilities)
+		rec.EntryChoices = append(rec.EntryChoices, choice)
+	}
+	slices.SortFunc(rec.EntryChoices, func(left, right assistantwire.UIPlacementEntryChoices) int {
+		return cmp.Or(cmp.Compare(left.Scope, right.Scope), cmp.Compare(left.RegionID, right.RegionID), cmp.Compare(left.ID, right.ID))
+	})
+	return withDigest(rec)
+}
+
+func withDigest(rec assistantwire.UIPlacementRecommendation) assistantwire.UIPlacementRecommendation {
 	encoded, _ := json.Marshal(rec)
 	digest := sha256.Sum256(encoded)
 	rec.Digest = hex.EncodeToString(digest[:])
 	return rec
+}
+
+func sortedChoices[Choice ~string](values []Choice) []Choice {
+	result := slices.Clone(values)
+	slices.Sort(result)
+	return result
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -19,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
-	"golang.org/x/net/publicsuffix"
 )
 
 // Secret fills in browser_run (docs/extensions/secret-providers.md "Filling a page in the browser", #20352): a script's
@@ -30,14 +28,16 @@ import (
 //   - The assistant's side says the computer can take them (Options.SecretFillReady: the hub vouches for approvals,
 //     the node announces browser_secret_fill), each provider describes its item anew with its websites and the field's
 //     kind (fillFacts), and the page's site when the call starts (a probe) is https and on every item's websites, the
-//     same host or a subdomain (fillSiteMatches). Any of these failing is the tool's error: no card, nothing read.
+//     same host or a subdomain (extension.FillSiteMatches). Any of these failing is the tool's error: no card, nothing
+//     read.
 //   - The hand-off card, as the assistant shows it (Options.ApproveSecretFill), or Always rules per item, site and
 //     computer in a turn the user sent themselves.
 //
 // After it: each value is resolved (purpose fill, recorded on its provider), sealed to a one-time key of the Mac's node
-// and staged there over this manager's own connection (secret.stage with fill), and the call carries the ticket alone.
-// The node fills from processes of its own, refuses a field off the approved site, and hides the values in what comes
-// back (node/browser_fill.go). Values are never in the tool's answer, a log, an error or an audit detail.
+// and staged there over this manager's own connection (secret.stage with fill), and the call carries the ticket, the
+// site and each item's websites. The node fills from processes of its own, refuses a field off the approved site (or
+// in a frame whose own origin is not on every item's websites), and hides the values in what comes back
+// (node/browser_fill.go). Values are never in the tool's answer, a log, an error or an audit detail.
 
 // fillReference is one string literal of a script: a JavaScript string without escapes or interpolation, as a
 // reference is written.
@@ -128,48 +128,6 @@ func nonEmpty(parts ...string) []string {
 	return out
 }
 
-// fillSiteMatches reports whether origin, an https page's, is on one of websites, as 1Password matches an item: the
-// website's host or a subdomain of it ("www." left off the website), the same port when the website names one. A
-// website whose host is a public suffix (com, co.uk) or an IP address matches only itself.
-func fillSiteMatches(origin string, websites []string) bool {
-	page, err := url.Parse(origin)
-	if err != nil || page.Scheme != "https" || page.Hostname() == "" {
-		return false
-	}
-	host, port := strings.ToLower(page.Hostname()), page.Port()
-	for _, w := range websites {
-		w = strings.TrimSpace(w)
-		if !strings.Contains(w, "://") {
-			w = "https://" + w
-		}
-		site, err := url.Parse(w)
-		if err != nil || (site.Scheme != "https" && site.Scheme != "http") || site.Hostname() == "" {
-			continue
-		}
-		wHost, wPort := strings.ToLower(strings.TrimSuffix(site.Hostname(), ".")), site.Port()
-		if wPort != port && (wPort != "" || port != "") {
-			continue
-		}
-		if host == wHost {
-			return true
-		}
-		if net.ParseIP(wHost) != nil {
-			continue
-		}
-		wHost = strings.TrimPrefix(wHost, "www.")
-		if host == wHost {
-			return true
-		}
-		if suffix, err := publicsuffix.EffectiveTLDPlusOne(wHost); err != nil || suffix == "" {
-			continue // a public suffix itself
-		}
-		if strings.HasSuffix(host, "."+wHost) {
-			return true
-		}
-	}
-	return false
-}
-
 // fillProbe is the origin of the call's page p1 now, asked of the Mac's node.
 func (h *Manager) fillProbe(ctx context.Context, m *Machine, session string) (string, error) {
 	var res proto.ComputerResult
@@ -222,7 +180,7 @@ func (h *Manager) callBrowserWithSecrets(ctx context.Context, m *Machine, sessio
 			return fail("%s has no website saved in %s, so Persona cannot tell it belongs to %s: the user adds the site to the item first",
 				fillName(f), f.prov.Name, site)
 		}
-		if !fillSiteMatches(site, f.websites) {
+		if !extension.FillSiteMatches(site, f.websites) {
 			return fail("the page is on %s, which is not one of the websites saved for %s (%s): Persona fills an item only on its own sites, over https",
 				site, fillName(f), clip(strings.Join(f.websites, ", "), 300))
 		}
@@ -288,6 +246,9 @@ func (h *Manager) callBrowserWithSecrets(ctx context.Context, m *Machine, sessio
 	sec := proto.BrowserSecretFill{Ticket: ticket, Site: site}
 	for _, f := range facts {
 		sec.Items = append(sec.Items, proto.BrowserSecretItem{Ref: f.ref, Kind: f.kind})
+		// The same lists site was matched against: the node fills inside a frame of another origin only when that
+		// frame would have passed this check as the page.
+		sec.FrameWebsites = append(sec.FrameWebsites, f.websites)
 	}
 	in["secrets"] = sec
 	start := time.Now()

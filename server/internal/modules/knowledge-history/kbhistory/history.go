@@ -68,16 +68,55 @@ type historyDriver struct {
 	source      string
 	sourceCfg   assistantwire.KBHistorySource
 	info        assistantwire.ArchiveSource
-	pacer       *historyPacer
+	remotePacer *historyPacer // governs history_anchors, archive_media, and all non-local archive.history calls
+	localPacer  *historyPacer // governs archive.history only while info.HistoryFill == "local"
+	// localPaceUsed tracks whether localPacer was restored or used, so non-local runs omit local_pace from status.json.
+	localPaceUsed bool
+	// localAnchorSeedDisabled disables fast local anchor seeding for the remainder of the current runSource execution
+	// after a connector returns fill != "local" or refuses local paging (without persisting LocalSeed.Done).
+	localAnchorSeedDisabled bool
+	// dualTrack is true inside workLoop when local work (local anchor seed or archive.history) and remote anchor
+	// search run side by side.
+	dualTrack   bool
 	pausedSince time.Time
 	halted      error // a halt an image download met inside a page's write, acted on after it
 	beatAt      time.Time
-	// autoLocalProfile: this run selected the faster local profile implicitly (not by an explicit setting).
-	// profileFillChanged: a page then reported a different mode, so the run ends before it sends more fast calls.
-	autoLocalProfile   bool
-	profileFillChanged bool
 	// lastOK: the call before went through, with nothing but the interval since (no rest, pause or quiet period).
 	lastOK bool
+	// verifiedChats tracks kb chat IDs that received a usable page during the current runSource execution.
+	// Preserving this across finishSearch avoids redundant visibility rechecks for chats already read in this run,
+	// while a fresh run still rechecks restored checkpoints before emitting omission lines.
+	verifiedChats map[string]bool
+	// droppedMentions tracks mention-only anchor positions excluded by selection rules (bot sender / @all) during
+	// the current runSource execution so subsequent syncPositions merges do not re-insert them.
+	droppedMentions map[string]map[int64]bool
+	// unreadableDuringSearch tracks chat IDs that answered unreadable while account-wide anchor search was still
+	// in progress, holding them out of the active queue until finishSearch converges them with all searched years.
+	unreadableDuringSearch map[string]bool
+}
+
+func (d *historyDriver) noteDroppedMentions(chatID string, positions []int64) {
+	if len(positions) == 0 {
+		return
+	}
+	if d.droppedMentions == nil {
+		d.droppedMentions = map[string]map[int64]bool{}
+	}
+	m := d.droppedMentions[chatID]
+	if m == nil {
+		m = map[int64]bool{}
+		d.droppedMentions[chatID] = m
+	}
+	for _, p := range positions {
+		m[p] = true
+	}
+}
+
+func (d *historyDriver) droppedMentionsFor(chatID string) map[int64]bool {
+	if d.droppedMentions == nil {
+		return nil
+	}
+	return d.droppedMentions[chatID]
 }
 
 // Halt ends a run: stop (write STOP, push; a person must look) or not (the import was turned off, the

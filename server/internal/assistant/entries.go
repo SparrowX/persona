@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/behaviorevents"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -137,6 +138,10 @@ func (s *Service) listMemoryDeliveries(ctx context.Context, raw json.RawMessage)
 
 func (s *Service) entriesRoutes() {
 	s.handle("GET /api/v1/assistant/entries", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("behavior_after") {
+			behaviorevents.New(func() any { return s.store() }, s.logf).BehaviorEvents(w, r)
+			return
+		}
 		p, err := entriesQuery(r)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)

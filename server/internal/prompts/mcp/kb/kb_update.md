@@ -31,11 +31,11 @@ Write KB facts. dirs: `machine:path`. Merge/unmerge alone. Explicit tags win. re
     },
     "op_id": {
       "type": "string",
-      "description": "same payload; omit for merges and timeline acknowledgement"
+      "description": "same payload; omit for merges/acks"
     },
     "ack_timeline_through": {
       "type": "integer",
-      "description": "reviewed project timeline_end; send only with ack_timeline_hash and target"
+      "description": "reviewed project timeline_end; alone with ack_timeline_hash"
     },
     "ack_timeline_hash": {
       "type": "string",

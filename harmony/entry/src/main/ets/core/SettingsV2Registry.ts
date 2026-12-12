@@ -96,7 +96,6 @@ export interface SettingsV2SearchResults {
 }
 
 export interface SettingsV2AssistantSnapshot {
-  todos_v2?: boolean;
   memory_dreaming?: boolean;
   agents_highlights?: boolean;
   timeline_highlights?: boolean;
@@ -380,7 +379,6 @@ function readRecordString(raw: Record<string, Object>, key: string): string | un
 export function assistantSnapshotFromRecord(raw?: Record<string, Object> | null): SettingsV2AssistantSnapshot {
   if (!raw) return {};
   return {
-    todos_v2: readRecordBool(raw, 'todos_v2'),
     memory_dreaming: readRecordBool(raw, 'memory_dreaming'),
     agents_highlights: readRecordBool(raw, 'agents_highlights'),
     timeline_highlights: readRecordBool(raw, 'timeline_highlights'),
@@ -685,8 +683,7 @@ export function modifiedSettingsV2Categories(
       ast.agents_highlights === true ||
       ast.timeline_highlights === true ||
       ast.intelligent_ui_v1 === true ||
-      ast.owner_words_triage_enabled === true ||
-      ast.todos_v2 === false) {
+      ast.owner_words_triage_enabled === true) {
     result.add('labs');
   }
 

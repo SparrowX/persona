@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkhost"
 	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var (
@@ -444,6 +445,20 @@ type workbenchTestHub struct {
 	inboxCfgJSON  json.RawMessage
 	inboxCfgErr   error
 	inboxCfgCalls int
+	sessions      []proto.Session
+}
+
+func (h *workbenchTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
+	if call.Method == assistant.DeviceSessionsList && call.Device == "mac-hub" {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.sessions != nil {
+			return json.Marshal(struct {
+				Sessions []proto.Session `json:"sessions"`
+			}{Sessions: h.sessions})
+		}
+	}
+	return h.testHub.DeviceCall(ctx, call)
 }
 
 func (h *workbenchTestHub) AppCall(ctx context.Context, call assistant.AppCall) (json.RawMessage, error) {
@@ -1265,10 +1280,14 @@ func TestWorkbenchParentChildOwnViewAndSupervisedParkedIntegration(t *testing.T)
 
 	parkTask := func(todoID, reason string) {
 		t.Helper()
+		sessionID := "sess-worker-" + todoID
+		hub.mu.Lock()
+		hub.sessions = append(hub.sessions, proto.Session{SessionID: sessionID, Status: proto.StatusIdle})
+		hub.mu.Unlock()
 		if _, err := svc.TodoLink(ctx, assistant.TodoLinkParams{
 			TodoID:    todoID,
 			MachineID: "mac-hub",
-			SessionID: "sess-worker-" + todoID,
+			SessionID: sessionID,
 			Title:     "Worker",
 		}); err != nil {
 			t.Fatalf("TodoLink(%s): %v", todoID, err)

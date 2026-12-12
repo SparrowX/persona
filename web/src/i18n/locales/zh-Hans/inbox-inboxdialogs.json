@@ -14,6 +14,7 @@
   "instruction_placeholder": "说明调整要求，如语气、要点…",
   "instruction_label": "让 AI 修改",
   "rewrite": "重写",
+  "mode_label": "起草方式",
   "mode_quick": "快速起草",
   "mode_agent": "交给 Agent 起草",
   "agent_model_label": "起草模型",

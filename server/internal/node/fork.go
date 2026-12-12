@@ -218,7 +218,7 @@ func (n *Node) forkWith(ctx context.Context, id, at string, o forkOptions) (newI
 			mode, effort := n.currentModes(id, m)
 			n.state.put(newID, sessionState{Launcher: st.Launcher, Cwd: st.Cwd, Model: st.Model, ModelFingerprint: st.ModelFingerprint,
 				ModelEffort: st.ModelEffort, ConfigDir: st.ConfigDir, Origin: originAside, OriginKnown: true, SideOf: o.asideOf,
-				AppMode: mode, AppModeExplicit: mode != "", AppEffort: effort,
+				AppMode: mode, AppModeExplicit: mode != "", AppEffort: effort, MCPPolicy: n.forkMCPPolicy(recorded, st.MCPPolicy, st.Launcher, st.Cwd),
 				StartedAt: time.Now().UTC()})
 		}
 		n.forkMade(newID, dst)
@@ -246,6 +246,7 @@ func (n *Node) forkWith(ctx context.Context, id, at string, o forkOptions) (newI
 	} else if !recorded {
 		next.StartedAt = time.Now().UTC()
 	}
+	next.MCPPolicy = n.forkMCPPolicy(recorded, st.MCPPolicy, next.Launcher, next.Cwd)
 	if n.state != nil {
 		n.state.put(newID, next)
 	}
@@ -364,7 +365,9 @@ func (n *Node) forkRuntime(ctx context.Context, s proto.Session, at string) (str
 		return "", refusal("fork_turn_running", "这一轮还没做完，等它停下再分支", nil)
 	}
 	if n.state != nil {
-		n.state.put(newID, sessionState{Launcher: s.Launcher, Cwd: s.Cwd, Model: s.Model})
+		sourceState, recorded := n.state.get(s.SessionID)
+		n.state.put(newID, sessionState{Launcher: s.Launcher, Cwd: s.Cwd, Model: s.Model,
+			MCPPolicy: n.forkMCPPolicy(recorded, sourceState.MCPPolicy, s.Launcher, s.Cwd)})
 	}
 	n.forkMade(newID, dst)
 	return newID, nil
@@ -387,8 +390,9 @@ func (n *Node) forkOnRuntime(ctx context.Context, h *runtimeConn, source proto.S
 		Session *proto.Session `json:"session"`
 	}
 	var st sessionState
+	var recorded bool
 	if n.state != nil {
-		st, _ = n.state.get(source.SessionID)
+		st, recorded = n.state.get(source.SessionID)
 	}
 	assistant := n.runtimeAssistant(source.SessionID)
 	params := map[string]any{"session_id": source.SessionID, "at_item_id": at, "assistant": assistant}
@@ -434,6 +438,7 @@ func (n *Node) forkOnRuntime(ctx context.Context, h *runtimeConn, source proto.S
 		if n.state != nil {
 			n.state.put(out.ID, sessionState{Cwd: st.Cwd, Launcher: st.Launcher, Model: st.Model,
 				ModelFingerprint: st.ModelFingerprint, ModelEffort: st.ModelEffort, AppMode: st.AppMode, AppModeExplicit: st.AppModeExplicit, AppEffort: st.AppEffort,
+				MCPPolicy:        n.forkMCPPolicy(recorded, st.MCPPolicy, st.Launcher, st.Cwd),
 				RuntimeAssistant: true, RemoteAgent: st.RemoteAgent || h.remoteAgent(), Origin: st.Origin, OriginKnown: true, StartedAt: time.Now().UTC()})
 		}
 	} else if !h.isDaemon() {

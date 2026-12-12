@@ -14,6 +14,14 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestTraexAssistantKeepsAppsDisabled(t *testing.T) {
+	n := codexTestNode(t)
+	args, _ := n.traexAssistantArgs("proc-test", "")
+	if !slices.Contains(args, "features.apps=false") {
+		t.Fatalf("TRAE Assistant args lack the Apps opt-out: %q", args)
+	}
+}
+
 func TestTraexAssistantCommandUsesShellFlag(t *testing.T) {
 	const shell = "/bin/zsh" // On macOS a login shell loads PATH from .zprofile.
 	n := codexTestNode(t)

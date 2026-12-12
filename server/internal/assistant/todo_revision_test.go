@@ -8,13 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func TestTodosListKeepsItsSettingsSnapshotDuringSLAChange(t *testing.T) {
@@ -24,7 +24,8 @@ func TestTodosListKeepsItsSettingsSnapshotDuringSLAChange(t *testing.T) {
 			s := manyTodos(0)
 			now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 			clock := &fakeClock{now: now}
-			s.tpush.after, s.tview.after = clock.After, clock.After
+			s.tpush.SetAfter(clock.After)
+			s.tview.after = clock.After
 			pendingAt := now.Add(-15 * time.Hour)
 			s.todos.mu.Lock()
 			s.todos.todos["todo_pending"] = &Todo{ID: "todo_pending", Title: "Ready for review",
@@ -38,7 +39,6 @@ func TestTodosListKeepsItsSettingsSnapshotDuringSLAChange(t *testing.T) {
 			if before.Code != http.StatusOK || tag == "" {
 				t.Fatalf("initial list: %d %s, revision %q", before.Code, before.Body, tag)
 			}
-
 			var changed bool
 			s.tview.now = func() time.Time {
 				if !changed {
@@ -108,7 +108,6 @@ func TestTodosRevisionCoversFullRowsAndStableViews(t *testing.T) {
 	if got := readTodosRevision(s, tag); got.Code != http.StatusNotModified {
 		t.Fatalf("the push alone changed the revision: %d %s", got.Code, got.Body.String())
 	}
-
 	// Exercise the public mark routes rather than updated_at: seen, restored and Someday all notify without an edit.
 	for _, tc := range []struct {
 		name, method, path, body string
@@ -139,7 +138,7 @@ func TestTodosRevisionCoversFullRowsAndStableViews(t *testing.T) {
 func TestTodosRevisionChangesWithV2SettingsWithoutRows(t *testing.T) {
 	e := directionEnv(t, &memStore{})
 	s := e.s
-	s.tpush.after = e.clock.After
+	s.tpush.SetAfter(e.clock.After)
 	full := func(t *testing.T) string {
 		t.Helper()
 		w := e.must(http.MethodGet, "/api/v1/todos", "")
@@ -195,7 +194,7 @@ func TestTodosRevisionChangesWithDirectionNamesWithoutRows(t *testing.T) {
 	st := &memStore{}
 	e := directionEnv(t, st)
 	s := e.s
-	s.tpush.after = e.clock.After
+	s.tpush.SetAfter(e.clock.After)
 	const lead = "conv_lead_a"
 	e.title(lead, "Direction title")
 	e.leaders(lead)
@@ -243,7 +242,7 @@ func TestTodosRevisionFingerprintsProjectionInputs(t *testing.T) {
 	e := directionEnv(t, &memStore{})
 	s := e.s
 	setTodosV2Enabled(t, s, false)
-	s.tpush.after = e.clock.After
+	s.tpush.SetAfter(e.clock.After)
 	const lead = "conv_lead_a"
 	e.title(lead, "Direction title")
 	e.leaders(lead)
@@ -352,5 +351,42 @@ func TestTodosRevisionChangesWithBrief(t *testing.T) {
 	s.ServeHTTP(w, r)
 	if w.Code != http.StatusOK || w.Header().Get("ETag") == tag {
 		t.Fatalf("brief change left revision %q: %d", tag, w.Code)
+	}
+}
+
+func TestTodoCreatePushPrecedesFeedAndExposesWriteSeq(t *testing.T) {
+	f := newFakeHub()
+	s := newTestService(t, f)
+	s.tpush.SetAfter(func(d time.Duration, send func()) {
+		if d <= 0 {
+			send()
+		}
+	})
+	ctx := t.Context()
+	todo, err := s.createTaskTodo(ctx, "First task", "", "conv_main", "plan_first", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := s.trevision.writes.Load()
+	if seq == 0 {
+		t.Fatal("creation did not advance the write sequence")
+	}
+	s.broadcastEvent(ctx, assistantwire.FeedEvent{Type: assistantwire.FeedItemChanged, Item: FeedItem{
+		ID: "feed_test", Conversation: "conv_main", Kind: feedTask, Ref: todo.ID, TodoWriteSeq: seq,
+	}})
+	f.mu.Lock()
+	events := strings.Join(f.events, ",")
+	f.mu.Unlock()
+	if strings.Index(events, "todos") < 0 || strings.Index(events, "todos") > strings.Index(events, "assistant_feed") {
+		t.Fatalf("todos did not precede assistant_feed: %s", events)
+	}
+	s.trevision.changed()
+	if s.trevision.writes.Load() <= seq {
+		t.Fatal("write sequence is not monotonic")
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/todos", nil))
+	if got, err := strconv.ParseUint(w.Header().Get(assistantwire.TodoWriteSeqHeader), 10, 64); err != nil || got == 0 {
+		t.Fatalf("write-seq header %q: %v", w.Header().Get(assistantwire.TodoWriteSeqHeader), err)
 	}
 }

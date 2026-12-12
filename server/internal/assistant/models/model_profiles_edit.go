@@ -234,6 +234,21 @@ func checkModelTiers(tiers map[string]ModelTier, tierCount int, stored []StoredL
 		if _, ok := assistantwire.CanonicalCandidatePolicy(t.CandidatePolicy); !ok {
 			return i18n.Err("assistant-model_profiles.err_tier_candidate_policy", i18n.Args{"tier": name, "policy": t.CandidatePolicy})
 		}
+		if _, ok := assistantwire.CanonicalDelegationMode(t.DelegationMode); !ok {
+			return i18n.Err("assistant-model_profiles.err_role_delegation_mode", i18n.Args{"tier": name, "mode": t.DelegationMode})
+		}
+		if name == assistantwire.SuperviseRole && (t.Readonly || t.Delegation() == assistantwire.DelegationModeAlways) {
+			return i18n.Err("assistant-model_profiles.err_role_system_constraint", i18n.Args{"tier": name})
+		}
+		if t.Readonly {
+			for i, c := range t.List() {
+				if c.PermissionMode != "" && !readonlyPermissionMode(c.PermissionMode) {
+					return i18n.Err("assistant-model_profiles.err_role_readonly_permission", i18n.Args{
+						"tier": candidateWhere(name, i), "mode": c.PermissionMode,
+					})
+				}
+			}
+		}
 		if t.Balanced && !workingBalancedPool(t) {
 			return i18n.Err("assistant-model_profiles.err_tier_balanced", i18n.Args{"tier": name})
 		}
@@ -275,6 +290,17 @@ func candidateWhere(name string, i int) string {
 		return name
 	}
 	return name + " #" + strconv.Itoa(i+1)
+}
+
+// readonlyPermissionMode reports whether a permission mode confines an Agent to reading and planning. A read-only
+// role may carry only these (or no mode, letting the resolver's read-only intent settle it).
+func readonlyPermissionMode(mode string) bool {
+	switch strings.TrimSpace(mode) {
+	case "", "plan", "readonly":
+		return true
+	default:
+		return false
+	}
 }
 
 // checkTierCandidate is what one candidate of a tier needs: a launcher Persona can start an Agent on, and the form of

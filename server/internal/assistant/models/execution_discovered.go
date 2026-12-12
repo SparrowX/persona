@@ -99,6 +99,9 @@ func classifyDiscoveredEntry(l proto.Launcher) entryClass {
 	if isExternalAdapterLauncher(l) {
 		return entryClassDiscoveredExternal
 	}
+	if l.IsAgyProfile() {
+		return entryClassCore
+	}
 	src := compat.Source(l.Source)
 	if src == "persona" {
 		return entryClassCore

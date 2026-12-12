@@ -63,23 +63,109 @@ func (d *historyDriver) beat(force bool) error {
 	return d.lock.beat(now, d.source)
 }
 
+// useLocalHistoryPace reports whether archive.history calls may use the accelerated local pacer right now.
+// Only an explicitly confirmed "local" fill mode qualifies; empty or non-local modes always use remotePacer.
+func (d *historyDriver) useLocalHistoryPace() bool {
+	return d.localPacer != nil && d.info.HistoryFill == "local"
+}
+
+// pagePacer returns the pacer governing the next archive.history call.
+func (d *historyDriver) pagePacer() *historyPacer {
+	if d.useLocalHistoryPace() {
+		d.localPaceUsed = true
+		return d.localPacer
+	}
+	return d.remotePacer
+}
+
+// activateSlowStart applies kb_history_resume(slow=true)'s two-hour slow window to both tracks from the first call.
+func (d *historyDriver) activateSlowStart(until time.Time) {
+	for _, pc := range []*historyPacer{d.remotePacer, d.localPacer} {
+		if pc == nil {
+			continue
+		}
+		pc.slowPending, pc.slowUntil = false, until
+		pc.mult = max(pc.mult, pc.maxMult())
+	}
+}
+
+// preparePacer inspects pc's readiness at now without sleeping (used when local history reads and remote anchor
+// searches run side by side). If pc has an active notBefore, enters a quiet period, or owes a rest, it commits
+// pc.notBefore/pc.waiting, logs and persists once, and returns (end, state). Otherwise it schedules pc.nextCall for
+// the next normal interval and returns (pc.nextCall, "").
+func (d *historyDriver) preparePacer(pc *historyPacer, now time.Time) (time.Time, string) {
+	if pc == nil {
+		return now, ""
+	}
+	if pc.notBefore.After(now) {
+		state := pc.waiting
+		if state == "" {
+			state = "resting"
+		}
+		return pc.notBefore, state
+	}
+	if !pc.notBefore.IsZero() {
+		pc.notBefore, pc.waiting, pc.notBeforeLogged = time.Time{}, "", false
+	}
+	if end := pc.quietUntil(now); !end.IsZero() {
+		pc.notBefore, pc.waiting, pc.notBeforeLogged, pc.nextCall = end, "quiet", true, time.Time{}
+		d.log(LogLine{Event: "rest", historyReason: NewReason("quiet")})
+		d.persistPaceStates()
+		return end, "quiet"
+	}
+	if rest, why := pc.rest(now); rest > 0 {
+		end := now.Add(rest)
+		pc.notBefore, pc.waiting, pc.notBeforeLogged, pc.nextCall = end, "resting", true, time.Time{}
+		unit, val := historyRestArg(rest)
+		d.log(LogLine{Event: "rest", historyReason: NewReason(why, unit, val)})
+		d.persistPaceStates()
+		return end, "resting"
+	}
+	if pc.nextCall.IsZero() {
+		pc.nextCall = now.Add(pc.interval(false, now))
+	}
+	return pc.nextCall, ""
+}
+
 // wait waits dur in steps, going through the gate at each: a stop, or the import turned off, ends it early. A wait
 // with a state (a rest, a pause, a quiet period) is kept in status.json, so a restart waits out what is left of it.
-func (d *historyDriver) wait(ctx context.Context, dur time.Duration, state string, why historyReason) error {
+// Source-level pauses ("paused") apply to both pacers while preserving any longer per-pacer quiet/rest deadline;
+// pacer-local waits ("resting", "quiet") update only pc.
+func (d *historyDriver) wait(ctx context.Context, pc *historyPacer, dur time.Duration, state string, why historyReason) error {
 	if dur <= 0 {
 		return d.gate(ctx)
 	}
 	end := d.now().Add(dur)
+	type savedWait struct {
+		pc     *historyPacer
+		until  time.Time
+		state  string
+		logged bool
+	}
+	var saved []savedWait
 	if state != "" {
 		d.lastOK = false
-		d.pacer.notBefore, d.pacer.waiting = end, state
+		switch {
+		case state == "paused":
+			for _, p := range []*historyPacer{d.remotePacer, d.localPacer} {
+				if p == nil {
+					continue
+				}
+				saved = append(saved, savedWait{pc: p, until: p.notBefore, state: p.waiting, logged: p.notBeforeLogged})
+				p.notBefore, p.waiting, p.notBeforeLogged, p.nextCall = end, "paused", true, time.Time{}
+			}
+		case state != "retry_wait" && pc != nil:
+			// Retry deadlines belong to individual chats. Restoring one as a source-wide
+			// pace restriction would block newly available work after a restart.
+			pc.notBefore, pc.waiting, pc.notBeforeLogged, pc.nextCall = end, state, true, time.Time{}
+		}
 		d.setStatus(d.source, func(st *SourceStatus) {
 			st.State = state
 			st.Until = end.UTC()
 			if state == "paused" && why.Code != "" {
 				st.LastPause = &Event{At: d.now().UTC(), historyReason: why}
 			}
-			st.Pace = d.paceState()
+			d.savePaceStates(st)
 		})
 	}
 	for {
@@ -95,27 +181,66 @@ func (d *historyDriver) wait(ctx context.Context, dur time.Duration, state strin
 		}
 	}
 	if state != "" {
-		d.pacer.notBefore, d.pacer.waiting = time.Time{}, ""
-		d.setStatus(d.source, func(st *SourceStatus) { st.State = "running"; st.Until = time.Time{}; st.Pace = d.paceState() })
+		now := d.now()
+		switch {
+		case state == "paused":
+			for _, s := range saved {
+				if s.until.After(now) && s.state != "paused" {
+					s.pc.notBefore, s.pc.waiting, s.pc.notBeforeLogged = s.until, s.state, s.logged
+				} else {
+					s.pc.notBefore, s.pc.waiting, s.pc.notBeforeLogged = time.Time{}, "", false
+				}
+				s.pc.nextCall = time.Time{}
+			}
+		case state != "retry_wait" && pc != nil:
+			pc.notBefore, pc.waiting, pc.notBeforeLogged, pc.nextCall = time.Time{}, "", false, time.Time{}
+		}
+		d.setStatus(d.source, func(st *SourceStatus) {
+			st.State = "running"
+			st.Until = time.Time{}
+			d.savePaceStates(st)
+		})
 	}
 	return nil
 }
 
-// paced waits what the pace says before the next call: a quiet period, a rest that is due, then the interval.
-func (d *historyDriver) paced(ctx context.Context, image bool) error {
-	if end := d.pacer.quietUntil(d.now()); !end.IsZero() {
+// paced waits what pc says before the next call: any carried-over rest/pause on pc, a quiet period, a rest that is
+// due, then the interval.
+func (d *historyDriver) paced(ctx context.Context, pc *historyPacer, image bool) error {
+	if now := d.now(); pc.notBefore.After(now) {
+		state := pc.waiting
+		if state == "" {
+			state = "resting"
+		}
+		if !pc.notBeforeLogged {
+			d.log(LogLine{Event: "rest", historyReason: NewReason("carried_over", "state", state)})
+		}
+		if err := d.wait(ctx, pc, pc.notBefore.Sub(now), state, historyReason{}); err != nil {
+			return err
+		}
+	} else if !pc.notBefore.IsZero() {
+		pc.notBefore, pc.waiting, pc.notBeforeLogged = time.Time{}, "", false
+	}
+	if end := pc.quietUntil(d.now()); !end.IsZero() {
 		d.log(LogLine{Event: "rest", historyReason: NewReason("quiet")})
-		if err := d.wait(ctx, end.Sub(d.now()), "quiet", historyReason{}); err != nil {
+		if err := d.wait(ctx, pc, end.Sub(d.now()), "quiet", historyReason{}); err != nil {
 			return err
 		}
 	}
-	if rest, why := d.pacer.rest(d.now()); rest > 0 {
-		d.log(LogLine{Event: "rest", historyReason: NewReason(why, "minutes", strconv.Itoa(int(rest.Minutes())))})
-		if err := d.wait(ctx, rest, "resting", historyReason{}); err != nil {
+	if rest, why := pc.rest(d.now()); rest > 0 {
+		unit, val := historyRestArg(rest)
+		d.log(LogLine{Event: "rest", historyReason: NewReason(why, unit, val)})
+		if err := d.wait(ctx, pc, rest, "resting", historyReason{}); err != nil {
 			return err
 		}
 	}
-	return d.wait(ctx, d.pacer.interval(image, d.now()), "", historyReason{})
+	if !image && !pc.nextCall.IsZero() {
+		dur := pc.nextCall.Sub(d.now())
+		pc.nextCall = time.Time{}
+		return d.wait(ctx, nil, dur, "", historyReason{})
+	}
+	pc.nextCall = time.Time{}
+	return d.wait(ctx, nil, pc.interval(image, d.now()), "", historyReason{})
 }
 
 // Call is what a call came to: the call's own error (nil: an answer), and what its duration asks for after
@@ -124,6 +249,7 @@ type Call struct {
 	err    error
 	rest   time.Duration
 	stop   *Halt
+	pacer  *historyPacer
 	method string
 	chat   string // its hash
 	prevOK bool   // the call before it went through, with only the interval between (lastOK)
@@ -156,12 +282,18 @@ func (c Call) stopWhy(code string) historyReason {
 	return r
 }
 
-// call makes one call of method for chat (its id, hashed in the log) after the pace's wait: one in flight, never
+// call makes one call of method for chat (its id, hashed in the log) after pc's wait: one in flight, never
 // cancelled by a stop (its context only ends on its own timeout), logged, timed and judged. f returns how many items
 // the answer had, its result and its pace for the log. An error from call itself means no call was made: the gate or
 // the pace's wait ended the run.
-func (d *historyDriver) call(ctx context.Context, method, filing, chat string, image bool, f func(context.Context) (n int, result, pace string, err error)) (Call, error) {
-	if err := d.paced(ctx, image); err != nil {
+func (d *historyDriver) call(ctx context.Context, pc *historyPacer, method, filing, chat string, image bool, f func(context.Context) (n int, result, pace string, err error)) (Call, error) {
+	if pc == nil {
+		pc = d.remotePacer
+	}
+	if pc == d.localPacer {
+		d.localPaceUsed = true
+	}
+	if err := d.paced(ctx, pc, image); err != nil {
 		return Call{}, err
 	}
 	d.calls.Lock()
@@ -171,10 +303,10 @@ func (d *historyDriver) call(ctx context.Context, method, filing, chat string, i
 	}
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.timeout)
 	start := d.now()
-	if d.pacer.slowPending { // kb_history_resume with slow: the two slow hours start with the first call
-		d.pacer.slowPending, d.pacer.slowUntil = false, start.Add(historySlowStart)
-		d.pacer.mult = max(d.pacer.mult, d.pacer.maxMult())
-		d.setStatus(d.source, func(st *SourceStatus) { st.SlowPending, st.SlowUntil = false, d.pacer.slowUntil.UTC() })
+	if pc.slowPending { // kb_history_resume with slow: the two slow hours start with the first call
+		until := start.Add(historySlowStart)
+		d.activateSlowStart(until)
+		d.setStatus(d.source, func(st *SourceStatus) { st.SlowPending, st.SlowUntil = false, until.UTC() })
 	}
 	n, result, pace, err := f(cctx)
 	took := d.now().Sub(start)
@@ -190,12 +322,21 @@ func (d *historyDriver) call(ctx context.Context, method, filing, chat string, i
 	line := LogLine{Method: method, Chat: hash, MS: took.Milliseconds(), Result: result, N: n, Pace: pace}
 	d.log(line)
 	line.At, line.Source = d.now().UTC(), d.source
-	out := Call{err: err, method: method, chat: hash, prevOK: d.lastOK}
+	out := Call{err: err, pacer: pc, method: method, chat: hash, prevOK: d.lastOK}
 	d.lastOK = err == nil && pace == ""
 	if d.lastOK {
 		d.pausedSince = time.Time{}
 	}
-	v := d.pacer.observe(method, took, d.now())
+	// If a local-mode history page came back reporting a non-local mode, or a local anchor seed response violated
+	// fill="local", charge its duration observation and any slowness backoff to the remote track instead of localPacer.
+	if pc == d.localPacer && d.remotePacer != nil &&
+		((method == "history" && !d.useLocalHistoryPace()) ||
+			(method == "history_anchors" && d.localAnchorSeedDisabled)) {
+		pc = d.remotePacer
+		pc.nextCall = time.Time{}
+		out.pacer = pc
+	}
+	v := pc.observe(method, took, d.now())
 	out.rest = v.rest
 	if v.stop.Code != "" {
 		out.stop = HaltWhy(true, v.stop)
@@ -206,7 +347,7 @@ func (d *historyDriver) call(ctx context.Context, method, filing, chat string, i
 		if v.note.Code != "" {
 			st.LastSlow = &Event{At: d.now().UTC(), historyReason: v.note}
 		}
-		st.Pace = d.paceState()
+		d.savePaceStates(st)
 	})
 	if v.note.Code != "" {
 		d.log(LogLine{Event: "slow", historyReason: v.note})
@@ -220,8 +361,20 @@ func (d *historyDriver) after(ctx context.Context, c Call) error {
 		return c.stop
 	}
 	if c.rest > 0 {
-		d.log(LogLine{Event: "rest", historyReason: NewReason("slow_rest", "minutes", strconv.Itoa(int(c.rest.Minutes())))})
-		return d.wait(ctx, c.rest, "resting", historyReason{})
+		pc := c.pacer
+		if pc == nil {
+			pc = d.remotePacer
+		}
+		unit, val := historyRestArg(c.rest)
+		d.log(LogLine{Event: "rest", historyReason: NewReason("slow_rest", unit, val)})
+		if d.dualTrack && pc != nil {
+			// Record the rest on this pacer so workLoop can continue serving the other track while it rests.
+			d.lastOK = false
+			pc.notBefore, pc.waiting, pc.notBeforeLogged, pc.nextCall = d.now().Add(c.rest), "resting", true, time.Time{}
+			d.persistPaceStates()
+			return nil
+		}
+		return d.wait(ctx, pc, c.rest, "resting", historyReason{})
 	}
 	return nil
 }
@@ -237,7 +390,7 @@ func (d *historyDriver) pause(ctx context.Context, dur time.Duration, why histor
 		return halt(true, "pause_too_long", "hours", strconv.Itoa(int(historyPauseMost.Hours())), "code", why.Args["code"])
 	}
 	d.log(LogLine{Event: "pause", historyReason: why})
-	return d.wait(ctx, dur, "paused", why)
+	return d.wait(ctx, nil, dur, "paused", why)
 }
 
 // pauseFor is the reason of a pause for code: a source's retry_after (with how long it asked) or a transient code.

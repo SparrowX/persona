@@ -50,7 +50,7 @@ enum class ModelPillWidth {
             else -> Compact
         }
 
-        /** Picks the widest pill that fits inside a Brief/Board expanded toolbar slot without crowding leading controls. */
+        /** Picks the widest pill that fits inside an expanded toolbar slot without crowding leading controls. */
         fun forToolbar(composerDp: Float, availableWidth: Dp): ModelPillWidth? = when {
             availableWidth < Tokens.MinTouch.android -> null
             composerDp >= NARROW && availableWidth >= Tokens.Size.box150 -> of(composerDp)
@@ -66,9 +66,8 @@ enum class ModelPillWidth {
 }
 
 /**
- * Places a composer's model pill inside [ComposerFrame]'s expanded toolbar according to the active style:
- * Glass measures from [composerDp] (or the compact shell slot when [compactShell] is true); Brief and Board
- * measure against the remaining toolbar width via [ModelPillWidth.forToolbar].
+ * Fits the model pill inside [ComposerFrame]'s remaining toolbar space.
+ * Glass phones retain the compact pill, and the compact Agent shell keeps its own width choices.
  */
 @Composable
 fun ComposerModelPillSlot(
@@ -78,7 +77,6 @@ fun ComposerModelPillSlot(
     content: @Composable (ModelPillWidth) -> Unit,
 ) {
     when {
-        PersonaTheme.style == AppStyle.Glass && !compactShell -> content(ModelPillWidth.of(composerDp))
         compactShell -> BoxWithConstraints(modifier, contentAlignment = Alignment.CenterEnd) {
             when {
                 maxWidth >= Tokens.Size.box80 -> content(ModelPillWidth.AgentComposer)
@@ -87,7 +85,11 @@ fun ComposerModelPillSlot(
             }
         }
         else -> BoxWithConstraints(modifier, contentAlignment = Alignment.CenterEnd) {
-            ModelPillWidth.forToolbar(composerDp, maxWidth)?.let { content(it) }
+            ModelPillWidth.forToolbar(composerDp, maxWidth)?.let { width ->
+                val useCompact = PersonaTheme.style == AppStyle.Glass &&
+                    (ModelPillWidth.of(composerDp) == ModelPillWidth.Compact || width == ModelPillWidth.AgentComposer)
+                content(if (useCompact) ModelPillWidth.Compact else width)
+            }
         }
     }
 }

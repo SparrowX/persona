@@ -11,7 +11,7 @@ import (
 
 func TestUsageVisibilityUnknown(t *testing.T) {
 	catalog := NewCatalog([]proto.Tool{{Name: "ask_user"}}, nil, nil, true, false, "exclude", nil)
-	reply := summarizeUsage(assistantwire.CapabilityUsage{}, toolfold.SceneMain, nil, catalog, nil, nil, time.Now())
+	reply := summarizeUsage(assistantwire.CapabilityUsage{}, capabilityScope{scene: toolfold.SceneMain}, nil, catalog, nil, nil, time.Now())
 	if len(reply.Items) != 1 || reply.Items[0].Visibility != "" {
 		t.Fatalf("unreadable visibility policy = %+v", reply.Items)
 	}

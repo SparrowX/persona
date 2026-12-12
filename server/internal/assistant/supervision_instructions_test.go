@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func TestGoldenSupervisionInstructions(t *testing.T) {
@@ -424,9 +425,9 @@ func TestSupervisionPolicySizeBudget(t *testing.T) {
 	if pieces["supervision_instructions"] != len(prompts.RenderSupervisionInstructions()) {
 		t.Fatal("the new static fragment is not covered by the size ratchet")
 	}
-	verdict := decidePromptSizeUpdate(baseline, pieces)
-	t.Logf("instruction budget: %d -> %d bytes including the static fragment", verdict.baselineTotal, verdict.currentTotal)
-	if !verdict.accept {
+	verdict := testkit.DecidePromptSizeUpdate(baseline, pieces)
+	t.Logf("instruction budget: %d -> %d bytes including the static fragment", verdict.BaselineTotal, verdict.CurrentTotal)
+	if !verdict.Accept {
 		t.Fatal("moving the policy raised the total instruction budget")
 	}
 }

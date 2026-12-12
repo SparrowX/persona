@@ -675,6 +675,46 @@ func TestNodeSessionMergeProjectionParityWithoutSettingsRow(t *testing.T) {
 	}
 }
 
+func TestNodeSessionMCPPolicyPersistsAndSurvivesPartialPuts(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	policy := json.RawMessage(`{"mode":"allowlist","servers":["tools"]}`)
+	started := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	first := NodeSession{Launcher: "claude", Cwd: "/cwd", StartedAt: started, MCPPolicy: policy}
+	if err := d.PutNodeSession(ctx, "mcp-policy", "s", first); err != nil {
+		t.Fatal(err)
+	}
+	second := first
+	second.Model = "model-2"
+	second.MCPPolicy = nil // an older node or a partial observation omits the opaque field
+	if err := d.PutNodeSession(ctx, "mcp-policy", "s", second); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.NodeSessions(ctx, "mcp-policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rows["s"]
+	var decoded struct {
+		Mode    string   `json:"mode"`
+		Servers []string `json:"servers"`
+	}
+	if err := json.Unmarshal(got.MCPPolicy, &decoded); err != nil {
+		t.Fatalf("mcp_policy = %s: %v", got.MCPPolicy, err)
+	}
+	if decoded.Mode != "allowlist" || len(decoded.Servers) != 1 || decoded.Servers[0] != "tools" {
+		t.Fatalf("persisted mcp_policy = %s, want the recorded allowlist", got.MCPPolicy)
+	}
+}
+
+func TestNodeSessionMergeKeepsMCPPolicyFromOlderState(t *testing.T) {
+	policy := json.RawMessage(`{"mode":"persona_only"}`)
+	var newer NodeSession
+	MergeNodeSession(&newer, NodeSession{MCPPolicy: policy})
+	if !bytes.Equal(newer.MCPPolicy, policy) {
+		t.Fatalf("merged mcp_policy = %s, want %s", newer.MCPPolicy, policy)
+	}
+}
+
 func TestNodeSessionMergeProjectionParityThreePuts(t *testing.T) {
 	d, ctx := open(t), t.Context()
 	put := func(machine string, states ...NodeSession) {

@@ -68,7 +68,7 @@ struct ExtensionHeaderThumbnailTests {
         let credentialed = ExtensionThumbnail(url: "https://user:pass@example.com/cover.jpg", aspect: ExtensionThumbnailAspect.square)
         #expect(CodeHeaderThumbnailSpec.source(for: credentialed, hasController: true) == nil)
 
-        let unsignedRef = ExtensionThumbnail(ref: "coast-cover", aspect: ExtensionThumbnailAspect.wide)
+        let unsignedRef = ExtensionThumbnail(aspect: ExtensionThumbnailAspect.wide, ref: "coast-cover")
         #expect(CodeHeaderThumbnailSpec.source(for: unsignedRef, hasController: true) == nil)
 
         let signedPath = ExtensionThumbnail(ref: "coast-cover", path: "/api/v1/extensions/audio/-/image/tok_1")
@@ -125,7 +125,7 @@ struct ExtensionHeaderThumbnailTests {
         let unloadable = ExtensionHeaderComponent(
             title: "Fallback title",
             subtitle: "Degrades cleanly to pure text.",
-            thumbnail: ExtensionThumbnail(ref: "unsigned-cover", aspect: ExtensionThumbnailAspect.wide)
+            thumbnail: ExtensionThumbnail(aspect: ExtensionThumbnailAspect.wide, ref: "unsigned-cover")
         )
 
         for scheme in [ColorScheme.light, ColorScheme.dark] {

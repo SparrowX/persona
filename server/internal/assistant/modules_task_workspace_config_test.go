@@ -252,6 +252,7 @@ func TestTaskWorkspaceAttentionPrefsPostgres(t *testing.T) {
 	if got := level("burst"); got != assistantwire.LevelP2 {
 		t.Fatalf("saved 60-minute window did not apply while the module was off: %v", got)
 	}
+	readBack := probeProfileWrite(t, st)
 	digest(off, "PUT", legacy, `{"todos_v2_digest_window_minutes":0,"todos_v2_quiet_hours":"23:00-01:00"}`,
 		"todos_v2_digest_window_minutes", 0)
 	if got, err := readRow(); err != nil || got != 0 {
@@ -260,9 +261,7 @@ func TestTaskWorkspaceAttentionPrefsPostgres(t *testing.T) {
 	if got := level("burst"); got != assistantwire.LevelP1 {
 		t.Fatalf("setting the digest to zero left the gate active: %v", got)
 	}
-	var persisted Settings
-	if _, err := st.Setting(ctx, settingsKey, &persisted); err != nil ||
-		persisted.todosV2DigestWindowMinutes() != 30 || persisted.TodosV2QuietHours != "23:00-01:00" {
-		t.Fatalf("digest write changed the legacy value or lost the other setting: %+v (%v)", persisted, err)
+	if persisted := readBack(); persisted.todosV2DigestWindowMinutes() != 30 || persisted.TodosV2QuietHours != "23:00-01:00" {
+		t.Fatalf("digest write changed the legacy value or lost the other setting: %+v", persisted)
 	}
 }

@@ -40,6 +40,12 @@ func surface(scene toolfold.Scene, tools []proto.Tool, lang string, dispatch pro
 		out = append(out, t)
 	}
 	for _, tool := range tools {
+		if toolfold.LegacyTaskTool(tool.Name) {
+			// The compact surface advertises the atomic task_* tools. Older clients and sessions
+			// can still call the todo_* aliases through dispatch, but listing both names would
+			// spend startup bytes and telemetry rows on the same capability.
+			continue
+		}
 		switch tool.Name {
 		case "task_plan":
 			appendTool(redefine(tool, dispatch))
@@ -57,7 +63,7 @@ func surface(scene toolfold.Scene, tools []proto.Tool, lang string, dispatch pro
 				tool = redefine(tool, prompts.SOTATool(tool.Name, lang))
 			}
 		case "ask_user", "notify_user", "supervision_finish", "conversations_list", "kb_search", "kb_get", "agents_list", "interaction_answer",
-			"agent_read", "conversation_send", "task_list", "task_get", "task_create", "list_followups":
+			"agent_read", "conversation_send", "task_list", "task_get", "task_create", "task_update", "list_followups":
 			tool = redefine(tool, prompts.SOTATool(tool.Name, lang))
 		}
 		appendTool(tool)

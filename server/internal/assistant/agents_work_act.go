@@ -725,7 +725,11 @@ func (s *Service) sendWorkAnswer(ctx context.Context, ix proto.Interaction, r pr
 	}
 	if devicewire.IsOwnerAnswer(ctx) {
 		// Go directly to Devices: manager-generated context must not be promoted
-		// into the owner's own input alongside the answer they actually gave.
+		// into the owner's own input alongside the answer they actually gave. The direct path still crosses the
+		// Codex wake-recovery barrier before the write.
+		if err := s.goalWakeBeforeSend(ctx, ix.MachineID, DeviceSessionSend, params); err != nil {
+			return beforeNodeWrite(DeviceSessionSend, err)
+		}
 		return s.nodeCall(ctx, ix.MachineID, DeviceSessionSend, params, nil)
 	}
 	return s.call(ctx, ix.MachineID, DeviceSessionSend, params, nil)

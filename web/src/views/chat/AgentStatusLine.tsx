@@ -1,21 +1,19 @@
-import { Fragment, lazy, Suspense } from "react";
+import { Fragment, lazy, Suspense, useContext, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { shortPath, sourceSubtitle } from "../../lib/format";
 import { currentContextTokens } from "../../lib/context-usage";
 import { useSessionInsightsLab } from "../../lib/session-insights-lab";
 import { togglePanel } from "../../lib/panel";
-import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { countdown, liveAccounts, resetLabel, useUsageWindows, windowKey, type UsageAccount } from "../../lib/usage-windows";
-import { PHONE, useMedia } from "../../lib/viewport";
 import type { Item, Session } from "../../lib/types";
 import { copyText, IconButton, Menu, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { resolveComposerActionsPlacements } from "./composer-actions-placements";
+import { ComposerLayout, StandaloneLayout } from "./composer-layout/host";
+import { meterVariant, type ComposerEntry, type ComposerEntryID } from "./composer-layout/resolve";
 import {
   COMPOSER_STATUS_QUOTA,
   COMPOSER_STATUS_SOURCE,
   COMPOSER_STATUS_WORKSPACE,
-  projectComposerStatusBar,
 } from "./composer-status-bar-placements";
 import { ContextMeter, hasSessionTokenUsage } from "./ContextMeter";
 
@@ -25,6 +23,9 @@ const RefinedAgentStatusLine = lazy(() =>
 
 export interface AgentStatusLineProps {
   session: Session;
+  entry?: ComposerEntry;
+  leading?: ReactNode;
+  trailing?: ReactNode;
   showSource?: boolean;
   assistant?: boolean;
   items?: readonly Item[];
@@ -80,52 +81,41 @@ export function sessionQuota(accounts: UsageAccount[], session: Session, now: nu
 }
 
 export function AgentStatusLine(props: AgentStatusLineProps) {
+  const plan = useContext(ComposerLayout);
   const refinedLab = useSessionInsightsLab();
-  if (refinedLab) {
-    return (
-      <Suspense fallback={null}>
-        <RefinedAgentStatusLine {...props} />
-      </Suspense>
-    );
-  }
-  return <LegacyAgentStatusLine {...props} />;
+  const line = refinedLab && !props.entry ? (
+    <Suspense fallback={null}>
+      <RefinedAgentStatusLine {...props} />
+    </Suspense>
+  ) : <LegacyAgentStatusLine {...props} />;
+  return plan ? line : <StandaloneLayout scene={props.assistant || props.session.assistant ? "assistant" : "agent"}>{line}</StandaloneLayout>;
 }
 
-function LegacyAgentStatusLine({ session, showSource, assistant, items, onCompact, compactBlocked, onJumpToItem }: AgentStatusLineProps) {
+function LegacyAgentStatusLine({ session, showSource, assistant, items, onCompact, compactBlocked, onJumpToItem, entry, leading, trailing }: AgentStatusLineProps) {
+  const plan = useContext(ComposerLayout)!;
+  const entries = entry ? [entry] : plan.bottomBar;
+  const wants = (id: ComposerEntryID) => entries.some((item) => item.id === id);
   const isAssistant = Boolean(assistant || session.assistant);
-  const publicPlacements = usePublicUIPlacements();
-  const phoneViewport = useMedia(PHONE);
-  const formFactor = phoneViewport ? "compact" : "regular";
-  const statusPlacements = projectComposerStatusBar(publicPlacements, formFactor);
-  const meterVisibility = resolveComposerActionsPlacements(publicPlacements, formFactor).visibility["core/composer.context-meter"];
-
-  const source = statusPlacements.showSource && showSource && sourceSubtitle(session)
-    ? <ComposerSource session={session} assistant />
-    : undefined;
-  const place = statusPlacements.showWorkspace && !isAssistant ? workingLocation(session) : null;
-  const hasContext = currentContextTokens(session) > 0 || hasSessionTokenUsage(items);
-  const showContextInline = hasContext && meterVisibility === "pinned";
-  const mountContextMeter = hasContext && meterVisibility !== "hidden";
-  const accounts = useUsageWindows(!isAssistant && statusPlacements.showQuota);
-  const now = useNow(30_000, !isAssistant && statusPlacements.showQuota && accounts.length > 0);
-  const quota = statusPlacements.showQuota && !isAssistant ? sessionQuota(accounts, session, now) : null;
-  const externalTrigger = Boolean(session.botmux_external_trigger);
-  const hasVisibleRowItem = Boolean(place || showContextInline || quota || source);
-  if (!hasVisibleRowItem && !externalTrigger) {
-    return mountContextMeter ? (
-      <ContextMeter session={session} items={items} assistant={isAssistant} onCompact={onCompact} compactBlocked={compactBlocked} onJumpToItem={onJumpToItem} />
-    ) : null;
-  }
-
+  const source = wants(COMPOSER_STATUS_SOURCE) && showSource && sourceSubtitle(session)
+    ? <ComposerSource session={session} assistant variant={plan.variants[COMPOSER_STATUS_SOURCE]} /> : null;
+  const place = wants(COMPOSER_STATUS_WORKSPACE) && !isAssistant ? workingLocation(session) : null;
+  const hasContext = wants("core/composer.context-meter") && (currentContextTokens(session) > 0 || hasSessionTokenUsage(items));
+  const needQuota = !isAssistant && wants(COMPOSER_STATUS_QUOTA);
+  const accounts = useUsageWindows(needQuota);
+  const now = useNow(30_000, needQuota && accounts.length > 0);
+  const quota = needQuota ? sessionQuota(accounts, session, now) : null;
+  const externalTrigger = !entry && Boolean(session.botmux_external_trigger);
+  const placeVariant = plan.variants[COMPOSER_STATUS_WORKSPACE];
+  const quotaVariant = plan.variants[COMPOSER_STATUS_QUOTA];
   const placeLabel = place && [place.folder || place.name, place.branch].filter(Boolean).join(" · ");
   const placeContent = place && (
     <>
       <Icon name={place.branch ? "git" : "folder"} size={12} className="shrink-0" />
-      <span className="min-w-0 truncate">
+      {placeVariant !== "compact" && (placeVariant !== "branch" || !place.branch) && <span className="min-w-0 truncate">
         {place.name}
         {place.subfolder && <span className="hidden @min-[28rem]/agent-status:inline">/{place.subfolder}</span>}
-      </span>
-      {place.branch && <span className="min-w-0 truncate">{place.branch}</span>}
+      </span>}
+      {placeVariant !== "compact" && place.branch && <span className="min-w-0 truncate">{place.branch}</span>}
     </>
   );
   const placeClass = "flex min-w-0 items-center gap-1 whitespace-nowrap text-submeta text-ink-3";
@@ -148,46 +138,41 @@ function LegacyAgentStatusLine({ session, showSource, assistant, items, onCompac
     <a
       href="/admin/usage"
       data-ui-placement={COMPOSER_STATUS_QUOTA}
-      className="touch-hit hidden min-w-0 shrink-0 items-center gap-2 whitespace-nowrap text-submeta text-ink-3 @min-[36rem]/agent-status:flex"
+      className={`touch-hit min-w-0 items-center gap-2 whitespace-nowrap text-submeta text-ink-3 ${entry || quotaVariant ? "flex" : "hidden @min-[36rem]/agent-status:flex"}`}
       aria-label={t("usage.title")}
       title={quota.windows.map((window) => [window.label, `${Math.round(window.used_percent)}%`, resetLabel(window.resets_at, now)].filter(Boolean).join(" ")).join(" · ")}
     >
       {quota.windows.slice(0, 2).map((window) => (
         <span key={windowKey(window)} className="tabular-nums">
-          {window.label} {Math.round(window.used_percent)}%
-          {window.resets_at && ` ↻${countdown(window.resets_at, now)}`}
+          {quotaVariant !== "percent" && `${window.label} `}{Math.round(window.used_percent)}%
+          {quotaVariant !== "percent" && window.resets_at && ` ↻${countdown(window.resets_at, now)}`}
         </span>
       ))}
     </a>
   );
-  const contextNode = mountContextMeter ? (
-    <ContextMeter session={session} items={items} assistant={isAssistant} onCompact={onCompact} compactBlocked={compactBlocked} onJumpToItem={onJumpToItem} />
+  const contextNode = hasContext ? (
+    <ContextMeter session={session} items={items} assistant={isAssistant} onCompact={onCompact} compactBlocked={compactBlocked}
+      menuLabel={entry?.visibility === "more" ? t("chat-agent-status.item_context") : undefined}
+      onJumpToItem={onJumpToItem} variant={meterVariant(plan.variants["core/composer.context-meter"])} />
   ) : null;
-
+  const controls: Partial<Record<ComposerEntryID, ReactNode>> = {
+    [COMPOSER_STATUS_WORKSPACE]: placeNode,
+    [COMPOSER_STATUS_SOURCE]: source,
+    [COMPOSER_STATUS_QUOTA]: quotaNode,
+    "core/composer.context-meter": contextNode,
+    "core/composer.permission-mode": leading,
+    "core/composer.model": trailing,
+  };
+  if (entry) return controls[entry.id];
+  const visible = entries.filter(({ id }) => controls[id]);
+  if (!visible.length && !externalTrigger) return null;
   return (
     <div data-composer-usage className="@container/agent-status min-w-0 px-2 pt-0.5">
-      {hasVisibleRowItem ? (
-        <div className="flex min-w-0 items-center gap-3">
-          {statusPlacements.live ? (
-            <>
-              {statusPlacements.order.map((id) => {
-                if (id === COMPOSER_STATUS_WORKSPACE) return <Fragment key={id}>{placeNode}</Fragment>;
-                if (id === COMPOSER_STATUS_SOURCE) return <Fragment key={id}>{source}</Fragment>;
-                return <Fragment key={id}>{quotaNode}</Fragment>;
-              })}
-              {contextNode}
-            </>
-          ) : (
-            <>
-              {placeNode}
-              {isAssistant && source}
-              {contextNode}
-              {!isAssistant && source}
-              {quotaNode}
-            </>
-          )}
+      {visible.length > 0 && (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          {visible.map(({ id }) => <Fragment key={id}>{controls[id]}</Fragment>)}
         </div>
-      ) : contextNode}
+      )}
       {externalTrigger && (
         <div role="status" data-testid="botmux-external-trigger-note" className="truncate pt-0.5 text-submeta text-ink-3">
           {t(session.botmux_external_trigger_reason === "owner_unset" ? "chat-botmux.owner_unset_notice" : "chat-botmux.external_trigger_notice")}
@@ -205,17 +190,17 @@ function composerSource(session: Session, assistant?: boolean): string[] {
 
 /** Under the composer at the left (#5324, as cindy's working-folder line): the source and folder in muted 12 px, truncating,
  *  with the full values on hover. At phone width (#3533) it would show a letter or two, so it is a button that lists them. */
-export function ComposerSource({ session, assistant }: { session: Session; assistant?: boolean }) {
+export function ComposerSource({ session, assistant, variant }: { session: Session; assistant?: boolean; variant?: string }) {
   const parts = composerSource(session, assistant);
   const info = useMenu();
   if (!parts.length) return <span />;
   return (
     <span data-composer-source data-ui-placement={COMPOSER_STATUS_SOURCE} className="flex min-w-0 items-center gap-1 text-xs text-ink-3">
-      <span className="flex min-w-0 items-center gap-1 max-sm:hidden" title={[sourceSubtitle(session), session.cwd].filter(Boolean).join(" · ")}>
+      {variant !== "icon" && <span className={`flex min-w-0 items-center gap-1 ${variant === "label" ? "" : "max-sm:hidden"}`} title={[sourceSubtitle(session), session.cwd].filter(Boolean).join(" · ")}>
         {!assistant && session.cwd && <Icon name="folder" size={12} className="shrink-0" />}
         <span className="min-w-0 truncate">{parts.join(" · ")}</span>
-      </span>
-      <IconButton icon="info" label={t("chat-chatview.session_info")} onClick={info.open} active={Boolean(info.anchor)} size={22} iconSize={13} className="sm:hidden" />
+      </span>}
+      {variant !== "label" && <IconButton icon="info" label={t("chat-chatview.session_info")} onClick={info.open} active={Boolean(info.anchor)} size={22} iconSize={13} className={variant === "icon" ? undefined : "sm:hidden"} />}
       {info.anchor && <Menu anchor={info.anchor} onClose={info.close} side="top" align="left" width={280} header={t("chat-chatview.session_info")} items={footerRows(session, assistant)} />}
     </span>
   );

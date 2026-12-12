@@ -53,35 +53,6 @@ func preemptService(t *testing.T) (*Service, *fakeHub, string) {
 	return s, f, sess.SessionID
 }
 
-// Which messages start a round the owner did not start (#4926).
-func TestBackgroundRoundKind(t *testing.T) {
-	notice := prompts.RenderTaskNotice(prompts.TaskNotice{Title: "Build", Machine: "server", State: "done", Text: "Built."})
-	wake := prompts.RenderAgentWake(prompts.AgentWake{Attempt: 1, Wait: "the build"})
-	limit := prompts.RenderAgentLimitContinue("")
-	fallback := prompts.RenderLimitFallbackContinue("English")
-	for _, tt := range []struct {
-		name, text string
-		source     *proto.MessageSource
-		want       string
-	}{
-		{"the owner's words", "what is the weather", nil, ""},
-		{"supervision", "check", &proto.MessageSource{Kind: proto.SourceSupervision}, proto.SourceSupervision},
-		{"another conversation", "hello", &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "c2"}, proto.SourceConversation},
-		{"scheduled task", "run", &proto.MessageSource{Kind: proto.SourcePatrol}, proto.SourcePatrol},
-		{"follow-up", "look again", &proto.MessageSource{Kind: proto.SourceFollowup}, proto.SourceFollowup},
-		{"task notice", notice, nil, roundNotice},
-		{"meeting batch", "words", &proto.MessageSource{Kind: proto.SourceMeeting}, ""},
-		// Persona going on with the owner's own work is no background round.
-		{"usage limit reset", limit, prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: limit}), ""},
-		{"wake", wake, prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: wake}), ""},
-		{"backup launcher", fallback, prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: fallback}), ""},
-	} {
-		if got := prompts.BackgroundRoundKind(tt.text, tt.source); got != tt.want {
-			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
-		}
-	}
-}
-
 // The owner's message to a conversation on a round they did not start carries interject_background with the setting
 // off, and so does every later one while that round runs; its pushes are no longer held. Once a list shows the round
 // stopped, the setting decides again (#4926).

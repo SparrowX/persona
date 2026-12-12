@@ -78,6 +78,9 @@ func fit(v *View, slot UISlot, uiVersion int, unsupported []string, native bool,
 			return dropped, err
 		}
 	}
+	if native || uiVersion < 17 {
+		downgrade17(v, l)
+	}
 	if native || uiVersion < 15 {
 		downgrade15(v)
 	}
@@ -200,10 +203,11 @@ func FitResultFor(res *ActionResult, slot UISlot, uiVersion int, unsupported []s
 			return errors.New("items: each has the key of the one it stands for")
 		}
 	}
-	// a graph below 10, a scene below 11, a map below 12, or an unsupported component becomes other items, more or fewer:
-	// the app draws the whole page again
+	// a graph below 10, a scene below 11, a map below 12, a chart split into several below 17, or an unsupported
+	// component becomes other items, more or fewer: the app draws the whole page again
 	redraw := slices.ContainsFunc(res.Items, func(e UIElem) bool {
-		return uiVersion < 10 && e.Type == wire.ComponentGraph ||
+		return uiVersion < 17 && chartSplitsV17(&e) ||
+			uiVersion < 10 && e.Type == wire.ComponentGraph ||
 			uiVersion < 11 && e.Type == wire.ComponentScene ||
 			uiVersion < 12 && e.Type == wire.ComponentMap ||
 			uiVersion < 14 && wire.ComponentSince[e.Type] >= 14 ||

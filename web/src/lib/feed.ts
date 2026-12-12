@@ -81,8 +81,10 @@ export interface PlanTask {
   why?: string;
   /** The reasoning effort the assistant chose for its Agent (task_plan's `effort`); absent: the launcher's default. */
   effort?: string;
-  /** The to-do the task runs on; cleared on an older plan once a later one continues that to-do (#11854). */
+  /** The to-do this task runs on; cleared on an older plan once a later one continues that to-do (#11854). */
   todo_id?: string;
+  /** Hub write high-water mark when this task acquired its to-do; absent from an older hub or persisted row. */
+  todo_write_seq?: number;
   /** The to-do this task carries on in (task_plan's `continues`) or runs on instead of a new one (`todo_id`, kept as
    *  `reuse_todo`): both stay when `todo_id` is cleared. */
   continues?: string;
@@ -143,6 +145,8 @@ export interface FeedItem {
   at: string;
   kind: FeedKind;
   ref?: string;
+  /** To-do write high-water mark for a live task/plan item; older hubs and persisted reads omit it. */
+  todo_write_seq?: number;
   body?: Record<string, unknown>;
 }
 

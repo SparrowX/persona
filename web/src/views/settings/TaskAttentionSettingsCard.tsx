@@ -107,7 +107,6 @@ function TaskAttentionSettingsCardBody({
         {status === "ready" && (
           <TodosV2AttentionPrefs
             manager={manager}
-            alwaysShow
             standalone
             onPrefsSaved={onPrefsSaved}
           />

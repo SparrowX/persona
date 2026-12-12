@@ -1,4 +1,6 @@
 import { knownEngineOrEmpty, otherEngineName } from './AssistantModelSwitchLogic.ts';
+import { collaborationRoleLabel } from './CollaborationRoles.ts';
+import type { CollaborationRoleCatalog } from './CollaborationRoles.ts';
 
 export interface DispatchBinding {
   readonly preset: string;
@@ -110,7 +112,7 @@ function reportedAgent(value: string): string {
 
 /** Display the live session's reported Agent first, then the recorded link, then the pending launch. */
 export function dispatchBindingLabel(binding: DispatchBinding, rolesEnabled: boolean,
-  link?: DispatchLink, session?: Record<string, Object>): string {
+  link?: DispatchLink, session?: Record<string, Object>, catalog?: CollaborationRoleCatalog | null): string {
   const source = text(session, 'source_kind');
   const liveKind = ['codex_app_server', 'codex_history'].includes(source) ? 'codex' : reportedAgent(text(session, 'agent'));
   const liveLabel = text(session, 'agent_label');
@@ -121,10 +123,13 @@ export function dispatchBindingLabel(binding: DispatchBinding, rolesEnabled: boo
   const displayLabel = knownEngineOrEmpty(liveKind) ? '' : liveLabel;
   const name = kind.toLowerCase() === 'paseo' ? launcher : kind;
   const agent = displayLabel || (name ? otherEngineName(name) : '');
-  return dispatchBindingText(binding, rolesEnabled, agent);
+  return dispatchBindingText(binding, rolesEnabled, agent, catalog);
 }
 
-function dispatchBindingText(binding: DispatchBinding, rolesEnabled: boolean, agent: string): string {
-  const role = rolesEnabled && binding.preset ? '@' + (binding.presetDisplayName || binding.preset).replace(/^@/, '') : '';
+function dispatchBindingText(binding: DispatchBinding, rolesEnabled: boolean, agent: string,
+  catalog?: CollaborationRoleCatalog | null): string {
+  const label = rolesEnabled && binding.preset
+    ? collaborationRoleLabel(binding.preset, binding.presetDisplayName, catalog ?? null) : '';
+  const role = label ? (label.startsWith('@') ? label : '@' + label) : '';
   return [role, agent].filter(value => !!value).join(' · ');
 }

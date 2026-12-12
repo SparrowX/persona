@@ -68,6 +68,16 @@ func (s *Service) asideAuthority(ctx context.Context, machine, session, originHi
 			func(p string) error { return s.conversationAvailable(ctx, machine, p) })
 }
 
+// toolCallerKey carries the conversation a model's tool call came from (Tool), for what is made deep inside a tool to
+// say who asked for it. The hub's own calls of a tool (runTool) carry none.
+type toolCallerKey struct{}
+
+type toolCaller struct{ machine, conversation string }
+
+func withToolCaller(ctx context.Context, machine, conversation string) context.Context {
+	return context.WithValue(ctx, toolCallerKey{}, toolCaller{machine, conversation})
+}
+
 type asideCallerKey struct{}
 
 type asideCallerRef struct{ session, source string }

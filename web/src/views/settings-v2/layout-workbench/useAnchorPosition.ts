@@ -7,9 +7,31 @@ export interface OverlayCoords {
   top: number;
 }
 
+function escapeAttrValue(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function resolveLiveFloatAnchor(
+  floatBar: FloatBarState,
+  workbenchRoot: HTMLElement | null | undefined,
+): HTMLElement | null {
+  if (floatBar.anchor.isConnected) return floatBar.anchor;
+  if (!workbenchRoot) return null;
+  const byItem = workbenchRoot.querySelector<HTMLElement>(
+    `[data-ui-placement="${escapeAttrValue(floatBar.itemId)}"]`,
+  );
+  if (byItem?.isConnected) return byItem;
+  const byRegion = workbenchRoot.querySelector<HTMLElement>(
+    `[data-uil-slot="${escapeAttrValue(floatBar.regionId)}"]`,
+  );
+  return byRegion?.isConnected ? byRegion : null;
+}
+
 export function useFloatBarPosition({
   floatBar,
   floatBarRef,
+  workbenchRef,
+  reanchorKey,
   onDismiss,
   effectiveScale,
   fullscreen,
@@ -17,6 +39,8 @@ export function useFloatBarPosition({
 }: {
   floatBar: FloatBarState | null;
   floatBarRef: RefObject<HTMLDivElement | null>;
+  workbenchRef?: RefObject<HTMLDivElement | null>;
+  reanchorKey?: string;
   onDismiss: () => void;
   effectiveScale: number;
   fullscreen: boolean;
@@ -30,8 +54,8 @@ export function useFloatBarPosition({
       return;
     }
     const compute = () => {
-      const { anchor } = floatBar;
-      if (!anchor.isConnected) {
+      const anchor = resolveLiveFloatAnchor(floatBar, workbenchRef?.current);
+      if (!anchor) {
         onDismiss();
         return;
       }
@@ -61,11 +85,17 @@ export function useFloatBarPosition({
     compute();
     window.addEventListener("resize", compute);
     window.addEventListener("scroll", compute, { capture: true, passive: true });
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined" && floatBarRef.current) {
+      ro = new ResizeObserver(compute);
+      ro.observe(floatBarRef.current);
+    }
     return () => {
       window.removeEventListener("resize", compute);
       window.removeEventListener("scroll", compute, true);
+      ro?.disconnect();
     };
-  }, [floatBar, floatBarRef, onDismiss, effectiveScale, fullscreen, inspectorOpen]);
+  }, [floatBar, floatBarRef, workbenchRef, reanchorKey, onDismiss, effectiveScale, fullscreen, inspectorOpen]);
 
   return coords;
 }

@@ -156,8 +156,9 @@ type TaskReview struct {
 	Links     []visualLink `json:"links,omitempty"`
 	Link      string       `json:"link,omitempty"` // Deliverable named by the supervisor for owner verification.
 	// VerifiedDelivery keeps the checked delivery when acceptance is deferred to the owner's Pass.
-	VerifiedDelivery *reviewDelivery  `json:"verified_delivery,omitempty"`
-	DeliveryRecheck  *deliveryRecheck `json:"delivery_recheck,omitempty"`
+	VerifiedDelivery     *reviewDelivery                     `json:"verified_delivery,omitempty"`
+	DeliveryRecheck      *deliveryRecheck                    `json:"delivery_recheck,omitempty"`
+	DeliveryVerification *assistantwire.DeliveryVerification `json:"delivery_verification,omitempty"`
 	// UnconfirmedOwnerInstructions records the number of linked sessions with an owner instruction outside the last assignment.
 	UnconfirmedOwnerInstructions int `json:"unconfirmed_owner_instructions,omitempty"`
 	// DeferredScope and FollowUpTodoID record what an accepted review handed back or assigned separately.

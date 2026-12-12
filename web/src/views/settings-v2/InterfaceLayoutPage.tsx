@@ -1,13 +1,16 @@
-// Settings v2 › Interface Layout Workbench (#28869 Phase 10-5).
+// Settings v2 › Interface Layout Workbench (#28869 Phase 10-5 / 12-2 / 12-3 / 12-6).
 // Thin lazy-loaded composition shell backed by layout-workbench controller hooks, modular views,
-// scene-lazy preview canvas, and modular stylesheets.
+// scene-lazy preview canvas, unified canvas drag context, single-edit undo toast, and modular stylesheets.
+import { useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useTheme } from "../theme";
 import { ControlFloatBar } from "./layout-workbench/ControlFloatBar";
 import { RegionQuickPopover } from "./layout-workbench/RegionQuickPopover";
+import { UndoToast } from "./layout-workbench/UndoToast";
 import { useStageScale } from "./layout-workbench/useStageScale";
 import { useWorkbenchController } from "./layout-workbench/useWorkbenchController";
 import type { InterfaceLayoutPageProps } from "./layout-workbench/useWorkbenchNavigation";
+import { HistoryRestoreContext } from "./layout-workbench/useWorkbenchRestore";
 import { WorkbenchFeed } from "./layout-workbench/WorkbenchFeed";
 import { WorkbenchInspector } from "./layout-workbench/WorkbenchInspector";
 import { WorkbenchStage } from "./layout-workbench/WorkbenchStage";
@@ -19,7 +22,7 @@ export type { InterfaceLayoutPageProps } from "./layout-workbench/useWorkbenchNa
 
 export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
   const controller = useWorkbenchController({ onNavigate });
-  const { navigation, layout, sidebar, status } = controller;
+  const { navigation, layout, sidebar, restore, status, undo, edits } = controller;
   const {
     formFactor,
     scene,
@@ -28,13 +31,15 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
     showHidden,
     activeRegionId,
     focusedItemId,
+    setFloatBar,
+    setRegionPopover,
     workbenchRef,
     handleSelectZone,
     handleSelectItem,
   } = navigation;
   const { assistantName, readOnlyReason, regionsById, previewPinnedSavedPrompts } = layout;
   const { navArrangement } = sidebar;
-  const { conflictNotice, dismissConflict } = status;
+  const { canWritePlacements, conflictNotice, dismissConflict } = status;
 
   const liveTheme = useTheme();
   const previewDark =
@@ -43,8 +48,33 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       typeof document !== "undefined" &&
       document.documentElement.classList.contains("dark"));
 
-  const { stageViewportRef, baseW, baseH, effectiveScale, scaledW, scaledH, zoomPercent, setCustomScale } =
-    useStageScale({ formFactor, fullscreen, inspectorOpen });
+  const handleCanvasInteractStart = useCallback(() => {
+    setFloatBar(null);
+    setRegionPopover(null);
+  }, [setFloatBar, setRegionPopover]);
+
+  const {
+    stageViewportRef,
+    baseW,
+    baseH,
+    effectiveScale,
+    pan,
+    scaledW,
+    scaledH,
+    zoomPercent,
+    isViewModified,
+    stepZoom,
+    zoomByFactor,
+    setPan,
+    applyPinchTransform,
+    resetView,
+  } = useStageScale({
+    formFactor,
+    fullscreen,
+    inspectorOpen,
+    scene,
+    onInteractStart: handleCanvasInteractStart,
+  });
 
   const statusBannerEl = (
     <WorkbenchStatusBanner
@@ -60,7 +90,9 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       previewDark={previewDark}
       effectiveScale={effectiveScale}
       zoomPercent={zoomPercent}
-      setCustomScale={setCustomScale}
+      isViewModified={isViewModified}
+      onStepZoom={stepZoom}
+      onResetView={resetView}
     />
   );
 
@@ -71,6 +103,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       baseW={baseW}
       baseH={baseH}
       effectiveScale={effectiveScale}
+      pan={pan}
       scaledW={scaledW}
       scaledH={scaledH}
       zoomPercent={zoomPercent}
@@ -83,49 +116,65 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       focusedItemId={focusedItemId}
       showHidden={showHidden}
       pinnedSavedPrompts={previewPinnedSavedPrompts}
+      canWritePlacements={canWritePlacements}
+      onComposerDrop={edits.handleCanvasComposerDrop}
+      onComposerStepOrder={edits.handleComposerStepOrder}
+      onComposerSwitchSlot={edits.handleComposerSwitchSlot}
+      onPanChange={setPan}
+      onZoomByFactor={zoomByFactor}
+      onPinchTransform={applyPinchTransform}
+      onInteractStart={handleCanvasInteractStart}
       onSelectZone={handleSelectZone}
       onSelectItem={handleSelectItem}
     />
   );
 
   const workbenchContent = (
-    <div
-      ref={workbenchRef}
-      className="uil-root"
-      data-interface-layout-page=""
-      data-uil-fullscreen={fullscreen ? "true" : undefined}
-      data-testid="interface-layout-page"
-    >
-      {fullscreen ? (
-        <div className="uil-fs-shell">
-          {topbarEl}
-          {statusBannerEl}
-          <div className="uil-fs-body">
-            <div className="uil-fs-stage-col">{stageEl}</div>
-            {inspectorOpen && (
-              <aside className="uil-fs-inspector-col">
-                <WorkbenchInspector controller={controller} />
-              </aside>
-            )}
-          </div>
-        </div>
-      ) : (
-        <>
-          {statusBannerEl}
-          <div className="uil-workbench">
+    <HistoryRestoreContext.Provider value={restore.historyContext}>
+      <div
+        ref={workbenchRef}
+        className="uil-root"
+        data-interface-layout-page=""
+        data-uil-fullscreen={fullscreen ? "true" : undefined}
+        data-testid="interface-layout-page"
+      >
+        {fullscreen ? (
+          <div className="uil-fs-shell">
             {topbarEl}
-            {stageEl}
+            {statusBannerEl}
+            <div className="uil-fs-body">
+              <div className="uil-fs-stage-col">{stageEl}</div>
+              {inspectorOpen && (
+                <aside className="uil-fs-inspector-col">
+                  <WorkbenchInspector controller={controller} />
+                </aside>
+              )}
+            </div>
           </div>
-          <WorkbenchFeed controller={controller} />
-        </>
-      )}
-    </div>
+        ) : (
+          <>
+            {statusBannerEl}
+            <div className="uil-workbench">
+              {topbarEl}
+              {stageEl}
+            </div>
+            <WorkbenchFeed controller={controller} />
+          </>
+        )}
+      </div>
+    </HistoryRestoreContext.Provider>
   );
 
   const overlays = (
     <>
       <ControlFloatBar controller={controller} effectiveScale={effectiveScale} />
       <RegionQuickPopover controller={controller} effectiveScale={effectiveScale} />
+      <UndoToast
+        item={undo.pending}
+        undoing={undo.undoing}
+        onUndo={() => void undo.execute()}
+        onDismiss={undo.dismiss}
+      />
     </>
   );
 

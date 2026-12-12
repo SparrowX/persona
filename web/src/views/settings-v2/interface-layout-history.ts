@@ -4,27 +4,35 @@
 // switching accounts clears prior snapshots and never leaks history across accounts.
 import { subscribeCredentialOwner } from "../../lib/api";
 import { feedCacheScope, scopedKey } from "../../lib/feed-cache";
+import { onManagerChoice, shownManager } from "../../lib/manager-choice";
 import type { OverviewEntry } from "../../lib/overview-cards";
 import { chosen, readPrefs, type SidebarPrefs } from "../../lib/sidebar-pages";
 import type { PrivatePlacements, PublicPlacements } from "../../lib/ui-placements-client";
-import type { UIPlacementEdit } from "../../lib/ui-placements-edits";
-import { projectUIPlacements, scopeLayers } from "../../lib/ui-placements-projection";
+import { placementOrderEdits, type UIPlacementEdit } from "../../lib/ui-placements-edits";
+import { effectiveUIPlacements } from "../../lib/ui-placements-effective";
+import { scopeLayers } from "../../lib/ui-placements-projection";
 import {
   UIPLACEMENT_VISIBILITIES,
+  uIPlacementEntryVariantID,
   uIPlacementID,
   uIPlacementRegionID,
+  uIPlacementSlotID,
   uIPlacementVariantID,
   type UIPlacementBucket,
-  type UIPlacementConfirmation,
+  type UIPlacementEntryChoices,
+  type UIPlacementEntryVariantID,
   type UIPlacementID,
   type UIPlacementRegionID,
   type UIPlacementScope,
+  type UIPlacementSlotID,
+  type UIPlacementVariantID,
   type UIPlacementVisibility,
 } from "../../lib/ui-placements-wire";
 import {
   COMPOSER_SAVED_PROMPTS_REGION,
   savedPromptIDFromPlacementID,
 } from "../chat/composer-saved-prompt-placements";
+import { entryChoicesAt } from "./interface-layout-model";
 
 export const LAYOUT_HISTORY_COOLDOWN_MS = 10 * 60 * 1000;
 export const LAYOUT_HISTORY_MAX_ENTRIES = 6;
@@ -38,7 +46,9 @@ export type LayoutSnapshotReason =
 
 export interface LayoutHistoryEntryOverride {
   id: string;
-  visibility: UIPlacementVisibility;
+  visibility?: UIPlacementVisibility;
+  slot?: string | null;
+  entry_variant?: string | null;
 }
 
 export interface LayoutHistoryRegionState {
@@ -50,16 +60,22 @@ export interface LayoutHistoryRegionState {
 }
 
 export interface LayoutHistoryPrivateState {
+  kind?: "assistant_private";
   managerId: string;
   override: LayoutHistoryRegionState | null;
 }
 
 export interface LayoutHistoryPayload {
+  publicManagerId?: string | null;
   publicOverrides: LayoutHistoryRegionState[];
   privateSavedPrompts?: LayoutHistoryPrivateState;
   sidebarPrefs?: SidebarPrefs;
   overviewPrefs?: OverviewEntry[];
 }
+
+export type LayoutHistoryOwner =
+  | { kind: "hub_public"; managerId?: string }
+  | { kind: "assistant_private"; managerId: string };
 
 export interface LayoutHistorySummary {
   publicRegions: number;
@@ -71,6 +87,8 @@ export interface LayoutHistorySummary {
 }
 
 export interface LayoutHistoryEntry {
+  schemaVersion?: 2;
+  owner?: LayoutHistoryOwner;
   id: string;
   scope: string;
   createdAt: number;
@@ -81,6 +99,7 @@ export interface LayoutHistoryEntry {
 }
 
 export interface LayoutHistoryStoreOptions {
+  managerId?: () => string | null;
   storage?: Storage | null;
   now?: () => number;
   cooldownMs?: number;
@@ -107,7 +126,7 @@ export interface LayoutHistoryStore {
   captureBeforeAction(
     scope: string,
     currentPayload: LayoutHistoryPayload,
-    reason: "before_restore" | "before_rollback",
+    reason: "pre_edit" | "before_restore" | "before_rollback",
   ): boolean;
   removeEntry(scope: string, entryId: string): boolean;
   clearScope(scope: string): void;
@@ -115,6 +134,7 @@ export interface LayoutHistoryStore {
 }
 
 interface ActiveEditSession {
+  managerId?: string;
   scope: string;
   startedAt: number;
   lastEditAt: number;
@@ -145,20 +165,33 @@ export function fnv1a64Hex(input: string): string {
 
 function canonicalizeRegionState(raw: LayoutHistoryRegionState | null | undefined): LayoutHistoryRegionState | null {
   if (!raw || typeof raw.region_id !== "string" || !raw.region_id) return null;
-  const entriesMap = new Map<string, UIPlacementVisibility>();
+  const validId = (id: string) => typeof id === "string" && id &&
+    (raw.region_id !== COMPOSER_SAVED_PROMPTS_REGION || savedPromptIDFromPlacementID(id) !== null);
+  const entriesMap = new Map<string, LayoutHistoryEntryOverride>();
   for (const entry of raw.entries ?? []) {
-    if (entry && typeof entry.id === "string" && entry.id && isVisibility(entry.visibility)) {
-      entriesMap.set(entry.id, entry.visibility);
+    if (!entry || !validId(entry.id)) continue;
+    const clean = entriesMap.get(entry.id) ?? { id: entry.id };
+    if (isVisibility(entry.visibility)) clean.visibility = entry.visibility;
+    for (const leaf of ["slot", "entry_variant"] as const) {
+      const value = entry[leaf];
+      if (value === null || (typeof value === "string" && value)) clean[leaf] = value;
     }
+    entriesMap.set(entry.id, clean);
   }
-  const entries = [...entriesMap.entries()]
-    .sort(([a], [b]) => compareCodeUnits(a, b))
-    .map(([id, visibility]) => ({ id, visibility }));
+  const entries = [...entriesMap.values()]
+    .filter((entry) => entry.visibility !== undefined || entry.slot !== undefined || entry.entry_variant !== undefined)
+    .sort((left, right) => compareCodeUnits(left.id, right.id))
+    .map(({ id, visibility, slot, entry_variant }) => ({
+      id,
+      ...(visibility && { visibility }),
+      ...(slot !== undefined && { slot }),
+      ...(entry_variant !== undefined && { entry_variant }),
+    }));
 
   const orderSeen = new Set<string>();
   const order: string[] = [];
   for (const id of raw.order ?? []) {
-    if (typeof id === "string" && id && !orderSeen.has(id)) {
+    if (validId(id) && !orderSeen.has(id)) {
       orderSeen.add(id);
       order.push(id);
     }
@@ -237,17 +270,23 @@ export function canonicalizeLayoutPayload(payload: LayoutHistoryPayload): Layout
   const byRegion = new Map<string, LayoutHistoryRegionState>();
   for (const region of payload.publicOverrides ?? []) {
     const clean = canonicalizeRegionState(region);
-    if (clean) byRegion.set(clean.region_id, clean);
+    if (clean && clean.region_id !== COMPOSER_SAVED_PROMPTS_REGION) byRegion.set(clean.region_id, clean);
   }
   const publicOverrides = [...byRegion.values()].sort((a, b) => compareCodeUnits(a.region_id, b.region_id));
 
   const out: LayoutHistoryPayload = { publicOverrides };
+  if (typeof payload.publicManagerId === "string" || payload.publicManagerId === null) {
+    out.publicManagerId = payload.publicManagerId;
+  }
 
-  if (payload.privateSavedPrompts && payload.privateSavedPrompts.managerId) {
-    const cleanPrivate = canonicalizeRegionState(payload.privateSavedPrompts.override);
+  const saved = payload.privateSavedPrompts;
+  if (typeof saved?.managerId === "string" && saved.managerId.trim() &&
+    (saved.kind === undefined || saved.kind === "assistant_private") &&
+    (saved.override === null || saved.override?.region_id === COMPOSER_SAVED_PROMPTS_REGION)) {
     out.privateSavedPrompts = {
-      managerId: payload.privateSavedPrompts.managerId,
-      override: cleanPrivate,
+      kind: "assistant_private",
+      managerId: saved.managerId,
+      override: canonicalizeRegionState(saved.override),
     };
   }
 
@@ -262,19 +301,16 @@ export function canonicalizeLayoutPayload(payload: LayoutHistoryPayload): Layout
 
 /** Deterministic content hash ignoring volatile revisions, timestamps, and object key order. */
 export function fingerprintLayoutPayload(payload: LayoutHistoryPayload): string {
-  const canonical = canonicalizeLayoutPayload(payload);
-  const hashable = {
-    publicOverrides: canonical.publicOverrides,
-    privateOverride: canonical.privateSavedPrompts?.override ?? null,
-    privateManager: canonical.privateSavedPrompts?.override ? canonical.privateSavedPrompts.managerId : null,
-    sidebarPrefs: canonical.sidebarPrefs ?? null,
-    overviewPrefs: canonical.overviewPrefs ?? null,
-  };
-  return fnv1a64Hex(JSON.stringify(hashable));
+  return fnv1a64Hex(JSON.stringify(canonicalizeLayoutPayload(payload)));
 }
 
 function countRegionLeaves(region: LayoutHistoryRegionState): number {
-  let count = region.entries?.length ?? 0;
+  let count = 0;
+  for (const entry of region.entries ?? []) {
+    if (entry.visibility) count++;
+    if (entry.slot) count++;
+    if (entry.entry_variant) count++;
+  }
   if (region.order?.length) count += 1;
   if (region.limit !== undefined) count += 1;
   if (region.variant !== undefined) count += 1;
@@ -284,15 +320,19 @@ function countRegionLeaves(region: LayoutHistoryRegionState): number {
 export function summarizeLayoutPayload(payload: LayoutHistoryPayload): LayoutHistorySummary {
   const canonical = canonicalizeLayoutPayload(payload);
   let publicOverrides = 0;
+  let publicRegions = 0;
   const regionIds: string[] = [];
   for (const region of canonical.publicOverrides) {
-    publicOverrides += countRegionLeaves(region);
+    const leaves = countRegionLeaves(region);
+    if (!leaves) continue;
+    publicRegions++;
+    publicOverrides += leaves;
     if (regionIds.length < 3) regionIds.push(region.region_id);
   }
   return {
-    publicRegions: canonical.publicOverrides.length,
+    publicRegions,
     publicOverrides,
-    hasPrivateOverrides: Boolean(canonical.privateSavedPrompts?.override),
+    hasPrivateOverrides: Boolean(canonical.privateSavedPrompts?.override && countRegionLeaves(canonical.privateSavedPrompts.override)),
     hasSidebarCustom: Boolean(canonical.sidebarPrefs),
     hasOverviewCustom: Boolean(canonical.overviewPrefs?.length),
     regionIds,
@@ -309,19 +349,10 @@ export function extractScopeOverrides(
   for (const bucket of overrides) {
     if (bucket.scope !== scope) continue;
     const prev = merged.get(bucket.region_id);
-    const entryMap = new Map<string, UIPlacementVisibility>(
-      (prev?.entries ?? []).map((e) => [e.id, e.visibility]),
-    );
-    for (const entry of bucket.entries ?? []) {
-      if (entry.visibility && isVisibility(entry.visibility)) {
-        entryMap.set(entry.id, entry.visibility);
-      }
-    }
     const next: LayoutHistoryRegionState = {
       region_id: bucket.region_id,
-      ...(entryMap.size
-        ? { entries: [...entryMap.entries()].map(([id, visibility]) => ({ id, visibility })) }
-        : {}),
+      entries: [...(prev?.entries ?? []), ...(bucket.entries ?? []).map(({ id, visibility, slot, variant }) =>
+        ({ id, visibility, slot, entry_variant: variant }))],
       ...(bucket.order?.length ? { order: [...bucket.order] } : prev?.order ? { order: prev.order } : {}),
       ...(bucket.limit !== undefined ? { limit: bucket.limit } : prev?.limit !== undefined ? { limit: prev.limit } : {}),
       ...(bucket.variant !== undefined ? { variant: bucket.variant } : prev?.variant !== undefined ? { variant: prev.variant } : {}),
@@ -340,38 +371,60 @@ export function extractRegionOverride(
   return extractScopeOverrides(overrides, scope).find((r) => r.region_id === regionId) ?? null;
 }
 
-/** Capture a clean canonical snapshot of the active scope's layout state. */
-export function captureLayoutHistoryPayload(opts: {
+function captureOverrides(snapshot: PublicPlacements, scope: UIPlacementScope): LayoutHistoryRegionState[] {
+  const overrides = extractScopeOverrides(snapshot.layout.overrides, scope);
+  if (!snapshot.effective) return overrides;
+  const byRegion = new Map(overrides.map((region) => [region.region_id, region]));
+  const regions = new Set(snapshot.recommendation.entry_choices?.map((choice) => choice.region_id));
+  for (const region_id of regions) {
+    const inherited: LayoutHistoryEntryOverride[] = [];
+    for (const { id, slots, variants } of entryChoicesAt(snapshot, region_id, scope).values()) {
+      if (!slots?.length && !variants?.length) continue;
+      inherited.push({ id, ...(slots?.length && { slot: null }), ...(variants?.length && { entry_variant: null }) });
+    }
+    if (!inherited.length) continue;
+    const region = byRegion.get(region_id);
+    byRegion.set(region_id, { ...region, region_id, entries: [...inherited, ...(region?.entries ?? [])] });
+  }
+  return [...byRegion.values()];
+}
+
+interface LayoutCapture {
   publicSnapshot: PublicPlacements | undefined;
   privateSnapshot: PrivatePlacements | undefined;
   scope: UIPlacementScope;
   managerId: string;
   sidebarPrefs: SidebarPrefs;
   overviewPrefs: readonly OverviewEntry[];
-}): LayoutHistoryPayload {
-  const publicOverrides = extractScopeOverrides(opts.publicSnapshot?.layout.overrides, opts.scope);
-  const privateMatches =
-    Boolean(opts.managerId) &&
-    opts.privateSnapshot?.layout.owner.kind === "assistant_private" &&
-    opts.privateSnapshot.layout.owner.manager_id === opts.managerId;
+}
+
+export function captureLayoutHistoryPayload(opts: LayoutCapture): LayoutHistoryPayload {
+  const publicSnapshot = opts.publicSnapshot?.layout.owner.kind === "hub_public" ? opts.publicSnapshot : undefined;
+  const privateSnapshot = opts.privateSnapshot;
+  const privateMatches = opts.managerId && privateSnapshot?.layout.owner.kind === "assistant_private" &&
+    privateSnapshot.layout.owner.manager_id === opts.managerId;
 
   return canonicalizeLayoutPayload({
-    publicOverrides,
+    publicManagerId: publicSnapshot?.layout.owner.manager_id ?? null,
+    publicOverrides: publicSnapshot ? captureOverrides(publicSnapshot, opts.scope) : [],
     ...(privateMatches
       ? {
           privateSavedPrompts: {
             managerId: opts.managerId,
-            override: extractRegionOverride(
-              opts.privateSnapshot!.layout.overrides,
-              COMPOSER_SAVED_PROMPTS_REGION,
-              opts.scope,
-            ),
+            override: captureOverrides(privateSnapshot, opts.scope)
+              .find((region) => region.region_id === COMPOSER_SAVED_PROMPTS_REGION) ?? null,
           },
         }
       : {}),
     sidebarPrefs: opts.sidebarPrefs,
     overviewPrefs: [...opts.overviewPrefs],
   });
+}
+
+export function captureTargetBeforeCopy({ targetScope, ...state }: Omit<LayoutCapture, "scope"> & {
+  targetScope: UIPlacementScope;
+}) {
+  return { scope: targetScope, payload: captureLayoutHistoryPayload({ ...state, scope: targetScope }) };
 }
 
 // ── Atomic Rollback Operation Builders (single-writer compatible) ──
@@ -384,45 +437,57 @@ function activeEntriesAndVariantsAt(
   activeEntries: Map<string, string[]>;
   allowedVariants: Set<string>;
 } {
-  const layers = new Set(scopeLayers(scope));
+  const layers = scopeLayers(scope);
   const activeEntries = new Map<string, string[]>();
   const allowedVariants = new Set<string>();
-  for (const bucket of snapshot.recommendation.baseline) {
-    if (bucket.region_id !== regionId || !layers.has(bucket.scope)) continue;
-    if (bucket.variant) allowedVariants.add(bucket.variant);
-    for (const entry of bucket.entries ?? []) {
-      if (entry.binding !== undefined) activeEntries.set(entry.id, entry.binding.hosts);
+  for (const layer of layers) {
+    for (const bucket of snapshot.recommendation.baseline) {
+      if (bucket.region_id !== regionId || bucket.scope !== layer) continue;
+      if (bucket.variant) allowedVariants.add(bucket.variant);
+      for (const entry of bucket.entries ?? []) {
+        if (entry.binding !== undefined) activeEntries.set(entry.id, entry.binding.hosts);
+      }
     }
   }
   for (const choice of snapshot.recommendation.variant_choices ?? []) {
-    if (choice.region_id === regionId && layers.has(choice.scope)) {
+    if (choice.region_id === regionId && layers.includes(choice.scope)) {
       for (const variant of choice.variants) allowedVariants.add(variant);
     }
   }
   return { activeEntries, allowedVariants };
 }
 
-function buildAnchoredOrderMoves(
-  regionId: UIPlacementRegionID,
-  currentOrder: readonly UIPlacementID[],
-  desiredOrder: readonly UIPlacementID[],
-): UIPlacementEdit[] {
-  if (desiredOrder.length < 2) return [];
-  if (desiredOrder.every((id, i) => id === currentOrder[i])) return [];
+function matchesHost(scope: UIPlacementScope, hosts: readonly string[]): boolean {
+  const separator = scope.indexOf(":");
+  return separator < 0 ? hosts.length > 0 : hosts.includes(scope.slice(0, separator));
+}
 
-  const working = [...currentOrder];
-  const ops: UIPlacementEdit[] = [];
-  for (let i = desiredOrder.length - 2; i >= 0; i--) {
-    const id = desiredOrder[i]!;
-    const before_id = desiredOrder[i + 1]!;
-    const idx = working.indexOf(id);
-    if (idx < 0 || !working.includes(before_id)) continue;
-    if (working[idx + 1] === before_id) continue;
-    working.splice(idx, 1);
-    working.splice(working.indexOf(before_id), 0, id);
-    ops.push({ op: "move_before", target: { region_id: regionId, id }, before_id });
+function entryRollbackEdits(
+  target: EntryTarget,
+  before: LayoutHistoryEntryOverride | undefined,
+  after: LayoutHistoryEntryOverride | undefined,
+  choices: UIPlacementEntryChoices | undefined,
+  live: boolean,
+): UIPlacementEdit[] {
+  const edits: UIPlacementEdit[] = [];
+  if (after?.visibility && (!live || before?.visibility !== after.visibility)) {
+    if (!choices?.visibilities || choices.visibilities.includes(after.visibility)) {
+      edits.push({ op: "set_visibility", target, visibility: after.visibility });
+    }
+  } else if (!after?.visibility && before?.visibility) {
+    edits.push({ op: "clear_override", target, leaf: "visibility" });
   }
-  return ops;
+  for (const leaf of ["slot", "entry_variant"] as const) {
+    const value = after?.[leaf];
+    if (value === undefined || value === before?.[leaf]) continue;
+    const offered: readonly string[] | undefined = leaf === "slot" ? choices?.slots : choices?.variants;
+    const choice = value ?? before?.[leaf];
+    if (!choice || !offered?.includes(choice)) continue;
+    if (value === null) edits.push({ op: "clear_override", target, leaf });
+    else if (leaf === "slot") edits.push({ op: "set_slot", target, slot: uIPlacementSlotID(value) });
+    else edits.push({ op: "set_entry_variant", target, variant: uIPlacementEntryVariantID(value) });
+  }
+  return edits;
 }
 
 /**
@@ -445,7 +510,7 @@ export function buildRollbackOps(
   );
 
   const projectedByRegion = new Map(
-    projectUIPlacements(current.layout, current.recommendation, scope).map((b) => [b.region_id as string, b]),
+    effectiveUIPlacements(current, scope).map((b) => [b.region_id as string, b]),
   );
 
   const allRegions = [...new Set([...currentByRegion.keys(), ...targetByRegion.keys()])].sort(compareCodeUnits);
@@ -462,48 +527,29 @@ export function buildRollbackOps(
 
     const projected = projectedByRegion.get(rawRegionId);
     const liveIds = new Set<string>(
-      (projected?.entries ?? []).filter((e) => e.binding?.hosts.includes("web")).map((e) => e.id),
+      (projected?.entries ?? []).filter((entry) => entry.binding && matchesHost(scope, entry.binding.hosts)).map((entry) => entry.id),
     );
     const adoptedInBatch = new Set<string>();
 
-    // 1. Visibility overrides
-    const curVis = new Map<string, UIPlacementVisibility>((cur?.entries ?? []).map((e) => [e.id, e.visibility]));
-    const tgtVis = new Map<string, UIPlacementVisibility>((tgt?.entries ?? []).map((e) => [e.id, e.visibility]));
-
-    for (const [entryId, desiredVis] of tgtVis) {
+    const choices = entryChoicesAt(current, regionId, scope);
+    const previous = new Map(cur?.entries?.map((entry) => [entry.id, entry]));
+    const desired = new Map(tgt?.entries?.map((entry) => [entry.id, entry]));
+    for (const entryId of new Set([...desired.keys(), ...previous.keys()])) {
       const hosts = activeEntries.get(entryId);
-      if (!hosts) continue;
-      if (curVis.get(entryId) === desiredVis && liveIds.has(entryId)) continue;
-      if (!liveIds.has(entryId)) {
-        if (!hosts.includes("web")) continue;
-        adoptConfirmations.push({
-          target: { region_id: regionId, id: uIPlacementID(entryId) },
-          leaf: "binding",
-        });
+      if (!hosts || !matchesHost(scope, hosts)) continue;
+      const target = { region_id: regionId, id: uIPlacementID(entryId) };
+      const live = liveIds.has(entryId);
+      const edits = entryRollbackEdits(target, previous.get(entryId), desired.get(entryId), choices.get(entryId), live);
+      if (!live) {
+        if (!edits.some((edit) => edit.op !== "clear_override")) continue;
+        adoptConfirmations.push({ target, leaf: "binding" });
         adoptedInBatch.add(entryId);
       }
-      ops.push({
-        op: "set_visibility",
-        target: { region_id: regionId, id: uIPlacementID(entryId) },
-        visibility: desiredVis,
-      });
-    }
-
-    for (const entryId of curVis.keys()) {
-      if (tgtVis.has(entryId)) continue;
-      if (!activeEntries.has(entryId)) continue;
-      ops.push({
-        op: "clear_override",
-        target: { region_id: regionId, id: uIPlacementID(entryId) },
-        leaf: "visibility",
-      });
+      ops.push(...edits);
     }
 
     // 2. Order overrides
-    const currentLiveOrder: UIPlacementID[] = [
-      ...(projected?.entries ?? []).filter((e) => e.binding?.hosts.includes("web")).map((e) => e.id),
-      ...[...adoptedInBatch].map((id) => uIPlacementID(id)),
-    ];
+    const currentLiveOrder = [...liveIds, ...adoptedInBatch].map(uIPlacementID);
     const liveOrderSet = new Set<string>(currentLiveOrder);
 
     if (tgt?.order?.length) {
@@ -511,11 +557,11 @@ export function buildRollbackOps(
       if (targetOrderLive.length >= 2) {
         const targetSet = new Set<string>(targetOrderLive);
         const currentOrderForTarget = currentLiveOrder.filter((id) => targetSet.has(id));
-        ops.push(...buildAnchoredOrderMoves(regionId, currentOrderForTarget, targetOrderLive));
+        ops.push(...placementOrderEdits(regionId, currentOrderForTarget, targetOrderLive));
       }
     } else if (cur?.order?.length) {
       for (const entryId of cur.order) {
-        if (!activeEntries.has(entryId)) continue;
+        if (!matchesHost(scope, activeEntries.get(entryId) ?? [])) continue;
         ops.push({
           op: "clear_override",
           target: { region_id: regionId, id: uIPlacementID(entryId) },
@@ -552,9 +598,7 @@ export function buildRollbackOps(
       op: "adopt_recommendation",
       revision: current.layout.revision,
       recommendation_digest: current.recommendation.digest,
-      confirmed: adoptConfirmations as readonly (Omit<UIPlacementConfirmation, "target"> & {
-        target: { region_id: UIPlacementRegionID; id?: UIPlacementID };
-      })[],
+      confirmed: adoptConfirmations,
     };
     return [adoptOp, ...ops];
   }
@@ -568,20 +612,116 @@ export function buildPrivateRollbackOps(
   scope: UIPlacementScope,
   targetOverride: LayoutHistoryRegionState | null,
 ): UIPlacementEdit[] {
-  const sanitizedTarget = targetOverride
-    ? canonicalizeRegionState({
-        ...targetOverride,
-        region_id: COMPOSER_SAVED_PROMPTS_REGION,
-        entries: targetOverride.entries?.filter((e) => savedPromptIDFromPlacementID(e.id) !== null),
-        order: targetOverride.order?.filter((id) => savedPromptIDFromPlacementID(id) !== null),
-      })
-    : null;
+  if (current.layout.owner.kind !== "assistant_private") return [];
+  if (targetOverride && targetOverride.region_id !== COMPOSER_SAVED_PROMPTS_REGION) return [];
+  const sanitizedTarget = canonicalizeRegionState(targetOverride);
   return buildRollbackOps(
     current,
     scope,
     sanitizedTarget ? [sanitizedTarget] : [],
     new Set([COMPOSER_SAVED_PROMPTS_REGION as string]),
   );
+}
+
+type PreferenceEdit<Value> = { op: "reset" } | { op: "restore"; value: Value };
+export type LayoutRollbackSource = "public" | "private" | "sidebar" | "overview";
+
+export interface LayoutRollbackPlan {
+  scope: UIPlacementScope;
+  managerId: string;
+  public: UIPlacementEdit[];
+  private: UIPlacementEdit[];
+  sidebar: PreferenceEdit<SidebarPrefs>[];
+  overview: PreferenceEdit<OverviewEntry[]>[];
+}
+
+function preferenceEdits<Value>(current: Value | undefined, target: Value | undefined): PreferenceEdit<Value>[] {
+  if (JSON.stringify(current) === JSON.stringify(target)) return [];
+  return target === undefined ? [{ op: "reset" }] : [{ op: "restore", value: target }];
+}
+
+export function buildLayoutRollbackPlan(
+  entry: Pick<LayoutHistoryEntry, "scope" | "payload" | "owner">,
+  current: LayoutCapture & { sources?: readonly LayoutRollbackSource[]; allowedRegionIds?: ReadonlySet<string> },
+): LayoutRollbackPlan {
+  const { scope, managerId, publicSnapshot, privateSnapshot, sources = ["public", "private"] } = current;
+  const plan: LayoutRollbackPlan = { scope, managerId, public: [], private: [], sidebar: [], overview: [] };
+  if (entry.scope !== scope) return plan;
+  const target = canonicalizeLayoutPayload(entry.payload);
+  const owner = snapshotOwner(target);
+  if (entry.owner && (entry.owner.kind !== owner.kind || entry.owner.managerId !== owner.managerId)) return plan;
+  const saved = target.privateSavedPrompts;
+  if (sources.includes("public") && publicSnapshot?.layout.owner.kind === "hub_public" &&
+    (target.publicManagerId === undefined || target.publicManagerId === publicSnapshot.layout.owner.manager_id)) {
+    plan.public = buildRollbackOps(publicSnapshot, scope, target.publicOverrides, current.allowedRegionIds);
+  }
+  if (sources.includes("private") && saved && saved.managerId === managerId &&
+    privateSnapshot?.layout.owner.manager_id === managerId) {
+    plan.private = buildPrivateRollbackOps(privateSnapshot, scope, saved.override);
+  }
+  if (sources.includes("sidebar")) {
+    plan.sidebar = preferenceEdits(canonicalizeSidebarPrefs(current.sidebarPrefs), target.sidebarPrefs);
+  }
+  if (sources.includes("overview")) {
+    plan.overview = preferenceEdits(canonicalizeOverviewPrefs(current.overviewPrefs), target.overviewPrefs);
+  }
+  return plan;
+}
+
+export function retryFailedLayoutSources(
+  plan: LayoutRollbackPlan,
+  outcomes: Partial<Record<LayoutRollbackSource, "succeeded" | "failed" | "conflict">>,
+): LayoutRollbackPlan {
+  return {
+    scope: plan.scope,
+    managerId: plan.managerId,
+    public: outcomes.public === "failed" ? plan.public : [],
+    private: outcomes.private === "failed" ? plan.private : [],
+    sidebar: outcomes.sidebar === "failed" ? plan.sidebar : [],
+    overview: outcomes.overview === "failed" ? plan.overview : [],
+  };
+}
+
+type RegionTarget = { region_id: UIPlacementRegionID };
+type EntryTarget = RegionTarget & { id: UIPlacementID };
+type LeafChange<Leaf, Value, Target = EntryTarget> = {
+  target: Target;
+  leaf: Leaf;
+  before: Value | null;
+  after: Value | null;
+};
+
+export type LayoutLeafChange =
+  | LeafChange<"visibility", UIPlacementVisibility>
+  | LeafChange<"slot", UIPlacementSlotID>
+  | LeafChange<"entry_variant", UIPlacementEntryVariantID>
+  | LeafChange<"limit", number, RegionTarget>
+  | LeafChange<"variant", UIPlacementVariantID, RegionTarget>
+  | LeafChange<"order", readonly UIPlacementID[], RegionTarget>;
+
+export function buildSingleEditUndo(scope: UIPlacementScope, owner: LayoutHistoryOwner, changes: readonly LayoutLeafChange[]) {
+  const operations: UIPlacementEdit[] = [];
+  for (const change of changes) {
+    const { leaf, before, after, target } = change;
+    if (before === after) continue;
+    if (leaf === "order") {
+      if (before) operations.push(...placementOrderEdits(target.region_id, after ?? [], before));
+      for (const id of after ?? []) {
+        if (!before?.includes(id)) operations.push({ op: "clear_override", target: { ...target, id }, leaf });
+      }
+    } else if (before === null) {
+      operations.push({ op: "clear_override", target, leaf });
+    } else {
+      switch (leaf) {
+        case "visibility": operations.push({ op: "set_visibility", target, visibility: before }); break;
+        case "slot": operations.push({ op: "set_slot", target, slot: before }); break;
+        case "entry_variant": operations.push({ op: "set_entry_variant", target, variant: before }); break;
+        case "limit": operations.push({ op: "set_limit", target, limit: before }); break;
+        case "variant": operations.push({ op: "set_variant", target, variant: before }); break;
+      }
+    }
+  }
+  return { scope, owner, operations };
 }
 
 // ── Per-Scope localStorage Store with 10-Minute Anti-Churn Coalescing ──
@@ -593,7 +733,24 @@ const VALID_REASONS = new Set<LayoutSnapshotReason>([
   "before_rollback",
 ]);
 
-function parseStoredEntries(raw: string | null, scope: string, maxEntries: number): LayoutHistoryEntry[] {
+function snapshotOwner(payload: LayoutHistoryPayload): LayoutHistoryOwner {
+  if (payload.publicManagerId === null && payload.privateSavedPrompts) {
+    return { kind: "assistant_private", managerId: payload.privateSavedPrompts.managerId };
+  }
+  return { kind: "hub_public", managerId: payload.publicManagerId ?? undefined };
+}
+
+function snapshot(id: string, scope: string, createdAt: number, reason: LayoutSnapshotReason, payload: LayoutHistoryPayload) {
+  return {
+    id, scope, createdAt, reason, payload,
+    schemaVersion: 2 as const,
+    owner: snapshotOwner(payload),
+    fingerprint: fnv1a64Hex(JSON.stringify(payload)),
+    summary: summarizeLayoutPayload(payload),
+  };
+}
+
+function parseStoredEntries(raw: string | null, scope: string): LayoutHistoryEntry[] {
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -606,22 +763,23 @@ function parseStoredEntries(raw: string | null, scope: string, maxEntries: numbe
     for (const item of list) {
       if (!item || typeof item !== "object") continue;
       const obj = item as Record<string, unknown>;
+      if (obj.scope !== undefined && obj.scope !== scope) continue;
+      if (obj.schemaVersion !== undefined && obj.schemaVersion !== 1 && obj.schemaVersion !== 2) continue;
       if (typeof obj.id !== "string" || !obj.id) continue;
       if (typeof obj.createdAt !== "number" || !Number.isFinite(obj.createdAt)) continue;
       if (!VALID_REASONS.has(obj.reason as LayoutSnapshotReason)) continue;
       if (!obj.payload || typeof obj.payload !== "object") continue;
-      const payload = canonicalizeLayoutPayload(obj.payload as LayoutHistoryPayload);
-      const fingerprint = fingerprintLayoutPayload(payload);
-      out.push({
-        id: obj.id,
-        scope,
-        createdAt: obj.createdAt,
-        reason: obj.reason as LayoutSnapshotReason,
-        fingerprint,
-        payload,
-        summary: summarizeLayoutPayload(payload),
-      });
-      if (out.length >= maxEntries) break;
+      try {
+        const payload = canonicalizeLayoutPayload(obj.payload as LayoutHistoryPayload);
+        const entry = snapshot(obj.id, scope, obj.createdAt, obj.reason as LayoutSnapshotReason, payload);
+        if (obj.schemaVersion === 2) {
+          const owner = obj.owner as LayoutHistoryOwner | undefined;
+          if (owner?.kind !== entry.owner.kind || owner.managerId !== entry.owner.managerId) continue;
+        }
+        out.push(entry);
+      } catch {
+        continue;
+      }
     }
     return out;
   } catch {
@@ -645,6 +803,7 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
   const now = options?.now ?? (() => Date.now());
   const cooldownMs = options?.cooldownMs ?? LAYOUT_HISTORY_COOLDOWN_MS;
   const maxEntries = Math.max(1, options?.maxEntries ?? LAYOUT_HISTORY_MAX_ENTRIES);
+  const currentManager = options?.managerId ?? (browserDefault ? shownManager : () => null);
   const authScoped = browserDefault || options?.signInScope !== undefined;
   const readAuthScope = (): string | null => {
     if (options?.signInScope) return options.signInScope();
@@ -655,6 +814,7 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
   const listeners = new Set<() => void>();
   const cache = new Map<string, { key: string | null; raw: string | null; entries: readonly LayoutHistoryEntry[] }>();
   const volatile = new Map<string, readonly LayoutHistoryEntry[]>();
+  const views = new WeakMap<readonly LayoutHistoryEntry[], { manager: string | null; entries: readonly LayoutHistoryEntry[] }>();
   const sessions = new Map<string, ActiveEditSession>();
   let activeAuthScope = readAuthScope();
   let seq = 0;
@@ -707,51 +867,55 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
     }
     const existing = cache.get(scope);
     if (existing && existing.key === key && existing.raw === raw) return existing.entries;
-    const entries = parseStoredEntries(raw, scope, maxEntries);
+    const entries = parseStoredEntries(raw, scope);
     cache.set(scope, { key, raw, entries });
     return entries;
   }
 
-  function persistScope(scope: string, next: readonly LayoutHistoryEntry[]) {
+  function visible(entry: LayoutHistoryEntry, manager: string | null): boolean {
+    const saved = entry.payload.privateSavedPrompts;
+    return !saved || saved.managerId === manager;
+  }
+
+  function getEntries(scope: string): readonly LayoutHistoryEntry[] {
+    const all = loadScope(scope);
+    const manager = currentManager();
+    const view = views.get(all);
+    if (view?.manager === manager) return view.entries;
+    const entries = all.filter((entry) => visible(entry, manager)).slice(0, maxEntries);
+    views.set(all, { manager, entries });
+    return entries;
+  }
+
+  function persistScope(scope: string, next: readonly LayoutHistoryEntry[], trim?: (entry: LayoutHistoryEntry) => boolean) {
     const authScope = syncAuthScope();
     if (authScoped && !authScope) return;
     const key = storageKey(scope, authScope);
     if (!key) return;
-    const capped = next.slice(0, maxEntries);
     const storage = getStorage();
     if (!storage) {
-      volatile.set(scope, capped);
+      volatile.set(scope, next);
       cache.delete(scope);
       notify();
       return;
     }
-    const serialized = capped.length === 0 ? null : JSON.stringify({ version: 1, entries: capped });
-    try {
-      if (serialized === null) {
-        storage.removeItem(key);
-      } else {
-        storage.setItem(key, serialized);
-      }
-      volatile.delete(scope);
-      cache.set(scope, { key, raw: serialized, entries: capped });
-    } catch {
-      // Quota exceeded or storage blocked: attempt trimming older entries down to 1; otherwise stay in-memory safely.
-      let saved = false;
-      for (let len = capped.length - 1; len >= 1 && !saved; len--) {
-        const trimmed = capped.slice(0, len);
-        const trimmedRaw = JSON.stringify({ version: 1, entries: trimmed });
-        try {
-          storage.setItem(key, trimmedRaw);
-          volatile.delete(scope);
-          cache.set(scope, { key, raw: trimmedRaw, entries: trimmed });
-          saved = true;
-        } catch {
-          // Continue trimming or fall back to in-memory cache.
+    let entries = next;
+    for (;;) {
+      const raw = entries.length ? JSON.stringify({ version: 2, entries }) : null;
+      try {
+        if (raw === null) storage.removeItem(key);
+        else storage.setItem(key, raw);
+        volatile.delete(scope);
+        cache.set(scope, { key, raw, entries });
+        break;
+      } catch {
+        const oldest = trim ? entries.findLastIndex(trim) : -1;
+        if (oldest <= 0) {
+          volatile.set(scope, next);
+          cache.delete(scope);
+          break;
         }
-      }
-      if (!saved) {
-        volatile.set(scope, capped);
-        cache.delete(scope);
+        entries = entries.filter((_, index) => index !== oldest);
       }
     }
     notify();
@@ -766,22 +930,15 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
     const authScope = syncAuthScope();
     if (authScoped && !authScope) return false;
     const canonical = canonicalizeLayoutPayload(payload);
-    const fp = fingerprintLayoutPayload(canonical);
     const current = loadScope(scope);
-    if (current[0]?.fingerprint === fp) {
-      return false;
-    }
+    const manager = canonical.privateSavedPrompts?.managerId;
+    const sameOwner = (entry: LayoutHistoryEntry) => entry.payload.privateSavedPrompts?.managerId === manager;
     seq += 1;
-    const entry: LayoutHistoryEntry = {
-      id: `lh-${timestamp.toString(36)}-${seq.toString(36)}`,
-      scope,
-      createdAt: timestamp,
-      reason,
-      fingerprint: fp,
-      payload: canonical,
-      summary: summarizeLayoutPayload(canonical),
-    };
-    persistScope(scope, [entry, ...current]);
+    const entry = snapshot(`lh-${timestamp.toString(36)}-${seq.toString(36)}`, scope, timestamp, reason, canonical);
+    if (current.find(sameOwner)?.fingerprint === entry.fingerprint) return false;
+    let retained = 0;
+    const older = current.filter((item) => !sameOwner(item) || ++retained < maxEntries);
+    persistScope(scope, [entry, ...older], sameOwner);
     return true;
   }
 
@@ -819,7 +976,8 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
     if (authScoped && !authScope) return false;
     const session = cancelSession(scope);
     if (!session?.dirty) return false;
-    const target = latestPayload ?? session.pendingPayload;
+    const target = latestPayload && latestPayload.privateSavedPrompts?.managerId === session.managerId
+      ? latestPayload : session.pendingPayload;
     if (!target) return false;
     return commitSnapshot(scope, target, reason, now());
   }
@@ -833,9 +991,11 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
     if (authScoped && !authScope) return { capturedBaseline: false };
     const t = now();
     let session = sessions.get(scope);
+    const managerId = preEditPayload.privateSavedPrompts?.managerId;
+    if (managerId && managerId !== currentManager()) return { capturedBaseline: false };
 
     // If an existing session has already cooled down (>= cooldownMs since last edit), seal it first.
-    if (session && session.dirty && t - session.lastEditAt >= cooldownMs) {
+    if (session && session.dirty && (session.managerId !== managerId || t - session.lastEditAt >= cooldownMs)) {
       const expired = cancelSession(scope)!;
       if (expired.pendingPayload) {
         commitSnapshot(scope, expired.pendingPayload, "settled", expired.lastEditAt);
@@ -843,12 +1003,14 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
       session = undefined;
     }
 
-    const postCanonical = postEditPayload ? canonicalizeLayoutPayload(postEditPayload) : null;
+    const postCanonical = postEditPayload && postEditPayload.privateSavedPrompts?.managerId === managerId
+      ? canonicalizeLayoutPayload(postEditPayload) : null;
     const postFp = postCanonical ? fingerprintLayoutPayload(postCanonical) : null;
 
     if (!session) {
       const capturedBaseline = commitSnapshot(scope, preEditPayload, "pre_edit", t);
       const created: ActiveEditSession = {
+        managerId,
         scope,
         startedAt: t,
         lastEditAt: t,
@@ -875,7 +1037,7 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
     const authScope = syncAuthScope();
     if (authScoped && !authScope) return;
     const session = sessions.get(scope);
-    if (!session?.dirty) return;
+    if (!session?.dirty || session.managerId !== payload.privateSavedPrompts?.managerId) return;
     const canonical = canonicalizeLayoutPayload(payload);
     const fp = fingerprintLayoutPayload(canonical);
     if (session.pendingFingerprint === fp) return;
@@ -886,11 +1048,13 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
   function captureBeforeAction(
     scope: string,
     currentPayload: LayoutHistoryPayload,
-    reason: "before_restore" | "before_rollback",
+    reason: "pre_edit" | "before_restore" | "before_rollback",
   ): boolean {
     const authScope = syncAuthScope();
     if (authScoped && !authScope) return false;
-    cancelSession(scope);
+    if (currentPayload.privateSavedPrompts && currentPayload.privateSavedPrompts.managerId !== currentManager()) return false;
+    if (sessions.get(scope)?.managerId !== currentPayload.privateSavedPrompts?.managerId) sealSession(scope);
+    else cancelSession(scope);
     return commitSnapshot(scope, currentPayload, reason, now());
   }
 
@@ -898,7 +1062,7 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
     const authScope = syncAuthScope();
     if (authScoped && !authScope) return false;
     const current = loadScope(scope);
-    const next = current.filter((entry) => entry.id !== entryId);
+    const next = current.filter((entry) => entry.id !== entryId || !visible(entry, currentManager()));
     if (next.length === current.length) return false;
     persistScope(scope, next);
     return true;
@@ -906,24 +1070,12 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
 
   function clearScope(scope: string) {
     const authScope = syncAuthScope();
-    cancelSession(scope);
-    volatile.delete(scope);
+    const manager = currentManager();
+    const session = sessions.get(scope);
+    if (!session?.managerId || session.managerId === manager) cancelSession(scope);
     if (authScoped && !authScope) return;
     const current = loadScope(scope);
-    const key = storageKey(scope, authScope);
-    if (current.length === 0) {
-      const storage = getStorage();
-      if (storage && key) {
-        try {
-          storage.removeItem(key);
-        } catch {
-          // Ignore storage removal errors.
-        }
-      }
-      cache.set(scope, { key, raw: null, entries: EMPTY_ENTRIES });
-      return;
-    }
-    persistScope(scope, []);
+    persistScope(scope, current.filter((entry) => !visible(entry, manager)));
   }
 
   const onStorage = (e: StorageEvent) => {
@@ -942,8 +1094,10 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
   };
 
   let unsubscribeCredential: (() => void) | undefined;
+  let unsubscribeManager: (() => void) | undefined;
   if (browserDefault && typeof window !== "undefined") {
     window.addEventListener("storage", onStorage);
+    unsubscribeManager = onManagerChoice(notify);
     unsubscribeCredential = subscribeCredentialOwner(() => {
       activeAuthScope = readAuthScope();
       cancelAllSessions();
@@ -962,10 +1116,12 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
     }
     unsubscribeCredential?.();
     unsubscribeCredential = undefined;
+    unsubscribeManager?.();
+    unsubscribeManager = undefined;
   }
 
   return {
-    getEntries: loadScope,
+    getEntries,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -974,7 +1130,8 @@ export function createLayoutHistoryStore(options?: LayoutHistoryStoreOptions): L
     },
     hasActiveSession: (scope: string) => {
       syncAuthScope();
-      return Boolean(sessions.get(scope)?.dirty);
+      const session = sessions.get(scope);
+      return Boolean(session?.dirty && (!session.managerId || session.managerId === currentManager()));
     },
     recordEdit,
     updatePending,

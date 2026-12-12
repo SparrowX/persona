@@ -76,6 +76,29 @@ func TestParkedIsRefusedWithoutEachRequiredField(t *testing.T) {
 	}
 }
 
+func TestTaskReviewParkRequiresExternalObjectAndIdleAgent(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	agentTurn(s, f, proto.StatusWorking, "", 0)
+	_, err := reviewErr(s, todo.ID, waitingPark())
+	if err == nil || !strings.Contains(err.Error(), "still executing") || todoNow(s, todo.ID).Supervision.parking() != nil {
+		t.Fatalf("working Agent was parked: %v", err)
+	}
+	agentTurn(s, f, proto.StatusIdle, "", 0)
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
+		t.Fatalf("idle Agent with external evidence: %v", err)
+	}
+
+	s2, _, todo2 := newSupervisedService(t)
+	missing := waitingPark()
+	missing["waiting_on"] = parkDate
+	missing["until"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	missing["evidence"] = map[string]any{"kind": "date", "next_actor": "external", "target": "a clock", "wake": "time passes"}
+	_, err = reviewErr(s2, todo2.ID, missing)
+	if err == nil || !strings.Contains(err.Error(), "observable external object") {
+		t.Fatalf("target-only date err = %v", err)
+	}
+}
+
 // A parked task stays open and is nobody's to answer: its state and what it waits for are on the to-do, nothing asks
 // the owner, and none of the signals that say work stopped are raised while it is parked.
 func TestParkedTaskIsNotInNeedsYouAndSuppressesRoutineSignals(t *testing.T) {
@@ -352,6 +375,7 @@ func TestUnansweredParkedDueIsResentAndCapped(t *testing.T) {
 func TestExternalReplyReparksOnlyRemind(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	for n := 1; n <= 6; n++ {
+		agentTurn(s, f, proto.StatusIdle, "", 0)
 		if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
 			t.Fatalf("park %d: %v", n, err)
 		}
@@ -360,6 +384,10 @@ func TestExternalReplyReparksOnlyRemind(t *testing.T) {
 		}
 	}
 	agentTurn(s, f, proto.StatusWorking, "", 0)
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err == nil || !strings.Contains(err.Error(), "still executing") {
+		t.Fatalf("working Agent park err = %v", err)
+	}
+	agentTurn(s, f, proto.StatusIdle, "", 0)
 	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
 		t.Fatal(err)
 	}

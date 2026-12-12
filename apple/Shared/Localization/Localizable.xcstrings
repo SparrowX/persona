@@ -110103,6 +110103,29 @@
       },
       "extractionState": "manual"
     },
+    "Icon Only": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Icon Only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アイコンのみ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅图标"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Icons & Navigation": {
       "extractionState": "manual",
       "localizations": {
@@ -135106,6 +135129,29 @@
         }
       }
     },
+    "Model Button": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Button"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデルボタン"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型按钮"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Model Default": {
       "localizations": {
         "en": {
@@ -141245,6 +141291,29 @@
           }
         }
       }
+    },
+    "Name and Effort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name and Effort"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデル名と思考レベル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称与思考强度"
+          }
+        }
+      },
+      "extractionState": "manual"
     },
     "Name Changes per Session": {
       "extractionState": "manual",
@@ -315641,6 +315710,1635 @@
           "stringUnit": {
             "state": "translated",
             "value": "已随全托管开启。%@"
+          }
+        }
+      }
+    },
+    "No hidden shortcuts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hidden shortcuts"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非表示の項目はありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有已隐藏的入口"
+          }
+        }
+      }
+    },
+    "Restore %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@を戻す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复%@"
+          }
+        }
+      }
+    },
+    "Returns this shortcut to its previous location on all devices.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Returns this shortcut to its previous location on all devices."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのデバイスでこのショートカットを元の位置に戻します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将此入口恢复到所有设备上的原位置。"
+          }
+        }
+      }
+    },
+    "Hidden from Sidebar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hidden from Sidebar"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サイドバーで非表示の項目"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "侧边栏已隐藏入口"
+          }
+        }
+      }
+    },
+    "Hiding a shortcut keeps the page and its notifications available.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiding a shortcut keeps the page and its notifications available."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ショートカットを非表示にしても、ページは開けます。通知も引き続き届きます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏入口后仍可打开页面，也会继续收到通知。"
+          }
+        }
+      }
+    },
+    "Hiding and restoring shortcuts takes effect immediately on all devices.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiding and restoring shortcuts takes effect immediately on all devices."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ショートカットの非表示と復元は、すべてのデバイスにすぐ反映されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏或恢复入口会立即在所有设备上生效。"
+          }
+        }
+      }
+    },
+    "Use the menu or drag to reorder, then tap Save to sync across devices.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the menu or drag to reorder, then tap Save to sync across devices."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メニューやドラッグで並べ替え、「保存」をタップするとすべてのデバイスに同期されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用菜单或拖动调整顺序，轻点“保存”同步到所有设备。"
+          }
+        }
+      }
+    },
+    "Hide from Sidebar": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide from Sidebar"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サイドバーから隠す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从侧边栏隐藏"
+          }
+        }
+      }
+    },
+    "Page Visibility": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page Visibility"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ページの表示設定"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "页面可见性"
+          }
+        }
+      }
+    },
+    "%@, %lld of %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, %2$lld of %3$lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@、全%3$lld件中%2$lld件目"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@，共 %3$lld 项，第 %2$lld 项"
+          }
+        }
+      }
+    },
+    "Move this page or change its visibility.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move this page or change its visibility."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このページの順番や表示設定を変更します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整此页面的顺序或更改显示方式。"
+          }
+        }
+      }
+    },
+    "Arrange pages and find hidden shortcuts.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrange pages and find hidden shortcuts."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ページを並べ替えたり、非表示の項目を確認したりできます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排列页面，找回已隐藏的入口。"
+          }
+        }
+      }
+    },
+    "Restore Layout": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Layout"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レイアウトをリセット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复布局"
+          }
+        }
+      }
+    },
+    "Sidebar pages sync across all devices on this hub.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sidebar pages sync across all devices connected to this server."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サイドバーのページはこのサーバーに接続するすべてのデバイスで同期されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "侧边栏页面会同步到连接此服务器的所有设备。"
+          }
+        }
+      }
+    },
+    "Other Pages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other Pages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "その他のページ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他页面"
+          }
+        }
+      }
+    },
+    "Visibility [Interface Layout]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visibility"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示方法"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示方式"
+          }
+        }
+      }
+    },
+    "Restore defaults for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore defaults for %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@をデフォルトに戻す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复%@的默认设置"
+          }
+        }
+      }
+    },
+    "Clears your choices in this section for this type of device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clears your choices in this section for this type of device."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この種類のデバイスで、このセクションの設定をリセットします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除此类设备在本区的自定义设置。"
+          }
+        }
+      }
+    },
+    "Changes how the model button looks in the message box.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changes how the model button looks in the message box."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "入力欄のモデルボタンの表示を変更します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改输入框中模型按钮的样式。"
+          }
+        }
+      }
+    },
+    "Restore default model button": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore default model button"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデルボタンをデフォルトに戻す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复模型按钮的默认样式"
+          }
+        }
+      }
+    },
+    "Keeps the button’s visibility and your other tools unchanged.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keeps the button’s visibility and your other tools unchanged."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ボタンの表示場所やほかのツールの設定はそのままです。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留按钮的显示位置和其他工具的设置。"
+          }
+        }
+      }
+    },
+    "Choose where this item appears.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose where this item appears."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この項目の表示場所を選びます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择此项的显示位置。"
+          }
+        }
+      }
+    },
+    "Use the arrows to change the order of blocks in each reply.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the arrows to change the order of blocks in each reply."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "矢印で返信の各部分を並べ替えます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用箭头调整每条回复中各部分的顺序。"
+          }
+        }
+      }
+    },
+    "Move %@ up": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %@ up"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@を上に移動"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移%@"
+          }
+        }
+      }
+    },
+    "Move %@ down": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %@ down"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@を下に移動"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移%@"
+          }
+        }
+      }
+    },
+    "Choose whether this block appears in replies.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose whether this block appears in replies."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この部分を返信に表示するかどうかを選びます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择是否在回复中显示此部分。"
+          }
+        }
+      }
+    },
+    "Changes the order of blocks in each reply.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changes the order of blocks in each reply."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返信の各部分の順番を変更します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整每条回复中各部分的顺序。"
+          }
+        }
+      }
+    },
+    "Account pooling": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account pooling"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントのプール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨号池化"
+          }
+        }
+      }
+    },
+    "Antigravity model usage limit reached": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity model usage limit reached"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity モデルの利用上限に達しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 模型已达到用量上限"
+          }
+        }
+      }
+    },
+    "Antigravity scheduling mode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity scheduling mode"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity のスケジュール方式"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 调度模式"
+          }
+        }
+      }
+    },
+    "Automatic account fallback": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic account fallback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のアカウントに自動で切り替え"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动跨号备选"
+          }
+        }
+      }
+    },
+    "Automatic fallback can switch accounts after a limit, and pooling can distribute concurrent starts on this computer. Use paid subscriptions or enterprise seats. Rotating free or personal accounts to bypass individual quotas may trigger upstream terms-of-service and abuse controls.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic fallback can switch accounts after a limit, and pooling can distribute concurrent starts on this computer. Use paid subscriptions or enterprise seats. Rotating free or personal accounts to bypass individual quotas may trigger upstream terms-of-service and abuse controls."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用上限に達すると同じコンピューターのアカウントに自動で切り替わります。プールでは同時起動も分散されます。有料契約か企業の複数席で使用してください。無料や個人のアカウントを切り替えて個人の利用枠を回避すると、提供元の利用規約に基づく不正利用対策の対象になる可能性があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撞限时可自动切换同机账号，池化还可分流并发启动。请仅用于合法的付费订阅或企业多席位。若轮换免费或个人账号以规避单人配额，可能触发上游服务条款（ToS）的反滥用风控。"
+          }
+        }
+      }
+    },
+    "Default · Explicit isolation (recommended)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default · Explicit isolation (recommended)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デフォルト · 明示的な分離（推奨）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认 · 显式隔离模式（推荐）"
+          }
+        }
+      }
+    },
+    "Each conversation stays on the selected Antigravity account. There is no automatic account rotation.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each conversation stays on the selected Antigravity account. There is no automatic account rotation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話は選択した Antigravity アカウントに固定されます。アカウント間で自動的に切り替わることはありません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个对话都绑定所选 Antigravity 账号。此模式不会自动跨号轮换。"
+          }
+        }
+      }
+    },
+    "Enable cross-account scheduling": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable cross-account scheduling"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウント間の自動切り替えを有効にする"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用跨号调度"
+          }
+        }
+      }
+    },
+    "Enable cross-account scheduling?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable cross-account scheduling?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウント間の自動切り替えを有効にしますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用跨号调度？"
+          }
+        }
+      }
+    },
+    "Explicit isolation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explicit isolation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "明示的な分離"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显式隔离"
+          }
+        }
+      }
+    },
+    "Non-isolated · Cross-account scheduling risk": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non-isolated · Cross-account scheduling risk"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非分離 · アカウント間の自動切り替えリスク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非隔离 · 自动跨号调度风险"
+          }
+        }
+      }
+    },
+    "Preparing a summary for the Antigravity account handoff.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing a summary for the Antigravity account handoff."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity アカウント間の引き継ぎに向けて要約を作成しています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在为 Antigravity 账号交接准备对话摘要。"
+          }
+        }
+      }
+    },
+    "Switch accounts to continue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch accounts to continue"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のアカウントに切り替えて続ける"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换其他账号继续"
+          }
+        }
+      }
+    },
+    "Profile: %@": {
+      "comment": "profile_id is the Antigravity account/profile id this launcher runs under, shown on a launcher row.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profile: %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profile：%1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロファイル：%1$@"
+          }
+        }
+      }
+    },
+    "File-isolated": {
+      "comment": "Shown as a chip when an Antigravity launcher keeps its OAuth credentials in a file.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File-isolated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件隔离"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイル分離"
+          }
+        }
+      }
+    },
+    "Keychain-isolated": {
+      "comment": "Shown as a chip when an Antigravity launcher keeps its OAuth credentials in the keychain.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keychain-isolated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "钥匙串隔离"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーチェーン分離"
+          }
+        }
+      }
+    },
+    "Antigravity profile": {
+      "comment": "Section header in LauncherPicker describing the Antigravity pool mode semantics.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity profile"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity profile"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity プロファイル"
+          }
+        }
+      }
+    },
+    "%ld active session": {
+      "comment": "One active session on an Agy launcher (LauncherModelPicker footer).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld active session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld 个活动会话"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld 件アクティブなセッション"
+          }
+        }
+      }
+    },
+    "%ld active sessions": {
+      "comment": "Multiple active sessions on an Agy launcher (LauncherModelPicker footer).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld active sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld 个活动会话"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld 件アクティブなセッション"
+          }
+        }
+      }
+    },
+    "Unnamed profile": {
+      "comment": "AgyProfileView.title fallback when display_name and id are both missing.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unnamed profile"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未命名 profile"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無名のプロファイル"
+          }
+        }
+      }
+    },
+    "Each Antigravity launcher is bound to one profile. Antigravity's pool mode decides how it schedules sessions across profiles (explicit one-profile-per-session, auto fallback when the chosen profile hits a model usage limit, or pooled distributes fresh starts across one shared pool). Changing the pool mode never moves or shares the files already stored under a profile — it only changes which runtime pool the next session lands in.": {
+      "comment": "Description under Antigravity profile section header in LauncherPicker. Explains pool_mode is a scheduling hint, not storage isolation.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each Antigravity launcher is bound to one profile. Antigravity's pool mode decides how it schedules sessions across profiles (explicit one-profile-per-session, auto fallback when the chosen profile hits a model usage limit, or pooled distributes fresh starts across one shared pool). Changing the pool mode never moves or shares the files already stored under a profile — it only changes which runtime pool the next session lands in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个 Antigravity launcher 绑定一个 profile。Antigravity 的 pool mode 决定它如何在 profiles 之间调度会话：explicit 每次只用所选 profile 的运行时；auto fallback 所选 profile 碰到模型额度限制时退到共享运行时；pooled 把新启动分摊到一个共享运行时池。修改 pool mode 不会移动或共享某个 profile 下已经存好的文件——它只改变下一次会话落到哪个运行时池。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "各 Antigravity launcher は 1 つのプロファイルに紐づいています。Antigravity の pool mode はセッションをプロファイル間でどうスケジュールするかを決めます（explicit は選ばれたプロファイルのランタイムのみ、auto fallback は選ばれたプロファイルがモデルの利用上限に達したとき共有ランタイムへ、pooled は新しいセッションを 1 つの共有プールに分散）。pool mode を変えても、既にプロファイルに保存されたファイルが移動したり共有されたりはしません。次のセッションがどのランタイムプールに届くかが変わるだけです。"
+          }
+        }
+      }
+    },
+    "Antigravity bound this launcher to one profile. Antigravity's pool mode decides how sessions are scheduled across profiles — it never moves or shares profile files between runs.": {
+      "comment": "Footer under LauncherModelPicker when the bound launcher is Antigravity. Explains pool_mode is a scheduling hint.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity bound this launcher to one profile. Antigravity's pool mode decides how sessions are scheduled across profiles — it never moves or shares profile files between runs."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 把这个 launcher 绑定到一个 profile。Antigravity 的 pool mode 决定会话如何在多个 profiles 之间调度——它不会移动或共享 profile 下已存好的文件。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity はこの launcher を 1 つのプロファイルに紐づけています。Antigravity の pool mode はセッションをプロファイル間でどうスケジュールするかを決めます——プロファイルに既にあるファイルを移動したり共有したりはしません。"
+          }
+        }
+      }
+    },
+    "Role policy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Role policy"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロールポリシー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "角色策略"
+          }
+        }
+      }
+    },
+    "Fallback strategy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fallback strategy"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フォールバック戦略"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备选策略"
+          }
+        }
+      }
+    },
+    "Quota-aware (pace)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quota-aware (pace)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クォータに応じた配分（pace）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按配额节奏（pace）"
+          }
+        }
+      }
+    },
+    "Strict order (ordered)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Strict order (ordered)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "厳密な順序（ordered）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "严格顺序（ordered）"
+          }
+        }
+      }
+    },
+    "Pace picks the fallback with the most quota headroom. Order follows the list above.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pace picks the fallback with the most quota headroom. Order follows the list above."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ペースはクォータの余裕が最も大きい候補を選びます。順序は上の一覧に従います。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节奏策略选择配额余量最大的备选；顺序策略按上面的列表依次尝试。"
+          }
+        }
+      }
+    },
+    "Order tries the primary setup first and each fallback in turn while its quota holds.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Order tries the primary setup first and each fallback in turn while its quota holds."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "順序はまずメイン設定を使い、クォータが許す限り各フォールバックを順に試します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顺序策略先使用主设置，并在配额允许时依次尝试每个备选。"
+          }
+        }
+      }
+    },
+    "Delegation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delegation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "委任"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "派单方式"
+          }
+        }
+      }
+    },
+    "Prefer the conversation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefer the conversation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話での実行を優先"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先在对话中完成"
+          }
+        }
+      }
+    },
+    "Always hand off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always hand off"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常に委任"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终派单"
+          }
+        }
+      }
+    },
+    "Work this role covers is handed to an Agent instead of being done in the conversation.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Work this role covers is handed to an Agent instead of being done in the conversation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このロールが担う作業は会話内ではなく Agent に渡されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此角色负责的工作会交给 Agent，而不是在对话中完成。"
+          }
+        }
+      }
+    },
+    "Read-only role": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only role"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り専用ロール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读角色"
+          }
+        }
+      }
+    },
+    "Every dispatch on this role runs read-only. The runtime enforces it, so a write request is refused.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every dispatch on this role runs read-only. The runtime enforces it, so a write request is refused."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このロールへの委任はすべて読み取り専用で実行されます。ランタイムが強制するため、書き込み要求は拒否されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此角色的每次派单都以只读方式运行。运行时强制执行，因此写操作请求会被拒绝。"
+          }
+        }
+      }
+    },
+    "Role permission": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Role permission"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロールの権限"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "角色权限"
+          }
+        }
+      }
+    },
+    "Read-only roles run in Plan. The runtime enforces this permission as an upper bound.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only roles run in Plan. The runtime enforces this permission as an upper bound."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り専用ロールは Plan モードで実行されます。ランタイムはこの権限を上限として強制します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读角色以 Plan 模式运行。运行时会将该权限作为上限强制执行。"
+          }
+        }
+      }
+    },
+    "Older hubs ignore these fields and keep the saved role unchanged.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Older hubs ignore these fields and keep the saved role unchanged."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧バージョンの Hub はこれらのフィールドを無視し、保存済みのロールを変更しません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版 Hub 会忽略这些字段，并保持已保存的角色不变。"
+          }
+        }
+      }
+    },
+    "Every fallback uses the same source. A different source is more resilient.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every fallback uses the same source. A different source is more resilient."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのフォールバックが同じソースを使用しています。別のソースを使うとより耐障害性が高まります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有备选都使用同一来源。使用不同的来源可提高容灾能力。"
+          }
+        }
+      }
+    },
+    "Every fallback uses the same model. A different model is more resilient.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every fallback uses the same model. A different model is more resilient."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのフォールバックが同じモデルを使用しています。別のモデルを使うとより耐障害性が高まります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有备选都使用同一模型。使用不同的模型可提高容灾能力。"
+          }
+        }
+      }
+    },
+    "Read-only [Collaboration Roles]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り専用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读"
+          }
+        }
+      }
+    },
+    "Always hands off [Collaboration Roles]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always hands off"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常に委任"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终派单"
+          }
+        }
+      }
+    },
+    "Ordered fallback [Collaboration Roles]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ordered fallback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "順序フォールバック"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顺序备选"
+          }
+        }
+      }
+    },
+    "A read-only role can only use Plan or read-only permissions.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A read-only role can only use Plan or read-only permissions."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り専用ロールは Plan または読み取り専用の権限のみ使用できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读角色只能使用 Plan 或只读权限。"
+          }
+        }
+      }
+    },
+    "Preset “%@” is read-only, so its permission must be Plan or read-only.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preset “%@” is read-only, so its permission must be Plan or read-only."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プリセット「%@」は読み取り専用のため、権限は Plan または読み取り専用である必要があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预设“%@”是只读的，因此其权限必须为 Plan 或只读。"
+          }
+        }
+      }
+    },
+    "Untitled task [Collaboration Role Line]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Untitled task"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無題のタスク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未命名任务"
           }
         }
       }

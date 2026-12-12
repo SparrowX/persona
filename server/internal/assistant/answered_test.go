@@ -161,19 +161,3 @@ func TestAnsweredBodyCompat(t *testing.T) {
 		t.Fatalf("new body = %s", b)
 	}
 }
-
-func TestToolDisplayNameShowsPersonaServer(t *testing.T) {
-	for in, want := range map[string]string{
-		"mcp__persona__mail_send":         "Persona · mail send",
-		"mcp__plugin_persona__agent_read": "Persona · agent read",
-		"mcp__persona":                    "Persona",
-		"mcp__github__create_issue":       "github · create issue",
-		"mcp__persona_extra__x":           "persona_extra · x",
-		"Bash":                            "Bash",
-		"":                                "",
-	} {
-		if got := toolDisplayName(in); got != want {
-			t.Errorf("toolDisplayName(%q) = %q, want %q", in, got, want)
-		}
-	}
-}

@@ -184,6 +184,15 @@ func (o DBOverride) FinishStandingInteraction(ctx context.Context, setting strin
 	return o.DB.FinishStandingInteraction(ctx, setting, grant, ix, resolution, decision, taskUpdatedAt)
 }
 
+func (o DBOverride) CommitTodoDecisionAnswer(ctx context.Context, r db.TodoDecisionRow, a any) (db.TodoDecisionRow, bool, error) {
+	if f, ok := o.over.(interface {
+		CommitTodoDecisionAnswer(context.Context, db.TodoDecisionRow, any) (db.TodoDecisionRow, bool, error)
+	}); ok {
+		return f.CommitTodoDecisionAnswer(ctx, r, a)
+	}
+	return o.DB.CommitTodoDecisionAnswer(ctx, r, a)
+}
+
 func (o DBOverride) InsertTodoDecision(ctx context.Context, r db.TodoDecisionRow) (bool, error) {
 	if f, ok := o.over.(interface {
 		InsertTodoDecision(context.Context, db.TodoDecisionRow) (bool, error)

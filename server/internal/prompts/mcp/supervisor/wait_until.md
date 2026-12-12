@@ -1,4 +1,4 @@
-Register a durable wait for this Agent's own task, then end the turn instead of polling. Use it for an external result, not a short sleep, owner decision or work still doable now. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, or `deploy_contains`. For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.{{template "shared/mcp_language" .}}
+Wait for CI, releases, approvals or batch jobs on your own task, then end the turn. Use changed, match_any or match_regex; avoid Monitor/sleep polling. Monitor only for <=10m with changes-only output. Owner decisions and runnable work stay active. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, or `deploy_contains`. For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -6,7 +6,7 @@ Register a durable wait for this Agent's own task, then end the turn instead of 
   "required": ["reason"],
   "properties": {
     "reason": {"type": "string", "minLength": 1, "maxLength": 200, "description": "What external result is awaited, in one sentence."},
-    "until": {"type": "string", "description": "Timeout as a duration such as 30m, 2h or 1d, or an RFC 3339 time; 1h by default, 1m–30d."},
+    "until": {"type": "string", "description": "Duration or RFC3339; default 2h, range 1m–30d."},
     "target": {"type": "string", "maxLength": 200, "description": "Optional name of the person, system or object being awaited."},
     "recheck_url_if_approval_required": {"type": "string", "description": "Job URL for timed recheck if watch needs approval. Give target and until."},
     "watch": {
@@ -18,9 +18,11 @@ Register a durable wait for this Agent's own task, then end the turn instead of 
         "command": {"type": "string", "minLength": 1, "maxLength": 4096},
         "interval_s": {"type": "integer", "minimum": 60, "maximum": 2592000, "description": "Defaults to 300."},
         "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "description": "Defaults to 30."},
-        "trigger": {"type": "string", "enum": ["exit_code", "changed", "match"]},
+        "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
         "exit_code": {"type": "integer", "enum": [0, 1], "description": "For exit_code; defaults to 0. Other exit statuses are execution failures."},
-        "match": {"type": "string", "minLength": 1, "maxLength": 2048, "description": "Literal output text for trigger=match."}
+        "match": {"type": "string", "minLength": 1, "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},
+        "match_any": {"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":2048},"description":"Any literal substring"},
+        "match_regex": {"type":"string","minLength":1,"maxLength":2048,"description":"Go RE2; output <= 1 MiB"}
       },
       "additionalProperties": false
     },

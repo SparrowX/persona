@@ -31,6 +31,12 @@ type GoalSyncParams struct {
 	// Reconcile asks the node to compare its own pause ownership with Waiting after a reconnect.
 	// It never resumes a goal the user paused.
 	Reconcile bool `json:"reconcile,omitempty"`
+	// Retry asks the node to repeat a failed wake-recovery attempt for the same generation. Pause generations are
+	// never retried through this field.
+	Retry bool `json:"retry,omitempty"`
+	// WakeCheck asks the node to verify that a terminal Codex session can accept the wake after goal recovery.
+	// App-server sessions have no terminal input barrier and omit this check.
+	WakeCheck bool `json:"wake_check,omitempty"`
 }
 
 // GoalSyncReply reports what the node did. Failed is true after the one attempt for this generation;

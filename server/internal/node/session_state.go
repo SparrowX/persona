@@ -66,19 +66,22 @@ type sessionState struct {
 	Pane                   string   `json:"pane,omitempty"`
 	// PersonaTab reports that Pane was opened by Persona itself (not adopted via Run Agent Here), so a herdr restart
 	// that drops pane metadata tokens can safely restore persona_tab while the Agent is live there.
-	PersonaTab              bool                          `json:"persona_tab,omitempty"`
-	Launcher                string                        `json:"launcher"`
-	Model                   string                        `json:"model,omitempty"`
-	ModelFingerprint        string                        `json:"model_fingerprint,omitempty"`
-	ModelEffort             string                        `json:"model_effort,omitempty"`
-	CodexStartTier          string                        `json:"codex_start_tier,omitempty"`
-	ModelFromRecovery       bool                          `json:"model_from_recovery,omitempty"` // Model came from automatic recovery, not an explicit pick (#15622)
-	TaskExecution           bool                          `json:"task_execution,omitempty"`      // the last Assistant input used strict scheduled execution
-	RuntimeAssistant        bool                          `json:"runtime_assistant,omitempty"`   // the node started or addressed it as an assistant conversation
-	Origin                  string                        `json:"origin,omitempty"`              // manager-recorded conversation source, for model-call authorization
-	OriginKnown             bool                          `json:"origin_known,omitempty"`        // manager explicitly decided origin; false on pre-upgrade records
-	ConfigDir               string                        `json:"config_dir,omitempty"`
-	Cwd                     string                        `json:"cwd"`
+	PersonaTab        bool   `json:"persona_tab,omitempty"`
+	Launcher          string `json:"launcher"`
+	Model             string `json:"model,omitempty"`
+	ModelFingerprint  string `json:"model_fingerprint,omitempty"`
+	ModelEffort       string `json:"model_effort,omitempty"`
+	CodexStartTier    string `json:"codex_start_tier,omitempty"`
+	ModelFromRecovery bool   `json:"model_from_recovery,omitempty"` // Model came from automatic recovery, not an explicit pick (#15622)
+	TaskExecution     bool   `json:"task_execution,omitempty"`      // the last Assistant input used strict scheduled execution
+	RuntimeAssistant  bool   `json:"runtime_assistant,omitempty"`   // the node started or addressed it as an assistant conversation
+	Origin            string `json:"origin,omitempty"`              // manager-recorded conversation source, for model-call authorization
+	OriginKnown       bool   `json:"origin_known,omitempty"`        // manager explicitly decided origin; false on pre-upgrade records
+	ConfigDir         string `json:"config_dir,omitempty"`
+	Cwd               string `json:"cwd"`
+	// MCPPolicy is the third-party MCP exposure this Agent started with. Nil on a row written before the policy keeps
+	// the legacy inheritance behavior on resume; a non-nil policy is retained across restarts and launcher switches.
+	MCPPolicy               *agentMCPPolicy               `json:"mcp_policy,omitempty"`
 	TaskID                  string                        `json:"task_id,omitempty"`
 	WorkspaceID             string                        `json:"workspace_id,omitempty"`
 	WorkspaceHost           string                        `json:"workspace_host,omitempty"`
@@ -373,6 +376,9 @@ func (v *sessionState) keepLaunchMetadata(previous sessionState) {
 	if v.StartedAt.IsZero() {
 		v.StartedAt = previous.StartedAt
 	}
+	if v.MCPPolicy == nil {
+		v.MCPPolicy = cloneAgentMCPPolicy(previous.MCPPolicy)
+	}
 }
 
 // observationOnly: a record holding nothing but an ultracode observation, as a node of #3782 wrote for a session the
@@ -500,6 +506,7 @@ func (s *stateFile) restoreLaunch(id string, prev sessionState, had bool, launch
 		prev.keepLaunchMetadata(v)
 		v.Launcher, v.Model, v.ModelFingerprint, v.ModelEffort = prev.Launcher, prev.Model, prev.ModelFingerprint, prev.ModelEffort
 		v.Cwd, v.StartedAt, v.PlanThen, v.EngineRuntime = prev.Cwd, prev.StartedAt, prev.PlanThen, prev.EngineRuntime
+		v.MCPPolicy = cloneAgentMCPPolicy(prev.MCPPolicy)
 	} else {
 		v.Launcher, v.Model, v.ModelFingerprint = launcher, "", ""
 	}
@@ -531,6 +538,7 @@ func (s *stateFile) adoptSwitch(id string, v sessionState) {
 		cur.Launcher, cur.Model, cur.ModelFingerprint, cur.ModelEffort = v.Launcher, v.Model, v.ModelFingerprint, v.ModelEffort
 		cur.Cwd, cur.StartedAt, cur.PlanThen, cur.Pane, cur.PendingSwitch = v.Cwd, v.StartedAt, v.PlanThen, v.Pane, v.PendingSwitch
 		cur.EngineHistory, cur.PendingHandoff = v.EngineHistory, v.PendingHandoff // a switch to another engine (engine_switch.go)
+		cur.MCPPolicy = cloneAgentMCPPolicy(v.MCPPolicy)
 		cur.EngineRuntime = v.EngineRuntime
 		cur.RemoteAgent = cur.RemoteAgent || v.RemoteAgent
 		if len(v.SegmentInputs) > 0 {

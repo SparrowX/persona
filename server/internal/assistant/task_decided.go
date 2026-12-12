@@ -191,6 +191,11 @@ func (s *Service) decisionToldLocked(ctx context.Context, id, label, machine, se
 	if !slices.ContainsFunc(a.Options, func(o DecisionOption) bool { return o.Label == label }) {
 		return false, errDecisionOption
 	}
+	if a.Check == "" {
+		if err := s.requireUnrecordedDecision(ctx, id, a.AskedAt); err != nil {
+			return false, err
+		}
+	}
 	t, _ := s.todoNow(id)
 	completeDismissal, err := s.prepareDismissalForAnswer(ctx, t)
 	if err != nil {

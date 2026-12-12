@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"golang.org/x/net/publicsuffix"
 )
 
 // BrowserPermission is permissions.browser: the sites browser.run may open, the manifest's contract type. The zero
@@ -143,6 +144,50 @@ func BrowserOriginAllowed(raw string, sites []string) bool {
 	for _, site := range sites {
 		canonical, err := ParseBrowserOrigin(site)
 		if err == nil && canonical == origin {
+			return true
+		}
+	}
+	return false
+}
+
+// FillSiteMatches reports whether origin, an https page's or frame's, is on one of websites (a secret item's, as its
+// provider describes them), as 1Password matches an item: the website's host or a subdomain of it ("www." left off
+// the website), the same port when the website names one. A website whose host is a public suffix (com, co.uk) or an
+// IP address matches only itself. The manager holds a secret fill's page to it, and the node a frame the fill goes
+// into (docs/extensions/secret-providers.md "Filling a page in the browser").
+func FillSiteMatches(origin string, websites []string) bool {
+	page, err := url.Parse(origin)
+	if err != nil || page.Scheme != "https" || page.Hostname() == "" {
+		return false
+	}
+	host, port := strings.ToLower(page.Hostname()), page.Port()
+	for _, w := range websites {
+		w = strings.TrimSpace(w)
+		if !strings.Contains(w, "://") {
+			w = "https://" + w
+		}
+		site, err := url.Parse(w)
+		if err != nil || (site.Scheme != "https" && site.Scheme != "http") || site.Hostname() == "" {
+			continue
+		}
+		wHost, wPort := strings.ToLower(strings.TrimSuffix(site.Hostname(), ".")), site.Port()
+		if wPort != port && (wPort != "" || port != "") {
+			continue
+		}
+		if host == wHost {
+			return true
+		}
+		if net.ParseIP(wHost) != nil {
+			continue
+		}
+		wHost = strings.TrimPrefix(wHost, "www.")
+		if host == wHost {
+			return true
+		}
+		if suffix, err := publicsuffix.EffectiveTLDPlusOne(wHost); err != nil || suffix == "" {
+			continue // a public suffix itself
+		}
+		if strings.HasSuffix(host, "."+wHost) {
 			return true
 		}
 	}

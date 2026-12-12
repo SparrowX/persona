@@ -7,12 +7,23 @@ import (
 
 // FeedItem is one item the hub inserted into an assistant conversation. Clients merge it with the transcript by At.
 type FeedItem struct {
-	ID           string          `json:"id"`
-	Conversation string          `json:"conversation"`
-	At           time.Time       `json:"at"`
-	Kind         string          `json:"kind"`
-	Ref          string          `json:"ref,omitempty"`
+	ID           string    `json:"id"`
+	Conversation string    `json:"conversation"`
+	At           time.Time `json:"at"`
+	Kind         string    `json:"kind"`
+	Ref          string    `json:"ref,omitempty"`
+	// TodoWriteSeq is the to-do write high-water mark when this task or plan item was published; older hubs omit it.
+	TodoWriteSeq uint64          `json:"todo_write_seq,omitempty"`
 	Body         json.RawMessage `json:"body,omitempty"`
+}
+
+// FeedNotice is the kind of a line the hub writes into a conversation. Its ref is the to-do id for a task notice, and
+// its body is a FeedNoticeBody. The web reads it in web/src/lib/feed.ts (feedNotice).
+const FeedNotice = "notice"
+
+// FeedNoticeBody is a notice's body.
+type FeedNoticeBody struct {
+	Text string `json:"text"`
 }
 
 // FeedEventType identifies a conversation feed broadcast.

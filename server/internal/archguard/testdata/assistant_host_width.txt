@@ -64,15 +64,18 @@ ownerwords/source     4    # embeds platform.Base
 ownerwords/triage     4    # embeds platform.Base
 todo/categories       4    # embeds platform.Base, platform.Routes
 workouts              4    # embeds platform.Base, platform.Routes
+botmuxowner           3    # embeds platform.Base, platform.Routes
 convattention         3    # embeds platform.Base, platform.SessionLookup
 exttranscribe         3    # embeds platform.Base
 memorymerge           3    # embeds platform.Base
 ownerwords            2    # embeds nothing
+sharedresources       2    # embeds platform.Base, platform.Routes
 task/supervision      2    # embeds platform.Base
 platform.SessionLookup 2   # one session as its machine lists it, raw or decorated (internal/assistant/platform)
 agentdays             1    # embeds platform.Base
 livecalls             1    # embeds platform.Base, platform.Routes
 platform.Routes       1    # the assistant's HTTP mux, as a component serves its own routes on it
 platform.Request      1    # what the request in front of the assistant says (its language)
+questionreads         1    # embeds platform.Base, platform.Routes
 savedplaces           0    # embeds platform.Base, platform.Routes
 settings              0    # embeds labsHost, tierHost, toolHost, approvalHost

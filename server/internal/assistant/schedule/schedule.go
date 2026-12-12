@@ -77,7 +77,7 @@ type Task struct {
 	FreshEachRun bool           `json:"fresh_each_run,omitempty"`
 	StateNote    *TaskStateNote `json:"state_note,omitempty"`
 	StateRunKey  string         `json:"-"`
-	// promptRunID is set only on the dispatched snapshot of a reference-only prompt.
+	// promptRunID identifies the injected message of this attempt, including in a reused conversation.
 	promptRunID string
 	// RunGrantBasis belongs only to the model/task snapshot consumed by this run, never the stored task.
 	RunGrantBasis string `json:"-"`
@@ -189,10 +189,12 @@ type Task struct {
 	DisabledAt time.Time `json:"disabled_at,omitempty"`
 	// LastRun is when the latest run started (the scheduler's own mark, saved before the run goes); LastStatus and
 	// LastError are set when a run is recorded. The views show them with their own run's time (lastShown).
-	LastRun       time.Time `json:"last_run,omitempty"`
-	LastSessionID string    `json:"last_session_id,omitempty"`
-	LastStatus    string    `json:"last_status,omitempty"` // of the last run: ok / failed / skipped
-	LastError     string    `json:"last_error,omitempty"`
+	LastRun       time.Time                      `json:"last_run,omitempty"`
+	LastSessionID string                         `json:"last_session_id,omitempty"`
+	LastPhase     assistantwire.ScheduleRunPhase `json:"last_phase,omitempty"`
+	LastPhaseAt   time.Time                      `json:"last_phase_at,omitzero"` // view only, for clients that understand nonterminal outcomes
+	LastStatus    string                         `json:"last_status,omitempty"`  // of the last run: ok / failed / skipped
+	LastError     string                         `json:"last_error,omitempty"`
 	// StatusRun is when the run that LastStatus and LastError describe started; zero: LastRun's (a task stored before
 	// it was kept). Stored, never sent: tasksView sends it as last_run (#10182).
 	StatusRun time.Time `json:"status_run,omitzero"`
@@ -322,6 +324,7 @@ func (t *Task) ended(status, errText string, of time.Time) {
 		of = t.LastRun
 	}
 	t.LastStatus, t.LastError, t.StatusRun = status, errText, of.UTC()
+	t.LastPhase = recordedPhase(ScheduleRun{}, status)
 }
 
 // LastShown is when the run that LastStatus and LastError describe started, the time every view shows with them:
@@ -436,26 +439,29 @@ type Followup struct {
 
 // ScheduleRun is one entry of the history: a task that ran, failed to start, or was skipped.
 type ScheduleRun struct {
-	TodoID                string                  `json:"todo_id,omitempty"` // one-off association, without a progress assessment
-	TodoProgress          *ScheduleTodoAssessment `json:"todo_progress,omitempty"`
-	Conversation          string                  `json:"conversation,omitempty"` // source / resumed / new
-	ConversationReason    string                  `json:"conversation_reason,omitempty"`
-	Execution             *TaskExecution          `json:"execution,omitempty"`
-	CompatibilityFallback string                  `json:"compatibility_fallback,omitempty"`
-	ID                    string                  `json:"id"`
-	Kind                  string                  `json:"kind"`   // routine / followup (Task.kind)
-	RefID                 string                  `json:"ref_id"` // the task's id
-	Title                 string                  `json:"title"`
-	Due                   time.Time               `json:"due"` // when it was meant to run (the tap for "Run now")
-	At                    time.Time               `json:"at"`  // when it ran
-	Status                string                  `json:"status"`
-	Error                 string                  `json:"error,omitempty"`
-	RunIfError            string                  `json:"run_if_error,omitempty"`
-	ConditionSkipped      bool                    `json:"condition_skipped,omitempty"`
-	OwnerSkipped          bool                    `json:"owner_skipped,omitempty"`
-	Manual                bool                    `json:"manual,omitempty"` // "Run now"
-	MachineID             string                  `json:"machine_id,omitempty"`
-	SessionID             string                  `json:"session_id,omitempty"`
+	TodoID                string                         `json:"todo_id,omitempty"` // one-off association, without a progress assessment
+	TodoProgress          *ScheduleTodoAssessment        `json:"todo_progress,omitempty"`
+	Conversation          string                         `json:"conversation,omitempty"` // source / resumed / new
+	ConversationReason    string                         `json:"conversation_reason,omitempty"`
+	Execution             *TaskExecution                 `json:"execution,omitempty"`
+	CompatibilityFallback string                         `json:"compatibility_fallback,omitempty"`
+	ID                    string                         `json:"id"`
+	Kind                  string                         `json:"kind"`   // routine / followup (Task.kind)
+	RefID                 string                         `json:"ref_id"` // the task's id
+	Title                 string                         `json:"title"`
+	Due                   time.Time                      `json:"due"` // when it was meant to run (the tap for "Run now")
+	At                    time.Time                      `json:"at"`  // when it ran
+	Phase                 assistantwire.ScheduleRunPhase `json:"phase,omitempty"`
+	OriginMachineID       string                         `json:"origin_machine_id,omitempty"`
+	OriginSessionID       string                         `json:"origin_session_id,omitempty"`
+	Status                string                         `json:"status"`
+	Error                 string                         `json:"error,omitempty"`
+	RunIfError            string                         `json:"run_if_error,omitempty"`
+	ConditionSkipped      bool                           `json:"condition_skipped,omitempty"`
+	OwnerSkipped          bool                           `json:"owner_skipped,omitempty"`
+	Manual                bool                           `json:"manual,omitempty"` // "Run now"
+	MachineID             string                         `json:"machine_id,omitempty"`
+	SessionID             string                         `json:"session_id,omitempty"`
 	// Retried: this run is the automatic retry after a failure (so a retry that fails again does not retry forever).
 	Retried bool `json:"retried,omitempty"`
 	// DeliveryUnknown: the send may have reached the agent without a conversation receipt; it also cancels older retries.
@@ -478,7 +484,7 @@ type ScheduleRun struct {
 	QuietAt  time.Time `json:"quiet_at,omitzero"`
 	// Of is when the scheduler started this run (the task's LastRun then; "Run now"'s tap): a run that finishes after a
 	// newer one started is history only, it does not overwrite the newer one's status (recordRun).
-	Of                time.Time `json:"-"`
+	Of                time.Time `json:"run_started_at,omitzero"`
 	backoffCode       string    // failure-site deterministic code carried to the record path; unexported, never serialized
 	emptyAnswer       bool      // the turn ended with an empty model answer (#26235); carried to the record path, never serialized
 	transientAttempt  int       // number of transient retries already performed for this occurrence; unexported
@@ -646,12 +652,12 @@ type taskDeletion struct {
 func (sc *Schedule) MissedRuns(since time.Time) []ScheduleRun {
 	var missed []ScheduleRun
 	for i, r := range sc.Runs {
-		if r.At.Before(since) || (r.Status != RunFailed && r.Status != RunSkipped) || r.Manual || r.ConditionSkipped || r.OwnerSkipped {
+		if r.Phase.Unresolved() || r.At.Before(since) || (r.Status != RunFailed && r.Status != RunSkipped) || r.Manual || r.ConditionSkipped || r.OwnerSkipped {
 			continue
 		}
 		recovered := false
 		for j, o := range sc.Runs {
-			if o.RefID == r.RefID && o.Status == RunOK &&
+			if o.RefID == r.RefID && o.Status == RunOK && !o.Phase.Unresolved() &&
 				(o.At.After(r.At) || (o.At.Equal(r.At) && j > i)) {
 				recovered = true
 				break
@@ -873,7 +879,7 @@ func (c *Component) SaveScheduleLocked(sc *Schedule, tasks []Task, addedRuns []S
 	dropEditedTaskGrants(sc.Tasks, tasks)
 	if st := c.host.Store(); st != nil {
 		if cas, ok := st.(settingRevisionCAS); ok {
-			return c.saveTasksAndRunsCASLocked(ctx, sc, cas, tasks, addedRuns)
+			return c.saveTasksAndRunsCASLocked(ctx, sc, cas, tasks, addedRuns, len(addedRuns) > 0)
 		}
 	}
 	if len(addedRuns) > 0 {
@@ -1787,7 +1793,9 @@ func (c *Component) DescribeScheduleScope(ctx context.Context, callerSpace strin
 		if t.waitsForReply(now) {
 			b.WriteString(", or earlier on a reply in " + t.WakeOn.label())
 		}
-		if t.LastStatus != "" {
+		if t.LastPhase.Unresolved() {
+			fmt.Fprintf(&b, ", last run %s %s", t.LastShown().In(loc).Format("01-02 15:04"), t.LastPhase)
+		} else if t.LastStatus != "" {
 			fmt.Fprintf(&b, ", last run %s %s", t.LastShown().In(loc).Format("01-02 15:04"), t.LastStatus)
 		}
 		if t.Repeat != RepeatOnce && !t.Until.IsZero() {
@@ -2884,7 +2892,8 @@ func (c *Component) RecordRun(r ScheduleRun) string {
 // recordRunResult is recordRun with whether this run's own streak notice was handled. A caller that already told the
 // user through the streak must not queue a second generic failure notice for the same run (#17289).
 func (c *Component) recordRunResult(r ScheduleRun) (string, bool) {
-	if r.TodoProgress != nil && (r.Status == RunSkipped || r.Status == RunFailed && r.SessionID == "") {
+	r.Phase = recordedPhase(r, r.Status)
+	if !r.Phase.Unresolved() && r.TodoProgress != nil && (r.Status == RunSkipped || r.Status == RunFailed && r.SessionID == "") {
 		r.TodoProgress = &ScheduleTodoAssessment{TodoID: r.TodoProgress.TodoID, State: "not_run", Reason: r.Error}
 	}
 	if r.ID == "" {
@@ -2900,6 +2909,7 @@ func (c *Component) recordRunResult(r ScheduleRun) (string, bool) {
 	if i := sc.IndexLocked(r.RefID); i >= 0 && (r.Of.IsZero() || !sc.Tasks[i].LastRun.After(r.Of)) {
 		t := &sc.Tasks[i]
 		t.ended(r.Status, r.Error, r.Of)
+		t.LastPhase = r.Phase
 		if r.SessionID != "" {
 			t.LastSessionID = r.SessionID
 		}
@@ -2915,13 +2925,8 @@ func (c *Component) recordRunResult(r ScheduleRun) (string, bool) {
 	r = sc.Runs[len(sc.Runs)-1]
 	// Work already happened. Keep its outcome and the run ID even when either write fails, so the watcher
 	// can still report the real result. Later writes retry the complete current lists under this lock.
-	_ = c.SaveLocked(sc, sc.Tasks)
-	if c.host.Store() != nil { // under the lock: two runs finishing together must not save their lists out of order
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := c.saveRunsLocked(ctx, sc); err != nil {
-			c.host.Logf("save schedule runs: %v", err)
-		}
-		cancel()
+	if err := c.saveRunStateLocked(sc); err != nil {
+		c.host.Logf("save schedule run: %v", err)
 	}
 	sc.Mu.Unlock()
 	c.host.SnapshotOld() // the routines' last outcomes in it changed
@@ -2966,10 +2971,30 @@ func (c *Component) UpdateRunResultMissing(r ScheduleRun, status, errText string
 		sc.Runs = trimRuns(sc.Runs, sc.Tasks)
 		i = len(sc.Runs) - 1
 	}
-	wasOK := sc.Runs[i].Status == RunOK
+	previous := sc.Runs[i]
+	phase := recordedPhase(r, status)
+	if status == RunOK && phase != assistantwire.ScheduleUnconfirmed {
+		phase = assistantwire.ScheduleSucceeded
+	}
+	// Only an identified late end can settle an unconfirmed observation. No
+	// delayed watcher can overwrite a skip or a result already confirmed.
+	confirmed := previous.Phase != "" && !previous.Phase.Unresolved()
+	if r.Phase != "" && confirmed && previous.Phase != phase && !r.DeliveryUnknown ||
+		previous.Phase == assistantwire.ScheduleUnconfirmed && phase != assistantwire.ScheduleUnconfirmed && r.Phase != phase {
+		sc.Mu.Unlock()
+		return false, nil
+	}
+	if r.Of.IsZero() {
+		r.Of = previous.Of
+	}
+	wasOK := previous.Status == RunOK && !previous.Phase.Unresolved()
+	sc.Runs[i].Phase = phase
 	sc.Runs[i].Status, sc.Runs[i].Error = status, errText
 	if r.DeliveryUnknown {
 		sc.Runs[i].DeliveryUnknown = true
+	} else if previous.DeliveryUnknown && previous.Phase == assistantwire.ScheduleUnconfirmed && !phase.Unresolved() && r.SessionID != "" {
+		sc.Runs[i].DeliveryUnknown = false
+		sc.Runs[i].MachineID, sc.Runs[i].SessionID = r.MachineID, r.SessionID
 	}
 	if r.Ended {
 		sc.Runs[i].Ended = true
@@ -2977,9 +3002,9 @@ func (c *Component) UpdateRunResultMissing(r ScheduleRun, status, errText string
 	if j := sc.IndexLocked(r.RefID); j >= 0 && (r.Of.IsZero() || !sc.Tasks[j].LastRun.After(r.Of)) {
 		task := &sc.Tasks[j]
 		switch {
-		case status == RunOK:
+		case phase == assistantwire.ScheduleSucceeded:
 			task.resetEmpty() // a real success ends the empty-answer streak
-		case status == RunFailed && r.emptyAnswer && !r.transientRetrying:
+		case phase == assistantwire.ScheduleFailed && r.emptyAnswer && !r.transientRetrying:
 			if task.failEmpty(time.Now(), c.emptyInputOf(context.Background(), *task)) {
 				// Automatic dispatch stops here: say so where the owner looks, once, instead of failing again.
 				errText = i18n.T(c.host.Lang(context.Background()), "assistant-schedule.empty_answer_paused",
@@ -2988,7 +3013,13 @@ func (c *Component) UpdateRunResultMissing(r ScheduleRun, status, errText string
 			}
 		}
 		task.ended(status, errText, r.Of)
-		schedulebackoff.Apply(&task.DeterministicFails, &task.FailureBackoffUntil, status, r.backoffCode, time.Now())
+		task.LastPhase = phase
+		if previous.DeliveryUnknown && !phase.Unresolved() && r.SessionID != "" {
+			task.LastSessionID = r.SessionID
+		}
+		if !phase.Unresolved() {
+			schedulebackoff.Apply(&task.DeterministicFails, &task.FailureBackoffUntil, status, r.backoffCode, time.Now())
+		}
 	}
 	var streakTask Task
 	var streakN int
@@ -2997,17 +3028,7 @@ func (c *Component) UpdateRunResultMissing(r ScheduleRun, status, errText string
 		streakTask, streakN, streak = StreakToldLocked(sc, i, wasOK) // a turn that ends in an error is a failed run too (schedule_streak.go)
 	}
 	streakRun := sc.Runs[i]
-	saveErr := c.SaveLocked(sc, sc.Tasks)
-	if c.host.Store() != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := c.saveRunsLocked(ctx, sc); err != nil {
-			c.host.Logf("save schedule runs: %v", err)
-			if saveErr == nil {
-				saveErr = err
-			}
-		}
-		cancel()
-	}
+	saveErr := c.saveRunStateLocked(sc)
 	sc.Mu.Unlock()
 	c.host.SnapshotOld()
 	c.BroadcastSchedule()
@@ -3117,9 +3138,9 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		return taskAttemptResult{err: c.SkipRun(run, ErrTaskBusy), handled: true}
 	}
 	defer c.sched.End(t.ID)
+	t, model, err := c.taskRunSnapshot(ctx, t)
 	run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
 	run.NoticeOriginSet = true
-	t, model, err := c.taskRunSnapshot(ctx, t)
 	run.Kind, run.Title = t.Kind(), t.Label()
 	if t.TodoID != "" && t.Repeat != RepeatOnce {
 		run.TodoProgress = &ScheduleTodoAssessment{TodoID: t.TodoID, State: "pending"}
@@ -3237,11 +3258,9 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 			t.MachineID, t.SessionID = ref.MachineID, ref.SessionID
 		}
 	}
-	if prefix, body := t.promptParts(); prefix != "" && strings.TrimSpace(body) == "" {
-		// Identical titles and references can occur in consecutive runs in the same chat.
-		run.ID = "run_" + randomHex(12)
-		t.promptRunID = run.ID
-	}
+	// Allocate before delivery so even identical consecutive prompts can be distinguished.
+	run.ID = "run_" + randomHex(12)
+	t.promptRunID = run.ID
 	isolateScheduledConversation(&t, c.mayBeMainNow(ctx))
 	c.host.RetargetFormerMainTask(ctx, &t, &run)
 	// Told it may end as nothing to report only where that can hold: not a briefing or a dashboard routine, and not in
@@ -3385,7 +3404,11 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 				return taskAttemptResult{err: errScheduledBusyDeferred, handled: true}
 			}
 			if !taskConversationUnavailable(err, t.RunSessionID) {
-				return taskAttemptResult{task: t, run: run, err: err, unknown: !preparationFailed && c.host.SendUnknown(err)}
+				unknown := !preparationFailed && c.host.SendUnknown(err)
+				if unknown {
+					run.OriginMachineID, run.OriginSessionID = t.RunMachineID, t.RunSessionID
+				}
+				return taskAttemptResult{task: t, run: run, err: err, unknown: unknown}
 			}
 			run.ConversationReason = "conversation_gone"
 			c.host.Logf("task %s into its conversation %s: %v; starting a new one", t.ID, textfmt.Short(t.RunSessionID), err)
@@ -3451,6 +3474,9 @@ func (c *Component) NotifyScheduleFailed(ctx context.Context, t Task, run Schedu
 	l := c.host.Lang(ctx)
 	name := t.LabelIn(l)
 	title := i18n.T(l, "assistant-schedule.run_failed", i18n.Args{"name": name})
+	if run.Phase.Unresolved() {
+		title = i18n.T(l, "assistant-schedule.run_unconfirmed", i18n.Args{"name": name})
+	}
 	src := cardScheduleFailed
 	if t.Facts || t.Report {
 		src = cardBriefFallback
@@ -3488,6 +3514,9 @@ func (c *Component) DeliverScheduleFailure(ctx context.Context, t Task, run Sche
 	if c.host.ExitRedact(ctx, name+"\n"+body, run.SessionID, t.Space) {
 		name, _ = c.host.RedactedNotice(ctx, l, t.Space)
 		title = i18n.T(l, "assistant-schedule.run_failed", i18n.Args{"name": name})
+		if run.Phase.Unresolved() {
+			title = i18n.T(l, "assistant-schedule.run_unconfirmed", i18n.Args{"name": name})
+		}
 	}
 	n := assistantwire.Notification{
 		SessionID: run.SessionID,
@@ -3506,7 +3535,11 @@ func (c *Component) DeliverScheduleFailure(ctx context.Context, t Task, run Sche
 	}
 	notifID := "ntf_" + randomHex(8)
 	n.ID = notifID
-	err := c.host.PushRoutine(ctx, src, n, t.ID, name, run.ID, assistantwire.NotificationRunStatus(run.Status), t.Space, true) // the task's own space: "" is the main one
+	status := assistantwire.NotificationRunStatus(run.Status)
+	if run.Phase.Unresolved() {
+		status = ""
+	}
+	err := c.host.PushRoutine(ctx, src, n, t.ID, name, run.ID, status, t.Space, true) // the task's own space: "" is the main one
 	return err == nil, err
 }
 
@@ -3696,6 +3729,10 @@ func (c *Component) startScheduledRunTracked(run ScheduleRun, t Task, m *assista
 	if !t.PushesOnlyAsked() {
 		c.host.NoteReportTurn(run.SessionID) // its answer is pushed however quick it was (#3438)
 	}
+	run.Phase = assistantwire.ScheduleAccepted
+	if m == nil {
+		run.Phase = assistantwire.ScheduleUnconfirmed
+	}
 	run.ID = c.RecordRun(run)
 	if m == nil || run.ID == "" {
 		c.EndRound(run.MachineID, run.SessionID, t.ID) // no watcher to see its turn end: its plans ask
@@ -3706,8 +3743,11 @@ func (c *Component) startScheduledRunTracked(run ScheduleRun, t Task, m *assista
 	c.RegisterFailureNoticeRun(t, run) // before the watcher: an earlier pending run orders a later outcome
 	var watch []ScheduledRunWatch
 	if dispatch != nil {
-		watch = []ScheduledRunWatch{{waitID: dispatch.waitID, token: dispatch.token, baseline: dispatch.baseline}}
-		if dispatch.waitID != "" {
+		if dispatch.waitID == "" {
+			if c.host.Store() != nil {
+				c.keepRunWatch(t, run, *m, dispatch)
+			}
+		} else {
 			dispatch.watching = true
 			wctx, cancel := context.WithTimeout(db.Background(context.Background()), 5*time.Second)
 			if err := c.markScheduledDispatchWatching(wctx, dispatch.waitID, dispatch.token, run, m.Name, t.promptRunID, t.QuietOK, t.StateRunKey, t.StateNote.Rev(), dispatch.baseline); err != nil {
@@ -3715,6 +3755,7 @@ func (c *Component) startScheduledRunTracked(run ScheduleRun, t Task, m *assista
 			}
 			cancel()
 		}
+		watch = []ScheduledRunWatch{{waitID: dispatch.waitID, token: dispatch.token, baseline: dispatch.baseline}}
 	}
 	go c.WatchScheduledRun(run, t, *m, watch...)
 }
@@ -3723,20 +3764,16 @@ func (c *Component) startScheduledRunTracked(run ScheduleRun, t Task, m *assista
 // deliberately has no retry path: the turn may still finish or may already have performed its side effects.
 func (c *Component) recordScheduledWatchUnknown(ctx context.Context, t Task, run ScheduleRun, m *assistantwire.Device) error {
 	body := i18n.T(c.host.Lang(ctx), "assistant-schedule.watch_unknown")
-	streak, err := c.UpdateRunResultMissing(run, RunFailed, body, true, t.PageID != "")
+	run.Phase = assistantwire.ScheduleUnconfirmed
+	_, err := c.UpdateRunResultMissing(run, RunFailed, body, true, true)
 	if err != nil {
 		return err
 	}
 	run.Status, run.Error = RunFailed, body
-	c.FinishScheduledTodo(ctx, t, run)
-	switch {
-	case t.PageID != "":
-		c.host.PageStatusChanged(t.PageID)
-	case failureNoticeTracked(t, run):
-		c.SettleFailureNoticeFailure(ctx, t, run, body, streak)
-	case !streak:
-		c.NotifyScheduleFailed(ctx, t, run, m, body)
+	if failureNoticeTracked(t, run) {
+		c.SettleFailureNoticeNeutral(t, run)
 	}
+	c.NotifyScheduleFailed(ctx, t, run, m, body)
 	return nil
 }
 
@@ -3763,7 +3800,22 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 			waitID = ""
 		}
 	}
-	ended, ran := c.WaitTurnEndTracked(ctx, m.ID, run.SessionID, nil, watch.rebuilt, watch.baseline)
+	var working func(proto.Session)
+	if run.Phase == assistantwire.ScheduleAccepted {
+		// The session can start before its prompt is readable. Check each new
+		// revision until it can be attributed, then stop reading for progress.
+		var observed, checked bool
+		var revision int64
+		var updated time.Time
+		working = func(row proto.Session) {
+			if observed || checked && row.Rev == revision && row.UpdatedAt.Equal(updated) {
+				return
+			}
+			checked, revision, updated = true, row.Rev, row.UpdatedAt
+			observed = c.markRunWorking(ctx, run, t.StateRunKey)
+		}
+	}
+	ended, ran := c.waitRunTurn(ctx, m.ID, run.SessionID, nil, watch.rebuilt, watch.baseline, working)
 	if !ended {
 		if baseCtx.Err() != nil {
 			c.EndRound(m.ID, run.SessionID, t.ID)
@@ -3781,10 +3833,29 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 		c.EndRound(m.ID, run.SessionID, t.ID)
 		return
 	}
+	unconfirmed := func() {
+		run.Phase = assistantwire.ScheduleUnconfirmed
+		if _, err := c.UpdateRunResult(run, RunOK, "", true); err == nil {
+			finishWatch()
+		} else {
+			c.host.Logf("save unconfirmed scheduled run %s: %v", run.ID, err)
+		}
+		if failureNoticeTracked(t, run) {
+			c.SettleFailureNoticeNeutral(t, run)
+		}
+		c.EndRound(m.ID, run.SessionID, t.ID)
+	}
 	text := c.LastTurnAPIError(ctx, m.ID, run.SessionID)
 	failedSession, hasSession := c.ownSession(ctx, m.ID, run.SessionID)
 	if text == "" && hasSession {
 		text = failedSession.TurnError
+	}
+	if text != "" && run.Phase != "" {
+		// Never replay the schedule for an error belonging to a later input.
+		if items, read := c.host.LastTurnItems(ctx, m.ID, run.SessionID); read && len(items) > 0 && items[0].Role == "user" && items[0].Kind == proto.KindText && !matchesRun(items, run, t.StateRunKey) {
+			unconfirmed()
+			return
+		}
 	}
 	run.emptyAnswer = text != "" && emptyAnswerFailure(failedSession, hasSession, text)
 	if text == "" {
@@ -3799,25 +3870,41 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 		}
 	}
 	if text == "" {
-		c.UpdateRun(run, RunOK, "") // terminal success: the record path resets the deterministic backoff
-		if t.PageID != "" {
-			c.host.PageStatusChanged(t.PageID)
-		}
-		if t.Facts {
-			c.host.BriefReached(run.SessionID) // the briefing is in its conversation, whether or not a push follows
-		}
+		var settlement watchSettlement
 		if t.StateRunKey != "" && hasSession {
-			var settlement watchSettlement
 			failedSession, settlement = c.finishTaskStateRun(ctx, t, run, m.ID, failedSession) // may wait for background work or a merged continuation
 			c.logWatchSettlement(run, t.StateRunKey, settlement)
 		} else {
 			c.logWatchSettlement(run, t.StateRunKey, watchSettlement{exitReason: "turn_ended", promptStatus: promptStatusNotRead})
 		}
-		c.FinishScheduledTodo(ctx, t, run)
+		if baseCtx.Err() != nil {
+			c.EndRound(m.ID, run.SessionID, t.ID)
+			return // leave a durable watch for the next manager
+		}
+		var quiet quietRunCall
+		var verifiedQuiet bool
 		if hasSession {
-			if call, quiet := c.QuietRunTurn(ctx, m.ID, failedSession); quiet && call.Task == t.ID {
-				c.RecordQuietRun(run, call, m.ID, failedSession) // nothing to report: quiet in the history (#20495)
-			}
+			quiet, verifiedQuiet = c.QuietRunTurn(ctx, m.ID, failedSession)
+			verifiedQuiet = verifiedQuiet && quiet.Task == t.ID
+		}
+		// A verified quiet tool result belongs to its live round even when
+		// automated messages joined that turn. Other turns need a native end.
+		if run.Phase != "" && (settlement.exitReason != "" && settlement.exitReason != "turn_ended" ||
+			!verifiedQuiet && (!hasSession || !c.runSucceeded(ctx, run, failedSession, t.StateRunKey))) {
+			unconfirmed()
+			return
+		}
+		c.UpdateRun(run, RunOK, "")
+		run.Phase = assistantwire.ScheduleSucceeded
+		if t.PageID != "" {
+			c.host.PageStatusChanged(t.PageID)
+		}
+		if t.Facts {
+			c.host.BriefReached(run.SessionID)
+		}
+		c.FinishScheduledTodo(ctx, t, run)
+		if verifiedQuiet {
+			c.RecordQuietRun(run, quiet, m.ID, failedSession)
 		}
 		if failureNoticeTracked(t, run) {
 			// NeedsYou and a session that can no longer be read are not completed successes.
@@ -3832,6 +3919,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 		return
 	}
 	// Its turn failed: end the live round before any retry delay, so a later turn is not taken for this round.
+	run.Phase = assistantwire.ScheduleFailed
 	failureExit := "turn_error"
 	if hasSession {
 		switch failedSession.Status {
@@ -4164,7 +4252,15 @@ func RetryCancelled(cur Task, found bool, failed ScheduleRun, runs []ScheduleRun
 func silentRun(items []proto.Item, t Task, ran bool) bool {
 	_, items = splitLastTurn(items)
 	_, body := t.promptParts()
-	return scheduledrun.SilentRun(items, t.promptRunID, body, ran)
+	// Older nodes can omit provenance on plain text. Preserve exact-prompt
+	// verification there, but never treat a different tagged input as ours.
+	id := t.promptRunID
+	if body != "" && len(items) > 0 {
+		if src := prompts.ItemSource(items[0]); src == nil || src.ScheduleRunID == "" {
+			id = ""
+		}
+	}
+	return scheduledrun.SilentRun(items, id, body, ran)
 }
 
 // TurnPollInterval is how often waitTurnEnd reads the turn (turnPoll shortens it in tests, for the same reason as
@@ -4180,14 +4276,21 @@ func (c *Component) WaitTurnEnd(ctx context.Context, machine, sid string) (ended
 	return c.WaitTurnEndTracked(ctx, machine, sid, nil, false)
 }
 
-type scheduledRunTurnHost struct{ s *Component }
+type scheduledRunTurnHost struct {
+	s       *Component
+	working func(proto.Session)
+}
 
 func (h scheduledRunTurnHost) LastItem(ctx context.Context, machine, sid string) (proto.Item, bool) {
 	return h.s.lastItem(ctx, machine, sid)
 }
 
 func (h scheduledRunTurnHost) Session(ctx context.Context, machine, sid string) (proto.Session, bool) {
-	return h.s.ownSession(ctx, machine, sid)
+	row, ok := h.s.ownSession(ctx, machine, sid)
+	if ok && h.working != nil && !row.Starting && len(row.Queued) == 0 && (row.Status == proto.StatusWorking || row.State == proto.StateWorking && !row.BackgroundWorking) {
+		h.working(row)
+	}
+	return row, ok
 }
 
 func (h scheduledRunTurnHost) MidTurnTail(ctx context.Context, machine, sid string) ([]proto.Item, bool) {
@@ -4209,15 +4312,19 @@ func (h scheduledRunTurnHost) TransientRetryPending(ctx context.Context, machine
 }
 
 func (c *Component) WaitTurnEndTracked(ctx context.Context, machine, sid string, onReady func(), rebuilt bool, baselines ...scheduledrun.Baseline) (ended, ran bool) {
-	poll := TurnPollInterval
-	if c.turnPoll > 0 {
-		poll = c.turnPoll
-	}
 	var baseline scheduledrun.Baseline
 	if len(baselines) > 0 {
 		baseline = baselines[0]
 	}
-	watcher := scheduledrun.NewTurnWatcher(scheduledRunTurnHost{c}, poll, rebuilt, baseline, TurnDurationKind)
+	return c.waitRunTurn(ctx, machine, sid, onReady, rebuilt, baseline, nil)
+}
+
+func (c *Component) waitRunTurn(ctx context.Context, machine, sid string, onReady func(), rebuilt bool, baseline scheduledrun.Baseline, working func(proto.Session)) (bool, bool) {
+	poll := TurnPollInterval
+	if c.turnPoll > 0 {
+		poll = c.turnPoll
+	}
+	watcher := scheduledrun.NewTurnWatcher(scheduledRunTurnHost{c, working}, poll, rebuilt, baseline, TurnDurationKind)
 	return watcher.Wait(ctx, machine, sid, onReady)
 }
 
@@ -4281,8 +4388,12 @@ func (c *Component) LastTurnAPIError(ctx context.Context, machine, sid string) s
 	if err := c.host.Call(cctx, machine, assistantwire.DeviceSessionItems, map[string]any{"session_id": sid, "limit": 8, "lazy_images": true}, &res); err != nil {
 		return ""
 	}
-	for i := len(res.Items) - 1; i >= 0; i-- {
-		it := res.Items[i]
+	return turnAPIError(res.Items)
+}
+
+func turnAPIError(items []proto.Item) string {
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
 		if it.Role != "assistant" && it.Kind != "" && it.Kind != "text" {
 			continue
 		}
@@ -4602,6 +4713,12 @@ func (c *Component) ScheduleRoutes() {
 			return
 		}
 		tasks := c.TasksView(i18n.With(r.Context(), c.host.RequestLang(r)), taskTagFilter(r.URL.Query().Get("tag")))
+		for i := range tasks {
+			if tasks[i].LastPhase.Unresolved() {
+				tasks[i].LastPhaseAt = tasks[i].LastRun
+				tasks[i].LastRun, tasks[i].LastStatus, tasks[i].LastError = time.Time{}, "", ""
+			}
+		}
 		if !requestrole.Full(r) {
 			for i := range tasks {
 				tasks[i].CanSkipNext, tasks[i].SkipNextToken = false, ""
@@ -4929,7 +5046,7 @@ func (c *Component) ScheduleRoutes() {
 				runs[i].Error = quietBriefingReason(lang)
 			}
 		}
-		apierr.WriteJSON(w, map[string]any{"runs": runs})
+		apierr.WriteJSON(w, historyResponse(runs))
 	})
 
 	// The two lists app builds from before 2026-10-31 read and write (a task's JSON is a superset of both):

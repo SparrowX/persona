@@ -76,6 +76,14 @@ final class TodoStore {
     /// The hub-wide to-do revision the rows held are current at (#13804): from the list's own header, or a revision
     /// read made before the list read that landed. nil: not known, and the next push reads the list.
     @ObservationIgnored private(set) var revision: String?
+    /// The to-do write high-water mark of the last list answer; 0 from an older hub.
+    private(set) var syncedWriteSeq: UInt64 = 0
+    /// Unknown ids for which an explicit full refetch completed: the legacy-hub grace path may call them gone.
+    private(set) var legacyRefetchDone: Set<String> = []
+    /// Changes on every confirmation, including a second read whose set membership did not change.
+    private(set) var legacyRefetchVersion = 0
+    @ObservationIgnored private var missingFirstSeen: [String: Date] = [:]
+    @ObservationIgnored private var missingEnsures: [String: Task<Void, Never>] = [:]
     /// The revision a pushed read was told before it read the list, and how many reads had begun then: a read begun
     /// after that is at least as new, when its answer names none of its own.
     @ObservationIgnored private var revisionAsked: (tag: String, readsBefore: Int)?
@@ -400,6 +408,12 @@ final class TodoStore {
         pushAPI = nil
         revision = nil
         revisionAsked = nil
+        syncedWriteSeq = 0
+        legacyRefetchDone = []
+        legacyRefetchVersion = 0
+        missingFirstSeen = [:]
+        for task in missingEnsures.values { task.cancel() }
+        missingEnsures = [:]
         activeReadRevision = nil
         loading = false
         changingSpaces = false
@@ -526,10 +540,50 @@ final class TodoStore {
         await reload(api: injected).value
     }
 
-    /// Manual refresh shares an eligible read, without starting a parallel GET or adding delay.
-    func refresh(api: APIClient? = nil) async {
-        let staleRead = activeReadRevision.map { $0 != mutationRevision } ?? false
+    /// Manual refresh shares an eligible read; `afterCurrent` starts another read when an older one is in flight.
+    func refresh(api: APIClient? = nil, afterCurrent: Bool = false) async {
+        let staleRead = afterCurrent || activeReadRevision.map { $0 != mutationRevision } ?? false
         await reads.refresh(afterCurrent: staleRead) { [self] in await fetch(api: api) }
+    }
+
+    /// How long since this unknown id was first asked for; zero when it has not been tracked.
+    func missingElapsed(_ id: String) -> TimeInterval {
+        missingFirstSeen[id].map { Date().timeIntervalSince($0) } ?? 0
+    }
+
+    /// A plan/feed named a to-do the held list lacks: bypass the pushed-read backoff and read now, coalesced per id.
+    /// Old hubs send no water mark, so a second explicit read after the grace window confirms the absence.
+    func ensureTodo(_ id: String, writeSeq: UInt64? = nil) {
+        guard !id.isEmpty, byID[id] == nil, missingEnsures[id] == nil else { return }
+        if missingFirstSeen[id] == nil { missingFirstSeen[id] = Date() }
+        missingEnsures[id] = Task { [self] in
+            defer { missingEnsures[id] = nil }
+            for attempt in 1...2 {
+                let readBefore = readAt
+                await refresh(afterCurrent: true)
+                guard readAt != readBefore, !Task.isCancelled, byID[id] == nil else { return }
+                // A request that began before this id was named may return an older water mark: take one fresh read.
+                if let required = writeSeq, required > 0, syncedWriteSeq > 0, syncedWriteSeq < required, attempt == 1 {
+                    continue
+                }
+                break
+            }
+            guard !Task.isCancelled, byID[id] == nil else { return }
+            legacyRefetchDone.insert(id)
+            legacyRefetchVersion &+= 1
+            guard writeSeq == nil || syncedWriteSeq == 0 else { return }
+            let waited = Date().timeIntervalSince(missingFirstSeen[id] ?? Date())
+            if waited < DispatchedTasks.todoLegacyGrace {
+                try? await Task.sleep(for: .seconds(DispatchedTasks.todoLegacyGrace - waited))
+                guard !Task.isCancelled, byID[id] == nil else { return }
+                let secondBefore = readAt
+                await refresh(afterCurrent: true)
+                if readAt != secondBefore, byID[id] == nil {
+                    legacyRefetchDone.insert(id)
+                    legacyRefetchVersion &+= 1
+                }
+            }
+        }
     }
 
     private func confirmWrite(api: APIClient) async {
@@ -568,8 +622,13 @@ final class TodoStore {
             // when neither (the next push reads the list).
             let asked = revisionAsked.flatMap { readNumber > $0.readsBefore ? $0.tag : nil }
             revision = answer.revision ?? asked
+            if let writeSeq = answer.writeSeq { syncedWriteSeq = writeSeq }
             if asked != nil { revisionAsked = nil }
             let list = page.list ?? []
+            for row in list {
+                missingFirstSeen.removeValue(forKey: row.id)
+                legacyRefetchDone.remove(row.id)
+            }
             isSupported = true
             spacesSupported = TodosLogic.supportsSpaces(list)
             let at = v1.now()

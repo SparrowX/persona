@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -45,6 +44,9 @@ func TestLogicalQueueSettlesOnlyConfirmedStartupRefusals(t *testing.T) {
 	}{
 		{"startup failed", &rpc.Error{Code: "assistant_start_failed", Message: "process could not start", Data: json.RawMessage(`{"delivered": "none"}`)}, true},
 		{"writer busy", &rpc.Error{Code: "codex_writer_busy", Message: "thread already has an active writer", Data: json.RawMessage(`{"delivered":"none"}`)}, true},
+		{"legacy writer", &rpc.Error{Message: "codex: thread example already has an active writer (-32600)"}, true},
+		{"writer without data", &rpc.Error{Code: "codex_writer_busy"}, true},
+		{"unrelated invalid request", &rpc.Error{Message: "codex: invalid input (-32600)"}, false},
 		{"transport timeout", context.DeadlineExceeded, false},
 		{"unknown delivery with nested detail", &rpc.Error{Code: "codex_writer_busy", Data: json.RawMessage(`{"delivered":"unknown","detail":{"delivered":"none"}}`)}, false},
 		{"delivery unknown code", &rpc.Error{Code: "delivery_unknown", Data: json.RawMessage(`{"delivered":"none"}`)}, false},
@@ -95,7 +97,6 @@ func TestLogicalQueueSettlesOnlyConfirmedStartupRefusals(t *testing.T) {
 				}
 			}
 			first, ok := undeliveredByID(logicalUndeliveredFor(t, s, machine, session), "first")
-			t.Logf("dispatches=%v receipt checks=%d", sends, receipts)
 			if tc.refused {
 				if sends["first"] != 1 || sends["later"] != 1 || receipts != 0 {
 					t.Fatalf("confirmed refusal did not release the queue: sends=%v receipt checks=%d", sends, receipts)
@@ -338,8 +339,8 @@ func TestLogicalUnconfirmedInputExpiresReleasesQueueAndRetriesOnce(t *testing.T)
 		t.Fatalf("expired input not kept for its owner: %+v", list)
 	}
 	row = proto.Session{State: proto.StateIdle, Undelivered: &list}
-	if got := logicalDeliveryState(row); got != proto.StateNeedsYou {
-		t.Fatalf("expired input does not ask its owner: %s", got)
+	if got := logicalDeliveryState(row); got != proto.StateIdle {
+		t.Fatalf("expired input changed idle state to %s", got)
 	}
 	c, _ = d.LogicalConversation(ctx, "server", "side-chat")
 	if c.Switch != nil {
@@ -433,52 +434,11 @@ func TestLogicalExpiredInputDeleteIsAuditedAndIdempotent(t *testing.T) {
 	}
 }
 
-func TestLogicalUndeliveredMessagesSayWhyAndWhere(t *testing.T) {
-	at := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
-	in := func(machine, session, id, state string) db.ConversationUndeliveredInput {
-		return db.ConversationUndeliveredInput{LogicalMachine: machine, LogicalSession: session, Input: db.ConversationInput{ClientMsgID: id, State: state, ClaimedAt: at}, Text: id, CreatedAt: at, ExpiredAt: at.Add(time.Minute)}
-	}
-	switching := in("m", "b", "q2", "queued")
-	switching.SwitchPending = true
-	got := logicalUndeliveredMessages(i18n.Lang("en"), []db.ConversationUndeliveredInput{
-		in("m", "a", "old", db.ConversationInputExpired), in("m", "a", "head", "in_doubt"), in("m", "a", "q1", "queued"), in("m", "a", "q2", "queued"),
-		switching,
-	}, 2*time.Minute)
-	a := got[[2]string{"m", "a"}]
-	if len(a) != 4 || a[0].Reason != proto.UndeliveredReceiptExpired || a[0].State != proto.UndeliveredFailed || !a[0].Since.Equal(at.Add(time.Minute)) {
-		t.Fatalf("expired: %+v", a)
-	}
-	if a[1].Reason != proto.UndeliveredAwaitingReceipt || a[1].Behind != 2 || !a[1].Deadline.Equal(at.Add(2*time.Minute)) {
-		t.Fatalf("head: %+v", a[1])
-	}
-	if a[2].Reason != proto.UndeliveredBehindUnconfirmed || a[2].BlockedBy != "head" || a[2].Ahead != 1 || a[3].Ahead != 2 {
-		t.Fatalf("queued behind: %+v %+v", a[2], a[3])
-	}
-	if b := got[[2]string{"m", "b"}]; len(b) != 1 || b[0].Reason != proto.UndeliveredSwitchPending || b[0].Ahead != 0 {
-		t.Fatalf("switching: %+v", b)
-	}
-	for _, m := range append(a, got[[2]string{"m", "b"}]...) {
-		if m.Error == "" || strings.HasPrefix(m.Error, "assistant-undelivered.") || !m.Reason.Valid() {
-			t.Fatalf("line missing for %+v", m)
-		}
-	}
+func TestLogicalInputDeadlineBounds(t *testing.T) {
 	if _, ok := logicalInputDeadlineFrom("10s"); ok {
 		t.Fatal("deadline below its floor accepted")
 	}
 	if d, ok := logicalInputDeadlineFrom("3m"); !ok || d != 3*time.Minute {
 		t.Fatal("deadline override refused")
-	}
-}
-
-func TestLogicalDeliveryStateLeavesOtherRowsAlone(t *testing.T) {
-	kept := []proto.UndeliveredMessage{{ID: "k", State: proto.UndeliveredFailed}} // #10194's kept message: no reason
-	for _, row := range []proto.Session{{State: proto.StateIdle}, {State: proto.StateIdle, Undelivered: &kept}} {
-		if got := logicalDeliveryState(row); got != proto.StateIdle {
-			t.Fatalf("row changed: %s", got)
-		}
-	}
-	waiting := []proto.UndeliveredMessage{{ID: "w", State: proto.UndeliveredWaiting, Reason: proto.UndeliveredQueued}}
-	if got := logicalDeliveryState(proto.Session{State: proto.StateNeedsYou, Undelivered: &waiting}); got != proto.StateNeedsYou {
-		t.Fatalf("needs-you lowered to %s", got)
 	}
 }

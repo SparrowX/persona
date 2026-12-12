@@ -108,6 +108,9 @@ func (c *Component) applySOTASurface(ctx context.Context, scene toolfold.Scene, 
 	if err != nil && !errors.Is(err, errDatabaseUnavailable) {
 		c.logf("capability pinning: read compact surface: %v", err)
 	}
+	// The compact surface advertises the canonical task_* tools. Attribute pins saved under the
+	// legacy todo_* names to them so an upgraded owner's choice keeps working at runtime.
+	p = p.canonicalTaskPins()
 	var hints []assistantwire.SOTALoadingHint
 	for _, tool := range tools {
 		mode := p.mode(capabilityKey{assistantwire.CapabilityTool, tool.Name}, scene)

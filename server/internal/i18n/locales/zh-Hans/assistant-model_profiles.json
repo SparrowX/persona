@@ -65,5 +65,11 @@
   "err_live_role_not_found": "未找到协作角色 {tier}。可用角色：{tiers}。",
   "err_role_taken": "已有角色使用标识 {tier}。",
   "err_roles_disabled": "请在「设置 › 实验室」打开「协作角色」后再使用此功能。",
-  "candidate_policy_balanced": "均衡池：各家按剩余额度公平分配"
+  "candidate_policy_balanced": "均衡池：各家按剩余额度公平分配",
+  "err_role_delegation_mode": "角色 {tier} 的委派方式 {mode} 无效。请使用 prefer 或 always。",
+  "err_role_system_constraint": "督办巡检角色不能设为只读，也不能始终委派工作。",
+  "err_role_readonly_permission": "角色 {tier} 是只读的，权限模式只能是 plan 或只读（或留空），不能是 {mode}。",
+  "err_role_readonly_write": "角色 @{tier} 是只读的，不能以 {request} 启动。请按只读（plan）派发，或选择可写入的角色。未启动任何 Agent。",
+  "role_readonly": "只读角色",
+  "role_always_delegate": "始终委派"
 }

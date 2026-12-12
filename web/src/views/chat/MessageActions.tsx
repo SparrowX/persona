@@ -443,7 +443,9 @@ export function MessageActions({
           // a selection inside the message (the browser's menu copies it), a link, a picture or code: the browser's own
           const sel = getSelection();
           if (sel && !sel.isCollapsed && sel.anchorNode && e.currentTarget.contains(sel.anchorNode)) return;
-          if ((e.target as Element).closest?.("a, img, pre")) return;
+          // The Mac shell also offers playback and Finder on the inline video itself.
+          const target = e.target as Element;
+          if (target.closest?.("a, img, pre") || (window.personaDesktop?.platform === "darwin" && target.closest?.("video"))) return;
           e.preventDefault();
           openAt(e.clientX, e.clientY);
         }}

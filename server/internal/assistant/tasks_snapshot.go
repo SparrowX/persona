@@ -76,7 +76,7 @@ func snapshotFailedStartsWithConfig(failed []Todo, all []listedTodo, now time.Ti
 	facts := make([]projection.Facts, len(all))
 	for i := range all {
 		facts[i] = projectionFacts(all[i], nil, loc)
-		applyTodosV2FactsConfig(&facts[i], cfg)
+		applyTodoProjectionSettings(&facts[i], cfg)
 	}
 	views := projection.Views(facts, now)
 	viewByID := make(map[string]assistantwire.TodoSummary, len(all))
@@ -88,7 +88,7 @@ func snapshotFailedStartsWithConfig(failed []Todo, all []listedTodo, now time.Ti
 		v, ok := viewByID[t.ID]
 		if !ok {
 			f := projectionFacts(listedTodo{Todo: t}, nil, loc)
-			applyTodosV2FactsConfig(&f, cfg)
+			applyTodoProjectionSettings(&f, cfg)
 			v = projection.View(f, now)
 		}
 		if projectionViewCountsAsOpen(v) {
@@ -501,7 +501,7 @@ func snapshotDoneRuleWithConfig(t Todo, agents []proto.Session, ask *todoAsk, de
 		sessions[[2]string{c.MachineID, c.SessionID}] = c
 	}
 	f := projectionFacts(lt, sessions, loc)
-	applyTodosV2FactsConfig(&f, cfg)
+	applyTodoProjectionSettings(&f, cfg)
 	view := projection.View(f, now)
 	return todoTriageFromProjectionView(lt, view, lookup).Rule, view.CanWait
 }

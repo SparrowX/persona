@@ -24,6 +24,7 @@ class SettingsNavigationTest {
             SettingsPage.Notifications to "notify",
             SettingsPage.PhoneData to "phone",
             SettingsPage.Appearance to "style",
+            SettingsPage.InterfaceLayout to "interface-layout",
             SettingsPage.Devices to "devices",
             SettingsPage.About to "about",
             SettingsPage.Pairing to "pair",

@@ -309,10 +309,10 @@ func (s *Service) ownedTaskRepositoryLinkInputs(ctx context.Context, todo Todo, 
 	proven := map[string]bool{}
 	markNativePR := func(raw string) {
 		if raw != "" && repository.CheckLinkInput(repository.LinkInput{URL: raw}) == nil {
-			proven[canonicalReplyPR(raw)] = true
+			proven[repository.CanonicalPR(raw)] = true
 		}
 		for _, address := range taskRepositoryArtifactLinks([]proto.WorkArtifact{{Kind: "pr", Ref: raw}}, false) {
-			proven[canonicalReplyPR(address)] = true
+			proven[repository.CanonicalPR(address)] = true
 		}
 	}
 	pushed := map[string]string{}
@@ -361,7 +361,7 @@ func (s *Service) ownedTaskRepositoryLinkInputs(ctx context.Context, todo Todo, 
 	}
 	var proofErr error
 	if slices.ContainsFunc(urls, func(raw string) bool {
-		return !proven[canonicalReplyPR(raw)] && githubPROwnershipCandidate(raw)
+		return !proven[repository.CanonicalPR(raw)] && githubPROwnershipCandidate(raw)
 	}) {
 		if sess, ok := s.session(ctx, machine, session); ok && (sess.Cwd != "" || reportedPR != "") {
 			cwd := sess.Cwd
@@ -369,7 +369,7 @@ func (s *Service) ownedTaskRepositoryLinkInputs(ctx context.Context, todo Todo, 
 				cwd = pushCwd // a successful native push may run in another worktree
 			}
 			for _, candidate := range urls {
-				if proven[canonicalReplyPR(candidate)] || !githubPROwnershipCandidate(candidate) {
+				if proven[repository.CanonicalPR(candidate)] || !githubPROwnershipCandidate(candidate) {
 					continue
 				}
 				var result struct {
@@ -409,7 +409,7 @@ func (s *Service) ownedTaskRepositoryLinkInputs(ctx context.Context, todo Todo, 
 	var owned []string
 	var inputs []repository.LinkInput
 	for _, in := range links {
-		if proven[canonicalReplyPR(in.URL)] {
+		if proven[repository.CanonicalPR(in.URL)] {
 			owned = append(owned, in.URL)
 			inputs = append(inputs, in)
 		}
@@ -522,7 +522,7 @@ func (s *Service) importOwnedTaskRepositoryLinkDetails(ctx context.Context, todo
 	}
 	var accepted []acceptedReportLink
 	for _, in := range inputs {
-		canonical := canonicalReplyPR(in.URL)
+		canonical := repository.CanonicalPR(in.URL)
 		if in.Resolved != nil {
 			canonical = in.Resolved.Link.CanonicalURL
 		}

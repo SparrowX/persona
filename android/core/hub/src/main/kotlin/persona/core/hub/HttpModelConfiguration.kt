@@ -2,7 +2,10 @@ package persona.core.hub
 
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.api.*
+import java.io.IOException
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody
@@ -18,9 +21,31 @@ class HttpModelConfiguration internal constructor(
     })
 
     override suspend fun catalog(): ModelCatalog = try {
-        JsonCodec.decodeFromString(call(path(), "GET"))
+        JsonCodec.decodeFromString<ModelCatalog>(call(path(), "GET")).withSwitchAllGate()
     } catch (failure: HubFailure) {
         throw if (failure.status == 404) ModelConfigurationUnsupported() else failure
+    }
+
+    /**
+     * Only the inheritance catalog carries `switch_all` and `overrides_revision` (docs/assistant/model-config.md "Switch
+     * all models"); the plain one this screen lists never does, so without this Switch all models never shows (#30205).
+     * Take just those two fields from `?view=inheritance`, and keep it hidden when that read fails or an older hub
+     * leaves them out: the rest of the catalog still loads.
+     */
+    private suspend fun ModelCatalog.withSwitchAllGate(): ModelCatalog {
+        if (switchAll && !overridesRevision.isNullOrBlank()) return this
+        val gate = try {
+            JsonCodec.parseToJsonElement(call(path() + "?view=inheritance", "GET")) as? JsonObject
+        } catch (_: HubFailure) {
+            null
+        } catch (_: IOException) {
+            null
+        } catch (_: SerializationException) {
+            null
+        } ?: return this
+        val revision = (gate["overrides_revision"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        val offered = (gate["switch_all"] as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true"
+        return copy(overridesRevision = revision ?: overridesRevision, switchAll = offered && revision != null)
     }
 
     override suspend fun purpose(id: String): ModelPurposeDetail = try {

@@ -96,12 +96,10 @@ func (q HistoryQuery) Clamped() HistoryQuery {
 // A caller reads one in this order, since a paced page and an unreadable one are empty with More false too:
 //  1. Pace set: the source asked to wait (RetryAfterMS) or to stop for a person (Stop). The page never says the start
 //     was reached; the caller keeps what messages it holds and reads the same place again later (or stops).
-//  2. Unreadable: the account can no longer read the conversation (left, dissolved, gone: the source answers not
-//     found). Permanent, with no messages: the caller skips it and never counts it as a failure.
-//  3. Deferred: the source can read some of the conversation but this range is not available in its current read
-//     mode. The caller keeps its cursor, does not finish the conversation and waits until the read mode changes or a
-//     person asks to try deferred conversations again.
-//  4. Otherwise More false, or no messages, is the start of the conversation: there is nothing older, and Older is "".
+//  2. Deferred: retry the same query only when requested. Otherwise wait for a mode change or manual
+//     requeue, except for proven deleted ranges. Exclusion always blocks cached recovery.
+//  3. Unreadable: the account can no longer read the conversation. Skip without counting a failure.
+//  4. Otherwise More false, or no messages and no Older cursor, is the start of the conversation: there is nothing older, and Older is "".
 //
 // AtStart says the last.
 type HistoryPage struct {
@@ -121,14 +119,36 @@ type HistoryPage struct {
 	// Fill is the read mode that produced this page, when the source reports one (for example "local" or
 	// "ephemeral"). Empty: unknown; the caller keeps its last known mode.
 	Fill string `json:"fill,omitempty"`
+	// Retry asks for the same deferred query again. Remaining estimates unresolved positions for that
+	// query. Zero or absent gives no evidence of progress.
+	Retry     bool  `json:"retry,omitempty"`
+	Remaining int64 `json:"remaining,omitempty"`
+	// ProvenLo and ProvenHi together certify a continuous inclusive interval of deleted
+	// positions on an empty history_around_incomplete page. Zero is a valid endpoint.
+	ProvenLo *int64 `json:"proven_lo,omitempty"`
+	ProvenHi *int64 `json:"proven_hi,omitempty"`
 	// Pace, when set, is the source asking the caller to slow down or stop (with or without messages).
 	Pace *Pace `json:"pace,omitempty"`
 }
 
 // AtStart says the page reached the start of the conversation: no pace, readable, not deferred, and nothing older
-// (More false or no messages). A paced, unreadable or deferred page is not the start, however empty.
+// (More false or an empty page without Older). A paced, unreadable or deferred page is not the start, however empty.
 func (p HistoryPage) AtStart() bool {
-	return p.Pace == nil && !p.Unreadable && !p.Deferred && (!p.More || len(p.Messages) == 0)
+	return p.Pace == nil && !p.Unreadable && !p.Deferred && (!p.More || len(p.Messages) == 0 && p.Older == "")
+}
+
+// Advances reports whether an empty page can cross deleted positions. Cursors here are opaque.
+// A positional reader additionally verifies the numeric direction before recording coverage.
+// Around has no directional boundary. A same-query retry always preserves the checkpoint.
+func (p HistoryPage) Advances(q HistoryQuery) bool {
+	if p.Pace != nil || p.Unreadable || len(p.Messages) != 0 || q.Around != "" ||
+		p.Deferred && (p.Retry || p.DeferredReason != "history_cursor_unknown") {
+		return false
+	}
+	if q.After != "" {
+		return p.Newer != "" && p.Newer != q.After
+	}
+	return p.More && p.Older != "" && p.Older != q.Before
 }
 
 // Pace is a source's word on how fast it may be read. RetryAfterMS: ask again no sooner than this (a 429 and its
@@ -152,6 +172,9 @@ type HistoryAnchorsQuery struct {
 	Cursor string `json:"cursor,omitempty"`
 	// Limit is a hint, as HistoryQuery.Limit.
 	Limit int `json:"limit,omitempty"`
+	// Fill is an optional anchor read mode hint (for example "local" for a fast local-only cache seed, only sent
+	// when the connector declares CapHistoryLocalAnchors).
+	Fill string `json:"fill,omitempty"`
 }
 
 // Check refuses a window that ends before it starts, or a negative limit (wrapping ErrQuery).
@@ -191,5 +214,7 @@ type HistoryAnchors struct {
 	Anchors []HistoryAnchor `json:"anchors,omitempty"`
 	Next    string          `json:"next,omitempty"`
 	More    bool            `json:"more,omitempty"`
-	Pace    *Pace           `json:"pace,omitempty"`
+	// Fill is the anchor read mode that produced this page (for example "local"), when the source reports one.
+	Fill string `json:"fill,omitempty"`
+	Pace *Pace  `json:"pace,omitempty"`
 }

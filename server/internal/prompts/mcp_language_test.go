@@ -37,7 +37,7 @@ func TestMCPLegacyBytes(t *testing.T) {
 	// MCP protocol folding meta-tools (#23568): synthesized by personad mcp, their definitions live under
 	// mcp/fold/ and are loaded like every other MCP prompt.
 	newTools = append(newTools, "persona_tools_search", "persona_tool_call")
-	newTools = append(newTools, "remain_silent", "task_dispatch", "agent_send_advanced", "space_local_review", "meeting_artifacts", "meeting_read_doc")
+	newTools = append(newTools, "remain_silent", "task_dispatch", "agent_send_advanced", "space_local_review", "meeting_artifacts", "meeting_read_doc", "channel_reply")
 	for _, name := range newTools {
 		if _, exists := expected[name]; exists {
 			t.Fatalf("%s is not a legacy tool", name)
@@ -67,6 +67,10 @@ func TestMCPRemainSilentGoldens(t *testing.T) {
 
 func TestMCPMeetingArtifactsAndReadDocGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_meeting_artifacts.json", "meeting_artifacts", "meeting_read_doc")
+}
+
+func TestMCPChannelReplyGoldens(t *testing.T) {
+	checkMCPLanguageGolden(t, "testdata/mcp_channel_reply.json", "channel_reply")
 }
 
 func TestMCPExpandEventGoldens(t *testing.T) {
@@ -243,6 +247,10 @@ func TestMCPLocalizationPreservesAuthoredToolsAndAliases(t *testing.T) {
 	if Tool("task_plan", "en").InputSchema[0] != '{' {
 		t.Fatal("caller mutated cached schema")
 	}
+}
+
+func TestMCPWaitUntilGoldens(t *testing.T) {
+	checkMCPLanguageGolden(t, "testdata/mcp_wait_until.json", "wait_until")
 }
 
 func TestMCPAgentCommunicationGoldens(t *testing.T) {

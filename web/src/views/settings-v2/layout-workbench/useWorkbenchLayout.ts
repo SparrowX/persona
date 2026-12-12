@@ -9,15 +9,30 @@ import {
   usePrivateUIPlacementsReadOnly,
   usePublicUIPlacements,
   usePublicUIPlacementsReadOnly,
+  type PublicPlacements,
 } from "../../../lib/ui-placements-client";
+import type { UIPlacementScope } from "../../../lib/ui-placements-wire";
 import { hasRecommendedPrivateSavedPrompts, resolvePrivateSavedPromptsRegion } from "../interface-layout-model";
 import { createWorkbenchProjection, selectFeedDomains, withNavigationPreferences } from "./projection";
 import type { WorkbenchNavigation } from "./useWorkbenchNavigation";
 
-export function useWorkbenchLayout({
-  formFactor, scopeMode, effectiveScope, activeRegionId, feedFilter,
-}: WorkbenchNavigation) {
+export interface PendingPublicPreview {
+  baseSnapshot: PublicPlacements;
+  scope: UIPlacementScope;
+  snapshot: PublicPlacements;
+}
+
+export function useWorkbenchLayout(
+  { formFactor, effectiveScope, activeRegionId, feedFilter }: WorkbenchNavigation,
+  pendingPreview: PendingPublicPreview | null = null,
+) {
   const snapshot = usePublicUIPlacements();
+  const displaySnapshot =
+    pendingPreview &&
+    pendingPreview.baseSnapshot === snapshot &&
+    pendingPreview.scope === effectiveScope
+      ? pendingPreview.snapshot
+      : snapshot;
   const readOnlyReason = usePublicUIPlacementsReadOnly();
   const privateSnapshot = usePrivateUIPlacements();
   const privateReadOnlyReason = usePrivateUIPlacementsReadOnly();
@@ -26,7 +41,8 @@ export function useWorkbenchLayout({
   const roster = useSyncExternalStore(onRoster, currentRoster);
   const shownManagerId = useShownManager();
   const assistantName = managerOf(roster, shownManagerId)?.name || "Persona";
-  const explicitPatchScope = scopeMode === "client" ? undefined : scopeMode;
+  // Always send explicit editingScope so changing previewViewport never reroutes writes (#28869 Phase 12-4).
+  const explicitPatchScope = effectiveScope;
 
   const publicWritable = !readOnlyReason && Boolean(snapshot);
   const privateWritable =
@@ -53,13 +69,13 @@ export function useWorkbenchLayout({
 
   const sidebarNavModified = useMemo(() => chosen(sidebarPrefs), [sidebarPrefs]);
 
-  const projectScope = useMemo(() => createWorkbenchProjection(snapshot), [snapshot]);
+  const projectScope = useMemo(() => createWorkbenchProjection(displaySnapshot), [displaySnapshot]);
   const projected = projectScope(effectiveScope, formFactor);
   const projection = useMemo(
     () => withNavigationPreferences(projected, overviewPrefs, sidebarNavModified),
     [projected, overviewPrefs, sidebarNavModified],
   );
-  const { resolvedRegions, regionsById, overviewModified } = projection;
+  const { resolvedRegions, visibleRegions, regionsById, overviewModified } = projection;
   const activeResolved = projection.activeRegion(activeRegionId);
   const activeRegion = activeResolved.region;
 
@@ -71,16 +87,16 @@ export function useWorkbenchLayout({
 
   const totalHiddenCount = useMemo(
     () =>
-      resolvedRegions.reduce(
+      visibleRegions.reduce(
         (sum, res) => sum + res.items.filter((entry) => entry.visibility === "hidden").length,
         0,
       ) + privateHiddenCount,
-    [privateHiddenCount, resolvedRegions],
+    [privateHiddenCount, visibleRegions],
   );
 
   const modifiedRegionCount = useMemo(
-    () => resolvedRegions.filter((res) => res.modified).length + (privateResolved.modified ? 1 : 0),
-    [privateResolved.modified, resolvedRegions],
+    () => visibleRegions.filter((res) => res.modified).length + (privateResolved.modified ? 1 : 0),
+    [privateResolved.modified, visibleRegions],
   );
 
   const feedDomains = useMemo(() => selectFeedDomains(resolvedRegions, feedFilter), [feedFilter, resolvedRegions]);
@@ -92,10 +108,10 @@ export function useWorkbenchLayout({
     (feedFilter === "hidden" && privateHiddenCount > 0);
 
   return {
-    snapshot, privateSnapshot, sidebarPrefs, overviewPrefs, shownManagerId, assistantName,
+    snapshot, displaySnapshot, privateSnapshot, sidebarPrefs, overviewPrefs, shownManagerId, assistantName,
     formFactor, effectiveScope, explicitPatchScope, readOnlyReason, privateReadOnlyReason,
     publicWritable, privateWritable, sidebarNavModified, overviewModified,
-    resolvedRegions, regionsById, activeResolved, activeRegion, privateResolved, previewPinnedSavedPrompts,
+    resolvedRegions, visibleRegions, regionsById, activeResolved, activeRegion, privateResolved, previewPinnedSavedPrompts,
     totalHiddenCount, modifiedRegionCount, feedDomains, showPrivateSavedPromptsInFeed,
   };
 }

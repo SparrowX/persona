@@ -13,7 +13,7 @@ func TestChannelMentionToneCard(t *testing.T) {
 	for lang, language := range map[string]string{"en": "English", "ja": "日本語", "zh-Hans": ""} {
 		t.Run(lang, func(t *testing.T) {
 			m := ChannelMessage{Persona: true, Name: "Example Chat", Owner: "Alex", Plain: true, Public: true, Language: language,
-				Chat: "Release chat", Text: "What changed?"}
+				Chat: "Release chat", Text: "What changed?", Anchor: "original-request"}
 			plain := RenderChannelMessage(m)
 			m.ToneCard = RenderToneCard(toneCardFixture(lang, true))
 			got := RenderChannelMessage(m)

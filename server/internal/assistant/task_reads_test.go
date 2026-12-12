@@ -36,9 +36,7 @@ func TestCoreTaskReadsShareTheTodoLedger(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
 		setSettings(t, e.s, func(v *Settings) { v.TasksKernel.state = labsOff })
 		clock := newFakeClock()
-		e.s.tpush.mu.Lock()
-		e.s.tpush.after = clock.After
-		e.s.tpush.mu.Unlock()
+		e.s.tpush.SetAfter(clock.After)
 		e.s.tview.mu.Lock()
 		e.s.tview.after = clock.After
 		e.s.tview.mu.Unlock()

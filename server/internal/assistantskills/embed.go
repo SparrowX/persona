@@ -57,7 +57,7 @@ type Selection struct {
 	WorkGuide         bool
 	WorkGuideFeatures nodeproto.WorkGuideFeatures
 	MachineOps        bool
-	SettingsV2        bool
+	SettingsSkill     bool
 }
 
 // builtinRule is how one built-in skill shares its name with an extension's skill and the user's (#16265). A built-in
@@ -180,7 +180,7 @@ func embeddedBuiltinNames(includeSettings bool) []string {
 
 // assistantBuiltinNames makes the settings guide available without claiming a name already in use.
 func (s Selection) assistantBuiltinNames(mine []string) []string {
-	return embeddedBuiltinNames(s.SettingsV2 && !containsFolded(mine, settingsSkillName) &&
+	return embeddedBuiltinNames(s.SettingsSkill && !containsFolded(mine, settingsSkillName) &&
 		!containsFolded(pluginNames(PluginDir()), settingsSkillName))
 }
 
@@ -472,7 +472,7 @@ func installBuiltins(dir string, mine []string, selection Selection) error {
 	if codexSkillDir(dir) {
 		guideLink = filepath.FromSlash(runtimeGuideLink)
 		settingsLink = filepath.FromSlash(settingsSkillLink)
-		selection.SettingsV2 = selection.SettingsV2 && settingsSkillInstalled(filepath.Dir(filepath.Join(dir, settingsLink)))
+		selection.SettingsSkill = selection.SettingsSkill && settingsSkillInstalled(filepath.Dir(filepath.Join(dir, settingsLink)))
 		if selection.WorkGuide {
 			selection.WorkGuide = WorkGuideInstalled(filepath.Dir(filepath.Join(dir, guideLink)))
 			// Older nodes drop unknown names from their inventory but leave symlinks.

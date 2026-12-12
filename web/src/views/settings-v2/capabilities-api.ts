@@ -7,7 +7,7 @@ import { MANAGER_HEADER } from "../../lib/manager-choice";
 export type CapabilityUsageKind = "tool" | "mcp_server" | "skill" | "cli_tool";
 export type CapabilityPinMode = "default" | "pinned" | "folded";
 export type CapabilityVisibility = "allowed" | "disabled";
-export type CapabilityLoadingState = "eager" | "folded" | "excluded";
+export type CapabilityLoadingState = "eager" | "folded" | "excluded" | "aggregate";
 export type CapabilityRecommendation = "pin" | "fold" | "none";
 export type CapabilityWindow = "7d" | "30d";
 export type CapabilityScene = "all" | "main" | "ordinary" | "space" | "leader";
@@ -20,7 +20,8 @@ function knownLoadingReason(value: unknown): CapabilityLoadingReason | undefined
 }
 
 export const CAPABILITY_WINDOWS: readonly CapabilityWindow[] = ["7d", "30d"];
-export const CAPABILITY_SCENES: readonly CapabilityScene[] = ["all", "main", "ordinary", "space", "leader"];
+/** Editable scenes come first; all is the read-only overview and stays last. */
+export const CAPABILITY_SCENES: readonly CapabilityScene[] = ["main", "leader", "ordinary", "space", "all"];
 
 export interface CapabilityUsageCounts {
   calls_total: number;
@@ -528,13 +529,14 @@ export async function inspectToolCapability(
         bytes: nonNegativeInt(p?.bytes),
       }))
     : [];
+  const fallbackState: CapabilityLoadingState = params.scene === "all" ? "aggregate" : "folded";
   return {
     kind: "tool",
     name: typeof res?.name === "string" && res.name ? res.name : params.name,
     source: typeof res?.source === "string" ? res.source : "",
     loading_scene: typeof res?.loading_scene === "string" ? res.loading_scene : (params.scene || "main"),
-    default_state: res?.default_state ?? "folded",
-    effective_state: res?.effective_state ?? "folded",
+    default_state: res?.default_state ?? fallbackState,
+    effective_state: res?.effective_state ?? fallbackState,
     pin_override: res?.pin_override ?? "default",
     sensitive_locked: Boolean(res?.sensitive_locked),
     loading_reason: knownLoadingReason(res?.loading_reason),
@@ -631,19 +633,21 @@ export function computeToolByteBreakdown(breakdown: CapabilityToolBytes): ToolBy
   });
 }
 
-/** Map a Capabilities scene selector to the backend ToolVisibility role (matching server tooltelemetry/catalog.go). */
-export function sceneToVisibilityRole(scene: CapabilityScene, loadingScene?: string): ToolVisibilityRole {
-  const effective = scene === "all" ? (loadingScene || "main") : scene;
-  switch (effective) {
+/**
+ * Map an editable Capabilities scene to the backend ToolVisibility role (matching server
+ * tooltelemetry/catalog.go). The read-only all-scenes overview has no role and never writes.
+ */
+export function sceneToVisibilityRole(scene: CapabilityScene): ToolVisibilityRole | undefined {
+  switch (scene) {
     case "space":
     case "ordinary":
       return "ordinary";
     case "leader":
       return "leader";
-    case "background":
-      return "background";
-    default:
+    case "main":
       return "main";
+    case "all":
+      return undefined;
   }
 }
 

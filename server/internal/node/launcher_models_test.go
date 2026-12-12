@@ -182,6 +182,8 @@ func testManagedClaudeWithNode(t *testing.T, setup string, ordinaryLaunch bool) 
 	if shellSetup {
 		shellBin := filepath.Join(home, "shell runtime", "bin")
 		link(node, filepath.Join(shellBin, "node"))
+		// The login shell may also expose a system Claude ahead of ~/.local/bin.
+		link(localClaude, filepath.Join(shellBin, "claude"))
 		wantPath = shellBin + ":" + loginShellPATH(t, serviceBin)
 		rc = `: > "$HOME/rc-ran"` + "\nexport PATH=" + shellQuote(shellBin) + `:"$PATH"` + "\n"
 	}
@@ -345,6 +347,8 @@ fixed() { LAUNCHER_MODEL=fixed-model command claude --model fixed-model "$@" }
 	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	t.Setenv("ZDOTDIR", home)
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	// macOS path_helper can put an installed CLI ahead of the fixtures in a login shell.
+	writeFile(t, filepath.Join(home, ".zprofile"), "export PATH=\"$HOME/bin:$PATH\"\n")
 	// The probe's login shell inherits this process's environment, and a runner started from an agent has the
 	// agent's model and effort there (Claude Code sets ANTHROPIC_MODEL, CLAUDE_CODE_EFFORT_LEVEL, ...): they would
 	// decide the fixture's default model and effort (#9113). t.Setenv restores each one afterwards.
@@ -401,6 +405,37 @@ func TestLauncherModelsRunsTheLauncher(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "args.txt")); err == nil {
 		t.Fatal("asked the CLI again")
+	}
+}
+
+func TestCodexModelProbePassesAppServerToExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX launcher scripts")
+	}
+	home := fakeCLIHome(t)
+	dir := filepath.Join(home, "CLI tools")
+	t.Setenv("SHELL", "/bin/zsh")
+	writeFile(t, filepath.Join(home, ".zshrc"), "export PATH=\"$HOME/CLI tools:$PATH\"\n")
+	for _, tc := range []struct{ label, name, command string }{
+		{"absolute", "codex", filepath.Join(dir, "codex")},
+		{"named wrapper", "custom-codex", filepath.Join(dir, "custom-codex")},
+		{"shell", "codex", "codex"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			writeExecutable(t, filepath.Join(dir, tc.name), `#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = app-server ] || { echo "unexpected arguments: $*" >&2; exit 1; }
+read -r line
+echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+read -r line
+read -r line
+echo '{"jsonrpc":"2.0","id":2,"result":{"data":[{"id":"example","model":"example"}]}}'
+`)
+			withCodexLaunchers(t, map[string][]string{tc.name: {tc.command}})
+			models, _, err := (&Node{}).listAgentModels(t.Context(), tc.name, "codex")
+			if err != nil || len(models) != 1 || models[0].ID != "example" {
+				t.Fatalf("models = %+v, err = %v", models, err)
+			}
+		})
 	}
 }
 

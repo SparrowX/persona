@@ -431,7 +431,7 @@ func checkHistoryChats(raw json.RawMessage) ([]connectorwire.HistoryChat, error)
 }
 
 // checkHistoryPage is archive.history's answer to q: messages oldest first, each once with an id and a date; an
-// unreadable conversation has none, and no more or cursor either; more needs messages and the cursor to go on from,
+// unreadable conversation has none, and no more or cursor either; more needs the cursor to go on from,
 // one that is not where it started (the hub would read the same page forever); no more has no older cursor. The start
 // of a conversation then reads the same whichever of the two a program says it with.
 func checkHistoryPage(q connectorwire.HistoryQuery, raw json.RawMessage) (connectorwire.HistoryPage, error) {
@@ -446,8 +446,11 @@ func checkHistoryPage(q connectorwire.HistoryQuery, raw json.RawMessage) (connec
 	if page.More && page.Older == "" {
 		is.add("more without an older cursor (the hub could not go on)")
 	}
-	if page.More && len(page.Messages) == 0 {
-		is.add("more on a page with no messages (an empty page is the start)")
+	if page.Retry && !page.Deferred {
+		is.add("retry without deferred")
+	}
+	if page.Remaining < 0 {
+		is.add("negative remaining")
 	}
 	if !page.More && page.Older != "" {
 		is.add("an older cursor without more (no more is the start, with nothing older)")

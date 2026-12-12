@@ -475,7 +475,7 @@ describe("Settings v2 System & Integrations pages", () => {
     }));
 
     installMockObservers(840);
-    act(() => patchAssistant({ machine_id: "mac-1", manager: "m-default", settings_v2: false }));
+    act(() => patchAssistant({ machine_id: "mac-1", manager: "m-default" }));
     history.replaceState(null, "", "/settings?tab=labs");
     await act(async () => {
       root.render(

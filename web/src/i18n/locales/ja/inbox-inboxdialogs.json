@@ -14,6 +14,7 @@
   "instruction_placeholder": "トーンや要点の調整を指示…",
   "instruction_label": "AI に修正を依頼",
   "rewrite": "書き直す",
+  "mode_label": "下書きの方法",
   "mode_quick": "クイック下書き",
   "mode_agent": "Agent に下書きを任せる",
   "agent_model_label": "下書きモデル",

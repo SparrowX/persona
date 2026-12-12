@@ -269,7 +269,7 @@ func (h taskWorkspaceHost) AskWaiting(ctx context.Context, task workspace.TraceT
 	if ask, ok := s.askCopy(todo.ID); ok && (decisionOpen(&ask, todo) || s.outsideBackingPending(todo.ID)) {
 		return true, ask.AskedAt
 	}
-	if a, ok := s.askTodoOf(ctx, todo.ID); ok && todo.DoneAt == nil && !a.ByDefault && a.AnsweredAt.IsZero() && a.DroppedAt.IsZero() && !a.held(time.Now()) {
+	if a, ok := s.askTodoOf(ctx, todo.ID); ok && todo.DoneAt == nil && !a.ByDefault && a.AnsweredAt.IsZero() && a.DroppedAt.IsZero() && !a.Held(time.Now()) {
 		return true, a.AskedAt
 	}
 	return false, time.Time{}

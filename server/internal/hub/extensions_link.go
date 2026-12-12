@@ -262,8 +262,11 @@ func (h *Hub) features() []string {
 	out = append(out, h.conversationTopicsFeatures()...)
 	out = append(out, h.assistantPagesFeatures()...)
 	out = append(out, h.taskContractsFeatures()...)
-	if h.managerCan(h.uiPlacementsOwner(), assistantwire.CapabilityUIPlacementsV1) {
+	if owner, presentation := h.placementManager(h.uiPlacementsOwner()); owner != nil {
 		out = append(out, assistantwire.CapabilityUIPlacementsV1)
+		if presentation {
+			out = append(out, assistantwire.CapabilityUIPlacementsEntryPresentationV1)
+		}
 	}
 	out = h.appendDefaultManagerFeatures(out)
 	if h.defaultManagerNames(assistantwire.CapabilityHealthTell) {
@@ -321,7 +324,7 @@ func (h *Hub) features() []string {
 		switch f {
 		case devicewire.CapabilityTerminalOutput, featureTerminalReplay:
 			continue // only the Hub's opt-in enables the local terminal protocol
-		case assistantwire.CapabilityUIPlacementsV1:
+		case assistantwire.CapabilityUIPlacementsV1, assistantwire.CapabilityUIPlacementsEntryPresentationV1:
 			continue // only the public owner's current Manager capability enables the Hub contract
 		case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles:
 			continue // reserved for negotiation with the live managers
@@ -369,7 +372,7 @@ func (h *Hub) appendDefaultManagerFeatures(out []string) []string {
 			switch f {
 			case devicewire.CapabilityTerminalOutput, featureTerminalReplay:
 				continue // keep the Hub's opt-in authoritative
-			case assistantwire.CapabilityUIPlacementsV1:
+			case assistantwire.CapabilityUIPlacementsV1, assistantwire.CapabilityUIPlacementsEntryPresentationV1:
 				continue // the default Manager does not determine the public layout capability
 			case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles:
 				continue // publish these from negotiated manager capabilities

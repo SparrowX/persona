@@ -634,29 +634,6 @@ func TestTaskLeaderListRefreshesAfterItsLink(t *testing.T) {
 	}
 }
 
-// The messages the leader and its workers are given.
-func TestTaskLeaderMessages(t *testing.T) {
-	for _, want := range []string{"you are the leader of this task", "task_plan", "default permission mode", "Persona · supervision", "task_review", "stop and ask the user"} {
-		if !strings.Contains(prompts.RenderTaskLeader(prompts.TaskLeader{}), want) {
-			t.Errorf("the leader's brief lacks %q", want)
-		}
-	}
-	for _, want := range []string{"handed to you by the leader", "report_to_supervisor", "cannot hand it on", "stop and ask the user"} {
-		if !strings.Contains(prompts.RenderTaskWorker(false), want) {
-			t.Errorf("the worker's brief lacks %q", want)
-		}
-	}
-	entries := []prompts.SuperviseEntry{{ID: "todo_1", Title: "改登录页", Kind: "report", Report: "question", Said: "用哪个分支？", Step: 2, Steps: 5,
-		DoneWhen: []string{"测试通过"}, Round: 1}}
-	got := prompts.RenderWorkerSupervise(entries)
-	for _, want := range []string{"Persona · supervision: 1 of the worker tasks", `1. "改登录页" (todo_1): the worker reports a question for you (step 2 of 5)`,
-		"sent back 1 time(s)", "Done when: 测试通过", "It said:\n   用哪个分支？", "task_review", "You can review your own workers only"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("the worker supervision message lacks %q:\n%s", want, got)
-		}
-	}
-}
-
 // The hub's own signals about a worker (its turn ending, a judge's verdict, a question waiting on the user) go to its
 // leader's session, never to the main conversation; and the done judge does not close a supervised worker: it waits for
 // the leader's review.

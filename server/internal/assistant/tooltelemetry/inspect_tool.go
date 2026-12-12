@@ -24,7 +24,45 @@ func (c Catalog) inspectTool(tool proto.Tool, scene toolfold.Scene, p pins, decl
 	})
 }
 
+// inspectAggregateTool describes one tool for the read-only cross-scene view. The definition is the
+// catalog's, or a compact adapter's representative declaration; loading states stay aggregate and no
+// scene budget, pin choice or recommendation is implied.
+func (c Catalog) inspectAggregateTool(name string, declared func(string) toolfold.Sensitivity, now time.Time) (assistantwire.CapabilityToolInspection, bool, error) {
+	available := c.hasTool(name) || toolfold.SOTAAuthority(name) != name
+	out := assistantwire.CapabilityToolInspection{
+		Kind: assistantwire.CapabilityTool, Name: name, Source: c.source(name, available), LoadingScene: "all",
+		DefaultState: assistantwire.CapabilityStateAggregate, EffectiveState: assistantwire.CapabilityStateAggregate,
+		PinOverride:     assistantwire.CapabilityPinDefault,
+		SensitiveLocked: toolfold.SOTASensitivityOf(name, declared) == toolfold.SensitivityHigh,
+	}
+	if tool, ok := c.tool(name); ok {
+		rendered, err := renderToolInspection(tool, out)
+		return rendered, err == nil, err
+	}
+	if toolfold.SOTAAuthority(name) == name {
+		return assistantwire.CapabilityToolInspection{}, false, nil
+	}
+	for _, scene := range []toolfold.Scene{toolfold.SceneMain, toolfold.SceneLeader} {
+		if !c.compactSurface(scene) {
+			continue
+		}
+		compact := c.projectSOTASurface(scene, nil, declared, now)
+		tool, ok := compact.definitions[name]
+		if !ok {
+			continue
+		}
+		rendered, err := renderToolInspection(tool, out)
+		rendered.Breakdown.TotalBytes = compact.sizes[name]
+		rendered.Breakdown.DeclarationOverheadBytes = toolfold.DeclarationOverhead
+		return rendered, true, err
+	}
+	return assistantwire.CapabilityToolInspection{}, false, nil
+}
+
 func (c Catalog) inspectCompactTool(name string, scene toolfold.Scene, p pins, declared func(string) toolfold.Sensitivity, now time.Time) (assistantwire.CapabilityToolInspection, bool, error) {
+	// Match the discovery and report paths: a pin saved under a legacy todo_* name applies to the
+	// canonical task_* tool this surface advertises.
+	p = p.canonicalTaskPins()
 	compact := c.projectSOTASurface(scene, p, declared, now)
 	tool, ok := compact.definitions[name]
 	if !ok {

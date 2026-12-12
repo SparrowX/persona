@@ -62,22 +62,8 @@ export function scanBrainIds(brainRoot) {
   return ids;
 }
 
-// agyDiskMs is the newest real time observable for one CLI conversation: the metadata/state/created-at times the
-// caller already parsed, the full and compact transcript logs' mtimes and the native conversations database. The
-// brain directory's own mtime is deliberately excluded: it changes when any child (a marker or cache file) is added
-// and can be far newer than the conversation's last activity. Returns 0 when no time source is readable.
-export function agyDiskMs(agyDir, rawId, metadataTimes = []) {
-  const logs = join(agyDir, "brain", rawId, ".system_generated", "logs");
-  return Math.max(
-    ...metadataTimes.map(historyMs),
-    fileMtimeMs(join(logs, "transcript_full.jsonl")),
-    fileMtimeMs(join(logs, "transcript.jsonl")),
-    fileMtimeMs(join(agyDir, "conversations", `${rawId}.db`)),
-  );
-}
-
-// desktopDiskMs is the Desktop companion's equivalent: its brain transcript logs plus the hub
-// conversation/trajectory timestamps the caller parsed.
+// desktopDiskMs is the newest real time observable for one Desktop conversation: its brain transcript logs' mtimes
+// plus the hub conversation/trajectory timestamps the caller parsed. Returns 0 when no time source is readable.
 export function desktopDiskMs(base, rawId, hubTimes = []) {
   const logs = join(base, "brain", rawId, ".system_generated", "logs");
   return Math.max(

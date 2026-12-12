@@ -65,9 +65,9 @@ func TestInternalAskUserSourceMatrix(t *testing.T) {
 					if err := <-done; err != nil {
 						t.Fatal(err)
 					}
-					e.s.askLaters.mu.Lock()
-					kept := e.s.askLaters.list[0].Interaction
-					e.s.askLaters.mu.Unlock()
+					e.s.askLaters.Lock()
+					kept := e.s.askLaters.List()[0].Interaction
+					e.s.askLaters.Unlock()
 					if !kept.Resumable || !strings.Contains(string(kept.ToolInput), `"decision_scope":"internal"`) {
 						t.Fatal("async rights were not persisted")
 					}
@@ -387,9 +387,9 @@ func checkRestoredInternalQuestion(t *testing.T, e *routeEnv, restarted *restore
 		t.Fatal(err)
 	}
 	waitFor(t, "restored terminal result returned", func() bool { return len(next.s.pendingQuestions()) == 0 })
-	next.s.askLaters.mu.Lock()
-	kept := len(next.s.askLaters.list)
-	next.s.askLaters.mu.Unlock()
+	next.s.askLaters.Lock()
+	kept := len(next.s.askLaters.List())
+	next.s.askLaters.Unlock()
 	if kept != 0 || next.pushesOf(id) != 0 {
 		t.Fatal("terminal question retained or pushed to owner")
 	}

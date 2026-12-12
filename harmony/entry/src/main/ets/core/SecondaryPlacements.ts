@@ -163,9 +163,7 @@ export function secondaryPlacementRows(read: UIPlacementRead | undefined, formFa
   status: UIPlacementEditorStatus, section: SecondaryPlacementSection): UIPlacementRow[] {
   const value = regionFor(section);
   const layout = secondaryPlacementLayout(read, formFactor, section);
-  const rows = harmonyPlacementRows(read, value.region, formFactor, status, optionsFor(value, formFactor), layout);
-  const order = nativeActionOrder(rows.map((row: UIPlacementRow) => row.id), layout);
-  return order.map((id: UIPlacementID) => rows.find((row: UIPlacementRow) => row.id === id)!);
+  return harmonyPlacementRows(read, value.region, formFactor, status, optionsFor(value, formFactor), layout);
 }
 
 export function secondaryPlacementPatch(read: UIPlacementRead, formFactor: UIPlacementFormFactor,

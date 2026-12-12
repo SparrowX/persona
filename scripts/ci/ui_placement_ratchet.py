@@ -317,7 +317,12 @@ def parity_paths(root):
 
 
 def parity_failures(sources):
-    return parity.failures({path: source_without_comments(text) for path, text in sources.items()})
+    return parity.failures({path: text if path == parity.BEHAVIOR else source_without_comments(text)
+                            for path, text in sources.items()})
+
+
+def check_parity(root):
+    return parity_failures({p: (root / p).read_text(encoding="utf-8") for p in sorted(parity_paths(root))})
 
 
 def check(root, base_ref=None, update=False):
@@ -327,7 +332,7 @@ def check(root, base_ref=None, update=False):
     active = migrated_hosts(regions)
     actual = scan(root, active)
     limits = baseline
-    problems = parity_failures({p: (root / p).read_text(encoding="utf-8") for p in sorted(parity_paths(root))})
+    problems = check_parity(root)
     base = ratchet_base.resolve(root, base_ref)
     if base:
         previous = base.texts([BASELINE_REL, REGIONS_REL])

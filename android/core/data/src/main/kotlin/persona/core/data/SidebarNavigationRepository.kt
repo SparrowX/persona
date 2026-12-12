@@ -22,6 +22,9 @@ import persona.core.contracts.api.NavigationSyncStatus
 import persona.core.contracts.api.SidebarNavigationState
 import persona.core.contracts.api.SidebarNavigationStore
 import persona.core.contracts.api.SidebarPrefs
+import persona.core.contracts.api.canEditSidebarVisibility
+import persona.core.contracts.api.canOmitSidebarPage
+import persona.core.contracts.api.canonicalSidebarPageKey
 import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
@@ -70,6 +73,12 @@ class SidebarNavigationRepository(
             scope.launch { quietly { refresh() } }
         }
         connection?.let { conn ->
+            scope.launch {
+                conn.currentHello.collect { session ->
+                    val available = api != null && session?.hello?.canEditSidebarVisibility() == true
+                    mutableState.update { it.copy(sidebarVisibilityAvailable = available) }
+                }
+            }
             scope.launch {
                 conn.events.collect { event ->
                     when (event) {
@@ -170,6 +179,41 @@ class SidebarNavigationRepository(
         }
     }
 
+    override suspend fun setOmitted(page: String, omitted: Boolean): Boolean = lock.withLock {
+        restored.await()
+        val key = canonicalSidebarPageKey(page)
+        if (api == null || !canOmitSidebarPage(key) || !state.value.canEditVisibility ||
+            connection?.currentHello?.value?.hello?.canEditSidebarVisibility() != true) return@withLock false
+        val result = try {
+            api.patchSidebarVisibility(key, omitted)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return@withLock false
+        }
+        when (result) {
+            is NavigationSaveResult.Saved -> {
+                val keys = result.sidebarOmitted ?: return@withLock false
+                acceptOmissions(keys)
+                (key in keys) == omitted
+            }
+            NavigationSaveResult.ReadOnly -> {
+                mutableState.update { it.copy(syncStatus = NavigationSyncStatus.ReadOnly) }
+                false
+            }
+            NavigationSaveResult.Unsupported -> {
+                mutableState.update { it.copy(sidebarVisibilityAvailable = false) }
+                false
+            }
+        }
+    }
+
+    private suspend fun acceptOmissions(keys: List<String>) {
+        val current = state.value
+        saveCache(current.prefs, pending = pendingUpload || current.saving, sidebarOmitted = keys)
+        mutableState.update { it.copy(sidebarOmitted = keys) }
+    }
+
     override fun clearError() {
         mutableState.update { it.copy(errorMessage = null) }
     }
@@ -179,11 +223,7 @@ class SidebarNavigationRepository(
         val remotePrefs = record.pages
         val omitted = record.sidebarOmitted ?: mutableState.value.sidebarOmitted
         if (remotePrefs == null || pendingUpload || mutableState.value.saving) {
-            if (record.sidebarOmitted != null) {
-                val current = mutableState.value
-                saveCache(current.prefs, pending = pendingUpload || current.saving, sidebarOmitted = omitted)
-                mutableState.update { it.copy(sidebarOmitted = omitted) }
-            }
+            record.sidebarOmitted?.let { acceptOmissions(it) }
             return@withLock
         }
         authoritativeRemote = remotePrefs

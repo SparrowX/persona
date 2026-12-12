@@ -25,7 +25,6 @@ type workspaceRead struct {
 func (port briefTodoPort) readWorkspaceRows(ctx context.Context) (workspaceRead, error) {
 	s := port.s
 	cfg, _ := s.settingsLastGood(ctx)
-	cfg.TodosV2 = nil // The module always uses the v2 buckets.
 	cfg.TasksKernel = labsPreference{state: labsOn}
 	rows, err := s.collectTodoReadRows(ctx, true, false, nil, zoneOf(cfg.Timezone))
 	if err != nil {

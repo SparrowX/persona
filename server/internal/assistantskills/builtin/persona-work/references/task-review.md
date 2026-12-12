@@ -48,14 +48,14 @@
 - To accept a timed recheck if the watch needs approval, set `recheck_url_if_approval_required` to the job's source URL and give an explicit `until`. The receipt has `watch_fallback: "approval_required"` and the recheck time.
 
 - `reason` is required: the cause of the wait plus the PR link. `waiting_on` is required: `someone_else`, `external_event` or `date`; owner decisions use `needs_user`.
-- `until`: a duration (`3d`, `36h`, `90m`) or RFC 3339, 1 minute to 30 days; default 24 hours. `date` requires RFC 3339.
+- `until`: a duration (`3d`, `36h`, `90m`) or RFC 3339, 1 minute to 30 days; default 2 hours for unobserved external URLs, otherwise 24 hours. `date` requires RFC 3339.
 - `evidence` is required; inspect the source first. `recorded_by` is output only; missing legacy evidence is unverified.
   - `kind`: `person_reply`, `merge_review`, `external_event`, `date` or `watch`. `target`: the person or external object (≤200). `wake`: the observable change that ends the wait (≤600).
   - `next_actor`: `external` (a third party, system or time, with no prior owner step) or `owner` (use `needs_user` instead).
   - `url`: required for `merge_review` (a ready PR/MR) and for `external_event` unless `deploy_contains` is used. `ready: true` is for `merge_review` only.
   - Link an existing owner card with `waiting_on: external_event` and `evidence: {kind: external_event, next_actor: owner, interaction_id: "<card id>"}`. The worker or the supervising conversation can own the card. The card supplies the wait condition, so omit `url`, `target` and `wake`. Use `needs_user` when you need to ask a new question.
   - `pr_event` for a GitHub PR: `merged`, or for `external_event` `terminal` / `terminal_or_review`. A bare MR path like `/team/project/merge_requests/42` accepts an explicit `until` recheck if the requested event is unavailable. The receipt identifies the fallback.
-  - `watch` (`kind: watch` only): a bounded command watch on `machine` running `command` every `interval_s` (≥60, default 300) with `timeout_s` (1–120, default 30). `trigger` is `exit_code` (with `exit_code` 0 or 1), `changed` (starts from a baseline) or `match` (`match` is a literal string). A hit requests supervisor review.
+  - `watch` (`kind: watch` only): a bounded command watch on `machine` running `command` every `interval_s` (≥60, default 300) with `timeout_s` (1–120, default 30). `trigger` is `exit_code` (0 or 1), `changed` (starts from a baseline), `match` (literal substring), `match_any` (any of up to 32 literals), or `match_regex` (RE2, output ≤1 MiB). Supply the matching field. A hit requests supervisor review. The hub checks without model calls.
   - `deploy_contains` (`external_event` only, replaces `url`): wakes when the serving build (`local_hub`, `nwverse/persona`) contains the 40-hex `commit`.
   - `contact` (required for `person_reply` and `merge_review`): the request actually sent: `channel`, `url` (the sent message or receipt, not a channel home page), `sender`, `sent_at` (actual time, not future), `request`, `status: sent`.
   - For a native `larkx://` message receipt, use `contact.url` and `wake_on: {source: larkx, chat: "<chat id>"}` to wake on a direct reply, with `until` as the fallback.

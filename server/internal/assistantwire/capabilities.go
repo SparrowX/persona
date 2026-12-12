@@ -71,6 +71,8 @@ const (
 	CapabilityStateEager    CapabilityLoadingState = "eager"
 	CapabilityStateFolded   CapabilityLoadingState = "folded"
 	CapabilityStateExcluded CapabilityLoadingState = "excluded"
+	// CapabilityStateAggregate marks a cross-scene report entry that has no single loading state.
+	CapabilityStateAggregate CapabilityLoadingState = "aggregate"
 )
 
 // CapabilityVisibility is the owner's role visibility decision. The zero value is unknown.
@@ -169,8 +171,11 @@ func (e *CapabilityUsageEntry) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// CapabilityUsage covers inclusive UTC calendar days. For scene=all, LoadingScene identifies the baseline used
-// for current loading states and bytes while counters cover every recorded scene.
+// CapabilityUsage covers inclusive UTC calendar days. A concrete scene reports that scene's loading
+// states, bytes and budget. For scene=all the report is a read-only cross-scene aggregate: counters
+// cover every recorded scene, LoadingScene is "all", EagerContextBytes and RecommendedBudgetBytes
+// stay zero, BudgetProjection is omitted, entries carry CapabilityStateAggregate, and no pin or fold
+// recommendation is produced. The fields stay present so older clients can read the reply.
 type CapabilityUsage struct {
 	Window                 string                      `json:"window"`
 	StartDay               string                      `json:"start_day"`

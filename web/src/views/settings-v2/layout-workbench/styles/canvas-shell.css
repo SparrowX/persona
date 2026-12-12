@@ -1,36 +1,60 @@
 /* Settings v2 › Interface Layout Workbench: Scaled Stage, Desktop/Phone Shells, Sidebar & Governed Zones. */
 
 /* Proportionally Scaled 1:1 Stage Viewport
- * Safe-centering via flex-start + child margin: auto guarantees centered framing at default zoom
- * AND complete left-to-right scrollability with zero sidebar clipping when zoomed in. */
+ * Unified embedded & fullscreen interactive pan-zoom canvas:
+ * - Controlled clamp() viewport height in embedded mode prevents zoom-in from pushing down the Settings feed.
+ * - Center-origin translate3d + scale keeps the 1280×760 / 390×844 artboard centered by default and
+ *   supports smooth drag-to-pan and pointer-anchored zoom without clipping or scrollbars. */
 .uil-stage-viewport {
   position: relative;
   display: flex;
-  align-items: flex-start;
-  justify-content: flex-start;
+  align-items: center;
+  justify-content: center;
   width: 100%;
+  height: clamp(360px, 56vh, 540px);
   min-width: 0;
-  padding: 8px 12px;
-  background: var(--canvas);
+  padding: 0;
+  background-color: var(--canvas);
+  background-image: radial-gradient(color-mix(in srgb, var(--line-strong) 48%, transparent) 1px, transparent 1px);
+  background-size: 16px 16px;
   color: var(--ink);
   border-bottom-left-radius: var(--radius-card);
   border-bottom-right-radius: var(--radius-card);
-  overflow: auto;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+}
+
+.uil-stage-viewport[data-space-pan="true"],
+.uil-stage-viewport[data-space-pan="true"] * {
+  cursor: grab !important;
+  user-select: none !important;
+}
+
+.uil-stage-viewport[data-panning="true"],
+.uil-stage-viewport[data-panning="true"] * {
+  cursor: grabbing !important;
+  user-select: none !important;
 }
 
 .uil-scale-box {
   position: relative;
   flex-shrink: 0;
-  margin: auto;
   overflow: hidden;
+  transform-origin: center center;
   border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--page);
   box-shadow: var(--shadow-card);
 }
 
+.uil-stage-viewport[data-panning="true"] .uil-scale-box {
+  will-change: transform;
+}
+
 .uil-scale-inner {
-  transform-origin: top left;
+  width: 100%;
+  height: 100%;
   background: var(--page);
   color: var(--ink);
 }
@@ -83,6 +107,30 @@
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
+.uil-preview-sidebar-header-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--text-label);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.uil-preview-sidebar-header-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
 .uil-preview-nav-row {
   display: flex;
   width: 100%;
@@ -105,6 +153,143 @@
 
 .uil-preview-nav-row-active {
   background: var(--hover-2);
+  color: var(--ink);
+}
+
+.uil-preview-hidden-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.uil-preview-hidden-toggle:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.uil-preview-hidden-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 6px;
+  border-radius: var(--radius-control);
+}
+
+.uil-preview-hidden-row-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-left: 19px;
+}
+
+.uil-preview-hidden-locate {
+  display: flex;
+  min-width: 0;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 2px;
+  border: none;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  text-align: left;
+  cursor: pointer;
+}
+
+.uil-preview-hidden-locate:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.uil-preview-mask-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-3);
+  font-size: var(--text-submeta);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.uil-preview-mask-chip-local {
+  border-color: color-mix(in srgb, var(--orange) 38%, var(--line));
+  background: color-mix(in srgb, var(--orange) 12%, var(--surface));
+  color: var(--ink-2);
+}
+
+.uil-preview-hidden-restore {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-chip);
+  background: var(--surface);
+  color: var(--accent-ink);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.uil-preview-hidden-restore:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--accent-tint);
+}
+
+.uil-preview-hidden-restore:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.uil-preview-local-row-mask {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 4px 0;
+  padding: 4px 6px;
+  border: 1px dashed color-mix(in srgb, var(--orange) 42%, var(--line));
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--orange) 8%, var(--surface));
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+}
+
+.uil-preview-rail-hidden-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--field);
+  color: var(--ink-3);
+  font-size: var(--text-submeta);
+  cursor: pointer;
+}
+
+.uil-preview-rail-hidden-btn:hover {
+  border-color: var(--accent);
   color: var(--ink);
 }
 
@@ -271,6 +456,30 @@
   background: var(--hover);
 }
 
+.uil-preview-usage-strip-compact {
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.uil-preview-usage-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.uil-preview-usage-icon-btn:hover {
+  background: var(--hover);
+}
+
 .uil-preview-usage-item {
   display: flex;
   min-width: 0;
@@ -403,6 +612,7 @@
 }
 
 .uil-real-composer-dock {
+  position: relative;
   flex-shrink: 0;
   padding: 10px 18px 14px;
   border-top: 1px solid var(--line);
@@ -925,7 +1135,7 @@
   transition: outline-color 120ms ease, box-shadow 120ms ease;
 }
 
-.uil-governed-zone [data-ui-placement]:hover:not([data-ui-focused="true"]) {
+.uil-governed-zone [data-ui-placement]:hover:not([data-ui-focused="true"]):not([data-ui-placement] [data-ui-placement]) {
   outline: 1.5px solid color-mix(in srgb, var(--accent) 70%, transparent);
   outline-offset: -1px;
 }

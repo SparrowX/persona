@@ -537,7 +537,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	var labsSeenChanged bool
 	var leadersReordered bool
 	var beforeTodoSettings Settings
-	var save func(context.Context, Store, Settings) error
+	var save settingsWriter
 	if in.TodosV2DigestWindowMinutes != nil && s.store() != nil {
 		save = saveSettingsWithAttentionDigest
 	}

@@ -209,16 +209,16 @@ printf '%s\n' '{"format":1,"checks":[]}'
 		t.Fatal(err)
 	}
 	candidate := &update.Published{Manifest: &update.Manifest{Build: 202611021700, HubPreflight: json.RawMessage(`{"format":1}`)}}
-	findings, reason, plan := h.upd.preflightCandidate(t.Context(), candidate, path)
-	if !plan.Empty() || reason != "upgrade_check_unavailable" || len(findings) != 1 || findings[0].Code != proto.HubUpgradeCodeCheckRequired {
-		t.Fatalf("baseline release bypassed candidate verification: %v, %q, %v", findings, reason, plan)
+	result := h.upd.candidatePreflight(t.Context(), candidate, path)
+	if !result.plan.Empty() || result.problem != "upgrade_check_unavailable" || len(result.checks) != 1 || result.checks[0].Code != proto.HubUpgradeCodeCheckRequired {
+		t.Fatalf("baseline release bypassed candidate verification: %+v", result)
 	}
 	verified := strings.Replace(script, `"checks":[]`, `"checks":[],"checked_database_writes":true`, 1)
 	if err := os.WriteFile(path, []byte(verified), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if findings, reason, _ := h.upd.preflightCandidate(t.Context(), candidate, path); len(findings) != 0 || reason != "" {
-		t.Fatalf("candidate proof at generation one: %v, %q", findings, reason)
+	if result := h.upd.candidatePreflight(t.Context(), candidate, path); len(result.checks) != 0 || result.problem != "" {
+		t.Fatalf("candidate proof at generation one: %+v", result)
 	}
 }
 

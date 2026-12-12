@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -611,23 +610,5 @@ func TestInboxRecordHandoffEmptySessionObject(t *testing.T) {
 	}
 	if got := len(recordedSessionActivity(h.f)); got != beforeActivity {
 		t.Fatalf("an empty session sent, started, or woke a session: %v", got)
-	}
-}
-
-// The chain text the manager writes is translated again for a client asking in another language (i18n.InboxJSON at the
-// response boundary): each new key round-trips, the title kept.
-func TestInboxRecordHandoffTextRoundTrips(t *testing.T) {
-	for _, key := range []string{"assistant-inbox_chain.handed_agent", "assistant-inbox_chain.handed_conversation",
-		"assistant-inbox_chain.handed_agent_generic", "assistant-inbox_chain.handed_conversation_generic"} {
-		args := i18n.Args{"title": "张三 × A+B"}
-		for _, from := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-			text := i18n.T(from, key, args)
-			for _, to := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-				want := i18n.T(to, key, args)
-				if got := i18n.InboxText(to, text); got != want {
-					t.Errorf("%s -> %s %s: %q, want %q", from, to, key, got, want)
-				}
-			}
-		}
 	}
 }

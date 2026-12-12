@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,14 +20,17 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+func askRyokanDecision(t *testing.T, s *Service, f *fakeHub, id string) {
+	t.Helper()
+	waitsForReview(t, s, f, id, "Three ryokan fit the dates.")
+	reviewTask(t, s, id, ryokanDecision())
+}
+
 func recordedDecisionFixture(t *testing.T) (*Service, *fakeHub, Todo, *db.DB, acceptAsk) {
 	t.Helper()
 	database := todoTestDB(t)
 	s, f, todo := newDecisionAnswerServiceOn(t, database)
-	waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-	if _, err := reviewErr(s, todo.ID, ryokanDecision()); err != nil {
-		t.Fatal(err)
-	}
+	askRyokanDecision(t, s, f, todo.ID)
 	a := askOf(s, todo.ID)
 	if a == nil {
 		t.Fatal("no decision ask")
@@ -40,13 +45,7 @@ func decisionRowsForRound(t *testing.T, database *db.DB, id string, a acceptAsk)
 		t.Fatal(err)
 	}
 	askID := decisionReceiptKey(a.AskedAt)
-	var matched []db.TodoDecisionRow
-	for _, row := range rows {
-		if row.AskID == askID {
-			matched = append(matched, row)
-		}
-	}
-	return matched
+	return slices.DeleteFunc(rows, func(row db.TodoDecisionRow) bool { return row.AskID != askID })
 }
 
 func assertDecisionRecorded(t *testing.T, s *Service, database *db.DB, todoID string, a acceptAsk) {
@@ -66,10 +65,35 @@ func assertDecisionRecorded(t *testing.T, s *Service, database *db.DB, todoID st
 	}
 }
 
+func TestRecordedDecisionRetryKeepsOriginalChoice(t *testing.T) {
+	_, f, todo, database, a := recordedDecisionFixture(t)
+	key := decisionReceiptKey(a.AskedAt)
+	row := db.TodoDecisionRow{ID: "dec_first", TodoID: todo.ID, AskID: key, Question: a.Reason,
+		Choice: a.Recommend, Source: db.DecisionManual, SourceMessage: key, CreatedAt: decisionNow()}
+	if ok, err := database.InsertTodoDecision(t.Context(), row); err != nil || !ok {
+		t.Fatalf("decision fixture: %v, %v", ok, err)
+	}
+	s := newServiceOn(t, f, database)
+	s.replayPendingDecisionAnswers(t.Context(), 0)
+	for _, body := range []string{`{"option":"Kaede"}`, `{"text":"Choose another hotel"}`} {
+		rec := answerTodoAsk(s, todo.ID, key, body)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "answer_recorded") || len(sentToAgent(f)) != 0 || askOf(s, todo.ID).Answer != nil {
+			t.Fatalf("conflicting reply: HTTP %d, sends %q", rec.Code, sentToAgent(f))
+		}
+	}
+	if rec := answerAsk(s, todo.ID, map[string]string{}); rec.Code != http.StatusOK {
+		t.Fatalf("matching retry: %d %s", rec.Code, rec.Body)
+	}
+	assertDecisionRecorded(t, s, database, todo.ID, a)
+	got, sends := askOf(s, todo.ID).Answer, sentToAgent(f)
+	if got.Choice != row.Choice || got.Answer != row.Choice || len(sends) != 1 || sends[0] != got.RelayText || !strings.Contains(sends[0], row.Choice) {
+		t.Fatalf("receipt %+v, sends %q", got, sends)
+	}
+}
+
 func TestRecordedDecisionDeliverySuccess(t *testing.T) {
 	s, f, todo, database, a := recordedDecisionFixture(t)
-	rec := answerAsk(s, todo.ID, map[string]string{})
-	if rec.Code != http.StatusOK {
+	if rec := answerAsk(s, todo.ID, map[string]string{}); rec.Code != http.StatusOK {
 		t.Fatalf("accept: %d %s", rec.Code, rec.Body)
 	}
 	assertDecisionRecorded(t, s, database, todo.ID, a)
@@ -103,9 +127,7 @@ func TestRecordedDecisionUnknownKeepsReceiptAndRetryIsIdempotent(t *testing.T) {
 	if again.Code != http.StatusAccepted {
 		t.Fatalf("repeat accept: %d %s", again.Code, again.Body)
 	}
-	if rows := decisionRowsForRound(t, database, todo.ID, a); len(rows) != 1 {
-		t.Fatalf("duplicate decisions: %+v", rows)
-	}
+	assertDecisionRecorded(t, s, database, todo.ID, a)
 	if sends := len(sentToAgent(f)); sends != before {
 		t.Fatalf("repeat caused a send: %d -> %d", before, sends)
 	}
@@ -136,9 +158,7 @@ func TestRecordedDecisionUnknownKeepsReceiptAndRetryIsIdempotent(t *testing.T) {
 	if third.Code != http.StatusOK {
 		t.Fatalf("sent replay: %d %s", third.Code, third.Body)
 	}
-	if rows := decisionRowsForRound(t, database, todo.ID, a); len(rows) != 1 {
-		t.Fatalf("third click duplicated decision: %+v", rows)
-	}
+	assertDecisionRecorded(t, s, database, todo.ID, a)
 }
 
 func TestRecordedDecisionRecoveryAfterRestart(t *testing.T) {
@@ -178,8 +198,7 @@ func TestRecordedFreeTextRecoveryStaysADirectOwnerMessage(t *testing.T) {
 	s, f, todo, database, a := recordedDecisionFixture(t)
 	text := "Use the smaller rollout and watch the error budget"
 	round := viewRound(t, s, todo.ID, askDecisionPrefix)
-	body := map[string]string{"text": text}
-	raw, _ := json.Marshal(body)
+	raw, _ := json.Marshal(map[string]string{"text": text})
 	failSends(f, errors.New("temporary network break"))
 	rec := answerTodoAsk(s, todo.ID, askDecisionPrefix+round, string(raw))
 	if rec.Code != http.StatusOK {
@@ -257,10 +276,7 @@ func TestBlockedAsksRouteAnswerIsARecordedRefusal(t *testing.T) {
 func TestRecordedDecisionConfirmedWriteNeverRedelivers(t *testing.T) {
 	st := &writeFailStore{DB: todoTestDB(t)}
 	s, f, todo := newDecisionAnswerServiceOn(t, overrideDB(st.DB, st))
-	waitsForReview(t, s, f, todo.ID, "Three ryokan fit the dates.")
-	if _, err := reviewErr(s, todo.ID, ryokanDecision()); err != nil {
-		t.Fatal(err)
-	}
+	askRyokanDecision(t, s, f, todo.ID)
 	a := askOf(s, todo.ID)
 	st.failRouted.Store(true)
 	rec := answerTodoAsk(s, todo.ID, askDecisionPrefix+a.AskedAt.Format(timeKeyLayout), `{"text":"Ryokan Hanami, please"}`)

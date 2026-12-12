@@ -1,7 +1,10 @@
 // A fake `ego-browser nodejs` for the secret fill tests (browser_fill_test.go): it runs the script on stdin with a
 // task space whose pages live in a JSON file (PERSONA_FAKE_EGO_STATE), so the node's processes (the wrapped script, a
 // fill, a clearing) see one browser, as with ego. Pages hold flat lists of fields; a field may sit in a frame of
-// another origin. Each process's script is saved in PERSONA_FAKE_EGO_SCRIPTS, for the tests to read what went where.
+// another origin, or in the open shadow root of a host field (its "shadow" list), and a frame marked oopif runs in a
+// renderer of its own (another site), which page.cdp does not reach. page.cdp answers the few methods the node's own
+// processes use (fakeCdp). Each process's script is saved in PERSONA_FAKE_EGO_SCRIPTS, for the tests to read what
+// went where.
 import { appendFileSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -21,13 +24,18 @@ const originOf = (url) => { try { return new URL(url).origin; } catch (e) { retu
 
 class FakeEvent { constructor(type) { this.type = type; } }
 class FakeElement {
-  constructor(doc, data) { this.ownerDocument = doc; this.data = data; this.tagName = (data.tag || "INPUT").toUpperCase(); }
+  constructor(doc, data, root) {
+    this.ownerDocument = doc; this.data = data; this.tagName = (data.tag || "INPUT").toUpperCase(); this.root = root;
+    if (data.shadow) this.shadowRoot = new FakeShadowRoot(doc, this, data.shadow);
+  }
   getAttribute(n) { if (n === "type") return this.data.type ?? null; if (n === "id") return this.data.id ?? null; if (n === "name") return this.data.name ?? null; return this.data.attrs?.[n] ?? null; }
   setAttribute(n, v) { if (n === "type") this.data.type = String(v); else (this.data.attrs ||= {})[n] = String(v); }
   removeAttribute(n) { if (this.data.attrs) delete this.data.attrs[n]; }
   get disabled() { return !!this.data.disabled; }
   get readOnly() { return !!this.data.readonly; }
+  get maxLength() { return this.data.maxlength ?? -1; }
   get type() { return (this.data.type || "text").toLowerCase(); }
+  get src() { return this.data.src ?? ""; }
   dispatchEvent(e) { (this.data.events ||= []).push(e.type); return true; }
   focus() { this.ownerDocument.focus(this); }
   select() {}
@@ -37,8 +45,19 @@ class FakeInput extends FakeElement {}
 Object.defineProperty(FakeInput.prototype, "value", { get() { return this.data.value ?? ""; }, set(v) { this.data.value = String(v); } });
 class FakeTextArea extends FakeInput {}
 const fakeWindow = { HTMLInputElement: FakeInput, HTMLTextAreaElement: FakeTextArea, Event: FakeEvent };
+const makeElement = (doc, f, root) => f.tag === "TEXTAREA" ? new FakeTextArea(doc, f, root) : (f.tag && f.tag !== "INPUT" ? new FakeElement(doc, f, root) : new FakeInput(doc, f, root));
+
+// An open shadow root: its elements' focus shows on the host in the document (activeElement), as in the DOM.
+class FakeShadowRoot {
+  constructor(doc, host, fields) { this.host = host; this.activeElement = null; this.elements = fields.map((f) => makeElement(doc, f, this)); }
+  querySelectorAll(sel) { return this.elements.filter((el) => sel.split(",").some((s) => matches(el, s))); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+// withShadow is els with the elements of their shadow roots, as ego's CSS targets reach them.
+const withShadow = (els) => els.flatMap((el) => el.shadowRoot ? [el, ...withShadow(el.shadowRoot.elements)] : [el]);
 
 function matches(el, sel) {
+  if (sel.trim() === "*") return true;
   const m = /^([a-zA-Z]*)(#[\w-]+)?((?:\[[^\]]+\])*)$/.exec(sel.trim());
   if (!m) throw new Error("fake ego: selector " + sel);
   if (m[1] && el.tagName !== m[1].toUpperCase()) return false;
@@ -65,11 +84,12 @@ class FakeDocument {
         el.child = { sameOrigin: f.origin === origin, doc: new FakeDocument(f.origin, f.fields || [], this.top) };
         return el;
       }
-      return f.tag === "TEXTAREA" ? new FakeTextArea(this, f) : (f.tag && f.tag !== "INPUT" ? new FakeElement(this, f) : new FakeInput(this, f));
+      return makeElement(this, f);
     });
   }
-  get location() { return { origin: this.origin }; }
+  get location() { return { origin: this.origin, href: this.origin + "/" }; }
   focus(el) {
+    for (; el.root; el = el.root.host) el.root.activeElement = el;
     this.activeElement = el;
     let doc = this;
     while (doc !== this.top) { // the frames above take focus on the iframe that holds it
@@ -98,12 +118,13 @@ function docOf(state, label) {
   return { p, doc };
 }
 
-// locate finds an element anywhere: the top document first, then every frame (as ego's actions search them).
+// locate finds an element anywhere: the top document first, then every frame, open shadow roots included (as ego's
+// actions search them).
 function locate(doc, test) {
-  const top = doc.elements.find((el) => el.tagName !== "IFRAME" && test(el));
+  const top = withShadow(doc.elements).find((el) => el.tagName !== "IFRAME" && test(el));
   if (top) return top;
   for (const f of doc.allFrames()) {
-    const hit = f.child.doc.elements.find((el) => el.tagName !== "IFRAME" && test(el));
+    const hit = withShadow(f.child.doc.elements).find((el) => el.tagName !== "IFRAME" && test(el));
     if (hit) return hit;
   }
   return null;
@@ -124,6 +145,87 @@ function resolve(state, doc, label, target) {
 }
 
 function remember(p, el) { p.active = [0, el.data.id]; }
+
+// rememberFocus keeps the focused field, inside open shadow roots and frames too, for the next process.
+function rememberFocus(p, doc) {
+  let active = doc.activeElement;
+  for (;;) {
+    if (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+    else if (active && active.tagName === "IFRAME" && active.child) active = active.child.doc.activeElement;
+    else break;
+  }
+  if (active && active.data && active.data.id) remember(p, active);
+}
+
+// ---- the debugging protocol, as page.cdp sends it to the page's own session ----
+
+const worlds = new Map(); // an isolated world's execution context id → its frame's id, for this process
+let nextWorld = 100;
+const frameIdOf = (el) => "frame-" + el.data.id;
+const frameOf = (doc, frameId) => doc.allFrames().find((f) => frameIdOf(f) === frameId) || null;
+const inside = (doc, fn) => {
+  const saved = [globalThis.document, globalThis.location];
+  globalThis.document = doc;
+  globalThis.location = doc.location;
+  try { return fn(); } finally { [globalThis.document, globalThis.location] = saved; }
+};
+const byValue = (v) => ({ type: typeof v, value: v === undefined ? undefined : JSON.parse(JSON.stringify(v)) });
+function worldDoc(doc, contextId) {
+  const f = frameOf(doc, worlds.get(contextId));
+  if (!f) throw new Error("Cannot find context with specified id");
+  return f.child.doc;
+}
+function anyElement(doc, id) {
+  for (const d of [doc, ...doc.allFrames().map((f) => f.child.doc)]) {
+    const el = d.elements.find((x) => x.data.id === id);
+    if (el) return el;
+  }
+  return null;
+}
+
+function fakeCdp(s, p, doc, method, params) {
+  if (s.failClear && source.includes("let cleared = 0")) throw new Error("fake ego: the page did not answer");
+  log({ cdp: method, pid: process.pid });
+  switch (method) {
+    case "Page.getFrameTree": {
+      const tree = (d, id) => ({ frame: { id, securityOrigin: d.origin },
+        childFrames: d.elements.filter((el) => el.tagName === "IFRAME" && !el.data.oopif).map((el) => tree(el.child.doc, frameIdOf(el))) });
+      return { frameTree: tree(doc, "main") };
+    }
+    case "Runtime.evaluate": {
+      const target = params.contextId === undefined ? doc : worldDoc(doc, params.contextId);
+      const out = inside(target, () => (0, eval)(params.expression));
+      if (!params.returnByValue && out instanceof FakeElement) return { result: { type: "object", subtype: "node", objectId: "node:" + out.data.id } };
+      return { result: byValue(out) };
+    }
+    case "DOM.describeNode": {
+      const el = anyElement(doc, String(params.objectId || "").replace(/^node:/, ""));
+      if (!el) throw new Error("Could not find node with given id");
+      return { node: { nodeName: el.tagName, ...(el.tagName === "IFRAME" ? { frameId: frameIdOf(el) } : {}) } };
+    }
+    case "Runtime.releaseObject":
+      return {};
+    case "Page.createIsolatedWorld": {
+      const f = frameOf(doc, params.frameId);
+      if (!f || f.data.oopif) throw new Error("No frame for given id found");
+      const id = nextWorld++;
+      worlds.set(id, params.frameId);
+      return { executionContextId: id };
+    }
+    case "Runtime.callFunctionOn": {
+      const target = worldDoc(doc, params.executionContextId);
+      const fn = (0, eval)("(" + params.functionDeclaration + ")");
+      try {
+        const out = inside(target, () => fn(...(params.arguments || []).map((a) => a.value)));
+        rememberFocus(p, doc);
+        return { result: byValue(out) };
+      } catch (e) {
+        return { result: { type: "object", subtype: "error" }, exceptionDetails: { text: String(e && e.message || e) } };
+      }
+    }
+  }
+  return {};
+}
 
 function makePage(label) {
   const act = (fn) => async (...args) => {
@@ -176,7 +278,7 @@ function makePage(label) {
     waitForLoadState: act(() => undefined),
     waitForURL: act(() => undefined),
     waitForFunction: act(() => true),
-    cdp: act(() => ({})),
+    cdp: act((s, p, doc, method, params) => fakeCdp(s, p, doc, method, params || {})),
     fetch: act(() => ({})),
     events: act(() => []),
     screenshot: act((s, p, doc, opts) => {
@@ -192,8 +294,7 @@ function makePage(label) {
       globalThis.location = doc.location;
       try {
         const out = typeof fn === "function" ? await fn(arg) : null;
-        const active = doc.activeElement;
-        if (active && active.data && active.data.id) remember(p, active);
+        rememberFocus(p, doc);
         return out === undefined ? undefined : JSON.parse(JSON.stringify(out));
       } finally {
         [globalThis.document, globalThis.location] = saved;

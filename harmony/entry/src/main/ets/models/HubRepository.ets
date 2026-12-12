@@ -20,11 +20,14 @@ import type { PersonalTodoRequest } from '../core/PersonalTodos';
 import type { UIPlacementPatch } from './UIPlacementsWire';
 
 const REPO_FEED_FULL_FEATURE: string = 'feed_full';
-const PUBLIC_UI_PLACEMENTS_PATH: string = '/api/v1/navigation/placements';
 const HUB_SWITCH_SEND_WAIT_MS: number = 510000;
 const SECOND_OPINION_TIMEOUT_MS: number = 120000;
 
 export function segment(value: string): string { return encodeURIComponent(value); }
+
+function publicPlacementPath(view: string): string {
+  return '/api/v1/navigation/placements' + (view ? '?view=' + segment(view) : '');
+}
 
 function completeSessionRow(row: Record<string, Object>): boolean {
   if (!Wire.text(row, 'id') && !Wire.text(row, 'session_id')) return false;
@@ -59,11 +62,11 @@ export class HubRepository {
     this.activeTransport = transport;
     previous.close();
   }
-  publicUIPlacements(): Promise<Record<string, Object>> {
-    return this.call(PUBLIC_UI_PLACEMENTS_PATH);
+  publicUIPlacements(view: string): Promise<Record<string, Object>> {
+    return this.call(publicPlacementPath(view));
   }
-  async patchPublicUIPlacements(patch: UIPlacementPatch): Promise<Record<string, Object>> {
-    return this.patchUIPlacements(PUBLIC_UI_PLACEMENTS_PATH, patch);
+  async patchPublicUIPlacements(patch: UIPlacementPatch, view: string): Promise<Record<string, Object>> {
+    return this.patchUIPlacements(publicPlacementPath(view), patch);
   }
   privateUIPlacements(manager: string): Promise<Record<string, Object>> {
     return this.call('/api/v1/managers/' + segment(manager) + '/navigation/placements');

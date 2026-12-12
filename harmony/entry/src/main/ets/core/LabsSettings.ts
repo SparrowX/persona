@@ -1,10 +1,10 @@
 /**
- * Assistant-scoped `todos_v2` Labs setting, SLA attention preferences,
+ * Assistant-scoped Labs settings, task attention preferences,
  * optimistic-lock conflict detection, explicit `X-Persona-Manager` headers,
  * and `labs_seen` state helpers aligned with:
  * - `server/internal/assistant/profile.go`
  * - `server/internal/assistant/profile_write.go`
- * - `web/src/lib/labs-todos-v2.ts`
+ * - `web/src/lib/settings/task-attention.ts`
  * - `web/src/lib/labs-seen.ts`
  *
  * Pure TypeScript with zero ArkUI imports so host tests can import directly.
@@ -13,7 +13,6 @@
 export type TodosV2AutoSeen = 'off' | 'subtasks' | 'all_autonomous';
 export type VisualAnswersDensity = 'auto' | 'compact' | 'text_only';
 
-export const LAB_ID_TODOS_V2: string = 'todos_v2';
 export const LAB_ID_TIMELINE_HIGHLIGHTS: string = 'timeline_highlights';
 export const LAB_ID_TASKS_KERNEL: string = 'tasks_kernel';
 export const LAB_ID_INTELLIGENT_UI_V1: string = 'intelligent_ui_v1';
@@ -82,22 +81,6 @@ export function parseTodosV2QuietHours(raw: string): TodosV2QuietHoursRange | nu
   return { start: `${match[1]}:${match[2]}`, end: `${match[3]}:${match[4]}` };
 }
 
-export function isTodosV2Supported(raw: Record<string, Object> | undefined): boolean {
-  if (!raw) return false;
-  return typeof raw['todos_v2'] === 'boolean';
-}
-
-/**
- * When the hub omits `todos_v2` (older hub or unset preference), Persona defaults
- * to the unified hub/todos_v2 workflow (`true`). An explicit `false` opts out.
- */
-export function resolveTodosV2Enabled(raw: Record<string, Object> | undefined, fallback: boolean = true): boolean {
-  if (!raw) return fallback;
-  const flag = raw['todos_v2'];
-  if (typeof flag === 'boolean') return flag;
-  return fallback;
-}
-
 export function resolveTodosV2AttentionPrefs(
   raw: Record<string, Object> | undefined,
   previous?: ResolvedTodosV2AttentionPrefs
@@ -145,13 +128,6 @@ export function resolveTodosV2AttentionPrefs(
     todos_v2_quiet_hours: quietHours,
     todos_v2_digest_window_minutes: digestWindow
   };
-}
-
-export function buildTodosV2TogglePayload(value: boolean, expected: boolean): Record<string, Object> {
-  const payload: Record<string, Object> = {};
-  payload['todos_v2'] = value;
-  payload['expected_todos_v2'] = expected;
-  return payload;
 }
 
 export function isTimelineHighlightsSupported(raw: Record<string, Object> | undefined): boolean {

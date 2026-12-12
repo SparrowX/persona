@@ -22,7 +22,7 @@ import (
 
 // NodeConnectCalls is the new-connection configuration callback (devices.Options.NodeCalls): the node's own settings
 // (node.configure: Antigravity idle compaction and the sessions with cards waiting, agyNodeConfigureCall; the BotMux
-// Owner Union ID, botmuxOwnerNodeCall; whether it lists its Cursor CLI history, CursorHistoryNodeCall), then its providers (managedNodeCalls). A read that fails holds back only its
+// Owner Union ID, BotmuxOwnerNodeCall; whether it lists its Cursor CLI history, CursorHistoryNodeCall), then its providers (managedNodeCalls). A read that fails holds back only its
 // own call. A computer waiting to be confirmed gets nothing.
 func (c *Component) NodeConnectCalls(ctx context.Context, machine string) []devicewire.NodeCall {
 	providers := c.ManagedNodeCalls(ctx, machine)

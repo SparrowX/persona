@@ -37,15 +37,24 @@ func TestInspectToolUsesFullDefinitionAndUsagePolicy(t *testing.T) {
 	for _, sceneName := range []string{"", "all", "main", "space", "leader", "ordinary"} {
 		t.Run("scene="+sceneName, func(t *testing.T) {
 			now := time.Now()
-			window, scene, err := usageWindow("", sceneName, now)
+			window, scope, err := usageWindow("", sceneName, now)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := catalog.inspectTool(tool, scene, p, nil, now)
-			if err != nil {
-				t.Fatal(err)
+			var got assistantwire.CapabilityToolInspection
+			if scope.all {
+				var ok bool
+				got, ok, err = catalog.inspectAggregateTool(tool.Name, nil, now)
+				if err != nil || !ok {
+					t.Fatalf("aggregate inspection: %v, found=%t", err, ok)
+				}
+			} else {
+				got, err = catalog.inspectTool(tool, scope.scene, p, nil, now)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
-			usage := summarizeUsage(window, scene, nil, catalog, p, nil, now).Items[0]
+			usage := summarizeUsage(window, scope, nil, catalog, p, nil, now).Items[0]
 			if got.Kind != assistantwire.CapabilityTool || got.Name != tool.Name || got.Source != "extension" ||
 				got.LoadingScene != window.LoadingScene || got.DefaultState != usage.DefaultState || got.EffectiveState != usage.EffectiveState ||
 				got.PinOverride != usage.PinOverride || got.SensitiveLocked != usage.SensitiveLocked {
@@ -83,18 +92,18 @@ func TestInspectCompactToolMatchesTypedSurfaceAndUsage(t *testing.T) {
 	}}
 	catalog := NewCatalog(tools, nil, visibility, true, false, "exclude").WithMainSurface(nil, true, "", "en", nil)
 	p := pins{pinKey{capabilityKey{assistantwire.CapabilityTool, "task_dispatch"}, "main"}: assistantwire.CapabilityFolded}
-	window, scene, err := usageWindow("7d", "main", now)
+	window, scope, err := usageWindow("7d", "main", now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	usage := summarizeUsage(window, scene, nil, catalog, p, nil, now)
+	usage := summarizeUsage(window, scope, nil, catalog, p, nil, now)
 	items := make(map[string]assistantwire.CapabilityUsageEntry)
 	for _, item := range usage.Items {
 		items[item.Name] = item
 	}
 	for _, name := range []string{"task_dispatch", "agent_send", "agent_send_advanced", "task_plan"} {
 		t.Run(name, func(t *testing.T) {
-			got, ok, err := catalog.inspectCompactTool(name, scene, p, nil, now)
+			got, ok, err := catalog.inspectCompactTool(name, scope.scene, p, nil, now)
 			if err != nil || !ok {
 				t.Fatalf("inspect %q: %v, found=%t", name, err, ok)
 			}

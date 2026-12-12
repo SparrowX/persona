@@ -32,6 +32,7 @@ type wsHello struct {
 	Mesh              wsHelloMesh                       `json:"mesh"`
 	MessageSendState  int                               `json:"message_send_state"`
 	MinAppBuild       int                               `json:"min_app_build"`
+	MinClientProtocol int                               `json:"min_client_protocol"`
 	NotifyReplay      bool                              `json:"notify_replay,omitempty"`
 	Protocol          int                               `json:"protocol"`
 	PublicURL         string                            `json:"public_url,omitempty"`
@@ -76,6 +77,7 @@ func (h *Hub) healthWithSource(w http.ResponseWriter, r *http.Request, sourceOf 
 		// a task is deployed only once this contains its PR's merge commit (assistant deploy_check.go, #3205).
 		response["commit"] = h.build.Commit
 		response["protocol"], response["min_app_build"] = proto.Protocol, proto.MinAppBuild
+		response["min_client_protocol"] = proto.MinClientProtocol
 		response["update"] = map[string]any{"confirmed": h.upd == nil || h.upd.isConfirmed()} // the watchdog waits for this
 	}
 	writeJSON(w, response)
@@ -93,17 +95,18 @@ func (h *Hub) hello() wsHello {
 		// Hub-authored trust markers, never merged from a manager's feature report: a session message's receipts
 		// (send.go) and a to-do write's (todo_receipts.go). Legacy hubs reserve hello but can forward arbitrary
 		// extension feature strings.
-		MessageSendState: proto.MessageSendStateVersion,
-		TodoSendState:    proto.TodoSendStateVersion,
-		Channel:          h.build.Channel,
-		Build:            h.build.Number,
-		Protocol:         proto.Protocol,
-		MinAppBuild:      proto.MinAppBuild,
-		HubID:            h.hubID(),
-		HubName:          h.hubName(),
-		Endpoints:        h.endpointList(),
-		TLSPort:          port,
-		FP:               fp,
+		MessageSendState:  proto.MessageSendStateVersion,
+		TodoSendState:     proto.TodoSendStateVersion,
+		Channel:           h.build.Channel,
+		Build:             h.build.Number,
+		Protocol:          proto.Protocol,
+		MinAppBuild:       proto.MinAppBuild,
+		MinClientProtocol: proto.MinClientProtocol,
+		HubID:             h.hubID(),
+		HubName:           h.hubName(),
+		Endpoints:         h.endpointList(),
+		TLSPort:           port,
+		FP:                fp,
 		// The hubs of this hub's mesh group, itself included (docs/archive/operations/plan-hub-mesh.md 2.6): only after authentication.
 		Mesh: wsHelloMesh{Hubs: h.meshHubs()},
 		// Push grading switch (hub.ln_mode / push_grading): synced on hello and on switch toggles.

@@ -170,7 +170,7 @@ func TestChannelDetailRespectsPluginOverride(t *testing.T) {
 	}
 }
 
-func TestLegacyChannelSettingsLinksInAllDetailResponses(t *testing.T) {
+func TestChannelSettingsLinksInAllDetailResponses(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
 		return map[string]any{"channels": []channel.View{

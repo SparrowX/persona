@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"strings"
 	"sync"
 	"testing"
@@ -30,19 +29,6 @@ func TestAdmissionSettingIsListedAndReadable(t *testing.T) {
 	var got AdmissionSettings
 	if err := json.Unmarshal([]byte(r.Content[0].Text), &got); err != nil {
 		t.Fatalf("get must return a valid AdmissionSettings JSON object: %v (%q)", err, r.Content[0].Text)
-	}
-}
-
-// A negative line is refused before approval; zero explicitly turns the direction line off.
-func TestAdmissionSettingDirectionCapZeroAndNegative(t *testing.T) {
-	zero := 0
-	if err := admissionline.ValidateSettings(AdmissionSettings{DirectionCap: &zero}); err != nil {
-		t.Fatalf("direction_cap 0 must be accepted as unlimited: %v", err)
-	}
-	negative := -1
-	if err := admissionline.ValidateSettings(AdmissionSettings{DirectionCap: &negative}); err == nil ||
-		!strings.Contains(err.Error(), "non-negative") {
-		t.Fatalf("a negative direction_cap must be refused, got %v", err)
 	}
 }
 

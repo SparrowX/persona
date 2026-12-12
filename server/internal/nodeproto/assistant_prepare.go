@@ -3,7 +3,9 @@ package nodeproto
 // AssistantCapabilitySetup announces support for optional capability configuration on assistant.prepare.
 const AssistantCapabilitySetup = "assistant_capability_setup"
 
-func init() { Announced = append(Announced, AssistantCapabilitySetup) }
+const AssistantSettingsSkillDefault = "assistant_settings_skill_default"
+
+func init() { Announced = append(Announced, AssistantCapabilitySetup, AssistantSettingsSkillDefault) }
 
 // AssistantInstructionVariants carries the optional non-Claude instructions for assistant.prepare.
 // The node selects a variant only after verifying the corresponding managed skills.

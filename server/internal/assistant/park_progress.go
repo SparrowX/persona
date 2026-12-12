@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -22,13 +22,7 @@ type parkWaitReading struct {
 	Count           int      `json:"count"`
 }
 
-// normalizeParkBlocker ignores punctuation, whitespace and case, not meaningful
-// numbers or words. A genuinely different blocker starts a different wait.
-func normalizeParkBlocker(s string) string {
-	return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsPunct(r)
-	}), " ")
-}
+var normalizeParkBlocker = parkwatch.NormalizeBlocker
 
 func reminderOnlyPark(e *ParkEvidence) bool {
 	return e != nil && (e.Kind == "pr_event" || e.PREvent != "" || e.Kind == "merge_review" || e.Kind == "person_reply")

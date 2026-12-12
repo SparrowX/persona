@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -51,31 +50,7 @@ func (c *Component) pageFromCard(ctx context.Context, pages PageStore, views Vie
 	if err != nil {
 		return nil, nil, fmt.Errorf("from_view: %w", err)
 	}
-	// A chat card can navigate to local session, task and file URLs. A
-	// dashboard's tap handler opens HTTPS links, including on its detail pages.
-	if err := checkCopiedPageLinks(v, "view"); err != nil {
-		return nil, nil, err
-	}
-	for _, name := range slices.Sorted(maps.Keys(v.Pages)) {
-		page := v.Pages[name]
-		if err := checkCopiedPageLinks(&page, "pages."+name); err != nil {
-			return nil, nil, err
-		}
-	}
 	return v, stored, nil
-}
-
-func checkCopiedPageLinks(page *wire.View, where string) error {
-	for _, action := range wire.Actions(page) {
-		if action.Open == "" {
-			continue
-		}
-		u, err := url.Parse(action.Open)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
-			return fmt.Errorf("from_view: %s.action.%s.open: dashboards open HTTPS links; provide an explicit page view for this card", where, action.ID)
-		}
-	}
-	return nil
 }
 
 // ReadViewHTML extracts the first HTML component body and view title from a version-checked

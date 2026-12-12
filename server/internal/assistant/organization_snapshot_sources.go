@@ -213,7 +213,7 @@ func (b *organizationBuild) applyLatestModel(node *orgNode) {
 }
 
 func (b *organizationBuild) continuation(id string) (string, string, string, string) {
-	links := b.briefs.on[b.briefs.of[id]]
+	links := b.briefs.On[b.briefs.Of[id]]
 	link := links[id]
 	superseded := b.supersededBy[id]
 	if link.Continues == "" && superseded == "" {
@@ -240,7 +240,7 @@ func (b *organizationBuild) continuation(id string) (string, string, string, str
 }
 
 func (b *organizationBuild) openTodos() []orgOpenTodo {
-	for brief, links := range b.briefs.on {
+	for brief, links := range b.briefs.On {
 		_ = brief
 		ids := make([]string, 0, len(links))
 		for id := range links {

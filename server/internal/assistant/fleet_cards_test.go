@@ -1385,63 +1385,6 @@ func terminalPermissionItems(at time.Time, input json.RawMessage) []proto.Item {
 	}
 }
 
-func TestTerminalPermissionWithoutIDMatchesExactCall(t *testing.T) {
-	at := time.Now()
-	input := json.RawMessage(`{"command":"rm -f /tmp/persona-stale-permission-test/*","description":"Remove synthetic test output"}`)
-	ix := proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}
-	for _, tc := range []struct {
-		name  string
-		input json.RawMessage
-		items func() []proto.Item
-		want  bool
-	}{
-		{"built-in denial", input, func() []proto.Item { return terminalPermissionItems(at, input) }, true},
-		{"equivalent JSON", json.RawMessage(`{ "description": "Remove synthetic test output", "command": "rm -f /tmp/persona-stale-permission-test/*" }`),
-			func() []proto.Item { return terminalPermissionItems(at, input) }, true},
-		{"still waiting", input, func() []proto.Item { return terminalPermissionItems(at, input)[:1] }, false},
-		{"different input", input, func() []proto.Item {
-			return terminalPermissionItems(at, json.RawMessage(`{"command":"rm -f /tmp/another-test-directory/*"}`))
-		}, false},
-		{"two candidate calls", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)
-			return append(items, proto.Item{ID: "call#1", Seq: 9, TS: at.Add(-2 * time.Millisecond), Role: "assistant", Kind: proto.KindToolUse,
-				ToolName: "Bash", ToolUseID: "other-bash-call", ToolInput: input})
-		}, false},
-		{"old call", input, func() []proto.Item {
-			return terminalPermissionItems(at.Add(-time.Minute), input)
-		}, false},
-		{"different tool", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)
-			items[0].ToolName = "Write"
-			return items
-		}, false},
-		{"unrelated activity without the call", input, func() []proto.Item {
-			return []proto.Item{{ID: "text#0", Seq: 12, TS: at.Add(time.Second), Role: "assistant", Kind: proto.KindText, Text: "Continuing."}}
-		}, false},
-		{"unrelated parallel result", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)[:1]
-			return append(items, proto.Item{ID: "result#1", Seq: 11, TS: at.Add(time.Minute), Role: "user", Kind: proto.KindToolResult, ToolUseID: "other-call"})
-		}, false},
-		{"activity in the calling message", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)[:1]
-			return append(items, proto.Item{ID: "text#0", Seq: 11, TS: at.Add(-time.Millisecond), Role: "assistant", Kind: proto.KindText, Text: "Same message."})
-		}, false},
-		{"missing call timestamp", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)
-			items[0].TS = time.Time{}
-			return items
-		}, false},
-		{"missing input", nil, func() []proto.Item { return terminalPermissionItems(at, input) }, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ix.ToolInput = tc.input
-			if got := turnread.PlanCallFinished(ix, tc.items()); got != tc.want {
-				t.Fatalf("finished = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestTerminalPermissionWithoutIDClearsBuiltInDenial(t *testing.T) {
 	at := time.Now()
 	input := json.RawMessage(`{"command":"rm -f /tmp/persona-stale-permission-test/*"}`)

@@ -338,10 +338,55 @@ test('Topics goes through the real repository PATCH to the announced public owne
   assert.equal(requests.length, 2);
 });
 
+test('model style uses the same negotiated public path for GET, set and restore and stops writing on downgrade', async () => {
+  const { HubRepository } = await import('../entry/src/main/ets/models/HubRepository.ets');
+  const { model } = fixture();
+  model.profile.hubId = 'example-hub';
+  model.hydrateSessionListAfterHello = async () => {};
+  model.flushNotification = async () => {};
+  model.drainAutoSendOfflineQueue = async () => {};
+  const owner = { kind: 'hub_public', hub_scope: model.profile.hubId, manager_id: 'layout-carrier' };
+  const view = 'ui_placements_entry_presentation_v1', path = '/api/v1/navigation/placements';
+  const id = 'core/composer.model', region_id = 'core/composer.actions', scope = 'harmony:regular';
+  const target = { scope, region_id, id };
+  const baseline = [{ scope: 'global', region_id, entries: [{ id, visibility: 'pinned', binding: { hosts: ['harmony'] } }] }];
+  const layout = { owner, revision: 'initial', baseline, overrides: [] };
+  const recommendation = { digest: 'styles', baseline, entry_choices: [{ ...target, variants: ['full', 'compact'] }] };
+  const requests = [];
+  model.repository = new HubRepository({ managerId: 'personal' }, model.local, () => {}, 'personal', {
+    hello() {},
+    async request(url, method, body) {
+      requests.push([url, method, body && JSON.parse(body)]);
+      if (method === 'GET') return JSON.stringify({ layout, recommendation });
+      const set = JSON.parse(body).operations[0].op === 'set_entry_variant';
+      return JSON.stringify({ layout: { ...layout, revision: set ? 'changed' : 'restored',
+        overrides: set ? [{ scope, region_id, entries: [{ id, variant: 'compact' }] }] : [] } });
+    },
+  });
+  const greet = async features => {
+    model.event(JSON.stringify({ type: 'hello', hub_id: owner.hub_scope, features, ui_placements_owner: owner }));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await greet(['ui_placements_v1', view]);
+  await model.editComposerModelVariant('compact', 'compact');
+  await model.editComposerModelVariant('regular', 'compact');
+  await model.editComposerModelVariant('regular', 'restore');
+  assert.equal(model.publicPlacementRead.layout.revision, 'restored');
+  await greet(['ui_placements_v1']);
+  await model.editComposerModelVariant('regular', 'compact');
+  const negotiated = path + '?view=' + view;
+  assert.deepEqual(requests, [
+    [negotiated, 'GET', ''],
+    [negotiated, 'PATCH', { owner, revision: 'initial', operations: [{ op: 'set_entry_variant', target, variant: 'compact' }] }],
+    [negotiated, 'PATCH', { owner, revision: 'changed', operations: [{ op: 'clear_override', target, leaf: 'entry_variant' }] }],
+    [path, 'GET', ''],
+  ]);
+});
+
 test('private placement requests follow the active assistant generation and keep the public owner separate', async () => {
   const { HubRepository } = await import('../entry/src/main/ets/models/HubRepository.ets');
   const { model } = fixture();
-  const hub = 'example-hub', publicPath = '/api/v1/navigation/placements';
+  const hub = 'example-hub', publicPath = '/api/v1/navigation/placements?view=ui_placements_entry_presentation_v1';
   const privatePath = id => '/api/v1/managers/' + id + '/navigation/placements';
   const publicOwner = { kind: 'hub_public', hub_scope: hub, manager_id: 'carrier' };
   const privateOwner = id => ({ kind: 'assistant_private', hub_scope: hub, manager_id: id });
@@ -374,7 +419,7 @@ test('private placement requests follow the active assistant generation and keep
     });
   };
   const greet = (supported = true) => model.event(JSON.stringify({ type: 'hello', hub_id: hub, ...supported && {
-    ui_placements_owner: publicOwner, features: ['ui_placements_v1'],
+    ui_placements_owner: publicOwner, features: ['ui_placements_v1', 'ui_placements_entry_presentation_v1'],
   } }));
   const tick = () => new Promise(resolve => setImmediate(resolve));
   const open = async (manager, revision) => {
@@ -2855,22 +2900,18 @@ test('chat export keeps tool names and arguments for both tool wire shapes', asy
   assert.equal(workExportText({ text: 'raw' }, [], 'Work'), 'Work\nraw');
 });
 
-test('ClientModel manages todosV2 default, CAS 409 conflict + X-Persona-Manager, SLA prefs, labs_seen, and WS events', async () => {
+test('ClientModel saves scoped preferences independently of legacy workspace grouping and handles live updates', async () => {
   const model = createClient();
   model.connected = true;
   model.profile = Object.assign(model.profile || {}, { id: 'hub-1', manager: 'work' });
   model.features = ['todo_view', 'todo_seen'];
   const calls = [];
   let assistantDoc = { manager: 'work' };
-  let failConflict = false;
   const repo = {
     async call(path, method = 'GET', body = {}, _op = '', _admit, _ack, _cb, _empty, _bytes, extraHeaders = {}) {
       calls.push({ path, method, body, extraHeaders });
       if (method === 'GET' && path.startsWith('/api/v1/assistant')) return { ...assistantDoc };
       if (method === 'PUT' && path.startsWith('/api/v1/assistant')) {
-        if (failConflict) {
-          throw new HttpFailure(409, 'configuration_conflict');
-        }
         assistantDoc = { ...assistantDoc, ...body };
         return { ...assistantDoc };
       }
@@ -2881,44 +2922,30 @@ test('ClientModel manages todosV2 default, CAS 409 conflict + X-Persona-Manager,
   model.repository = repo;
   model.queueRefresh = () => {};
 
-  // Server omitting todos_v2 defaults todosV2 to true and unsupported flag
-  assert.equal(model.todosV2, true);
   await model.refreshAssistantSettings();
-  assert.equal(model.todosV2Supported, false);
   assert.equal(model.todosV2, true);
   assert.equal(calls.at(-1).extraHeaders['X-Persona-Manager'], 'work');
 
-  // Supported server + CAS toggle sends expected_todos_v2 & X-Persona-Manager
-  assistantDoc = { manager: 'work', todos_v2: true };
-  await model.refreshAssistantSettings();
-  assert.equal(model.todosV2Supported, true);
-  assert.equal(await model.setTodosV2(false), true);
-  assert.deepEqual(calls.at(-1).body, { todos_v2: false, expected_todos_v2: true });
+  const patch = { todos_v2_auto_seen: 'subtasks', todos_v2_pending_review_sla_hours: 12 };
+  assert.equal(await model.saveTodosV2AttentionPrefs(patch), true);
+  assert.deepEqual(calls.at(-1).body, patch);
   assert.equal(calls.at(-1).extraHeaders['X-Persona-Manager'], 'work');
+  assistantDoc = { ...assistantDoc, todos_v2: false };
+  await model.refreshAssistantSettings();
+  assert.equal(await model.saveTodosV2AttentionPrefs({ todos_v2_fold_children: true }), true);
+  assert.deepEqual(calls.at(-1).body, { todos_v2_fold_children: true });
   assert.equal(model.todosV2, false);
-
-  // 409 configuration_conflict reverts toggle, sets conflict state, preserves notice, and releases todosV2Saving
-  failConflict = true;
-  assert.equal(await model.setTodosV2(true), false);
-  assert.equal(model.todosV2, false);
-  assert.equal(model.todosV2Conflict, true);
-  assert.equal(model.todosV2Saving, false);
-  assert.equal(model.todosV2Error, 'labs_conflict_notice');
-  failConflict = false;
-
-  // Save SLA attention pref + labs_seen
-  assert.equal(await model.saveTodosV2AttentionPrefs({ todos_v2_auto_seen: 'subtasks', todos_v2_pending_review_sla_hours: 12 }), true);
   assert.equal(model.todosV2Prefs.todos_v2_auto_seen, 'subtasks');
   assert.equal(model.todosV2Prefs.todos_v2_pending_review_sla_hours, 12);
-  assert.equal(await model.markLabsSeen(['todos_v2']), true);
-  assert.deepEqual(model.labsSeen, ['todos_v2']);
+  assert.equal(await model.markLabsSeen(['timeline_highlights']), true);
+  assert.deepEqual(model.labsSeen, ['timeline_highlights']);
 
   // Live WS assistant_settings & assistant_labs_seen updates
   model.event(JSON.stringify({ type: 'assistant_settings', manager: 'work', settings: { manager: 'work', todos_v2: true, todos_v2_fold_children: false } }));
   assert.equal(model.todosV2, true);
   assert.equal(model.todosV2Prefs.todos_v2_fold_children, false);
-  model.event(JSON.stringify({ type: 'assistant_labs_seen', manager: 'work', labs_seen: ['todos_v2', 'other'] }));
-  assert.deepEqual(model.labsSeen, ['todos_v2', 'other']);
+  model.event(JSON.stringify({ type: 'assistant_labs_seen', manager: 'work', labs_seen: ['timeline_highlights', 'other'] }));
+  assert.deepEqual(model.labsSeen, ['timeline_highlights', 'other']);
 });
 
 test('ClientModel.updateHubAddresses enforces https://-only, max 8 alternates, canonical trailing slash, and refreshes active transport', async () => {

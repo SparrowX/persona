@@ -177,6 +177,11 @@ func TestEmptyAnswersBackOffThenStopAutomaticRuns(t *testing.T) {
 	})
 }
 
+// Include the actual prompt, draft key and injected run identity on a successful replay.
+func (e *emptyAnswerHost) DirectionTaskPrompt(_ context.Context, task Task, _, _ time.Time, _ *time.Location, _, _ bool) string {
+	return task.Prompt + TaskStatePrompt(task)
+}
+
 func TestEmptyAnswerThenSuccessClearsTheStreak(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		runCtx, cancel := context.WithCancel(context.Background())
@@ -184,9 +189,14 @@ func TestEmptyAnswerThenSuccessClearsTheStreak(t *testing.T) {
 		task := emptyTestTask(time.Now().UTC())
 		c, e := newEmptyAnswerHarness(t, runCtx, task)
 		// A transient empty answer: the run comes back empty, its bounded replay answers.
-		e.transientTestHost.onSend = func(int, map[string]any) error {
+		c.host = e
+		e.transientTestHost.onSend = func(_ int, params map[string]any) error {
 			e.reply.Store("All good")
 			e.endTurn()
+			e.mu.Lock()
+			e.items[0].Source = params["message_source"].(*proto.MessageSource)
+			e.items[0].Text = params["text"].(string)
+			e.mu.Unlock()
 			return nil
 		}
 		watchOneRun(t, c, e, task)

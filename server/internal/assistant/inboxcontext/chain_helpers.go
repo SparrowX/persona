@@ -141,7 +141,18 @@ func RuledDueBatch[T any](ruled []T, now, retryAt time.Time, fails int, minWait,
 	return ruled[:min(len(ruled), limit)], fails + 1, now.Add(wait)
 }
 
-// TriageOutcome maps a triage model response/error into normalized state, reason, tier, summary, and urgency.
+// Why the triage model gave no tier: a triage verdict's state, which GET /api/v1/inbox reports as triage.state. The
+// Inbox branches on these values (a failed or slow model leaves a rule's tier provisional, and retries it), so they
+// are defined once, here.
+const (
+	TriageUnconfigured = "unconfigured" // no model is set up for inbox.triage
+	TriagePaused       = "paused"       // its connection is held: quota used up, or busy
+	TriageFailed       = "error"        // it failed or answered without a tier
+	TriageTimeout      = "timeout"      // too slow
+)
+
+// TriageOutcome maps a triage model response/error into normalized state, reason, tier, summary, and urgency. Its
+// states are the Triage* constants above; the assistant root's retry checks (inbox_triage.go) compare against them.
 func TriageOutcome(
 	l i18n.Lang,
 	paused, quota, unconfigured, slow bool,
@@ -155,15 +166,15 @@ func TriageOutcome(
 		if quota {
 			why = i18n.T(l, "assistant-inbox_triage.no_quota")
 		}
-		return "paused", why, "", "", "", false
+		return TriagePaused, why, "", "", "", false
 	case rawTier == "action" || rawTier == "fyi" || rawTier == "noise":
 		return "", "", rawTier, clipOneLine(rawSummary, 80), clipOneLine(rawReason, 30), urgent && rawTier == "action"
 	case unconfigured:
-		return "unconfigured", i18n.T(l, "assistant-inbox_triage.unconfigured"), "", "", "", false
+		return TriageUnconfigured, i18n.T(l, "assistant-inbox_triage.unconfigured"), "", "", "", false
 	case slow:
-		return "timeout", i18n.T(l, "assistant-inbox_triage.slow"), "", "", "", false
+		return TriageTimeout, i18n.T(l, "assistant-inbox_triage.slow"), "", "", "", false
 	default:
-		return "failed", i18n.T(l, "assistant-inbox_triage.failed"), "", "", "", false
+		return TriageFailed, i18n.T(l, "assistant-inbox_triage.failed"), "", "", "", false
 	}
 }
 

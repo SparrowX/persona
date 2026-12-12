@@ -18,6 +18,7 @@
   "delete_batch_card": "{count}件のToDoを完全に削除しますか？\n{preview}",
   "delete_batch_more": "ほか{count}件",
   "complete_card": "タスク「{title}」を完了にする（エージェントは止まったあと閉じられます）",
+  "question_close_card": "質問「{title}」をToDoで回答せずに閉じる",
   "reopen_card": "タスク「{title}」を再開",
   "supervision_needs_deployment": "マージ済み。デプロイと実環境での検証がまだ必要です",
   "someday_closed": "未完了のToDoだけを「いつか」に回せます",

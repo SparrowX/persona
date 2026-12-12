@@ -28,7 +28,7 @@ func parkEvidenceWithoutNextActor(kind string) map[string]any {
 	return a
 }
 
-// parkEvidenceWithoutUntil is an explicit park line omitting until, which readPark refuses for unobserved external URLs (#21277).
+// parkEvidenceWithoutUntil exercises the bounded default for an external URL.
 func parkEvidenceWithoutUntil(kind string) map[string]any {
 	a := parkEvidenceArgs(kind)
 	delete(a, "until")
@@ -72,7 +72,7 @@ func TestAutomaticCloseoutParkingAdmission(t *testing.T) {
 		{"bad explicit evidence cannot fall back", automaticCloseout("deployment rollout-42", "build https://example.org/deployments/rollout-42", map[string]any{"waiting_on": "external_event"}), false},
 		// Only evidence derived from the closeout gets next_actor; what an Agent or an older receipt states keeps its own.
 		{"explicit evidence without next actor", automaticCloseout("reviewer-a replies in the sent thread", "", parkEvidenceWithoutNextActor("person_reply")), false},
-		{"explicit external evidence without until", automaticCloseout("upstream check run 42 completes", "", parkEvidenceWithoutUntil("external_event")), false},
+		{"explicit external evidence without until", automaticCloseout("upstream check run 42 completes", "", parkEvidenceWithoutUntil("external_event")), true},
 		{"recorded review without next actor", automaticCloseout("等上游复审", "pr https://github.com/example/project/pull/42", nil), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

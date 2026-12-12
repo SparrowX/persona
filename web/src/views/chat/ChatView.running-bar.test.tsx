@@ -292,6 +292,28 @@ describe("follow-up delivery while a reply is running", () => {
     captured.assistant = { machine_id: "hub", conversations: [], interject_background: on };
   };
 
+  it.each([1, 2, 4])("keeps recovery on each bubble and sends normally with %i expired receipts", async (count) => {
+    const undelivered = Array.from({ length: count }, (_, i) => ({
+      id: `expired-${i}`, text: `Earlier message ${i}`, at: "2026-11-13T00:00:00Z",
+      state: "failed" as const, reason: "receipt_expired" as const, error: "Delivery was not confirmed",
+    }));
+    captured.session = { ...working, status: "idle", state: "needs_you", undelivered };
+    await draw();
+    expectDelivery(t("chat-chatview.reply_placeholder", { name: "Persona" }), t("chat-composer.send"), t("chat-composer.send_hint"));
+    const banner = host.querySelector("[data-delivery-banner]")!;
+    expect(banner.textContent).toBe(t("chat-undeliveredbubbles.banner_expired", { count }));
+    expect(banner.querySelector('button, [role="alert"], .text-red')).toBeNull();
+    expect(host.querySelectorAll("[data-undelivered]")).toHaveLength(count);
+    for (const message of undelivered) {
+      const bubble = host.querySelector(`[data-undelivered="${message.id}"]`)!;
+      expect(bubble.textContent).toContain(message.text);
+      expect(bubble.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      expect([...bubble.querySelectorAll('[role="alert"] button')].map((b) => b.textContent)).toEqual([
+        t("chat-undeliveredbubbles.resend"), t("chat-undeliveredbubbles.ignore"),
+      ]);
+    }
+  });
+
   it("switches the Assistant composer between queue and immediate delivery in the open chat", async () => {
     captured.session = working;
     setPreference(false);

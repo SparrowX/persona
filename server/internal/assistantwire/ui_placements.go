@@ -11,6 +11,11 @@ const (
 	RoutePrivatePlacementsPatch = "PATCH " + PrivateUIPlacementsPath
 	UIPlacementBodyMax          = 64 << 10
 
+	// After hello advertises both placement capabilities, send ?view=ui_placements_entry_presentation_v1
+	// on every public GET and PATCH. Omission selects the original two regions. Use the selected view's
+	// recommendation digest for adoption; revisions and invalidations are shared across views.
+	CapabilityUIPlacementsEntryPresentationV1 = "ui_placements_entry_presentation_v1"
+
 	// UIPlacementHubHeader is stamped by the Hub on placement requests forwarded over the Manager bus.
 	UIPlacementHubHeader        = "X-Persona-Placement-Hub"
 	UIPlacementChangedType      = "ui_placements_changed"

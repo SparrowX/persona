@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -235,56 +234,6 @@ func TestTodosV2AttentionPrefsAutoSeenModesAndUndo(t *testing.T) {
 }
 
 func TestTodosV2AttentionPrefsPendingReviewSLA(t *testing.T) {
-	base := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
-	makeFacts := func(todosV2 bool, hours int, disabled bool) projection.Facts {
-		since := base
-		return projection.Facts{
-			ID:                       "todo_pr_sla",
-			Title:                    "Pending review task",
-			CreatedAt:                base.Add(-time.Hour),
-			UpdatedAt:                base,
-			TodosV2:                  todosV2,
-			PendingReviewSLAHours:    hours,
-			PendingReviewSLADisabled: disabled,
-			Supervision: &projection.Supervision{
-				State:        reviewPending,
-				Supervisor:   "conv_sup",
-				PendingSince: &since,
-				UpdatedAt:    base,
-			},
-		}
-	}
-
-	// todos_v2=false: completely ignores SLA fields (legacy just_finished).
-	legacy := projection.View(makeFacts(false, 0, true), base.Add(time.Minute))
-	if legacy.Section != assistantwire.TodoListSectionJustFinished {
-		t.Fatalf("todos_v2=false section = %q, want %q", legacy.Section, assistantwire.TodoListSectionJustFinished)
-	}
-
-	// todos_v2=true, SLA=0 (disabled): surfaces immediately to needs_you.
-	imm := projection.View(makeFacts(true, 0, true), base.Add(time.Second))
-	if imm.Section != assistantwire.TodoListSectionNeedsYou || imm.Reason != assistantwire.TodoReasonOwnerDecides {
-		t.Fatalf("SLA=0 view = %+v, want needs_you/owner_decides", imm)
-	}
-
-	// todos_v2=true, SLA=12/24/48h: quiet in working before deadline, escalates to needs_you at deadline.
-	for _, hours := range []int{12, 24, 48} {
-		f := makeFacts(true, hours, false)
-		before := projection.View(f, base.Add(time.Duration(hours)*time.Hour-time.Minute))
-		if before.Section != assistantwire.TodoListSectionWorking || before.Reason != assistantwire.TodoReasonPersonaWorking {
-			t.Fatalf("SLA=%dh before deadline: got %+v, want working/persona_working", hours, before)
-		}
-		wantChange := base.Add(time.Duration(hours) * time.Hour)
-		if !before.NextChangeAt.Equal(wantChange) {
-			t.Fatalf("SLA=%dh next_change_at = %v, want %v", hours, before.NextChangeAt, wantChange)
-		}
-		at := projection.View(f, wantChange)
-		if at.Section != assistantwire.TodoListSectionNeedsYou || at.Reason != assistantwire.TodoReasonOwnerDecides {
-			t.Fatalf("SLA=%dh at deadline: got %+v, want needs_you/owner_decides", hours, at)
-		}
-	}
-
-	// End-to-end through Service.todoProjectionOf + Settings.
 	s, _, _ := briefService(t, "Pending review SLA wiring")
 	ctx := context.Background()
 	td, err := s.createPieceTodo(ctx, "conv1", "Pending review HTTP task", "", db.TodoEdit{})
@@ -340,59 +289,6 @@ func TestTodosV2AttentionPrefsPendingReviewSLA(t *testing.T) {
 }
 
 func TestTodosV2AttentionPrefsCanWaitSLA(t *testing.T) {
-	base := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
-	makeFacts := func(todosV2 bool, hours int, disabled bool) projection.Facts {
-		return projection.Facts{
-			ID:                 "todo_cw_sla",
-			Title:              "Can-wait decision task",
-			CreatedAt:          base.Add(-time.Hour),
-			UpdatedAt:          base,
-			TodosV2:            todosV2,
-			CanWaitSLAHours:    hours,
-			CanWaitSLADisabled: disabled,
-			Ask: &projection.Ask{
-				Outcome:     outcomeDecide,
-				Verdict:     "decide",
-				Question:    "Pick color?",
-				AskedAt:     base,
-				ForBriefing: true,
-			},
-		}
-	}
-
-	// todos_v2=false: never escalates even after 200h.
-	legacy := projection.View(makeFacts(false, 24, false), base.Add(200*time.Hour))
-	if legacy.Section != assistantwire.TodoListSectionNeedsYou || !legacy.CanWait {
-		t.Fatalf("todos_v2=false can_wait = %+v, want needs_you with deferred urgency", legacy)
-	}
-
-	// todos_v2=true, SLA=0 (disabled): never auto-escalates even after 200h.
-	never := projection.View(makeFacts(true, 0, true), base.Add(200*time.Hour))
-	if never.Section != assistantwire.TodoListSectionNeedsYou || !never.CanWait {
-		t.Fatalf("SLA=0 can_wait = %+v, want needs_you with deferred urgency", never)
-	}
-	if !never.NextChangeAt.IsZero() {
-		t.Fatalf("SLA=0 can_wait next_change_at = %v, want zero", never.NextChangeAt)
-	}
-
-	// todos_v2=true, SLA=24/48/72h: stays visible and loses deferred urgency at the deadline.
-	for _, hours := range []int{24, 48, 72} {
-		f := makeFacts(true, hours, false)
-		before := projection.View(f, base.Add(time.Duration(hours)*time.Hour-time.Minute))
-		if before.Section != assistantwire.TodoListSectionNeedsYou || !before.CanWait {
-			t.Fatalf("SLA=%dh before deadline: got %+v, want needs_you with deferred urgency", hours, before)
-		}
-		wantChange := base.Add(time.Duration(hours) * time.Hour)
-		if !before.NextChangeAt.Equal(wantChange) {
-			t.Fatalf("SLA=%dh next_change_at = %v, want %v", hours, before.NextChangeAt, wantChange)
-		}
-		at := projection.View(f, wantChange)
-		if at.Section != assistantwire.TodoListSectionNeedsYou || at.CanWait {
-			t.Fatalf("SLA=%dh at deadline: got %+v, want needs_you (CanWait=false)", hours, at)
-		}
-	}
-
-	// End-to-end through Service.todoProjectionOf + Settings.
 	s, _, _ := briefService(t, "Can-wait SLA wiring")
 	ctx := context.Background()
 	td, err := s.createPieceTodo(ctx, "conv1", "Can-wait HTTP task", "", db.TodoEdit{})

@@ -88,57 +88,6 @@ export function repositoryDraft(rows: TaskRepository[]): TaskRepositoryInput[] {
     }) }));
 }
 
-/**
- * Delivery role of a bound repository in the multi-repo matrix (#14685):
- * - `"target"` (Target Repo): no links or at least one gating (`delivery` or unset) link — governs delivery gate (weakest-link rule).
- * - `"reference"` (Reference Repo): at least one link and every link is `role === "reference"` — read-only context, never blocks closure.
- */
-export type TaskRepositoryRole = "target" | "reference";
-export type TaskRepositoryMatrixEntry = { repository: TaskRepository; role: TaskRepositoryRole };
-
-export function isReferenceRepositoryLink(link: Pick<TaskRepositoryLink, "role">): boolean {
-  return link.role === "reference";
-}
-
-export function classifyTaskRepositoryRole(repo: Pick<TaskRepository, "links">): TaskRepositoryRole {
-  const links = repo.links ?? [];
-  if (links.length === 0) return "target";
-  return links.every(isReferenceRepositoryLink) ? "reference" : "target";
-}
-
-/**
- * Partitions bound repositories for the `todos_v2` multi-repo matrix: Target Repos first, Reference Repos second,
- * keeping relative order stable within each group.
- */
-export function partitionTaskRepositories(repositories: readonly TaskRepository[]): {
-  target: TaskRepository[];
-  reference: TaskRepository[];
-  ordered: TaskRepositoryMatrixEntry[];
-} {
-  const target: TaskRepository[] = [];
-  const reference: TaskRepository[] = [];
-  for (const repository of repositories) {
-    if (classifyTaskRepositoryRole(repository) === "reference") reference.push(repository);
-    else target.push(repository);
-  }
-  return {
-    target,
-    reference,
-    ordered: [
-      ...target.map((repository) => ({ repository, role: "target" as const })),
-      ...reference.map((repository) => ({ repository, role: "reference" as const })),
-    ],
-  };
-}
-
-/** Compact label for a non-default requested_ref; undefined when using the repository's default branch. */
-export function formatRequestedRef(ref?: RequestedRef): string | undefined {
-  if (!ref || ref.kind === "default") return undefined;
-  const value = ref.value.trim();
-  if (!value) return undefined;
-  return ref.kind === "commit" ? value.slice(0, 7) : value;
-}
-
 const EXTENSION_PROVIDER = /^ext:[a-z0-9][a-z0-9_-]{0,31}\/[a-z0-9][a-z0-9_-]{0,31}$/;
 const NODE_ADAPTER_PROVIDER = /^node:[a-z0-9][a-z0-9_-]{0,31}$/;
 /** An extension's source id, `ext:<extension>/<contribution>`, each part the manifest's id rule. */

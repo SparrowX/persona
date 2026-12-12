@@ -35,6 +35,7 @@ func (n *Node) traexAssistantArgs(key, effort string) ([]string, bool) {
 	personaMCPOnly := n.hubSupportsPersonaContracts()
 	args := codexArgsForHome(n.bin, key, n.dir, !personaMCPOnly)
 	args = append(args,
+		"-c", "features.apps=false",
 		"-c", "features.tool_call_mcp_elicitation=true",
 		"-c", "features.request_permissions_tool=false",
 		"-c", "features.skill_mcp_dependency_install=false",

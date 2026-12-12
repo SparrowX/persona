@@ -187,6 +187,7 @@ struct ComposerModesMenuTests {
     @Test func theButtonsWordsMakeADifferentMenu() throws {
         let items = menu(try session())
         let opus = ComposerModesMenu(title: .init(model: "Opus 5.5", effort: "High"), disclosure: false, items: items)
+        #expect(opus != ComposerModesMenu(title: opus.title, disclosure: false, items: items, compact: true))
         #expect(opus != ComposerModesMenu(title: .init(model: "Opus 5.5", effort: "Max"), disclosure: false, items: items))
         #expect(opus != ComposerModesMenu(title: .init(model: "Opus 5.5", effort: "High"), disclosure: true, items: items))
     }

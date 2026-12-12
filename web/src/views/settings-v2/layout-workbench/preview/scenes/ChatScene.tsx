@@ -1,15 +1,23 @@
 // Pure Chat 1:1 preview scene for InterfaceLayoutPreview (lazy-loaded scene module).
 // Mounts only pure presentational components (ChatHeaderActions, ModelPill, TurnUsageDetails, IconButton, Menu, Pill)
 // with zero network, storage, or timer side effects.
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { t } from "../../../../../i18n";
-import type { TurnCost, UsageSummary } from "../../../../../lib/turn-cost";
-import type { UIPlacementVisibility } from "../../../../../lib/ui-placements-wire";
+import { formatCost, type TurnCost, type UsageSummary } from "../../../../../lib/turn-cost";
 import { IconButton, Menu, Pill, cx, useMenu, type MenuItem } from "../../../../../ui/atoms";
 import { Icon } from "../../../../../ui/icons";
 import { ChatHeaderActions } from "../../../../chat/ChatHeaderActions";
-import { CONVERSATION_TASKS, resolveChatHeaderPlacement } from "../../../../chat/conversation-header-placements";
+import { isMenuAction, isStatusControl, meterVariant, type ComposerEntry } from "../../../../chat/composer-layout/resolve";
+import { ContextMeter } from "../../../../chat/ContextMeter";
+import {
+  isHeaderPlacementID,
+  normalizeConversationHeaderVariant,
+  resolveConversationHeaderPlacements,
+} from "../../../../chat/conversation-header-placements";
+import { normalizeTurnUsageVariant } from "../../../../chat/message-footer-placements";
 import { ModelPill } from "../../../../chat/ModelPill";
 import { TurnUsageDetails } from "../../../../chat/TurnUsageDetails";
+import { useCanvasDragContext } from "../../useCanvasDrag";
 import {
   createPickItem,
   entryOf,
@@ -19,6 +27,11 @@ import {
   visibleForBar,
   type PreviewSceneCommonProps,
 } from "../previewShared";
+
+const SAMPLE_SESSION = {
+  machine_id: "preview", session_id: "preview", agent: "claude", status: "idle", cwd: "", title: "",
+  context_tokens: 71_800, context_window: 1_000_000,
+} as const;
 
 const SAMPLE_USAGE_SUMMARY: UsageSummary = {
   models: [
@@ -81,6 +94,7 @@ export function ChatScene({
   const headerMoreMenu = useMenu();
   const replyMoreMenu = useMenu();
   const composerPlusMenu = useMenu();
+  const canvasDrag = useCanvasDragContext();
 
   const chatHeaderRegion = regionsById.get("core/conversation.header")!;
   const chatChromeRegion = regionsById.get("core/conversation.chrome")!;
@@ -96,62 +110,17 @@ export function ChatScene({
   const pickItem = createPickItem(onSelectItem);
   const shown = (entry: ReturnType<typeof entryOf>) => isEntryShown(entry, showHidden);
 
-  // Resolve the live migrated `core/conversation.tasks` entry through the exact production helper
-  // `resolveChatHeaderPlacement` + `<ChatHeaderActions />` (#28913).
-  const tasksEntry = chatHeaderRegion.items.find((entry) => entry.item.id === CONVERSATION_TASKS);
-  const tasksVisibility: UIPlacementVisibility = tasksEntry?.visibility ?? (formFactor === "compact" ? "more" : "pinned");
-  const tasksProjected = {
-    compact: formFactor === "compact" ? tasksVisibility : ("more" as UIPlacementVisibility),
-    regular: formFactor === "regular" ? tasksVisibility : ("pinned" as UIPlacementVisibility),
-  };
-  const resolvedTasks = resolveChatHeaderPlacement(
+  const header = resolveConversationHeaderPlacements(
     chatLogicalWidth,
-    tasksVisibility === "hidden" && !showHidden
-      ? undefined
-      : {
-          id: CONVERSATION_TASKS,
-          checked: focusedItemId === CONVERSATION_TASKS,
-          onSelect: () => {
-            const anchor = document.querySelector<HTMLElement>(`[data-ui-placement="${CONVERSATION_TASKS}"]`) ?? headerMoreMenu.anchor;
-            onSelectItem("core/conversation.header", CONVERSATION_TASKS, anchor);
-          },
-        },
-    tasksVisibility === "hidden" && showHidden
-      ? { compact: "pinned", regular: "pinned" }
-      : tasksProjected,
+    chatHeaderRegion.items.flatMap(({ item }) => isHeaderPlacementID(item.id)
+      ? [{ id: item.id, label: t(item.titleKey), icon: item.icon, onSelect: () => {} }]
+      : []),
+    chatHeaderRegion.headerPlacements,
   );
-
-  // Other header controls follow the same logical width threshold (< 640px folds secondary controls into ⋯).
-  const otherHeaderItems = chatHeaderRegion.items.filter((entry) => entry.item.id !== CONVERSATION_TASKS);
-  const headerSplit = visibleForBar(
-    otherHeaderItems,
-    showHidden,
-    chatHeaderRegion.limit !== undefined && chatHeaderRegion.limit > 0
-      ? Math.max(0, chatHeaderRegion.limit - (resolvedTasks.toolbar ? 1 : 0))
-      : chatHeaderRegion.limit === 0
-        ? 0
-        : undefined,
+  const headerItem = (id: string) => entryOf(chatHeaderRegion, id)!;
+  const headerOverflowMenuItems: MenuItem[] = makeMenuItems(
+    "core/conversation.header", header.overflow.map((action) => headerItem(action.key)), onSelectItem, headerMoreMenu.anchor,
   );
-  const compactHeader = resolvedTasks.compact;
-  const exposedOtherHeader = compactHeader ? [] : headerSplit.exposed;
-  const overflowOtherHeader = compactHeader ? [...headerSplit.exposed, ...headerSplit.overflow] : headerSplit.overflow;
-
-  const headerOverflowMenuItems: MenuItem[] = [
-    ...resolvedTasks.overflow.map((action) => ({
-      key: action.key,
-      label: action.label,
-      icon: action.icon,
-      checked: action.checked,
-      onSelect: () => onSelectItem("core/conversation.header", action.key, headerMoreMenu.anchor),
-    })),
-    ...makeMenuItems("core/conversation.header", overflowOtherHeader, onSelectItem, headerMoreMenu.anchor),
-  ];
-
-  const exposedHeaderIds = [
-    ...(resolvedTasks.toolbar ? [resolvedTasks.toolbar.key] : []),
-    ...exposedOtherHeader.map((e) => e.item.id),
-  ];
-  const overflowHeaderIds = headerOverflowMenuItems.map((m) => m.key);
 
   const headerCompactStyle = chatHeaderRegion.variant === "compact";
   const headerStatusStyle = chatHeaderRegion.variant === "status";
@@ -162,23 +131,142 @@ export function ChatScene({
 
   const selectionVisible = selectionRegion.items.filter((e) => e.visibility !== "hidden" || showHidden);
 
-  const composerPinned = composerRegion.items.filter(
-    (e) =>
-      e.item.id !== "protected/composer.send" &&
-      e.item.id !== "core/composer.open-attachments" &&
-      e.item.id !== "core/composer.model" &&
-      e.item.id !== "core/composer.permission-mode" &&
-      e.item.id !== "core/composer.context-meter" &&
-      (e.visibility === "pinned" || (showHidden && e.visibility === "hidden")),
-  );
-  const composerModel = composerRegion.items.find((e) => e.item.id === "core/composer.model");
-  const composerAttach = composerRegion.items.find((e) => e.item.id === "core/composer.open-attachments");
-  const composerPermission = composerRegion.items.find((e) => e.item.id === "core/composer.permission-mode");
-  const composerContextMeter = composerRegion.items.find((e) => e.item.id === "core/composer.context-meter");
-  const composerMenuEntries = composerRegion.items.filter(
-    (e) => e.visibility === "more" || (showHidden && e.visibility === "hidden" && e.item.defaultVisibility === "more"),
-  );
-  const composerPlusItems = makeMenuItems("core/composer.actions", composerMenuEntries, onSelectItem, composerPlusMenu.anchor);
+  const composer = composerRegion.composerLayout!;
+  const regionFor = (id: string) => entryOf(composerRegion, id) ? composerRegion : composerStatusBarRegion;
+  const composerItem = (id: string) => entryOf(regionFor(id), id)!;
+  const composerAttach = composerItem("core/composer.open-attachments");
+  const hidden = showHidden ? composer.hidden : [];
+  const composerPinned = [...composer.inComposer, ...hidden.filter(({ slot, id }) => slot === "in-composer" && !isMenuAction(id))];
+  const bottom = [...composer.bottomBar, ...hidden.filter(({ slot }) => slot === "bottom-bar")];
+  const menuEntries = [...composer.overflow, ...hidden.filter(({ id }) => isMenuAction(id))];
+  const composerPlusItems = makeMenuItems("core/composer.actions", menuEntries.map(({ id }) => composerItem(id)), onSelectItem, composerPlusMenu.anchor);
+  const activeCanvasDrag = canvasDrag.activeDrag;
+  const composerHover = canvasDrag.hoverTarget;
+  const inComposerEligible = Boolean(activeCanvasDrag?.legalZones.has("in-composer"));
+  const bottomBarEligible = Boolean(activeCanvasDrag?.legalZones.has("bottom-bar"));
+  const plusEligible = Boolean(activeCanvasDrag?.legalZones.has("more"));
+  const hideEligible = Boolean(activeCanvasDrag?.legalZones.has("hidden"));
+
+  const handleComposerControlKeyDown = (
+    e: ReactKeyboardEvent<HTMLElement>,
+    id: string,
+    slot: "in-composer" | "bottom-bar",
+    regionId: string,
+    legalZones: ReadonlySet<string>,
+    isButton: boolean,
+  ) => {
+    if (e.altKey || e.shiftKey) {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        e.stopPropagation();
+        canvasDrag.stepOrder(id, -1);
+        return;
+      }
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        e.stopPropagation();
+        canvasDrag.stepOrder(id, 1);
+        return;
+      }
+      if (e.key === "ArrowUp" && slot === "bottom-bar" && legalZones.has("in-composer")) {
+        e.preventDefault();
+        e.stopPropagation();
+        canvasDrag.switchSlot(id, "in-composer");
+        return;
+      }
+      if (e.key === "ArrowDown" && slot === "in-composer" && legalZones.has("bottom-bar")) {
+        e.preventDefault();
+        e.stopPropagation();
+        canvasDrag.switchSlot(id, "bottom-bar");
+        return;
+      }
+    }
+    if (!isButton && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      e.stopPropagation();
+      onSelectItem(regionId, id, e.currentTarget);
+    }
+  };
+
+  const previewControl = ({ id, slot, variant, visibility }: ComposerEntry) => {
+    const entry = composerItem(id);
+    const { item } = entry;
+    const ownerRegion = regionFor(id);
+    const draggable = canvasDrag.canDragEntry(entry, ownerRegion.region.id);
+    const legalZones = canvasDrag.legalZonesForEntry(entry, ownerRegion.region.id);
+    const isDraggedItem = activeCanvasDrag?.subject.entryId === id;
+    const dropInsert =
+      composerHover?.anchorItemId === id && composerHover.zone === slot ? composerHover.position : undefined;
+    const subject = {
+      kind: "placement" as const,
+      owner: "hub_public",
+      regionId: ownerRegion.region.id,
+      entryId: id,
+    };
+    const isNativeButton = id === "core/composer.permission-mode" || isStatusControl(id);
+    const attributes = {
+      "data-ui-focused": focusedItemId === id ? "true" : undefined,
+      "data-ui-ghost": visibility === "hidden" ? "true" : undefined,
+      "data-canvas-draggable": draggable ? "true" : undefined,
+      "data-canvas-dragging": isDraggedItem ? "true" : undefined,
+      "data-composer-drop-item": draggable && visibility === "pinned" ? id : undefined,
+      "data-composer-drop-parent": draggable && visibility === "pinned" ? slot : undefined,
+      "data-drop-insert": dropInsert,
+      tabIndex: !isNativeButton && draggable ? 0 : undefined,
+      title: draggable ? `${t(item.titleKey)} · ${t("settings-ui-layout.drag_canvas_hint")}` : undefined,
+      onPointerDown: draggable
+        ? (e: Parameters<typeof canvasDrag.startPointerDrag>[0]) =>
+            canvasDrag.startPointerDrag(e, subject, {
+              entry,
+              label: t(item.titleKey),
+              icon: item.icon,
+              sourceZone: visibility === "hidden" ? "hidden" : slot,
+            })
+        : undefined,
+      onKeyDown: draggable
+        ? (e: ReactKeyboardEvent<HTMLElement>) =>
+            handleComposerControlKeyDown(e, id, slot, ownerRegion.region.id, legalZones, isNativeButton)
+        : undefined,
+      onClick: (e: Parameters<ReturnType<typeof pickItem>>[0]) => {
+        if (canvasDrag.wasRecentlyDragging()) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        pickItem(ownerRegion.region.id, id)(e);
+      },
+    };
+    if (id === "core/composer.model") return (
+      <div key={id} {...attributes} className={cx("min-w-0", formFactor === "compact" && "max-w-44 overflow-hidden")}>
+        <ModelPill variant={variant} current={{
+          engine: "claude", provider: "anthropic", model: formFactor === "compact" ? "Sonnet 4.5" : "Claude Sonnet 4.5",
+          effort: "high", launcherName: formFactor === "compact" ? undefined : "Anthropic",
+        }} onOpen={() => {}} />
+      </div>
+    );
+    if (id === "core/composer.context-meter") return (
+      <div key={id} {...attributes}>
+        <ContextMeter session={SAMPLE_SESSION} variant={meterVariant(variant)} open={false} />
+      </div>
+    );
+    if (id === "core/composer.permission-mode") return (
+      <button key={id} {...attributes} type="button" className="uil-preview-perm-chip" data-testid="uil-preview-permission-picker"
+        data-ui-placement={id} aria-label={t(item.titleKey)}>
+        <Icon name="shield" size={12} stroke={2} className="shrink-0" />
+        {variant !== "compact" && <><span className="truncate">{t("settings-ui-layout.sample_permission_default")}</span>
+          <Icon name="chevron" size={11} stroke={2} className="shrink-0 text-ink-3" /></>}
+      </button>
+    );
+    if (isStatusControl(id)) return (
+      <button key={id} {...attributes} type="button" className="uil-preview-status-item tabular-nums" data-ui-placement={id} aria-label={t(item.titleKey)}>
+        {id === "core/composer.status-source" && (variant === "icon" ? <Icon name="info" size={12} /> : t("settings-ui-layout.sample_status_source"))}
+        {id === "core/composer.status-workspace" && <><Icon name="git" size={11} className="shrink-0" />
+          {variant !== "compact" && <span className="truncate">{variant === "branch" ? "main" : "persona · main"}</span>}</>}
+        {id === "core/composer.status-quota" && (variant === "percent" ? "18%" : "5h 18%")}
+      </button>
+    );
+    return <div key={id} {...attributes} data-ui-placement={id}><IconButton icon={item.icon} label={t(item.titleKey)} onClick={() => {}} /></div>;
+  };
 
   const chromeNavRail = entryOf(chatChromeRegion, "core/conversation.nav-rail");
   const chromeRelationBar = entryOf(chatChromeRegion, "core/conversation.relation-bar");
@@ -205,13 +293,6 @@ export function ChatScene({
     (e) => e.item.visibilityLocked || e.visibility !== "hidden" || showHidden,
   );
 
-  const visibleStatusBarEntries = composerStatusBarRegion.items.filter((e) => shown(e));
-  const showStatusContextMeter = Boolean(
-    composerContextMeter &&
-      (composerContextMeter.visibility === "pinned" || (showHidden && composerContextMeter.visibility === "hidden")),
-  );
-  const showStatusBarRow = visibleStatusBarEntries.length > 0 || showStatusContextMeter;
-
   return (
     <div className="uil-real-main-col">
       {/* Chat Header Preview (Real ChatHeaderActions + Logical Width) */}
@@ -223,13 +304,13 @@ export function ChatScene({
       >
         <div
           className={cx(
-            "flex shrink-0 items-center justify-between gap-2 border-b border-line bg-page px-4",
+            "@container flex shrink-0 items-center justify-between gap-2 border-b border-line bg-page px-4",
             headerCompactStyle ? "h-10" : "h-12",
           )}
           data-testid="uil-preview-chat-header"
           data-logical-width={String(chatLogicalWidth)}
-          data-header-exposed-ids={exposedHeaderIds.join(",")}
-          data-header-overflow-ids={overflowHeaderIds.join(",")}
+          data-header-exposed-ids={header.toolbar.map((action) => action.key).join(",")}
+          data-header-overflow-ids={header.overflow.map((action) => action.key).join(",")}
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {formFactor === "compact" && (
@@ -249,26 +330,46 @@ export function ChatScene({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {resolvedTasks.toolbar && (
+            {header.toolbar.map((action) => (
               <div
-                data-ui-placement={CONVERSATION_TASKS}
-                data-ui-focused={focusedItemId === CONVERSATION_TASKS ? "true" : undefined}
-                data-ui-ghost={showHidden && tasksVisibility === "hidden" ? "true" : undefined}
+                key={action.key}
+                data-ui-placement={action.key}
+                data-ui-variant={action.variant === "icon-label" ? "icon-label" : "icon"}
+                data-ui-focused={focusedItemId === action.key ? "true" : undefined}
+                onClick={pickItem("core/conversation.header", action.key)}
               >
-                <ChatHeaderActions action={resolvedTasks.toolbar} />
-              </div>
-            )}
-            {exposedOtherHeader.map((entry) => (
-              <div
-                key={entry.item.id}
-                data-ui-placement={entry.item.id}
-                data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
-                data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
-                onClick={pickItem("core/conversation.header", entry.item.id)}
-              >
-                <IconButton icon={entry.item.icon} label={t(entry.item.titleKey)} onClick={() => {}} />
+                <ChatHeaderActions action={action} />
               </div>
             ))}
+            {showHidden && Array.from(header.hiddenIds, headerItem).map((entry) => {
+              const ghostVariant = isHeaderPlacementID(entry.item.id)
+                ? normalizeConversationHeaderVariant(entry.item.id, entry.variant)
+                : "icon";
+              return (
+                <div
+                  key={entry.item.id}
+                  data-ui-placement={entry.item.id}
+                  data-ui-variant={ghostVariant}
+                  data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
+                  data-ui-ghost="true"
+                  onClick={pickItem("core/conversation.header", entry.item.id)}
+                >
+                  {isHeaderPlacementID(entry.item.id) && ghostVariant === "icon-label" ? (
+                    <ChatHeaderActions
+                      action={{
+                        key: entry.item.id,
+                        label: t(entry.item.titleKey),
+                        icon: entry.item.icon,
+                        variant: "icon-label",
+                        onSelect: () => {},
+                      }}
+                    />
+                  ) : (
+                    <IconButton icon={entry.item.icon} label={t(entry.item.titleKey)} onClick={() => {}} />
+                  )}
+                </div>
+              );
+            })}
             <div
               data-ui-placement="protected/header.more"
               data-ui-protected="true"
@@ -527,21 +628,52 @@ export function ChatScene({
               onSelectZone={onSelectZone}
               className="flex flex-wrap items-center gap-1 py-0.5"
             >
-              {replySplit.exposed.map((entry) => (
-                <button
-                  key={entry.item.id}
-                  type="button"
-                  className="uil-preview-action-btn"
-                  data-ui-placement={entry.item.id}
-                  data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
-                  data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
-                  aria-label={t(entry.item.titleKey)}
-                  onClick={pickItem("core/message.footer", entry.item.id)}
-                >
-                  <Icon name={entry.item.icon} size={13} />
-                  {replyLabeled && <span>{t(entry.item.titleKey)}</span>}
-                </button>
-              ))}
+              {replySplit.exposed.map((entry) => {
+                if (entry.item.id === "core/message.turn-usage") {
+                  const turnUsageVariant = normalizeTurnUsageVariant(entry.variant);
+                  const costText = formatCost(SAMPLE_TURN_COST.total);
+                  const fullLabel = t("chat-replybar.worth", { cost: costText });
+                  const compact = turnUsageVariant === "compact";
+                  return (
+                    <button
+                      key={entry.item.id}
+                      type="button"
+                      className={cx(
+                        "inline-flex items-center whitespace-nowrap transition-colors",
+                        compact
+                          ? "h-5 rounded-chip bg-field/70 px-1.5 text-submeta font-medium tabular-nums text-ink-2 hover:bg-hover hover:text-ink"
+                          : "h-6 rounded-control px-1.5 text-xs text-ink-3 hover:bg-hover hover:text-ink",
+                      )}
+                      data-ui-placement={entry.item.id}
+                      data-turn-usage="cost"
+                      data-turn-usage-variant={turnUsageVariant}
+                      data-ui-variant={turnUsageVariant}
+                      data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
+                      data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
+                      aria-label={fullLabel}
+                      title={fullLabel}
+                      onClick={pickItem("core/message.footer", entry.item.id)}
+                    >
+                      {compact ? costText : fullLabel}
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    key={entry.item.id}
+                    type="button"
+                    className="uil-preview-action-btn"
+                    data-ui-placement={entry.item.id}
+                    data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
+                    data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
+                    aria-label={t(entry.item.titleKey)}
+                    onClick={pickItem("core/message.footer", entry.item.id)}
+                  >
+                    <Icon name={entry.item.icon} size={13} />
+                    {replyLabeled && <span>{t(entry.item.titleKey)}</span>}
+                  </button>
+                );
+              })}
               {replyMoreItems.length > 0 && (
                 <>
                   <IconButton
@@ -793,17 +925,21 @@ export function ChatScene({
               </div>
             )}
             <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1">
-                {composerAttach && (composerAttach.visibility !== "hidden" || showHidden) && (
+              <div className="relative flex min-w-0 items-center gap-1">
+                {(composer.needsOverflowTrigger || showHidden || plusEligible) && (
                   <div
+                    className="uil-composer-plus-drop-wrap"
                     data-ui-placement={composerAttach.item.id}
                     data-ui-focused={focusedItemId === composerAttach.item.id ? "true" : undefined}
-                    data-ui-ghost={showHidden && composerAttach.visibility === "hidden" ? "true" : undefined}
+                    data-ui-ghost={!composer.needsOverflowTrigger && !plusEligible ? "true" : undefined}
+                    data-composer-drop-zone="more"
+                    data-drop-eligible={plusEligible ? "true" : undefined}
+                    data-drop-active={composerHover?.zone === "more" ? "true" : undefined}
                   >
                     <IconButton
                       icon="plus"
                       label={t(composerAttach.item.titleKey)}
-                      active={Boolean(composerPlusMenu.anchor)}
+                      active={Boolean(composerPlusMenu.anchor) || (plusEligible && canvasDrag.plusMenuExpanded)}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectZone("core/composer.actions", null);
@@ -812,22 +948,32 @@ export function ChatScene({
                     />
                   </div>
                 )}
-                {composerPermission &&
-                  (composerPermission.visibility === "pinned" || (showHidden && composerPermission.visibility === "hidden")) && (
-                    <button
-                      type="button"
-                      className="uil-preview-perm-chip"
-                      data-testid="uil-preview-permission-picker"
-                      data-ui-placement={composerPermission.item.id}
-                      data-ui-focused={focusedItemId === composerPermission.item.id ? "true" : undefined}
-                      data-ui-ghost={showHidden && composerPermission.visibility === "hidden" ? "true" : undefined}
-                      onClick={pickItem("core/composer.actions", composerPermission.item.id)}
-                    >
-                      <Icon name="shield" size={12} stroke={2} className="shrink-0" />
-                      <span className="truncate">{t("settings-ui-layout.sample_permission_default")}</span>
-                      <Icon name="chevron" size={11} stroke={2} className="shrink-0 text-ink-3" />
-                    </button>
-                  )}
+                {plusEligible && canvasDrag.plusMenuExpanded && (
+                  <div
+                    className="uil-plus-drop-preview"
+                    data-testid="uil-composer-plus-drop-preview"
+                    data-composer-drop-zone="more"
+                    data-drop-eligible="true"
+                    data-drop-active={composerHover?.zone === "more" ? "true" : undefined}
+                    role="region"
+                    aria-label={t("settings-ui-layout.drag_drop_plus_hint")}
+                  >
+                    <div className="uil-plus-drop-preview-head">
+                      <Icon name="plus" size={11} stroke={2.1} />
+                      <span>{t("settings-ui-layout.drag_drop_plus_hint")}</span>
+                    </div>
+                    {menuEntries.slice(0, 4).map(({ id }) => {
+                      const menuEntry = composerItem(id);
+                      return (
+                        <div key={id} className="uil-plus-drop-preview-row">
+                          <Icon name={menuEntry.item.icon} size={11} className="shrink-0 text-ink-3" />
+                          <span className="truncate">{t(menuEntry.item.titleKey)}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {composer.leadingPermission && composerPinned.filter(({ id }) => id === "core/composer.permission-mode").map(previewControl)}
                 {composerPlusMenu.anchor && composerPlusItems.length > 0 && (
                   <Menu
                     anchor={composerPlusMenu.anchor}
@@ -841,38 +987,19 @@ export function ChatScene({
                 )}
               </div>
 
-              <div className="flex min-w-0 shrink items-center gap-1">
-                {composerModel && (composerModel.visibility !== "hidden" || showHidden) && (
-                  <div
-                    className={cx("min-w-0", formFactor === "compact" && "max-w-44 overflow-hidden")}
-                    data-ui-placement={composerModel.item.id}
-                    data-ui-focused={focusedItemId === composerModel.item.id ? "true" : undefined}
-                    data-ui-ghost={showHidden && composerModel.visibility === "hidden" ? "true" : undefined}
-                    onClick={pickItem("core/composer.actions", composerModel.item.id)}
-                  >
-                    <ModelPill
-                      current={{
-                        engine: "claude",
-                        provider: "anthropic",
-                        model: formFactor === "compact" ? "Sonnet 4.5" : "Claude Sonnet 4.5",
-                        effort: "high",
-                        launcherName: formFactor === "compact" ? undefined : "Anthropic",
-                      }}
-                      onOpen={() => {}}
-                    />
-                  </div>
+              <div
+                className="uil-composer-drop-slot flex min-w-0 shrink flex-wrap items-center gap-1"
+                data-composer-slot="in-composer"
+                data-composer-drop-zone="in-composer"
+                data-drop-eligible={inComposerEligible ? "true" : undefined}
+                data-drop-active={composerHover?.zone === "in-composer" ? "true" : undefined}
+              >
+                {composerPinned.filter(({ id }) => id !== "core/composer.open-attachments" && !(composer.leadingPermission && id === "core/composer.permission-mode")).map(previewControl)}
+                {inComposerEligible && (
+                  <span className="uil-drop-slot-pill" aria-hidden="true">
+                    {t("settings-ui-layout.dest_in_composer")}
+                  </span>
                 )}
-                {composerPinned.map((entry) => (
-                  <div
-                    key={entry.item.id}
-                    data-ui-placement={entry.item.id}
-                    data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
-                    data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
-                    onClick={pickItem("core/composer.actions", entry.item.id)}
-                  >
-                    <IconButton icon={entry.item.icon} label={t(entry.item.titleKey)} onClick={() => {}} />
-                  </div>
-                ))}
                 <div
                   data-ui-placement="protected/composer.send"
                   data-ui-protected="true"
@@ -888,84 +1015,50 @@ export function ChatScene({
           </div>
         </PreviewZone>
 
-        {/* Bottom AgentStatusLine (source · workspace · context meter · inline quota) */}
-        {showStatusBarRow && (
+        {/* Bottom AgentStatusLine (source · workspace · context meter · inline quota) + active drag drop zone */}
+        {(bottom.length > 0 || bottomBarEligible) && (
           <PreviewZone
-            regionId="core/composer.status-bar"
+            regionId={composerStatusBarRegion.items.length ? "core/composer.status-bar" : "core/composer.actions"}
             activeRegionId={activeRegionId}
             focusedItemId={focusedItemId}
             onSelectZone={onSelectZone}
             className="mt-1"
           >
-            <div className="uil-preview-status-bar" data-testid="uil-preview-composer-status-bar">
-              {visibleStatusBarEntries.map((entry) => {
-                const id = entry.item.id;
-                const ghost = showHidden && entry.visibility === "hidden";
-                if (id === "core/composer.status-source") {
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      className="uil-preview-status-item"
-                      data-ui-placement={id}
-                      data-ui-focused={focusedItemId === id ? "true" : undefined}
-                      data-ui-ghost={ghost ? "true" : undefined}
-                      onClick={pickItem("core/composer.status-bar", id)}
-                    >
-                      <span>{t("settings-ui-layout.sample_status_source")}</span>
-                    </button>
-                  );
-                }
-                if (id === "core/composer.status-workspace") {
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      className="uil-preview-status-item"
-                      data-ui-placement={id}
-                      data-ui-focused={focusedItemId === id ? "true" : undefined}
-                      data-ui-ghost={ghost ? "true" : undefined}
-                      onClick={pickItem("core/composer.status-bar", id)}
-                    >
-                      <Icon name="git" size={11} className="shrink-0" />
-                      <span className="truncate">persona · main</span>
-                    </button>
-                  );
-                }
-                if (id === "core/composer.status-quota") {
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      className="uil-preview-status-item tabular-nums"
-                      data-ui-placement={id}
-                      data-ui-focused={focusedItemId === id ? "true" : undefined}
-                      data-ui-ghost={ghost ? "true" : undefined}
-                      onClick={pickItem("core/composer.status-bar", id)}
-                    >
-                      <span>5h 18%</span>
-                    </button>
-                  );
-                }
-                return null;
-              })}
-              {showStatusContextMeter && composerContextMeter && (
-                <button
-                  type="button"
-                  className="uil-preview-status-item tabular-nums"
-                  data-ui-placement={composerContextMeter.item.id}
-                  data-ui-focused={focusedItemId === composerContextMeter.item.id ? "true" : undefined}
-                  data-ui-ghost={showHidden && composerContextMeter.visibility === "hidden" ? "true" : undefined}
-                  onClick={pickItem("core/composer.actions", composerContextMeter.item.id)}
-                >
-                  <span className="uil-preview-ctx-bar" aria-hidden="true">
-                    <span className="uil-preview-ctx-fill" />
-                  </span>
-                  <span>{t("settings-ui-layout.sample_status_context")}</span>
-                </button>
+            <div
+              className="uil-preview-status-bar uil-composer-drop-slot"
+              data-testid="uil-preview-composer-status-bar"
+              data-composer-slot="bottom-bar"
+              data-composer-drop-zone="bottom-bar"
+              data-drop-eligible={bottomBarEligible ? "true" : undefined}
+              data-drop-active={composerHover?.zone === "bottom-bar" ? "true" : undefined}
+            >
+              {bottom.map(previewControl)}
+              {bottomBarEligible && (
+                <span className="uil-drop-slot-pill" aria-hidden="true">
+                  {bottom.length === 0
+                    ? t("settings-ui-layout.drag_drop_bottom_empty")
+                    : t("settings-ui-layout.dest_bottom_bar")}
+                </span>
               )}
             </div>
           </PreviewZone>
+        )}
+
+        {/* Explicit Hide drop target shown only during active drag (prevents accidental hide when dragging off canvas) */}
+        {hideEligible && (
+          <div className="uil-composer-drag-footer">
+            <div
+              className="uil-composer-hide-drop"
+              data-testid="uil-composer-hide-drop-zone"
+              data-composer-drop-zone="hidden"
+              data-drop-eligible="true"
+              data-drop-active={composerHover?.zone === "hidden" ? "true" : undefined}
+            >
+              <Icon name="eyeOff" size={12} stroke={1.9} />
+              <span>{t("settings-ui-layout.drag_drop_hide_hint")}</span>
+            </div>
+            <span className="uil-composer-drag-esc-hint">{t("settings-ui-layout.drag_esc_cancel_hint")}</span>
+          </div>
         )}
       </div>
     </div>

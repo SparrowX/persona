@@ -86,6 +86,8 @@ func SettingDecisionClass(key, action string, hasFields bool) DecisionClass {
 		return DecisionIrreversible
 	}
 	switch key {
+	case "assistant.delivery_gate", "assistant.done_needs_delivery":
+		return DecisionInPerson
 	case "assistant.recording_audio_days",
 		"assistant.recording_text_days",
 		"assistant.recording_days",
@@ -152,7 +154,7 @@ func SettingDecisionClass(key, action string, hasFields bool) DecisionClass {
 		return DecisionOwnerKnows
 	}
 
-	// 1: goals, direction prompts, delivery quality bar, autonomy/trust rules, and supervision policy.
+	// 1: goals, direction prompts, autonomy/trust rules, and supervision policy.
 	return DecisionDirection
 }
 

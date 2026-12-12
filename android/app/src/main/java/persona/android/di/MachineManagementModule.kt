@@ -22,7 +22,6 @@ import persona.core.hub.HttpComputerPairing
 import persona.core.hub.HttpHubUpdates
 import persona.core.hub.HttpHubManagers
 import persona.core.hub.HttpHubSent
-import persona.core.hub.HttpMachineManagement
 import persona.core.hub.HttpAgentTriage
 import persona.core.hub.HttpKnowledgeSelection
 import persona.core.hub.HttpExecutionConfig
@@ -77,10 +76,10 @@ object MachineManagementModule {
     // Subscription quota belongs to a hub: every open group's, each on its own hub, as the overview lists every group's machines.
     @Provides @Singleton fun machines(stacks: GroupStacks): MachineManagement = mergedMachineManagement(object : MachineRoutes {
         override suspend fun <T> on(machineId: String, call: suspend (MachineManagement) -> T): T =
-            stacks.use(GroupKeys.namespaceOf(machineId)) { call(HttpMachineManagement(it.connection).inGroup(it.names)) }
+            stacks.use(GroupKeys.namespaceOf(machineId)) { call(stacks.machines(it).inGroup(it.names)) }
     }, usage = {
         stacks.stacks.value.map { stack ->
-            GroupUsageRead(stack.namespace.orEmpty()) { stacks.use(stack.namespace) { HttpMachineManagement(it.connection).usageWindows() } }
+            GroupUsageRead(stack.namespace.orEmpty()) { stacks.use(stack.namespace) { stacks.machines(it).usageWindows() } }
         }
     })
 
@@ -133,20 +132,8 @@ object MachineManagementModule {
         override suspend fun document(id: String) = api().document(id)
     }
 
-    @Provides @Singleton fun models(runtime: ConnectionRuntime): ModelConfiguration = object : ModelConfiguration {
-        private fun api() = HttpModelConfiguration(runtime.connection())
-        override suspend fun catalog() = api().catalog()
-        override suspend fun purpose(id: String) = api().purpose(id)
-        override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft) = api().save(purpose, draft)
-        override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?) = api().providerModels(provider, refresh, machine)
-        override suspend fun profiles() = api().profiles()
-        override suspend fun applyProfile(id: String) = api().applyProfile(id)
-        override suspend fun rollbackProfile() = api().rollbackProfile()
-        override suspend fun saveProfile(id: String, input: ModelProfileSaveInput) = api().saveProfile(id, input)
-        override suspend fun deactivateProfile() = api().deactivateProfile()
-        override suspend fun deleteProfile(id: String, revision: Long?) = api().deleteProfile(id, revision)
-        override suspend fun clearProfiles(revision: Long?) = api().clearProfiles(revision)
-    }
+    @Provides @Singleton fun models(runtime: ConnectionRuntime): ModelConfiguration =
+        ForwardingModelConfiguration { HttpModelConfiguration(runtime.connection()) }
 
     @Provides @Singleton fun execution(runtime: ConnectionRuntime): ExecutionConfig = object : ExecutionConfig {
         private fun api() = HttpExecutionConfig(runtime.connection())

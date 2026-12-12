@@ -134,7 +134,7 @@ What an extension contributes where is written in the manifest's `contributes`: 
 | `mcp_servers` (version 1) | `mcp.` | `id` (`a-z0-9_-`, cannot be `persona` or the legacy server name), `title?` (≤ 40 characters, for the contribution switch), `command`, `env?`, `args?`, `requires?`, `allow?`, `deny?` | Declarative is enough; the command is installed on the computer that runs the assistant | One more MCP server for the Claude assistant (tool names `mcp__<id>__*`), see "MCP servers" below |
 | `mcp_tools` (version 1) | `mcp_tools.` | `id` (the tool's name, prefix rule), `description`, `input_schema`, `access` (`read`/`write`), `sensitivity?` (`normal`/`outward`/`high`), `agents?` | Process speaks the protocol | Assistant tools; see "Assistant tools (`mcp_tools`, #13401)" |
 | `prompt_sections` (version 1) | `prompt_sections.` | `id`, `files` (language → an `.md` file in the package; `zh-Hans` or `en` at least; each UTF-8 and at most 6 KB), `tools?` (names of this extension's `mcp_tools`); at most 3 sections | Declarative is enough; the files exist in the package and pass the install checks | Sections rendered into the main assistant directory's `CLAUDE.md` / `AGENTS.md` in the owner's language; see "Assistant prompt sections (`prompt_sections`, #13401)" |
-| `ui` (version 16) | `ui.` | `id`, `title`, `placement` (slot, see "UI slots": `extension_page` (old name `plugin_page`) / `launcher_section` / `nav_page` / `overview_card` / `capsule_card` / `machine_section` / `inbox_item` / `widget`), `hosts?` (only for `launcher_section`: gateway host names, may start with `*.`; omitted means any launcher, the extension decides), `icon?` and `icon_color?` (only `nav_page`), `opens?` (only `overview_card`, `capsule_card` and `widget`), `connector?` (only `inbox_item`, and required: the id of a connector contributed by the same extension), `group?` (only `nav_page`: `{"id", "title"}`, the sidebar group the page goes in, see "UI slots"), `families` / `refresh_minutes?` (only `widget`; `families` is required, see "System-level placements") | Process speaks the protocol; `launcher_section` needs permission `launcher_keys` | A page in the extension's details, a section on the launcher page, main navigation, overview, machine details, the details of an Inbox item, widgets and watch faces outside the App; see "Declarative UI", "UI slots", "System-level placements" below |
+| `ui` (version 17) | `ui.` | `id`, `title`, `placement` (slot, see "UI slots": `extension_page` (old name `plugin_page`) / `launcher_section` / `nav_page` / `overview_card` / `capsule_card` / `machine_section` / `inbox_item` / `widget`), `hosts?` (only for `launcher_section`: gateway host names, may start with `*.`; omitted means any launcher, the extension decides), `icon?` and `icon_color?` (only `nav_page`), `opens?` (only `overview_card`, `capsule_card` and `widget`), `connector?` (only `inbox_item`, and required: the id of a connector contributed by the same extension), `group?` (only `nav_page`: `{"id", "title"}`, the sidebar group the page goes in, see "UI slots"), `families` / `refresh_minutes?` (only `widget`; `families` is required, see "System-level placements") | Process speaks the protocol; `launcher_section` needs permission `launcher_keys` | A page in the extension's details, a section on the launcher page, main navigation, overview, machine details, the details of an Inbox item, widgets and watch faces outside the App; see "Declarative UI", "UI slots", "System-level placements" below |
 | `agent_sources` (version 1) | `agentsrc.` | `id` (`a-z0-9_-`, also the source segment of session ids `<id>:<sessionKey>`), `name`, `providers?` (`a-z0-9_`, e.g. `grok_bot`) | Process speaks the protocol, `on_startup` | Personal Agents on the Agents page (the hub has no sources of its own; all come from extensions), see "Personal Agent sources" below |
 | `channel` (version 1) | `channel.` | `id` (`^[a-z][a-z0-9_]{0,31}$`, cannot be 8 hex digits), `name`, `kind` (`im`), `connector?` (binding and status come from this connector of the same extension), `bind?` (`qr` / `code` / `fields`), `description?`, `capabilities` (receive images / files / voice, `format`, `max_text`, `asks`, `push`, `typing`, `progress`, `threads`) | Process speaks the protocol; `on_startup` when there is no `connector` | A channel for talking to Persona: the hub runs the shared pipeline (into the chat, tracking the turn, sending the answer back, questions), and the extension only talks to the IM; see [channels.md](channels.md) |
 | `events` (version 1) | `event.` | `id`, `subscribe` (a list of event names, see "Events") | Process speaks the protocol, `on_startup` | Only tells the extension what happened on the hub, see "Events" below |
@@ -294,6 +294,7 @@ Lives at the root of the extension package. Example (a connector for a fictional
 | `node` | No | A program that runs on computers you pick (#1830, `docs/plans/plan-extensions.md` ("Running an extension on selected computers")). `command`: per platform only, `{"darwin-<arch>" \| "linux-<arch>": path}`, same path rules as `runtime`, cannot be `personad`; the platforms listed are the computers it can run on, and every platform's program must be in the package and executable (the hub does not check its own platform). `machines`: the name of the config field that picks computers; this field must be an array of `format: machine`, its `items` must set `x-os`, and only to systems that `command` has a program for (to limit it to one computer, set `maxItems`). `args`, `env`, `rpc`, `http` as in `runtime`; `keep_running`: `lease` (default, stops if the hub hasn't renewed for half an hour) / `always`; `secrets`: names of secrets sent to the computer (must be in `secrets`), the rest stay on the hub only; `permissions`: `network` (host names), `files`, `macos_privacy`, see "Permissions". You can have `node` without `runtime` (if the extension points you contribute don't need a program on the hub). How it runs: see "Programs that run on computers" |
 | `activation_events` | No | `on_startup` / `on_call` / `on_http`, see "When it runs"; with `runtime` the default is `on_call`; `rpc: none` allows only `on_startup` |
 | `contributes` | Yes (except packs) | See "Extension points", at least one item; contributions to an extension point exported by another extension are written `"<extension id>.<extension point id>"`, see "Dependencies, exports and packs" |
+| `conversation_scopes` | No | Object types a page can ask to discuss. Each names this installation's UI contributions, optional quick prompts and allowed operations. Not a permission; requires a hub that understands [scoped workspace collaboration](../../schema/extension/README.md#scoped-workspace-collaboration). |
 | `off_by_default` | No | Contributions that start off when installed (`["ui/github"]`, #2829), see "Turning contributions on and off". Cannot list connectors or channels bound to connectors. Hubs from before this field read manifests strictly, so extensions with it can't be installed there and their marketplace entries are skipped (with a warning): extensions using it need a new hub anyway |
 | `depends`, `exports`, `extension_pack` | No | Extensions depended on, extension points opened to other extensions, members of a pack; see "Dependencies, exports and packs" |
 | `configuration` | No | JSON Schema for the config, limited to the subset below |
@@ -1157,6 +1158,11 @@ the scopes. A full-token program, such as the voice program, reads the same reso
   group the history the same way, and a channel that knows the chat type, member count, the owner's days and the reach
   passes them in `signals` (`{"chat": "direct", "owner_days": 3, "reach": "internal"}` is `familiar`; over the route,
   `chat=direct&owner_days=3&reach=internal`).
+- **Internal sources**: an extension granted `style.write` by name may keep a top-level `internal_sources` setting, a
+  list of the sources (channel or connector ids, such as `lark`) the owner says only reach colleagues. The hub reads it
+  for every place it resolves: a place with no reach on one of those channels (Lark's family folds to `lark`) is
+  `internal`, for its own drafts and mentions and for `style.resolve` alike (`docs/assistant/tone-cards.md`,
+  "Internal sources").
 - **Defaults**: the first save into a set without bindings, when the proposal brings none, binds each card by its
   `default_use`: `owner` to the owner, `outward_casual` to `familiar`, `outward_formal` to `large_group` and
   `public_professional`, `outward` to all three; and always no card for Agents. Two cards (casual and formal) rather
@@ -2430,6 +2436,15 @@ assistant's refusals and unavailable responses.
   cold switch is pending. A compiled module that is off keeps its canonical address and can be enabled through
   the existing Modules settings API. An approved package retains the extension's identity and domain settings
   permissions. A dormant address shows its module switch while its extension settings are held.
+- `effective` answers whether the selected assistant can use the capability now. A ready item has `usable: true`,
+  `state: ready` and `next_action: none`. Other items include one `reason_code`, a localized `reason` and a suggested
+  `next_action`. Reading the catalog never enables anything, grants access or changes settings. Older assistants omit
+  `effective`; the hub's `hello.features` cannot establish an individual assistant's permissions or device status.
+  A saved cold switch that has not loaded yet needs a restart. A still-running capability remains usable until a
+  pending disable takes effect. An approved extension can supply a missing or rejected built-in module, but its own
+  permissions, setup and runtime still apply. Read-only settings alone do not prevent use. A sole registered connection
+  can block its provider; an optional connection or subscription does not disable unrelated functions. Only a reported
+  offline dependency or an all-offline set of required computers calls for connecting a device.
 - `contributions` describes declarations and reports names only in detail. The detail's section references
   identify the settings that own connection, routing and configuration. All writes go through those settings.
 - A collection read that cannot produce complete catalog counts answers 503. A detail can still open when an
@@ -4189,7 +4204,7 @@ If you do not want to see an extension's entries and cards: disable the extensio
 
 ### Compatibility
 
-**UI versions**: 1 is the original eight item types and two slots; 2 adds three slots, `chart` / `stat_grid` / `segmented`, `refresh_after` and context; for 3 see "UI version 3" above; for 4 see "UI version 4: code hosting"; for 5 see "UI version 5: code review"; for 6 see "UI version 6"; 7 is a section's `key` for the native stream (see `schema/extension/README.md`), which needs no downgrade; for 8 see "UI version 8"; for 9 see "UI version 9"; for 10 see "UI version 10"; for 11 see "UI version 11"; for 12 see "UI version 12 (#14730)"; for 13 see "UI version 13: go to definition". Versions 14 and 15 share the [Assistant View contract](../assistant/assistant-views.md#ui-v15-visibility-graphs-and-tables). Version 16 adds [header thumbnails](#ui-version-16-header-thumbnails). The hub reports version 16 in `hub.extension_points.ui` in `initialize`.
+**UI versions**: 1 is the original eight item types and two slots; 2 adds three slots, `chart` / `stat_grid` / `segmented`, `refresh_after` and context; for 3 see "UI version 3" above; for 4 see "UI version 4: code hosting"; for 5 see "UI version 5: code review"; for 6 see "UI version 6"; 7 is a section's `key` for the native stream (see `schema/extension/README.md`), which needs no downgrade; for 8 see "UI version 8"; for 9 see "UI version 9"; for 10 see "UI version 10"; for 11 see "UI version 11"; for 12 see "UI version 12 (#14730)"; for 13 see "UI version 13: go to definition". Versions 14 and 15 share the [Assistant View contract](../assistant/assistant-views.md#ui-v15-visibility-graphs-and-tables). Version 16 adds [header thumbnails](#ui-version-16-header-thumbnails). Version 17 adds [chart annotations, dual axes and missing points](#ui-version-17-chart-annotations-dual-axes-and-missing-points). The hub reports version 17 in `hub.extension_points.ui` in `initialize`.
 
 `progress.style` is an unversioned drawing hint: an app that does not recognize it keeps drawing a bar, so it needs no UI version bump or downgrade. Native stream does not accept this field.
 
@@ -4992,6 +5007,37 @@ reusing `useImage` and short-lived signed hub URLs. Subtitles wrap naturally acr
 failed image falls back cleanly to a text-only header without an empty frame. Apple and Android rendering remain
 tracked in #30169.
 
+
+## UI version 17: chart annotations, dual axes and missing points
+
+A `bar`, `line` or `area` chart can carry `reference_lines` (at most 8: `value`, optional `label`, `tone` and `axis`),
+`reference_bands` (at most 6: `from` below `to`, optional `label`, `tone` and `axis`) and `right_unit`. A series can
+set its own `kind` (`bar`, `line` or `area`; the chart's kind when omitted) and `axis` (`left`, the default, or
+`right`). Series on one axis share its unit: `unit` is the left axis's, `right_unit` the right axis's, and
+`right_unit` needs a series on the right axis. A point can say `missing: true` for a label with no reading; its
+`value` stays a required number, and the hub fills in 0 when it is left out. Every series keeps at least one point
+that is not missing. Candlestick, donut and pie charts take none of these fields.
+
+```json
+{
+  "type": "chart", "kind": "bar", "title": "This week", "unit": "steps", "right_unit": "h",
+  "reference_lines": [{"value": 8000, "label": "Goal", "tone": "positive"}],
+  "series": [
+    {"name": "Steps", "points": [{"label": "Mon", "value": 9000}, {"label": "Tue", "value": 0, "missing": true}]},
+    {"name": "Sleep", "kind": "line", "axis": "right", "points": [{"label": "Mon", "value": 7.5}, {"label": "Tue", "value": 6}]}
+  ]
+}
+```
+
+Send the fields only when the hub advertises `hub.extension_points.ui` of 17 or more. For `context.ui_version` below
+17, the hub fits each chart the same way every time (`downgrade17`, `server/internal/extension/ui_v17.go`): it removes
+the new fields; it leaves out, in every series, the labels where any series has a missing point, and draws a chart
+with no label left as a text item (the title and "No data to draw"); and it splits a chart with mixed series kinds or
+a right-axis series into one chart per (axis, kind) group. The left axis's groups come first, then the right's, each
+axis's groups in the order of their first series; the right-axis charts use `right_unit`; the first chart keeps the
+title and the others add their first series' name; `detail` stays on the last chart; a key gets `#1`, `#2` in that
+order, skipping a key another item of the view already has. An action's in-place `items` holding a chart that would
+be split make an older app draw the page again. Native stream protocol 1 does not accept these fields.
 ## System-level placements (#1858)
 
 Extension content **outside the app**: Home Screen widgets, Lock Screen and Apple Watch complications (the `ui` slot `widget`), actions in Shortcuts and Siri (extension point `shortcuts`),

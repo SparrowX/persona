@@ -15,7 +15,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -227,11 +226,4 @@ func TestInboxSayAnythingTwinOff(t *testing.T) {
 	h.Service.inbox.mu.Unlock()
 	checkTwinReleased(t, &inner, i18n.Default)
 	checkNoTwinWork(t, h)
-}
-
-// The words reach the conversation as the instruction note (the prompt that tells it what to do).
-func TestInboxSayAnythingNote(t *testing.T) {
-	if prompts.NoteInstructed == "" {
-		t.Fatal("no instruction note")
-	}
 }

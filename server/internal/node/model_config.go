@@ -131,6 +131,10 @@ type modelExecution struct {
 	InPane string `json:"-"`
 	// taskSpace carries task placement into an asynchronous start; it is not execution or model state.
 	taskSpace *taskSpace `json:"-"`
+	// launcherGuessed: resumeLauncher found nothing that says which launcher the session ran on and fell back to plain
+	// claude. The sign-in gate then says so rather than only blaming sign-in (claude_start_signin.go, #30251). Per
+	// start, never part of a fingerprint.
+	launcherGuessed bool
 }
 
 // supervisionDeliveryKey marks a send that is the manager's own supervision message (message_source "supervision").
@@ -261,14 +265,22 @@ func (n *Node) processKey(launcher string, m modelExecution) string {
 	return n.fingerprintOf(launcher, m, false)
 }
 
-func (n *Node) fingerprintOf(launcher string, m modelExecution, turn bool) string {
+// fingerprintFields uses the same effective source as the process environment.
+// A prepared process can have an implicit role and no session ID until its first send.
+func fingerprintFields(m modelExecution, turn bool) modelExecution {
+	m.Source = assistantModelSource(m)
+	m.Source.Session = ""
 	m.Origin = assistantOriginToolPolicy(m.Origin)
-	m.Source.Session = "" // assigned once by the runtime; it cannot change the process role
-	model := m.Model
 	if !turn {
 		m.Model, m.Effort, m.UseEffort = "", "", false
 		m.Fingerprint = cmp.Or(m.ProcFingerprint, m.Fingerprint)
 	}
+	return m
+}
+
+func (n *Node) fingerprintOf(launcher string, m modelExecution, turn bool) string {
+	model := m.Model
+	m = fingerprintFields(m, turn)
 	raw, _ := json.Marshal(m)
 	if hosts := os.Getenv(modelhttp.SourceHostsEnv); hosts != "" {
 		raw = append(raw, []byte(hosts)...)
@@ -337,14 +349,7 @@ func modelStartEnv(l proto.ManagedLauncher, model string) (map[string]string, in
 // processKeyDiff returns a privacy-safe category naming why before and after produce different processKey values on
 // launcher, for liveSwitch fallback diagnostics.
 func (n *Node) processKeyDiff(launcher string, before, after modelExecution) string {
-	strip := func(m modelExecution) modelExecution {
-		m.Origin = assistantOriginToolPolicy(m.Origin)
-		m.Source.Session = ""
-		m.Model, m.Effort, m.UseEffort = "", "", false
-		m.Fingerprint = cmp.Or(m.ProcFingerprint, m.Fingerprint)
-		return m
-	}
-	b, a := strip(before), strip(after)
+	b, a := fingerprintFields(before, false), fingerprintFields(after, false)
 	if b.Fingerprint != a.Fingerprint {
 		return "proc_fingerprint"
 	}

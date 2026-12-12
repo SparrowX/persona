@@ -66,7 +66,9 @@ Choosing **Latest version** and clicking **Update hub** posts `{"target":"latest
 up remote `main` and its commit time. It builds that exact revision, even if the branch
 moves again. A match with the running commit returns to idle. A lookup failure releases
 the reservation so the operator can retry. Older clients sending `{}` install the checked
-candidate. A selected backup still applies through its own endpoint.
+candidate. A selected backup starts through its own endpoint. If either selection needs client
+confirmation, retry through the update endpoint with the returned token. This resumes the checked
+artifact, not a new lookup of `main`.
 
 Development updates always use `https://github.com/nwverse/persona.git`, branch `main`.
 The Hub can pause its own writers for a snapshot of the Hub and built-in assistant.
@@ -143,7 +145,7 @@ separately (`backup.DiscoverDevelopment`, the same rules as the helper's invento
 runs on every failure path, including cancellation; a Hub process that dies mid-snapshot
 may leave a staging directory. The next preflight removes it under the backup lock. Snapshot JSON, SQL dumps and file history keep their existing privacy rules.
 
-The host needs Git, Python 3.11+, Node matching `web/package.json`, Go matching `server/go.mod`,
+The host needs Git with cone-mode sparse checkout, Python 3.11+, Node matching `web/package.json`, Go matching `server/go.mod`,
 and compatible `pg_dump`/`pg_restore` tools with access to every included database. The Hub runs the helper with `python3` when it is 3.11 or later, otherwise with the newest
 `python3.14` to `python3.11` on its `PATH`, and says so when there is none; a build tool that is
 not on the service's `PATH` is named in the failure. Their libpq
@@ -201,6 +203,17 @@ The helper resolves the full commit of `refs/heads/main`; a missing `main` branc
 Settings shows `main` and the installed/target commits. A detached private checkout fetches that
 exact object even if the remote advances while building. There are no repository/branch overrides
 or default-branch mappings.
+
+The Hub keeps Git objects in `update/development/repo-cache.git`, separate from the Node's mirrors.
+Each build fetches the pinned commit with up to 1,024 levels of history and checks out the Web and
+server inputs in a new detached worktree. The build holds the cache lock while it uses that worktree
+so a concurrent repair cannot remove its Git objects. The installer discards the build directory after
+staging. The next build prunes its Git registration and rebuilds an unusable cache once. Checking for
+updates still fetches only commit metadata and never waits for the build lock.
+
+The private Web build runs its usual prebuild privacy check against an index of the checked-out
+inputs, captured before dependency installation. Repository hooks, CI and release scans still check
+their original scope, including tracked files outside a sparse checkout.
 
 For Web development only, **Update version** combines the latest `main` candidate and retained
 program backup versions in one selector. **Current commit** and **Latest commit** remain two rows,
@@ -1233,9 +1246,15 @@ The journal stays on the installation when an upgrade snapshot is restored.
   recovery record is `controlled-upgrade/attempt.json` on the Hub machine. Use the record to identify
   the retained backup and previous programs before taking a recovery action. An update check or backup apply
   cannot clear this condition.
-- The Hub reports `protocol` and `min_app_build` in `/api/v1/health` and `hello`. The protocol major version
-  changes for incompatible changes. Fine-grained capabilities use `features`. Apps record the minimum Hub
-  protocol they support. Old apps ignore the added fields and keep working.
+- The Hub reports `protocol`, `min_client_protocol` and `min_app_build` in non-public health responses and `hello`.
+  A zero floor is off. Features still describe finer capabilities. See [app admission](../protocol/protocol.md#client-capabilities-and-heartbeat).
+  Incompatible apps can still sign in, open the built-in Web app (`/?safe_ui=1`) or `/settings/hub/recovery`,
+  check the Hub version, inspect and verify recovery bundles, apply an available program backup, and download
+  the Android app. Existing permissions and recovery checks still apply. Starting an update or changing its
+  settings requires a compatible client.
+- Changing the app contract drains writes before replacing programs even when database generations stay the same.
+  The edge waits for the old process to exit before activating the new one. Reconnecting apps must pass the new
+  Hub's checks before receiving any events from the previous process.
 - When an old Hub lacks the update APIs, the app shows its version and explains that the Hub must be updated
   on the Hub machine.
 
@@ -1254,33 +1273,37 @@ the rollback files. Use the Hub update flow for a candidate that requires a cuto
 
 ### Opt-in Hub preflight
 
-These checks serve Hub operators and release contributors who are planning an incompatible change. An ordinary
-release keeps the declaration empty and uses the normal update and rollback paths.
+Every new release declares at least `{"format": 1}` so the candidate can prove database write compatibility.
+Release contributors set the Hub protocol and client floors in `server/internal/proto/proto.go` only. The release
+command writes both floors, including zero, and `release verify` checks the manifest against the compiled contract.
+`server/internal/upgrade/hub-preflight.json` accepts only non-client requirements. The candidate rejects a missing
+or mismatched declaration or Hub protocol before evaluating the snapshot.
 
-Release contributors declare checks in `server/internal/upgrade/hub-preflight.json`. The release manifest
-carries the declaration, and Web development takes it from the pinned checkout. After verifying the candidate
+Web development runs `personad hub preflight --export` on the locally built host binary. This read-only
+mode prints the compiled protocol, client floors and Hub declaration without opening a database or reading
+Hub settings. The build helper copies them into the manifest rather than interpreting source files. After verifying the candidate
 files, the updater runs the candidate Hub program with a bounded, read-only snapshot on stdin. The command
-receives no database URLs, paths, configuration values or device identities. The update status and
-`hub_update` carry only the shared categories, reasons, affected objects and action keys. The authorized
-status read includes guidance specific to the failed installation check.
+receives no database URLs, paths, configuration values or device identities. The running Hub uses the same
+compatibility check to identify affected apps locally. Only full-access HTTP responses include those details.
 
 | Declaration | Checks |
 | --- | --- |
 | `extensions: true` | Compare installed extensions' `engines.persona` build ranges and runtime protocol requirements against the candidate. Enabled conflicts block. Disabled conflicts warn. |
 | `extension_capabilities` | Map installed extension IDs to the candidate Hub capabilities they need. Missing capabilities use the same enabled and disabled verdicts. |
-| `client` | An explicit `min_app_build`, `min_client_protocol`, or `check_client_hub_floor` checks both directions of compatibility for native apps. A release manifest can also explicitly raise a floor. The initiating or online incompatible app blocks. An offline device warns. Hello and update requests continue to work. Older apps that do not announce a protocol have unknown support, which cannot satisfy an explicit positive protocol floor. |
+| `client` (generated) | A positive `min_app_build` or `min_client_protocol` enables checks in both directions. Two zero floors request no client inventory. An app without a protocol cannot satisfy a positive protocol floor. The candidate returns `blocking` even for offline apps so an older updater cannot install automatically. |
 | `retired` | Name an `api` path or `mcp` tool and a dot-separated `config_path`. The check matches the exact string or a member of a string list. An optional `extension` selects the settings of that enabled extension. A match blocks unless `warning` is true. |
 | `config` | Name a dot-separated Hub configuration `path`. A present key blocks by default. Set `min_version` to permit that numeric version and later ones, or `warning` to report without blocking. |
 
 The declaration version is `"format": 1`. The [reference consumer tests](../../server/internal/upgrade/hub_checks_test.go)
-show a declaration and representative input for each check. A Web development preview can only use declarations
-already known to the running Hub. A newly resolved candidate supplies its declaration with its pinned build
-and must pass preflight before the switch. Applying a retained program backup checks its saved declaration
-against the live installation.
+show a declaration and representative input for each check. When only the commit is known, `latest.notes`
+says compatibility will be checked after the build. A client warning releases the installation reservation
+but retains the verified packages for that commit. Confirmation rechecks those packages and live state
+without rebuilding. Applying a retained program backup checks its saved declaration against the live
+installation. Neither path can skip a required backup or the check after it.
 The updater checks each active track's read and write windows and required ordinary migration milestones at
 its expected startup generation. A selected track uses its predecessor plus one. Other active tracks use their
-current generations, including generation one. Generation-only callers retain the window check. An undeclared release
-uses the generation-one compatibility contract.
+current generations, including generation one. Generation-only callers retain the window check. Historical releases
+without a declaration use the generation-one compatibility contract.
 
 A transition can declare `hub_from_generation` or `manager_from_generation`. When the active database matches,
 the Hub refuses a legacy shared database, an Edge below the required controlled cutover protocol version, a local Node sharing the Hub's
@@ -1358,7 +1381,7 @@ scenario follows the Hub's rebuilt package index through a standalone Manager's 
 | GET | `/api/v1/hub/update` | `{version, build, channel, can_update, supports_preview, latest?{version, build, released, notes, bad}, state, progress, busy[]{machine, session, title}, error, auto, auto_update_nodes, auto_notice, last_check, update_url?, update_url_from?, update_proxy?, source_behind?, process}` (`update_url` to `source_behind`: "Update source"; `source_behind` only when true; `process`: "Running since and errors" below) |
 | GET | `/api/v1/hub/errors/summary` | Read-only error totals and redacted groups, with full credentials. See "Running since and errors" below. |
 | POST | `/api/v1/hub/update/check` | Check immediately. An optional `{"preview": true}` refreshes status without automatic installation. |
-| POST | `/api/v1/hub/update` | Start update. On Web development, `{"target": "latest"}` resolves the latest commit under reservation. `{"now": true}` is **Update Now** after the second confirmation, skipping the idle wait |
+| POST | `/api/v1/hub/update` | Start an update or confirm a client warning. On Web development, `{"target": "latest"}` resolves the latest commit under reservation. `{"now": true}` skips only the idle wait. |
 | PUT | `/api/v1/hub/update/settings` | `{auto}`; `{auto_notice_seen: true}`; `{auto_update_nodes: true\|false}` |
 | GET | `/api/v1/hub/update/history` | Update history, newest first |
 | GET | `/api/v1/skills` | Skills on the machine running the assistant: `[{name, description, source: user\|builtin\|plugin}]` |
@@ -1388,9 +1411,31 @@ first controlled result, and on older hubs, `upgrade` is absent.
 | `may_commit`, `confirming` | `confirming` |
 | `recovery_blocked` | `failed` |
 
-`can_update` continues to report whether the install channel supports self-update. `latest.held` remains a reason
-an update is held from automatic installation. An update check can report blockers independently of both fields.
-The phase mapping lets existing clients keep their progress and failure behavior.
+`can_update` means the owner can start an update, not that the Hub may skip a check. An unsupported installation
+keeps it false. With no `upgrade.risk`, the normal update rules apply, including `latest.held`. Only a `client`
+finding with code `client_incompatible` becomes a warning on the running Hub. `client_compat_warning` keeps the
+action available but pauses automatic installation and requires explicit confirmation. An unconfirmed request,
+including `now: true`, cannot proceed. Any other blocking check or blocked recovery takes precedence as
+`hard_block` and disables both manual and automatic updates.
+
+For a known client warning the start request returns HTTP 409 with the full-access status and a top-level
+`confirm_client_compat` token. After the owner reviews the affected apps, send
+`{"now":false,"confirm_client_compat":"<token>"}` to the same endpoint. The token lives only in the
+running Hub, expires after 15 minutes and is consumed when the installation is reserved. Changing the
+artifact, its policy or the newly affected apps invalidates the decision. Neither live nor replayed
+`hub_update` events carry the token. A restart or rollback requires a fresh decision.
+
+If a warning first appears after the start response, status returns to `available` without recording a
+failed installation. Fetch the full-access status to review and confirm. Automatic checks notify once for
+the same impact rather than on every poll. A hard block cannot be confirmed.
+
+For owners deciding which apps to update first, the full-access HTTP check and status responses list
+`upgrade.affected_clients`. Live reports take precedence over the last observed version in `hub.client_apps`
+(32 records, up to 180 days). Offline rows include `last_seen`; after 30 days `collapsed` suggests initially
+hiding the row, not ignoring the risk. Revoked or expired credentials and the Hub's bundled Web client are excluded.
+`newly_incompatible_count` counts devices that would lose access. `previously_incompatible_count` counts devices
+already incompatible with the running Hub; those devices alone do not pause a patch. Zero counts may be absent.
+Live and replayed events include the risk, counts and recommended actions, never the rows or credentials.
 
 The shared event carries known states, version identifiers, counts and approved action keys. On Docker it also
 carries validated image references so pinned installations can follow the tag change instructions. It gives generic

@@ -403,8 +403,16 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		if refuseMessagingWrite(w, r, p) {
 			return
 		}
+		client := declaredClient(r)
+		if !h.admitClient(w, r, p, client) {
+			return
+		}
+		if p.registeredDevice && !signedAuth {
+			h.touchDeviceToken(p.ID)
+		}
 		notePeerAuth(r.Context(), p)
 		ctx := context.WithValue(r.Context(), principalKey{}, p)
+		ctx = context.WithValue(ctx, requestClientKey{}, client)
 		if signedAuth {
 			ctx = context.WithValue(ctx, signedURLKey{}, true)
 		}
@@ -2456,7 +2464,7 @@ func (h *Hub) phoneClient(tool ...string) *client {
 }
 
 func (h *Hub) socketUnavailableLocked(c *client) bool {
-	return h.wsStopping || h.isDeviceRevoked(c.device) || c.role == roleReadOnly && !h.readOnlyPrincipalAllowed(c.kind)
+	return h.wsStopping || h.stopping.Load() || h.quiesce.switching.Load() || h.isDeviceRevoked(c.device) || c.role == roleReadOnly && !h.readOnlyPrincipalAllowed(c.kind)
 }
 
 func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
@@ -2500,7 +2508,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		device: who.ID, role: who.Role, kind: who.Kind, scopes: slices.Clone(who.Scopes), expiresAt: who.ExpiresAt,
 		delta:    who.Role != roleScoped && who.Role != roleReadOnly && wantsFeature(r, featureSessionsDelta),
 		listMode: who.Role != roleScoped && wantsFeature(r, featureSessionsList), have: map[string]map[string][]byte{},
-		urlFeatures: urlFeatures(r), acceptLang: i18n.FromRequest(r), meta: clientMeta{updates: make(chan heartbeatConfig, 1), done: ctx.Done()}}
+		urlFeatures: urlFeatures(r), acceptLang: i18n.FromRequest(r), meta: requestClientOf(r.Context()).socketMeta(ctx.Done())}
 	c.devicePrefs.target.Name = clip(who.Name, 80)
 	appCtx := ctx
 	if c.role == roleReadOnly {
@@ -2517,7 +2525,6 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	stream, after, resuming := resumeOf(r)
 	c.out = make(chan []byte, 512)
 	c.bootstrap = &socketBootstrap{batches: make(chan [][]byte, 2)}
 	c.traffic = h.requestTrafficAttribution(r, who)
@@ -2575,27 +2582,12 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		session.ctx = r.Context()
 		c.deviceSessionID = session.id
 	}
-	// Register and queue replay under one lock so live events cannot overtake the hello.
-	hello := h.helloFor(who)
-	h.mu.Lock()
-	// Check under the registration lock so revocation either rejects this client or sees it to close it.
-	if h.socketUnavailableLocked(c) {
-		h.mu.Unlock()
+	if !h.registerAndReplay(r, c, h.helloFor(who)) {
 		if c.role == roleReadOnly {
 			_ = conn.Close(wsCloseReadOnlyExpired, "read-only session unavailable")
 		}
 		return
 	}
-	a := h.audienceLocked()
-	h.clients[c] = struct{}{}
-	a.add(c)
-	if c.role == roleScoped {
-		c.sendJSON(hello)
-	} else {
-		h.helloLocked(c, hello, stream, after, resuming)
-	}
-	c.bootstrap.publish(c.out, false) // the writer can send hello and replay immediately
-	h.mu.Unlock()
 	if c.role != roleReadOnly {
 		go h.fleetClientsChanged() // an app that takes elicitations (fleet_link.go)
 	}
@@ -2648,8 +2640,23 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		if c.meter != nil {
 			c.meter.read.add(int64(len(data)))
 		}
-		h.onClientMessage(appCtx, c, data)
+		if !h.dispatchClientFrame(appCtx, c, data) {
+			_ = conn.Close(websocket.StatusGoingAway, "hub restarting")
+			return
+		}
 	}
+}
+
+func (h *Hub) dispatchClientFrame(ctx context.Context, client *client, data []byte) bool {
+	if h.quiesce.begin() {
+		defer h.quiesce.end()
+		ctx = withQuiesceHeld(ctx)
+	}
+	if h.stopping.Load() || h.quiesce.switching.Load() {
+		return false
+	}
+	h.onClientMessage(ctx, client, data)
+	return true
 }
 
 func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {

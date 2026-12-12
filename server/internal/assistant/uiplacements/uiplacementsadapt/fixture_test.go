@@ -12,20 +12,122 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-func fixtures[T any](t *testing.T, name string) []T {
+func readFixture[T any](t *testing.T, name string) T {
 	t.Helper()
 	data, err := os.ReadFile("../../../../../spec/fixtures/ui-placements/" + name + ".json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var table struct{ Cases []T }
+	var table T
 	if err := json.Unmarshal(data, &table); err != nil {
 		t.Fatal(err)
 	}
+	return table
+}
+
+func fixtures[T any](t *testing.T, name string) []T {
+	t.Helper()
+	table := readFixture[struct{ Cases []T }](t, name)
 	if len(table.Cases) == 0 {
 		t.Fatalf("%s has no cases", name)
 	}
 	return table.Cases
+}
+
+func TestWebEntryVariantsOnAcceptedBindings(t *testing.T) {
+	fixture := readFixture[struct {
+		Web struct {
+			Scopes       []assistantwire.UIPlacementScope
+			EntryChoices []assistantwire.UIPlacementEntryChoices `json:"entry_choices"`
+		}
+	}](t, "behavior")
+	for _, choice := range fixture.Web.EntryChoices {
+		entry := assistantwire.UIPlacementEntry{ID: choice.ID, Binding: &assistantwire.UIPlacementBinding{Hosts: []string{"web"}}, Visibility: "pinned"}
+		baseline := []assistantwire.UIPlacementBucket{{Scope: "global", RegionID: choice.RegionID, Entries: []assistantwire.UIPlacementEntry{entry}}}
+		row, err := uiplacementsadapt.Initialize(uiplacementsadapt.Record{}, presentationOwner(), "first", baseline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.EntryPresentation = true
+		for _, scope := range fixture.Web.Scopes {
+			choice.Scope = scope
+			rec := assistantwire.UIPlacementRecommendation{Digest: "preview", Baseline: baseline, EntryChoices: []assistantwire.UIPlacementEntryChoices{choice}}
+			target := assistantwire.UIPlacementTarget{Scope: scope, RegionID: choice.RegionID, ID: choice.ID}
+			for _, variant := range choice.Variants {
+				edited := patchLayout(t, row, rec, "second", assistantwire.UIPlacementOp{Op: "set_entry_variant", Target: &target, EntryVariant: &variant})
+				for _, other := range fixture.Web.Scopes {
+					want := entry
+					if scope == other {
+						want.Variant = variant
+					}
+					projectionFixture{Scope: other, Projection: []assistantwire.UIPlacementBucket{{
+						Scope: other, RegionID: choice.RegionID, Entries: []assistantwire.UIPlacementEntry{want},
+					}}}.check(t, edited, rec)
+				}
+				cleared := patchLayout(t, edited, rec, "third", assistantwire.UIPlacementOp{Op: "clear_override", Target: &target, Leaf: "entry_variant"})
+				if !reflect.DeepEqual(cleared.Receipt.Layout.Baseline, baseline) {
+					t.Fatalf("%s/%s: editing a variant changed the baseline: %s", scope, choice.ID, cleared.Stored)
+				}
+				projectionFixture{Scope: scope, Projection: []assistantwire.UIPlacementBucket{{
+					Scope: scope, RegionID: choice.RegionID, Entries: []assistantwire.UIPlacementEntry{entry},
+				}}}.check(t, cleared, rec)
+			}
+		}
+	}
+}
+
+func TestComposerBehaviorAcrossAvailabilityChanges(t *testing.T) {
+	type history struct {
+		Name     string
+		Baseline []assistantwire.UIPlacementBucket
+		Before   []assistantwire.UIPlacementID
+	}
+	for _, sample := range fixtures[history](t, "behavior") {
+		t.Run(sample.Name, func(t *testing.T) {
+			row, err := uiplacementsadapt.Initialize(uiplacementsadapt.Record{}, presentationOwner(), "first", sample.Baseline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row.EntryPresentation = true
+			catalog := assistantwire.UIPlacementRecommendation{Digest: "offline", Baseline: []assistantwire.UIPlacementBucket{}}
+			offline, err := uiplacementsadapt.Read(row, catalog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, bucket := range offline.Effective {
+				if len(bucket.Entries) != 0 {
+					t.Fatalf("unavailable entries still rendered: %+v", bucket)
+				}
+			}
+			catalog.Digest, catalog.Baseline = "available", uiplacementsadapt.ComposerBaseline(sample.Baseline)
+			online, err := uiplacementsadapt.Read(row, catalog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var entries []assistantwire.UIPlacementEntry
+			for _, bucket := range sample.Baseline {
+				entries = append(entries, bucket.Entries...)
+			}
+			want := []assistantwire.UIPlacementBucket{}
+			if len(entries) != 0 {
+				want = append(want, assistantwire.UIPlacementBucket{Scope: "global", RegionID: "core/composer.actions", Entries: entries, Order: sample.Before})
+			}
+			if !reflect.DeepEqual(offline.Layout, online.Layout) || !reflect.DeepEqual(online.Layout.Baseline, want) {
+				t.Fatalf("availability changed accepted intent: offline %+v, online %+v, want %+v", offline.Layout, online.Layout, want)
+			}
+			var ids []assistantwire.UIPlacementID
+			for _, bucket := range online.Effective {
+				if bucket.Scope == "global" {
+					for _, entry := range bucket.Entries {
+						ids = append(ids, entry.ID)
+					}
+				}
+			}
+			if !slices.Equal(ids, sample.Before) {
+				t.Fatalf("reactivated order = %v, want %v", ids, sample.Before)
+			}
+		})
+	}
 }
 
 func matchJSON(t *testing.T, got, want json.RawMessage) {

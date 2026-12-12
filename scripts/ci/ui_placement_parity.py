@@ -1,9 +1,12 @@
 """Compare public Core placement IDs in the Go recommendation and live client registries (#28869)."""
 from collections import defaultdict
+import json
 import re
+import sys
 
 
 CATALOG = "server/internal/assistant/uiplacements/uiplacementshttp/"
+BEHAVIOR = "spec/fixtures/ui-placements/behavior.json"
 WEB = "web/src/lib/ui-placements-registry.ts"
 WEB_VIEWS = "web/src/views/"
 APPLE = "apple/Packages/PersonaModuleAPI/Sources/PersonaModuleAPI/"
@@ -19,7 +22,7 @@ ANDROID_SECONDARY = "android/core/moduleapi/src/main/kotlin/persona/core/modulea
 HARMONY = "harmony/entry/src/main/ets/core/"
 HARMONY_CHAT = HARMONY + "ConversationPlacements.ts"
 HARMONY_SECONDARY = HARMONY + "SecondaryPlacements.ts"
-SOURCES = {WEB, APPLE_HEADER, APPLE_ACTIONS, APPLE_PROCESS, APPLE_SECONDARY, *APPLE_READERS.values(),
+SOURCES = {BEHAVIOR, WEB, APPLE_HEADER, APPLE_ACTIONS, APPLE_PROCESS, APPLE_SECONDARY, *APPLE_READERS.values(),
            ANDROID_HEADER, ANDROID_ACTIONS, ANDROID_SECONDARY, HARMONY_CHAT, HARMONY_SECONDARY}
 HOSTS = ("web", "ios", "macos", "android", "harmony")
 STRING = r'''["']([^"']+)["']'''
@@ -329,9 +332,103 @@ def core_pairs(pairs):
     return {(region, entry) for region, entry in pairs if region.startswith("core/") and entry.startswith("core/")}
 
 
+def check_behavior(fixture, scopes):
+    """Check coverage against scoped V1 bindings. HTTP tests compare the negotiated choices and defaults."""
+    def require(condition, message):
+        if not condition:
+            raise PlacementError(message)
+
+    actions, status = "core/composer.actions", "core/composer.status-bar"
+    model, meter = "core/composer.model", "core/composer.context-meter"
+    web, mobile = fixture["web"], fixture["mobile"]
+    require(fixture["view"] == "ui_placements_entry_presentation_v1" and
+            fixture["visibilities"] == ["pinned", "more", "hidden"], "missing negotiated view or visibility")
+    groups = {"web": web["scopes"], "mobile": mobile["scopes"], "unsupported": fixture["unsupported"]}
+    expected = defaultdict(set)
+    for scope, bindings in scopes.items():
+        group = "web" if scope.startswith("web:") else "mobile" if (actions, model) in bindings else "unsupported"
+        expected[group].add(scope)
+    for group, names in groups.items():
+        require(sorted(names) == sorted(expected[group]), f"{group} scopes must match {sorted(expected[group])}")
+    model_hosts = {scope.split(":")[0] for scope, bindings in scopes.items() if (actions, model) in bindings}
+    require(fixture["model"]["id"] == model and fixture["model"]["visibility"] == "pinned" and
+            set(fixture["model"]["binding"]["hosts"]) == model_hosts, "model hosts disagree with catalog")
+    require(mobile["variants"] == ["full", "compact"] and mobile["invalid_variant"] == "ring" and
+            "slots" not in mobile, "mobile model needs full/compact, a rejected variant and no slots")
+    require(web["slots"] == ["in-composer", "bottom-bar"], "missing Web dock")
+    choices = {choice["id"]: choice for choice in web["choices"]}
+    require(len(web["choices"]) == len(choices) == 6, "expected six distinct Web choices")
+    bindings = set.intersection(*(scopes[scope] for scope in web["scopes"]))
+    status_ids = {entry for region, entry in bindings if region == status}
+    action_ids = {entry for region, entry in bindings if region == actions}
+    require(choices.keys() == status_ids | {model, meter, "core/composer.permission-mode"} and
+            choices.keys() <= action_ids | status_ids, "Web choices disagree with Composer bindings")
+    for key, choice in choices.items():
+        variants = choice["variants"]
+        require(choice["slot"] in web["slots"] and isinstance(variants, list) and len(variants) == len(set(variants)) >= 2
+                and all(isinstance(value, str) and value for value in variants), f"invalid slot or variants for {key}")
+    targets = {
+        ("core/message.footer", "core/message.turn-usage"),
+        *(("core/conversation.header", f"core/conversation.{name}") for name in
+          ("tasks", "locate-in-sidebar", "session-overview", "files", "new-chat", "terminal")),
+        *(("core/navigation.sidebar-header", f"core/navigation.{name}") for name in
+          ("search-chats", "open-split", "theme", "fullscreen")),
+        ("core/navigation.sidebar-footer", "core/navigation.sidebar-spaces"),
+        ("core/navigation.sidebar-footer", "core/navigation.sidebar-usage"),
+    }
+    entries = web["entry_choices"]
+    require(len(entries) == len(targets) and {(item["region_id"], item["id"]) for item in entries} == targets <= bindings,
+            "Web entry choices must cover the supported chat and sidebar bindings in both scopes")
+    variants_by_id = {
+        "core/message.turn-usage": ["summary", "compact"],
+        "core/navigation.sidebar-spaces": ["icon-label", "icon", "icon-badge"],
+        "core/navigation.sidebar-usage": ["summary", "compact", "icon"],
+    }
+    for item in entries:
+        key = item["id"]
+        toggle = item["region_id"] == "core/navigation.sidebar-footer" or key in {"core/navigation.search-chats", "core/navigation.open-split"}
+        require(set(item) == {"region_id", "id", "variants", "visibilities"}, f"unexpected Web entry fields for {key}")
+        require(item["variants"] == variants_by_id.get(key, ["icon", "icon-label"]), f"wrong Web variants or default for {key}")
+        require(item["visibilities"] == (["pinned", "hidden"] if toggle else fixture["visibilities"]),
+                f"unsupported Web visibility for {key}")
+    require(fixture["edit"] == {"id": meter, "variant": "ring"} and "ring" in choices[meter]["variants"],
+            "expected a meter-only ring edit")
+    histories = {"neither": [], "actions": [actions], "status": [status], "both": [status, actions]}
+    require(sorted(case["name"] for case in fixture["cases"]) == sorted(histories), "expected four distinct histories")
+    for case in fixture["cases"]:
+        name, baseline = case["name"], case["baseline"]
+        require([bucket["region_id"] for bucket in baseline] == histories[name], f"{name}: wrong historical buckets")
+        for bucket in baseline:
+            ids = [entry["id"] for entry in bucket["entries"]]
+            require(bucket["scope"] == "global" and ids and sorted(ids) == sorted(bucket["order"]) and
+                    all((bucket["region_id"], key) in bindings for key in ids),
+                    f"{name}: historical order or binding disagrees with catalog")
+        before = [key for bucket in baseline for key in bucket["order"]]
+        require(case["before"] == before and case["after"] == (before if meter in before else before + [meter]),
+                f"{name}: missing original order or non-minimal adoption")
+        rendered = case["inComposer"] + case["bottomBar"] + web["overflow"]
+        require(meter in case["bottomBar"] and sorted(key for key in rendered if key.startswith("core/")) ==
+                sorted(action_ids | status_ids), f"{name}: incomplete Web plan")
+    mixed = fixture["mixed"]
+    move = mixed["legacy_move"]
+    require({move["id"], move["before_id"]} <= status_ids and sorted(mixed["after"]) == sorted(choices),
+            "incomplete V1 status reorder")
+    require(mixed["entry"] == {"id": "core/composer.status-source", "slot": "in-composer", "variant": "icon"} and
+            [(step["visibility"], step["legacy"]) for step in mixed["steps"]] ==
+            [("more", "pinned"), ("hidden", "hidden"), ("pinned", "pinned")], "incomplete V1 fallback and restoration")
+    sidebar = fixture["sidebar"]
+    mask = sidebar["initial"]["sidebar_omitted"]
+    require(sidebar["protected"] == "settings" and "settings" in sidebar["more"] and "settings" not in mask and
+            mask and mask == sidebar["expected"]["sidebar_omitted"] and set(sidebar["legacy"]) == {"pages"} and
+            sidebar["shown"] and all(record["pages"]["hidden"] and set(mask).isdisjoint(record["pages"]["hidden"])
+                                     for record in (sidebar["initial"], sidebar["legacy"], sidebar["expected"])),
+            "missing independent sidebar mask, protected Settings or legacy write")
+
+
 def failures(sources):
     expected = defaultdict(set)
-    for scope, entries in server_scopes(sources):
+    scopes = dict(server_scopes(sources))
+    for scope, entries in scopes.items():
         expected[scope.split(":")[0]].update(entries)
     runtime = core_pairs(web_runtime(sources))
     registered = {"web": core_pairs(web_registry(sources[WEB], {region for region, _ in runtime})),
@@ -345,4 +442,20 @@ def failures(sources):
             problems.append(f"{host}: no server binding for {region}: {entry}")
     for region, entry in sorted(registered["web"] ^ runtime):
         problems.append(f"{WEB}: Web registry and runtime binding disagree for {region}: {entry}")
+    try:
+        check_behavior(json.loads(sources[BEHAVIOR]), scopes)
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        problems.append(f"{BEHAVIOR}: {error}")
     return problems
+
+
+if __name__ == "__main__":
+    from ui_placement_ratchet import ROOT, check_parity
+
+    try:
+        problems = check_parity(ROOT)
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))
+    if problems:
+        sys.exit("\n".join(problems))
+    print("UI placement parity: public registrations and behavior fixtures match")

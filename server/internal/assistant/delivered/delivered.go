@@ -26,51 +26,58 @@ const ReasonUserCheck = "user_check"
 // is deliberately disjoint from the strict "after:" and blocker round namespaces.
 const KeyPrefix = "delivered:after:"
 
-// Facts is the small, store-free projection of one prerequisite to-do the rule needs.
+// Facts is the small, store-free projection of one prerequisite to-do the rule needs; NewFacts makes one.
 type Facts struct {
-	// Done is true once the to-do has a terminal closure (DoneAt != nil).
-	Done bool
-	// Cancelled excludes a prerequisite that can never deliver.
-	Cancelled bool
-	// StartError is the prerequisite's non-empty failed-start marker ("" when healthy).
-	StartError string
-	// UserCheck is true while the effective review state is reviewUserCheck
+	// done is true once the to-do has a terminal closure (DoneAt != nil).
+	done bool
+	// cancelled excludes a prerequisite that can never deliver.
+	cancelled bool
+	// startError is the prerequisite's non-empty failed-start marker ("" when healthy).
+	startError string
+	// userCheck is true while the effective review state is reviewUserCheck
 	// (supervisor accepted with user_check, the owner still owes Pass).
-	UserCheck bool
+	userCheck bool
+}
+
+// NewFacts is a prerequisite's terminal closure (DoneAt != nil), whether it is cancelled, its failed-start marker
+// ("" when healthy), and whether its effective review state is user_check.
+func NewFacts(done, cancelled bool, startError string, userCheck bool) Facts {
+	return Facts{done: done, cancelled: cancelled, startError: startError, userCheck: userCheck}
 }
 
 // PendingOwnerCheck reports whether the prerequisite is delivered but not finally
 // closed: it is open, healthy and sitting in owner verification. Such a node may
 // only produce a delivered advisory, never strict satisfaction.
 func PendingOwnerCheck(f Facts) bool {
-	return !f.Done && !f.Cancelled && f.StartError == "" && f.UserCheck
+	return !f.done && !f.cancelled && f.startError == "" && f.userCheck
 }
 
-// Level is the readiness of one ordinary after edge.
-type Level int
+// level is the readiness of one ordinary after edge. It is a struct, not a named integer, so that it stays one of
+// the three values below.
+type level struct{ rank uint8 }
 
-const (
-	// None means the prerequisite is neither finally satisfied nor delivered.
-	None Level = iota
-	// Delivered means supervisor-accepted in user_check, pending the owner's Pass.
-	Delivered
-	// Satisfied means terminal closure or merged delivery (the existing strict rule).
-	Satisfied
+var (
+	// levelNone means the prerequisite is neither finally satisfied nor delivered.
+	levelNone = level{}
+	// levelDelivered means supervisor-accepted in user_check, pending the owner's Pass.
+	levelDelivered = level{1}
+	// levelSatisfied means terminal closure or merged delivery (the existing strict rule).
+	levelSatisfied = level{2}
 )
 
-// Of classifies a prerequisite from its projected facts. Strict terminal closure
+// of classifies a prerequisite from its projected facts. Strict terminal closure
 // wins over the user_check flag (a closed row never stays "delivered").
-func Of(f Facts) Level {
-	if f.Cancelled || f.StartError != "" {
-		return None
+func of(f Facts) level {
+	if f.cancelled || f.startError != "" {
+		return levelNone
 	}
-	if f.Done {
-		return Satisfied
+	if f.done {
+		return levelSatisfied
 	}
-	if f.UserCheck {
-		return Delivered
+	if f.userCheck {
+		return levelDelivered
 	}
-	return None
+	return levelNone
 }
 
 // RoundStamp returns the microsecond-truncated timestamp that names the current
@@ -83,21 +90,33 @@ func RoundStamp(at time.Time) string {
 	return at.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 }
 
-// Edge is one ordinary after prerequisite projected for the advisory evaluation.
+// Edge is one ordinary after prerequisite projected for the advisory evaluation; NewEdge makes one.
 type Edge struct {
-	ID    string
-	Title string
-	Facts
-	// CheckAt names the current user_check round (the accepting review time, or the
+	id    string
+	title string
+	facts Facts
+	// checkAt names the current user_check round (the accepting review time, or the
 	// supervision ledger update). It rotates when the owner rejects and work returns.
-	CheckAt time.Time
+	checkAt time.Time
+}
+
+// NewEdge is the prerequisite id and title, its facts, and the time that names its current user_check round (zero
+// when it has none).
+func NewEdge(id, title string, facts Facts, checkAt time.Time) Edge {
+	return Edge{id: id, title: title, facts: facts, checkAt: checkAt}
 }
 
 // Prerequisite is a delivered edge rendered on the supervision entry.
 type Prerequisite struct {
-	ID    string
-	Title string
+	id    string
+	title string
 }
+
+// ID is the prerequisite to-do's id.
+func (p Prerequisite) ID() string { return p.id }
+
+// Title is the prerequisite to-do's title.
+func (p Prerequisite) Title() string { return p.title }
 
 // Advisory evaluates the ordinary after edges of one dependent.
 //
@@ -111,17 +130,17 @@ func Advisory(edges []Edge, candidateReopenedAt time.Time) (prereqs []Prerequisi
 	ids := make([]string, 0, len(edges))
 	stamps := make([]string, 0, len(edges))
 	for _, e := range edges {
-		id := strings.TrimSpace(e.ID)
+		id := strings.TrimSpace(e.id)
 		if id == "" {
 			continue
 		}
 		ids = append(ids, id)
-		switch Of(e.Facts) {
-		case Satisfied:
+		switch of(e.facts) {
+		case levelSatisfied:
 			continue
-		case Delivered:
-			prereqs = append(prereqs, Prerequisite{ID: id, Title: e.Title})
-			stamps = append(stamps, id+"@"+RoundStamp(e.CheckAt))
+		case levelDelivered:
+			prereqs = append(prereqs, Prerequisite{id: id, title: e.title})
+			stamps = append(stamps, id+"@"+RoundStamp(e.checkAt))
 		default:
 			return nil, "", false
 		}

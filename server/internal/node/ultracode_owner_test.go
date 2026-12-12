@@ -496,18 +496,22 @@ func TestStoredObservationOnlyRecordsAreNotPersonas(t *testing.T) {
 	}
 }
 
-// A branch (fork.go, no start time) or a session the user started that Persona resumes is Persona's from then on.
+// A branch Persona made (fork.go, no start time) is Persona's. A session the user started keeps its own attribution
+// when Persona resumes it under the same ID: StartedByPersona follows the original launch, not the process Persona
+// runs now. #29071 left that choice open, #29959 made it, and the owner kept it on 2026-12-12 at 19:54 (UTC+8):
+// #30316. Either way the resume records its start.
 func TestResumedBranchIsStartedByPersona(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(n *Node, cwd string)
+		ours  bool // StartedByPersona after the resume: the original launch's attribution
 	}{
 		{"branch", func(n *Node, cwd string) {
 			n.state.put(startID, sessionState{Launcher: "claude", Cwd: cwd})
-		}},
+		}, true},
 		{"observed before", func(n *Node, _ string) {
 			n.ultracodeHook(sockRequest{}, hookInput{SessionID: startID, HookEventName: "SessionStart", Source: "startup"})
-		}},
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, f, home := herdrNode(t)
@@ -522,8 +526,8 @@ func TestResumedBranchIsStartedByPersona(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s := decodeSessions(t, []any{res["session"]})[0]; !s.StartedByPersona {
-				t.Fatalf("resumed by Persona, not started by it: %+v", s)
+			if s := decodeSessions(t, []any{res["session"]})[0]; s.StartedByPersona != tc.ours {
+				t.Fatalf("StartedByPersona %v after Persona's same-ID resume, want %v (the original launch's): %+v", s.StartedByPersona, tc.ours, s)
 			}
 			if st, ok := n.state.get(startID); !ok || st.StartedAt.IsZero() {
 				t.Fatalf("record: %+v", st)

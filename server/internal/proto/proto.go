@@ -4,11 +4,12 @@ package proto
 import "github.com/nwverse/persona/server/internal/nodeproto"
 
 // Protocol is the app <-> hub protocol's major version: it goes up only for a change an older app cannot live with
-// (features cover everything finer). MinAppBuild is the oldest app build (CFBundleVersion) this hub works with; 0:
-// any. Both are in /api/v1/health and the WebSocket hello (docs/operations/hub-update.md "Compatibility").
+// (features cover everything finer). MinClientProtocol and MinAppBuild set the oldest client protocol and app
+// build this hub accepts. Zero disables the corresponding floor.
 const (
-	Protocol    = 1
-	MinAppBuild = 0
+	Protocol          = 1
+	MinClientProtocol = 0
+	MinAppBuild       = 0
 )
 
 // Features are what this hub supports beyond the first protocol, listed in the WebSocket hello and /health for

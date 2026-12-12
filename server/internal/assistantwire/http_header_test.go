@@ -26,6 +26,7 @@ func TestAssistantWireHeaderConstantsCanonical(t *testing.T) {
 		"ClientHeader":               assistantwire.ClientHeader,
 		"PersonHeader":               assistantwire.PersonHeader,
 		"TodoRevisionHeader":         assistantwire.TodoRevisionHeader,
+		"TodoWriteSeqHeader":         assistantwire.TodoWriteSeqHeader,
 		"ElicitationHeader":          assistantwire.ElicitationHeader,
 		"InteractionCreatedAtHeader": assistantwire.InteractionCreatedAtHeader,
 		"ManagerHeader":              assistantwire.ManagerHeader,

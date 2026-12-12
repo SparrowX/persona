@@ -2,6 +2,7 @@ package supervisequeue
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -82,6 +84,37 @@ func TestRelayFailureClassification(t *testing.T) {
 	for _, tc := range cases {
 		if got := classifyRelayTestError(tc.err); got != tc.want {
 			t.Errorf("%s (%v): %d, want %d", tc.name, tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestStartupRefusalKeepsRelayForRetry(t *testing.T) {
+	for _, original := range []*rpc.Error{
+		{Code: assistantwire.CodeCodexWriterBusy, Data: json.RawMessage(`{"delivered":"none"}`)},
+		{Code: assistantwire.CodeAssistantStartFailed},
+		{Code: "internal", Message: "codex: thread example already has an active writer (-32600)"},
+		{Message: "codex: thread example already has an active writer (-32600)"},
+	} {
+		err := callerror.WithStartupDelivery(original)
+		var refusal *rpc.Error
+		if !errors.As(err, &refusal) || !retryableStartup(refusal.Code) || callerror.Delivered(err) != "none" {
+			t.Fatalf("missing refusal evidence for %v", original)
+		}
+		failure := classifyRelayTestError(err)
+		if failure != FailureNotNow || !SendNotTaken(err, failure, refusal.Code, assistantwire.CodeMachineOffline) {
+			t.Fatalf("startup refusal %q cannot retry safely: class %d", refusal.Code, failure)
+		}
+		if _, permanent := PermanentRPCError(err); permanent {
+			t.Fatalf("transient startup refusal %q counted as permanent", refusal.Code)
+		}
+	}
+	for _, code := range []string{assistantwire.CodeCodexWriterBusy, assistantwire.CodeAssistantStartFailed} {
+		for _, data := range []string{`{"delivered":"yes"}`, `{"delivered":"unknown"}`} {
+			err := callerror.WithStartupDelivery(&rpc.Error{Code: code, Data: json.RawMessage(data)})
+			failure := classifyRelayTestError(err)
+			if failure != FailureInDoubt || SendNotTaken(err, failure, code, assistantwire.CodeMachineOffline) {
+				t.Fatalf("conflicting delivery evidence allowed replay: %s %s", code, data)
+			}
 		}
 	}
 }

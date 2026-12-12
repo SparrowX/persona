@@ -3,7 +3,7 @@
 // own page (lib/handoff.ts), never a panel. Before its Agent is up the card stands for the task: starting, or why it
 // did not start, in plain words (lib/start-failure.ts; the task's Needs you row has Retry and Remove). It is the task's
 // only card in the chat (#8237): a turn the model service cut off shows on it too, in place, with why.
-import { createContext, lazy, Suspense } from "react";
+import { createContext, lazy, Suspense, useEffect } from "react";
 import { openAgent, openTask } from "../../lib/handoff";
 import { collaborationAgentName, isMarked, markId, providerAgent, sessionAgent } from "../../lib/agent-kind";
 import { roleMention } from "../../lib/collaboration-roles";
@@ -14,7 +14,8 @@ import { startFailureCardLine } from "../../lib/start-failure";
 import { interruption, isSupersededFailedStart, todoStatusLabel, TODO_STATUS_INFO, type Todo, type TodoAgent, type TodoStatus } from "../../lib/todos";
 import { stateOf, when } from "../../lib/format";
 import { stateName, waitName } from "../../lib/state-labels";
-import { taskSessionLookup, useStore, type State } from "../../lib/store";
+import { ensureTodo, taskSessionLookup, useStore, type State } from "../../lib/store";
+import { missingTodoState, type MissingTodoSync } from "../../lib/handoff-todo-sync";
 import { PHONE, useMedia } from "../../lib/viewport";
 import type { BackgroundFoldCategory } from "../../lib/main-chat-fold";
 import { inboxForwardFallback } from "../../lib/message-source";
@@ -120,6 +121,9 @@ export interface Handoff {
   startingFromQueue?: boolean;
   /** The task has no Agent and never will: closed before one started, or removed since (no `todo`). */
   ended?: boolean;
+  /** A plan/feed named this missing to-do; the card asks for an immediate list read while it is absent. */
+  missingTodoId?: string;
+  todoWriteSeq?: number;
   /** Covered by an existing or replacement to-do (superseded failed start or plan overlap), or skipped in a plan. */
   covered?: boolean;
   /** Plan task was skipped without a covering to-do target. */
@@ -137,6 +141,10 @@ type HandoffPlan = Pick<Handoff, "key" | "title" | "preset" | "presetDisplayName
   "placementWait" | "quotaNote" | "waitingPrerequisites" | "waitingPrerequisiteLine" | "waitingPrerequisiteTitles" | "startingFromQueue"> & {
   error?: string;
   todoId?: string;
+  todoWriteSeq?: number;
+  /** Legacy-hub confirmation: an explicit refetch finished, and when this id was first seen. */
+  legacyRefetchDone?: boolean;
+  firstSeenAt?: number;
   superseded?: boolean;
   excludeSpawned?: boolean;
   coveredBy?: { id?: string; title?: string };
@@ -145,9 +153,9 @@ type HandoffPlan = Pick<Handoff, "key" | "title" | "preset" | "presetDisplayName
 /** A task's cards: one per Agent the hand-off went to (handoffAgents), or one for the task while it has none: starting,
  *  why it did not start, covered by another task, or gone (removed since). `planned` is the feed's task before the
  *  to-do arrives (or after it was removed). A superseded plan with no Agent of its own shows the to-do's latest.
- *  `loaded` distinguishes a removed to-do from one still on its way. `since` is the card's feed time, with `slack`
- *  allowing Agents linked just before a standalone task line. */
-export function taskHandoffs(todo: Todo | undefined, planned: HandoffPlan | undefined, wake: HandoffWake, plans: Record<string, TaskPlan>, loaded = true, since?: string, slack = 0): Handoff[] {
+ *  `sync` carries the list watermark and in-flight state: only a caught-up read may call a missing task gone. `since`
+ *  is the card's feed time, with `slack` allowing Agents linked just before a standalone task line. */
+export function taskHandoffs(todo: Todo | undefined, planned: HandoffPlan | undefined, wake: HandoffWake, plans: Record<string, TaskPlan>, sync: MissingTodoSync, since?: string, slack = 0): Handoff[] {
   // a task made of a running Agent, or resumed: its Agent may be linked before the line; one a plan started never is
   const linked = (todo?.agents ?? []).filter((agent) => !planned?.excludeSpawned || agent.source !== "spawned");
   const shown = handoffAgents(linked, since, wake === "active" || wake === "resumed" || Boolean(planned?.superseded), slack);
@@ -174,7 +182,21 @@ export function taskHandoffs(todo: Todo | undefined, planned: HandoffPlan | unde
     }];
   }
   const failure = ((todo ? whyNotStarted(todo, plans) : undefined) ?? planned?.error)?.trim();
-  const ended = !failure && (todo ? Boolean(todo.done_at) : Boolean(planned?.todoId) && loaded);
+  const firstSeenElapsed = planned?.firstSeenAt ? Date.now() - planned.firstSeenAt : 0;
+  const cardAt = since ? Date.parse(since) : NaN;
+  const legacyElapsed = Number.isFinite(cardAt) ? Math.max(firstSeenElapsed, Date.now() - cardAt) : firstSeenElapsed;
+  const missing = !todo && planned?.todoId ? missingTodoState({
+    todoId: planned.todoId,
+    entryWriteSeq: planned.todoWriteSeq,
+    placementWait: planned?.placementWait,
+    sync: {
+      ...sync,
+      legacyRefetchDone: planned.legacyRefetchDone,
+      legacyElapsedMs: legacyElapsed,
+    },
+  }) : undefined;
+  const gone = missing === "gone";
+  const ended = !failure && (todo ? Boolean(todo.done_at) : gone);
   const waitingPrerequisites = !ended && !failure && Boolean(planned?.waitingPrerequisites);
   return [{
     key: todo ? `todo:${todo.id}` : (planned?.key ?? "task"),
@@ -184,6 +206,8 @@ export function taskHandoffs(todo: Todo | undefined, planned: HandoffPlan | unde
     preset, presetDisplayName, manager, agentKind, launcher,
     failure: failure || undefined,
     ended: ended || undefined,
+    missingTodoId: !todo ? planned?.todoId : undefined,
+    todoWriteSeq: planned?.todoWriteSeq,
     placementWait: !ended && !failure ? planned?.placementWait : undefined,
     quotaNote: failure ? undefined : planned?.quotaNote,
     waitingPrerequisites: waitingPrerequisites || undefined,
@@ -222,6 +246,11 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
   const agent = mid && sid ? { mid, sid } : undefined;
   const session = useStore((s) => (agent ? sessionIn(s, agent.mid, agent.sid) : undefined));
   const todoItem = useStore((s) => (todo ? s.todos.find((x) => x.id === todo) : undefined));
+  const missingTodoId = todoItem || handoff.ended ? undefined : handoff.missingTodoId;
+  const todoWriteSeq = handoff.todoWriteSeq;
+  useEffect(() => {
+    if (missingTodoId) void ensureTodo(missingTodoId, todoWriteSeq);
+  }, [missingTodoId, todoWriteSeq]);
   const shown = useShownManager();
   const manager = handoff.manager ?? todoItem?.manager ?? session?.manager ?? shown;
   const rolesEnabled = useStore((s) => s.assistant?.collaboration_roles === true && sameManager(s.assistant.manager, manager));

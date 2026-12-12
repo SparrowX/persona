@@ -13,21 +13,18 @@ func TestExternalRunProjection(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		status  assistantwire.TodoExternalRunStatus
-		todosV2 bool
 		phase   assistantwire.TodoPhase
 		section assistantwire.TodoListSection
 	}{
-		{"running", assistantwire.TodoExternalRunStatusRunning, true, assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking},
-		{"waiting", assistantwire.TodoExternalRunStatusWaiting, true, assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionNeedsYou},
-		{"done", assistantwire.TodoExternalRunStatusDone, true, assistantwire.TodoPhaseReady, assistantwire.TodoListSectionJustFinished},
-		{"failed", assistantwire.TodoExternalRunStatusFailed, true, assistantwire.TodoPhaseTodo, assistantwire.TodoListSectionTodo},
-		{"cancelled", assistantwire.TodoExternalRunStatusCancelled, true, assistantwire.TodoPhaseTodo, assistantwire.TodoListSectionTodo},
-		{"feature off", assistantwire.TodoExternalRunStatusRunning, false, assistantwire.TodoPhaseTodo, assistantwire.TodoListSectionTodo},
+		{"running", assistantwire.TodoExternalRunStatusRunning, assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking},
+		{"waiting", assistantwire.TodoExternalRunStatusWaiting, assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionNeedsYou},
+		{"done", assistantwire.TodoExternalRunStatusDone, assistantwire.TodoPhaseReady, assistantwire.TodoListSectionJustFinished},
+		{"failed", assistantwire.TodoExternalRunStatusFailed, assistantwire.TodoPhaseTodo, assistantwire.TodoListSectionTodo},
+		{"cancelled", assistantwire.TodoExternalRunStatusCancelled, assistantwire.TodoPhaseTodo, assistantwire.TodoListSectionTodo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := Facts{
 				ID: "todo_external", Title: "Release", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
-				TodosV2: tc.todosV2,
 				ExternalRun: &assistantwire.TodoExternalRun{
 					Source: "workflow", RunID: "run-1", Status: tc.status, Summary: "Checks", UpdatedAt: now.Add(-time.Minute),
 				},
@@ -83,7 +80,7 @@ func TestExternalRunWaitingAndEndLines(t *testing.T) {
 		for _, canonical := range []bool{false, true} {
 			name := tc.name + " legacy"
 			f := Facts{
-				ID: "todo_external", Title: "Ensemble", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour), TodosV2: true,
+				ID: "todo_external", Title: "Ensemble", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
 				ExternalRun: &assistantwire.TodoExternalRun{Source: "muse", RunID: "run-1", Status: tc.status, Summary: tc.summary, UpdatedAt: updated},
 			}
 			if canonical {
@@ -111,7 +108,7 @@ func TestExternalRunWaitingAndEndLines(t *testing.T) {
 func TestExternalRunWaitingKeepsCanonicalLocalState(t *testing.T) {
 	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	f := Facts{
-		ID: "todo_external", Title: "Ensemble", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour), TodosV2: true,
+		ID: "todo_external", Title: "Ensemble", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
 		Canonical:   &assistantwire.TodoDisplayState{Section: "working", Lifecycle: "open", ExecutionState: "running"},
 		ExternalRun: &assistantwire.TodoExternalRun{Source: "muse", RunID: "run-1", Status: assistantwire.TodoExternalRunStatusWaiting, UpdatedAt: now},
 	}
@@ -126,7 +123,7 @@ func TestExternalRunWaitingLegacyGuards(t *testing.T) {
 	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	base := func() Facts {
 		return Facts{
-			ID: "todo_external", Title: "Ensemble", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour), TodosV2: true,
+			ID: "todo_external", Title: "Ensemble", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
 			ExternalRun: &assistantwire.TodoExternalRun{Source: "muse", RunID: "run-1", Status: assistantwire.TodoExternalRunStatusWaiting,
 				Summary: "Approve the file write?", UpdatedAt: now.Add(-time.Minute)},
 		}

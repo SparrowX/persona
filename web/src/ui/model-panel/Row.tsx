@@ -250,7 +250,13 @@ export function Row({ row, second, describes, asButton, dense, showPrice, routeT
           </span>
         )}
       </div>
-      {model.unavailable && <div className="truncate pt-px pl-[26px] text-submeta text-ink-3">{model.unavailable}</div>}
+      {model.unavailable && (
+        <div className="mt-0.5 pl-[26px]">
+          <span data-model-cooldown="" title={model.unavailable} className="inline-block max-w-full truncate rounded-full bg-orange-tint px-1.5 py-0.5 align-top text-submeta font-medium text-orange">
+            {model.unavailable}
+          </span>
+        </div>
+      )}
       {!saved && shownSecond && (
         <div data-row-description title={shownSecond} className="min-w-0 truncate pt-px pl-[26px] text-[12px] leading-[1.4] text-ink-2">
           {shownSecond}

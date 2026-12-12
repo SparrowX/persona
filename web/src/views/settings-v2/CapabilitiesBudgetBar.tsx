@@ -11,6 +11,8 @@ import { Group, Pill, RowConfirm, RowFailed, SettingsHint } from "../settings/Se
 import {
   CAPABILITY_SCENES,
   CAPABILITY_WINDOWS,
+  formatAvgDuration,
+  formatRatePercent,
   type CapabilityScene,
   type CapabilityBudgetProjection,
   type CapabilityUsage,
@@ -79,14 +81,16 @@ export function CapabilitiesBudgetBar({
 }: CapabilitiesBudgetBarProps) {
   const [confirmReset, setConfirmReset] = useState(false);
 
+  const aggregate = scene === "all";
   const eagerBytes = usage?.eager_context_bytes ?? 0;
   const budgetBytes = usage?.recommended_budget_bytes ?? 0;
   const ratio = budgetBytes > 0 ? eagerBytes / budgetBytes : 0;
   const pct = budgetBytes > 0 ? Math.round(ratio * 100) : 0;
   const barWidth = Math.min(100, Math.max(0, pct));
-  const overBudget = budgetBytes > 0 && eagerBytes > budgetBytes;
+  const overBudget = !aggregate && budgetBytes > 0 && eagerBytes > budgetBytes;
   const nearBudget = !overBudget && ratio >= 0.85;
-  const projection = usage?.budget_projection;
+  const projection = aggregate ? undefined : usage?.budget_projection;
+  const totals = usage?.totals;
 
   const handleConfirmReset = async () => {
     await onResetAll();
@@ -100,11 +104,15 @@ export function CapabilitiesBudgetBar({
       title={
         <span className="flex items-center gap-2">
           {t("settings-v2.cap_budget_title")}
-          {usage && !unsupported && (
+          {usage && !unsupported && (aggregate ? (
+            <Pill tone="outline" data-cap-aggregate-badge="">
+              {t("settings-v2.cap_aggregate_badge")}
+            </Pill>
+          ) : (
             <Pill tone={overBudget ? "orange" : nearBudget ? "orange" : "accent"}>
               {t("settings-v2.cap_budget_pct", { pct })}
             </Pill>
-          )}
+          ))}
         </span>
       }
       footer={unsupported ? undefined : t("settings-v2.cap_assistant_tip")}
@@ -119,58 +127,78 @@ export function CapabilitiesBudgetBar({
       ) : error && !usage ? (
         <RowFailed text={error} retry={t("settings-skills.retry")} onRetry={onRetry} />
       ) : (
-        <div className="sv2-cap-budget" data-cap-budget-bar="">
-          <div className="sv2-cap-budget-top">
-            <div className="min-w-0 flex-1">
-              <div className="sv2-cap-budget-figures">
-                <span className="sv2-cap-budget-used tabular-nums" data-cap-budget-used="">
-                  {bytes(eagerBytes)}
+        <div className="sv2-cap-budget" data-cap-budget-bar="" data-cap-budget-aggregate={aggregate ? "true" : undefined}>
+          {aggregate ? (
+            <div className="sv2-cap-aggregate" data-cap-aggregate-summary="">
+              <div className="sv2-cap-aggregate-head">
+                <span className="sv2-cap-budget-used">{t("settings-v2.cap_aggregate_title")}</span>
+                <span className="sv2-cap-budget-caption">{t("settings-v2.cap_aggregate_caption")}</span>
+              </div>
+              <div className="sv2-cap-aggregate-stats tabular-nums">
+                <span data-cap-aggregate-stat="calls">
+                  {t("settings-v2.cap_aggregate_calls", { total: totals?.calls_total ?? 0 })}
                 </span>
-                <span className="sv2-cap-budget-sep">/</span>
-                <span className="sv2-cap-budget-limit tabular-nums" data-cap-budget-limit="">
-                  {budgetBytes > 0 ? bytes(budgetBytes) : "—"}
+                <span data-cap-aggregate-stat="direct">
+                  {t("settings-v2.cap_aggregate_direct", { total: totals?.calls_direct ?? 0 })}
                 </span>
-                <span className="sv2-cap-budget-caption">
-                  {overBudget
-                    ? t("settings-v2.cap_budget_over")
-                    : t(projection ? "settings-v2.cap_budget_weighted" : "settings-v2.cap_budget_caption")}
+                <span data-cap-aggregate-stat="folded">
+                  {t("settings-v2.cap_aggregate_folded", { total: totals?.calls_folded ?? 0 })}
+                </span>
+                <span className={totals && totals.calls_error > 0 ? "text-red" : undefined} data-cap-aggregate-stat="errors">
+                  {t("settings-v2.cap_aggregate_errors", { rate: formatRatePercent(totals?.error_rate ?? 0) })}
+                </span>
+                <span data-cap-aggregate-stat="duration">
+                  {t("settings-v2.cap_aggregate_duration", { duration: formatAvgDuration(totals?.avg_duration_ms ?? 0) })}
                 </span>
               </div>
-              <div
-                className="sv2-cap-meter"
-                role="progressbar"
-                aria-label={t("settings-v2.cap_budget_title")}
-                aria-valuenow={pct}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                data-over-budget={overBudget ? "true" : undefined}
-              >
-                <div
-                  className="sv2-cap-meter-fill"
-                  data-tone={overBudget ? "over" : nearBudget ? "warn" : "normal"}
-                  style={{ width: `${barWidth}%` }}
-                />
-              </div>
-              {usage && (
-                <div className="sv2-cap-budget-meta">
-                  <span className="tabular-nums">
-                    {t("settings-v2.cap_totals_calls", {
-                      total: usage.totals.calls_total,
-                      direct: usage.totals.calls_direct,
-                      folded: usage.totals.calls_folded,
-                    })}
+              <SettingsHint>{t("settings-v2.cap_aggregate_hint")}</SettingsHint>
+            </div>
+          ) : (
+            <div className="sv2-cap-budget-top">
+              <div className="min-w-0 flex-1">
+                <div className="sv2-cap-budget-figures">
+                  <span className="sv2-cap-budget-used tabular-nums" data-cap-budget-used="">
+                    {bytes(eagerBytes)}
                   </span>
-                  {scene === "all" && usage.loading_scene && (
-                    <span className="sv2-cap-budget-scene-note">
-                      {t("settings-v2.cap_all_loading_scene_note", {
-                        scene: sceneLabel(usage.loading_scene),
+                  <span className="sv2-cap-budget-sep">/</span>
+                  <span className="sv2-cap-budget-limit tabular-nums" data-cap-budget-limit="">
+                    {budgetBytes > 0 ? bytes(budgetBytes) : "—"}
+                  </span>
+                  <span className="sv2-cap-budget-caption">
+                    {overBudget
+                      ? t("settings-v2.cap_budget_over")
+                      : t(projection ? "settings-v2.cap_budget_weighted" : "settings-v2.cap_budget_caption")}
+                  </span>
+                </div>
+                <div
+                  className="sv2-cap-meter"
+                  role="progressbar"
+                  aria-label={t("settings-v2.cap_budget_title")}
+                  aria-valuenow={pct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  data-over-budget={overBudget ? "true" : undefined}
+                >
+                  <div
+                    className="sv2-cap-meter-fill"
+                    data-tone={overBudget ? "over" : nearBudget ? "warn" : "normal"}
+                    style={{ width: `${barWidth}%` }}
+                  />
+                </div>
+                {usage && (
+                  <div className="sv2-cap-budget-meta">
+                    <span className="tabular-nums">
+                      {t("settings-v2.cap_totals_calls", {
+                        total: usage.totals.calls_total,
+                        direct: usage.totals.calls_direct,
+                        folded: usage.totals.calls_folded,
                       })}
                     </span>
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           {projection?.unit === "weighted_bytes" && (
             <Disclosure testId="cap-budget-projection">
@@ -251,30 +279,42 @@ export function CapabilitiesBudgetBar({
               </label>
             </div>
 
-            <div className="sv2-cap-reset-wrap">
-              <RowConfirm
-                open={confirmReset}
-                confirm={t("settings-v2.cap_reset_confirm")}
-                busy={resetting}
-                onCancel={() => setConfirmReset(false)}
-                onConfirm={() => void handleConfirmReset()}
-                alignEnd
-                trigger={
-                  <Button
-                    tone="quiet"
-                    size="sm"
-                    icon="undo"
-                    disabled={resetting || overrideCount === 0}
-                    testId="cap-reset-defaults"
-                    onClick={() => setConfirmReset(true)}
-                  >
-                    {overrideCount > 0
-                      ? t("settings-v2.cap_reset_defaults_count", { count: overrideCount })
-                      : t("settings-v2.cap_reset_defaults")}
-                  </Button>
-                }
-              />
-            </div>
+            {aggregate ? (
+              <Button
+                tone="secondary"
+                size="sm"
+                icon="pencil"
+                testId="cap-aggregate-edit-main"
+                onClick={() => onSceneChange("main")}
+              >
+                {t("settings-v2.cap_aggregate_edit_main")}
+              </Button>
+            ) : (
+              <div className="sv2-cap-reset-wrap">
+                <RowConfirm
+                  open={confirmReset}
+                  confirm={t("settings-v2.cap_reset_confirm")}
+                  busy={resetting}
+                  onCancel={() => setConfirmReset(false)}
+                  onConfirm={() => void handleConfirmReset()}
+                  alignEnd
+                  trigger={
+                    <Button
+                      tone="quiet"
+                      size="sm"
+                      icon="undo"
+                      disabled={resetting || overrideCount === 0}
+                      testId="cap-reset-defaults"
+                      onClick={() => setConfirmReset(true)}
+                    >
+                      {overrideCount > 0
+                        ? t("settings-v2.cap_reset_defaults_count", { count: overrideCount })
+                        : t("settings-v2.cap_reset_defaults")}
+                    </Button>
+                  }
+                />
+              </div>
+            )}
           </div>
 
           {error && (

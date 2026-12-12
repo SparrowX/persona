@@ -2,7 +2,10 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -10,6 +13,7 @@ import (
 )
 
 var (
+	ErrDecisionRecorded = errors.New("the decision round already has an answer")
 	ErrDecisionNotFound = errors.New("decision not found")
 	// ErrDecisionSupersede: the decision named as superseded is not an earlier one of the same todo.
 	ErrDecisionSupersede = errors.New("a decision can only supersede an earlier decision of the same todo")
@@ -129,6 +133,88 @@ func (d *DB) InsertTodoDecision(ctx context.Context, r TodoDecisionRow) (bool, e
 		return false, ErrTodoNotFound
 	}
 	return inserted && err == nil, err
+}
+
+// CommitTodoDecisionAnswer commits a decision and the corresponding answered card together.
+// Lock the task before the acceptance book, as in ReadTodoReconcileProtectionTx. Edit only
+// this task's entry and retain the settings writer lease check.
+func (d *DB) CommitTodoDecisionAnswer(ctx context.Context, row TodoDecisionRow, answer any) (TodoDecisionRow, bool, error) {
+	updated, err := json.Marshal(answer)
+	if err != nil {
+		return row, false, err
+	}
+	var next struct {
+		AskedAt    time.Time `json:"asked_at"`
+		AcceptedAt time.Time `json:"accepted_at"`
+		Chosen     string    `json:"chosen"`
+		Receipt    struct {
+			Choice    string `json:"choice"`
+			Answer    string `json:"answer"`
+			RelayText string `json:"relay_text"`
+			Delivery  string `json:"delivery"`
+		} `json:"answer_receipt"`
+	}
+	if json.Unmarshal(updated, &next) != nil || next.AskedAt.IsZero() || next.AcceptedAt.IsZero() ||
+		row.AskID != decisionAskPrefix+next.AskedAt.UTC().Format(time.RFC3339Nano) || row.Choice == "" ||
+		next.Chosen != row.Choice || next.Receipt.Choice != row.Choice || next.Receipt.Delivery != "pending" {
+		return row, false, ErrTodoStateConflict
+	}
+	payload := next.Receipt.Answer
+	if payload == "" {
+		payload = strings.TrimSpace(next.Receipt.RelayText)
+	}
+	if payload != row.Choice || next.Receipt.RelayText == "" {
+		return row, false, ErrTodoStateConflict
+	}
+	saved := row
+	var inserted bool
+	err = d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		inserted, err = InsertTodoDecisionTx(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		if !inserted {
+			// An older manager could commit the decision before the receipt. Another unique
+			// constraint may also have rejected the insert without recording this round.
+			rows, err := listTodoDecisions(ctx, tx, row.TodoID, true)
+			if err != nil {
+				return err
+			}
+			i := slices.IndexFunc(rows, func(r TodoDecisionRow) bool { return r.AskID == row.AskID })
+			if i < 0 {
+				return ErrDecisionNotFound
+			}
+			saved = rows[i]
+			if saved.Choice != row.Choice || saved.SupersededBy != "" || saved.GrantsExecute != row.GrantsExecute ||
+				saved.Source != row.Source || saved.SourceSession != row.SourceSession || saved.SourceMachine != row.SourceMachine ||
+				saved.SourceMessage != row.SourceMessage || saved.Reason != row.Reason {
+				return ErrDecisionRecorded
+			}
+		}
+		if err := lockAcceptanceTx(ctx, tx); err != nil {
+			return err
+		}
+		_, err = d.updateSettingTx(ctx, tx, "assistant.acceptance", func(raw json.RawMessage) (json.RawMessage, error) {
+			var asks map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &asks); err != nil {
+				return nil, err
+			}
+			var cur struct {
+				AskedAt    time.Time       `json:"asked_at"`
+				AcceptedAt time.Time       `json:"accepted_at"`
+				Receipt    json.RawMessage `json:"answer_receipt"`
+			}
+			if json.Unmarshal(asks[row.TodoID], &cur) != nil || !cur.AskedAt.Equal(next.AskedAt) ||
+				!cur.AcceptedAt.IsZero() || len(cur.Receipt) != 0 {
+				return nil, ErrTodoStateConflict
+			}
+			asks[row.TodoID] = updated
+			return json.Marshal(asks)
+		})
+		return err
+	})
+	return saved, inserted && err == nil, err
 }
 
 // InsertTodoDecisionTx writes a decision as part of the caller's transaction.

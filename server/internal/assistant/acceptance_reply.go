@@ -207,7 +207,11 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		return true
 	}
 	if decideAsk(&current) {
-		if err := s.checkDecisionID(ctx, id, current); err != nil {
+		err := s.checkDecisionID(ctx, id, current)
+		if err == nil {
+			err = s.requireUnrecordedDecision(ctx, id, current.AskedAt)
+		}
+		if err != nil {
 			s.reviewDismissals.actions.release(id)
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.Localize(err, l))
 			return true
@@ -223,7 +227,11 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 	if t.StartError == "" {
 		reopenErr = s.reopenTodo(ctx, id)
 	}
-	s.reviewDismissals.actions.release(id)
+	if decideAsk(&current) {
+		defer s.reviewDismissals.actions.release(id)
+	} else {
+		s.reviewDismissals.actions.release(id)
+	}
 	if reopenErr != nil {
 		s.logf("task %s: acceptance reopen: %v", id, reopenErr)
 		s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, i18n.T(l, "assistant-reports.accept_not_sent",

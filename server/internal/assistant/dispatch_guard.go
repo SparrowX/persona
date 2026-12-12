@@ -218,6 +218,10 @@ func (s *Service) ToolsFor(ctx context.Context, machine, session string) []proto
 		return []proto.Tool{}
 	}
 	tools := append(s.Tools(ctx), s.healthTools(ctx, machine, session)...)
+	if _, guest, err := s.guestOf(ctx, machine, session); err == nil && !guest {
+		replies, _ := s.channelReplyTools(ctx, machine, session)
+		tools = append(tools, replies...)
+	}
 	tools = append(tools, s.externalSourceTools(ctx, machine, session)...)
 	tools = append(tools, s.externalWatchTools(ctx, machine, session)...)
 	tools = append(tools, s.homeTerminalTools(ctx, machine, session)...)

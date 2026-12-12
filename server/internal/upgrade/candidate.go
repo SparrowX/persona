@@ -104,17 +104,23 @@ func (b *candidateOutput) Write(p []byte) (int, error) {
 
 // ServeHubPreflight is the candidate's read-only command. It opens neither configuration nor PostgreSQL.
 func ServeHubPreflight(ctx context.Context, in io.Reader, out io.Writer, binaryBuild int64) error {
-	return ServeHubPreflightWithRegistry(ctx, in, out, binaryBuild, HubMigrationRegistry(), db.CurrentCompatibility)
+	return ServeHubPreflightWithChecks(ctx, in, out, binaryBuild, HubMigrationRegistry(), db.CurrentCompatibility, db.CheckTrackMigrations)
 }
 
-// ServeHubPreflightWithRegistry runs the read-only contract for the units wired into this candidate.
-func ServeHubPreflightWithRegistry(ctx context.Context, in io.Reader, out io.Writer, binaryBuild int64, registry Registry,
+// ServeHubPreflightWithRegistry pairs an alternate migration registry with its non-client declaration.
+func ServeHubPreflightWithRegistry(ctx context.Context, in io.Reader, out io.Writer, binaryBuild int64, source []byte, registry Registry,
 	compatibility func(db.MigrationTrack) db.CompatibilityPolicy) error {
-	return ServeHubPreflightWithChecks(ctx, in, out, binaryBuild, registry, compatibility, db.CheckTrackMigrations)
+	return serveHubPreflight(in, out, binaryBuild, source, registry, compatibility, db.CheckTrackMigrations)
 }
 
 // ServeHubPreflightWithChecks runs the read-only contract including expand-only SQL migration verification.
 func ServeHubPreflightWithChecks(ctx context.Context, in io.Reader, out io.Writer, binaryBuild int64, registry Registry,
+	compatibility func(db.MigrationTrack) db.CompatibilityPolicy,
+	contractCheck func(db.MigrationTrack) ([]db.MigrationContractViolation, error)) error {
+	return serveHubPreflight(in, out, binaryBuild, publishedHubPolicy, registry, compatibility, contractCheck)
+}
+
+func serveHubPreflight(in io.Reader, out io.Writer, binaryBuild int64, source []byte, registry Registry,
 	compatibility func(db.MigrationTrack) db.CompatibilityPolicy,
 	contractCheck func(db.MigrationTrack) ([]db.MigrationContractViolation, error)) error {
 	if contractCheck == nil {
@@ -128,21 +134,19 @@ func ServeHubPreflightWithChecks(ctx context.Context, in io.Reader, out io.Write
 	if err := decodePreflight(payload, &request); err != nil || request.Format != preflightFormat || request.Snapshot.Build != binaryBuild {
 		return errors.New("invalid candidate Hub preflight request")
 	}
-	raw, err := json.Marshal(request.Policy)
-	if err != nil {
+	if request.Snapshot.Protocol == 0 {
+		request.Snapshot.Protocol = proto.Protocol
+	}
+	if request.Snapshot.Protocol != proto.Protocol {
+		return errors.New("candidate Hub protocol does not match this build")
+	}
+	if err := request.Policy.verifyCompiled(source, registry); err != nil {
 		return err
 	}
-	policy, err := ParseHubPolicy(raw)
-	if err != nil {
-		return err
-	}
-	if err := policy.checkMigrations(registry); err != nil {
-		return err
-	}
+	policy := HubPolicy{request.Policy}
 	if len(request.Snapshot.References) != len(policy.rules.Retired) || len(request.Snapshot.Config) != len(policy.rules.Config) {
 		return errors.New("candidate Hub preflight snapshot does not match its declaration")
 	}
-	request.Snapshot.Protocol = proto.Protocol
 	checks := policy.Evaluate(HubSnapshot{request.Snapshot})
 	generations := request.Snapshot.DatabaseGenerations
 	ledgers := request.Snapshot.DatabaseLedgers

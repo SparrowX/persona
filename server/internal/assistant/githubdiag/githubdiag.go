@@ -1,6 +1,6 @@
 // Package githubdiag words a failed GitHub read for the logs and the deploy check: which kind of failure it is and the
-// answer's diagnostics, with secrets and addresses redacted. It holds no state and runs nothing; the assistant's
-// deploy check (internal/assistant deploy_check.go) reads it.
+// answer's diagnostics, with secrets and addresses redacted. It also reads GitHub through an authenticated CLI
+// for the assistant's deploy checks.
 //
 //persona:layer library
 package githubdiag

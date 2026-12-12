@@ -1,12 +1,15 @@
 package livesnapshot
 
-import "github.com/nwverse/persona/server/internal/prompts"
+import (
+	"slices"
+
+	"github.com/nwverse/persona/server/internal/prompts"
+)
 
 // Scope selects rows from the cached snapshot. A named conversation sees tasks it assigned or supervises.
 // An empty scope sees every conversation and personal to-dos. The selected lists do not share the cached slices.
 func Scope(snap prompts.Snapshot, scope string) prompts.Snapshot {
-	// A personal to-do has neither an origin nor a supervisor, so only an unscoped snapshot lists it.
-	mine := func(o prompts.SnapshotOwner) bool { return scope == "" || o.Origin == scope || o.Supervisor == scope }
+	mine := func(o prompts.SnapshotOwner) bool { return owns(scope, o) }
 	snap.Scoped = scope != ""
 	// Count unstarted tasks even when active work fills all the detail slots. The same
 	// IDs must stay out of the index or their titles and links would still use the budget.
@@ -49,6 +52,25 @@ func Scope(snap prompts.Snapshot, scope string) prompts.Snapshot {
 	return snap
 }
 
+// owns reports whether a conversation scoped to scope lists what o owns. A personal to-do has neither an origin nor a
+// supervisor, so only an unscoped snapshot ("") lists it.
+func owns(scope string, o prompts.SnapshotOwner) bool {
+	return scope == "" || o.Origin == scope || o.Supervisor == scope
+}
+
+// Direct is snap for the direct prompt profile's snapshot: Scope applied when scoped, and the to-do index cut to the
+// failed starts scope owns (the only rows the direct snapshot reads from it), taken before Scope, which drops a to-do
+// from the index when its task has a detail row the direct snapshot never shows.
+func Direct(snap prompts.Snapshot, scope string, scoped bool) prompts.Snapshot {
+	if !scoped {
+		return snap
+	}
+	failed, _ := firstOf(snap.OpenTodos, OpenTodoLimit, func(t prompts.SnapshotOpenTodo) bool { return t.Failed && owns(scope, t.Owner) })
+	snap = Scope(snap, scope)
+	snap.OpenTodos = failed
+	return snap
+}
+
 const (
 	TaskLimit      = 12  // detailed task rows
 	OpenTodoLimit  = 100 // compact index rows
@@ -69,4 +91,14 @@ func firstOf[T any](list []T, limit int, keep func(T) bool) ([]T, int) {
 		}
 	}
 	return out, n
+}
+
+// MarkAskedBy is snap.Asked with the questions conversation machine/self asked marked Mine: only those are its to
+// judge and close (#18759). A new list: asked is the cached snapshot's.
+func MarkAskedBy(asked []prompts.SnapshotAsked, machine, self string) []prompts.SnapshotAsked {
+	out := slices.Clone(asked)
+	for i := range out {
+		out[i].Mine = self != "" && out[i].Asker == self && out[i].AskerMachine == machine
+	}
+	return out
 }

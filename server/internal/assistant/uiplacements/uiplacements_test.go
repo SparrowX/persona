@@ -26,3 +26,12 @@ func TestParseKeyRefusesInvalidInput(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestEntryPresentationIDsAreOpenButNotBlank(t *testing.T) {
+	for _, raw := range []string{"", " \t"} {
+		domaintest.Fails(t, uiplacements.ParseSlot(raw))
+		domaintest.Fails(t, uiplacements.ParseEntryVariant(raw))
+	}
+	domaintest.Ok(t, uiplacements.ParseSlot("future:position/2"))
+	domaintest.Ok(t, uiplacements.ParseEntryVariant("future:style/4"))
+}

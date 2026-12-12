@@ -26,6 +26,8 @@ data class TodoListSnapshot(
     val counts: TodoCounts? = null,
     val sharedBlockers: List<TodoSharedBlocker> = emptyList(),
     val closedCursors: List<TodoHistoryCursor> = emptyList(),
+    /** Monotonic to-do write high-water mark; null from an older or mixed-manager hub. */
+    val todoWriteSeq: Long? = null,
 )
 
 /** An opaque continuation belongs to the manager whose list supplied it. */

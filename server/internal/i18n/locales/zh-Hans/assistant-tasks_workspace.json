@@ -28,6 +28,10 @@
   "scratch_unsupported": "{machine} 上的 Persona 版本较旧，不支持受管隔离 scratch 工作区；请更新它或显式指定 cwd。未启动 Agent",
   "scratch_create": "受管隔离 scratch 工作区准备失败；未启动 Agent",
   "scratch_path": "那台电脑上的 Persona 未返回有效的绝对 scratch 目录路径；未启动 Agent",
+  "space_cross": "一个空间中的任务不能使用另一个空间的目录。请选择本空间内的文件夹或外部项目目录；未启动 Agent",
+  "space_dir_unknown": "Persona 无法在空间宿主电脑上找到该空间的目录；未启动 Agent",
+  "space_host_required": "空间任务必须运行在保存该空间的电脑上；请选择该宿主电脑或省略电脑参数。未启动 Agent",
+  "space_system_path": "空间任务不能在助手控制文件（.space、.claude、CLAUDE.md 或 AGENTS.md）中运行或写入。请选择用户项目子目录；未启动 Agent",
   "worktree_in_use_task": "电脑 {machine} 上的工作区 {path} 正被任务 {id}（{title}）占用；请等该任务结束、取消它，或换一个工作区启动。",
   "worktree_in_use_task_at": "电脑 {machine} 上的工作区 {path} 正被任务 {id}（{title}）占用（路径 {owner_path}）；请等该任务结束、取消它，或换一个工作区启动。",
   "worktree_in_use_path": "电脑 {machine} 上的工作区 {path} 仍被其他任务或 Agent 占用；请先停止或完成占用方，或换一个工作区启动。"

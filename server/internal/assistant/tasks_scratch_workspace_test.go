@@ -29,7 +29,6 @@ func TestTaskWorkspaceScratchJSONRoundTrip(t *testing.T) {
 	if err != nil || string(encoded) != `"scratch"` {
 		t.Fatalf("marshal scratch = %s, %v", encoded, err)
 	}
-	// Existing modes continue to round-trip unchanged.
 	for _, raw := range []string{`"new"`, `"none"`, `{"existing":"/code/app"}`, `{"existing":"/code/app","queue":true}`, `{"new":{"branch":"task/demo"}}`} {
 		var cur TaskWorkspace
 		if err := json.Unmarshal([]byte(raw), &cur); err != nil {
@@ -40,12 +39,20 @@ func TestTaskWorkspaceScratchJSONRoundTrip(t *testing.T) {
 			t.Fatalf("roundtrip %s -> %s, %v", raw, out, err)
 		}
 	}
+	var space TaskWorkspace
+	spaceRaw := `{"mode":"space","space":"example-space","target_subpath":"trips"}`
+	if err := json.Unmarshal([]byte(spaceRaw), &space); err != nil || space.Mode != workspaceSpace ||
+		space.Space != "example-space" || space.TargetSubpath != "trips" {
+		t.Fatalf("unmarshal space: %+v %v", space, err)
+	}
+	if out, err := json.Marshal(space); err != nil || string(out) != spaceRaw {
+		t.Fatalf("marshal space = %s, %v", out, err)
+	}
 	var bad TaskWorkspace
 	if err := json.Unmarshal([]byte(`"unknown"`), &bad); err == nil {
 		t.Fatal("accepted unknown string workspace mode")
 	}
 }
-
 func TestTaskWorkspaceScratchPlanPreviewAndDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f, calls := scratchTaskService(t)
@@ -75,18 +82,15 @@ func TestTaskWorkspaceScratchPlanPreviewAndDispatch(t *testing.T) {
 			pt.WorkspaceResolved.Path != wantPath || pt.WorkspaceResolved.Created || pt.WorkspaceResolved.Reused {
 			t.Fatalf("unexpected preview resolution: %+v", pt)
 		}
-
 		started, err := s.startPlan(context.Background(), p.ID, nil, false)
 		if err != nil {
 			t.Fatalf("startPlan: %v", err)
 		}
 		synctest.Wait()
-
 		saved, err := s.loadPlan(context.Background(), started.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Admission must have issued a real (dry_run=false) prepare and started the Agent in that scratch dir.
 		var realCalls int
 		for _, c := range *calls {
 			if !c.DryRun {
@@ -105,7 +109,6 @@ func TestTaskWorkspaceScratchPlanPreviewAndDispatch(t *testing.T) {
 		}
 	})
 }
-
 func TestTaskWorkspaceScratchReuseForSameTodo(t *testing.T) {
 	s, _, calls := scratchTaskService(t)
 	ctx := context.Background()
@@ -126,7 +129,6 @@ func TestTaskWorkspaceScratchReuseForSameTodo(t *testing.T) {
 	if task.Cwd != wantPath || !task.WorkspaceResolved.Created || task.WorkspaceResolved.Reused || task.MachinePolicy != machineFixed {
 		t.Fatalf("first admit state = %+v (resolved=%+v)", task, task.WorkspaceResolved)
 	}
-	// Simulate retry / continuation on the same todo_id: safely reuses the same managed scratch directory.
 	retryTask := PlanTask{
 		TodoID:            todo.ID,
 		Machine:           "box",
@@ -143,20 +145,16 @@ func TestTaskWorkspaceScratchReuseForSameTodo(t *testing.T) {
 	if len(*calls) != 2 || (*calls)[0].DryRun || (*calls)[1].DryRun {
 		t.Fatalf("calls = %+v, want two non-dry-run calls", *calls)
 	}
-	// Moving an already allocated scratch workspace to a different computer is refused.
 	moved := retryTask
 	moved.Machine = "other-box"
 	if err := s.admitTaskWorkspace(ctx, &moved); err == nil || !strings.Contains(err.Error(), "cannot move") {
 		t.Fatalf("expected machine_local refusal, got %v", err)
 	}
 }
-
 func TestTaskWorkspaceScratchGuardrailsAndValidation(t *testing.T) {
 	s, f, _ := scratchTaskService(t)
 	f.devices = []Device{{ID: "box", Name: "Box", Home: "/home/me", DataDir: "/state", Online: true, Reachable: true, ScratchWorkspace: true}}
 	ctx := context.Background()
-
-	// 1. Explicit assistant workspace is STILL refused with agent_assistant_workspace even with workspace: "scratch".
 	for _, cwd := range []string{"~/.persona/assistant", "/state/assistant", "/home/me/.persona/assistant-m-abc"} {
 		args, _ := json.Marshal(map[string]any{
 			"tasks": []any{map[string]any{
@@ -170,20 +168,14 @@ func TestTaskWorkspaceScratchGuardrailsAndValidation(t *testing.T) {
 			t.Fatalf("cwd=%q with scratch: got %v, want rpc-errors.agent_assistant_workspace", cwd, err)
 		}
 	}
-
-	// 2. Combining non-assistant cwd with workspace: "scratch" is refused cleanly.
 	argsWithCwd := `{"tasks":[{"title":"Bad","prompt":"Test","role":"worker","machine":"box","cwd":"/code/app","workspace":"scratch","readonly":true,"user_requested":true,"why":"test","goal":"test"}]}`
 	if _, err := s.toolTaskPlan(ctx, "guard-chat", json.RawMessage(argsWithCwd)); err == nil || !strings.Contains(err.Error(), "cannot be combined with cwd") {
 		t.Fatalf("scratch+cwd: got %v, want cannot be combined with cwd", err)
 	}
-
-	// 3. Omitting cwd WITHOUT workspace: "scratch" still fails as before.
 	argsNoCwd := `{"tasks":[{"title":"Bad","prompt":"Test","role":"worker","machine":"box","readonly":true,"user_requested":true,"why":"test","goal":"test"}]}`
 	if _, err := s.toolTaskPlan(ctx, "guard-chat", json.RawMessage(argsNoCwd)); err == nil || !strings.Contains(err.Error(), "title, prompt and cwd are required") {
 		t.Fatalf("missing cwd without scratch: got %v, want title, prompt and cwd are required", err)
 	}
-
-	// 4. Defense-in-depth: if a node ever returned an assistant directory from workspace.scratch.prepare, Hub refuses it.
 	f.nodes[nodeproto.MethodWorkspaceScratchPrepare] = func(string, json.RawMessage) (any, error) {
 		return nodeproto.ScratchWorkspaceResult{Path: "/state/assistant", Created: true}, nil
 	}
@@ -197,11 +189,8 @@ func TestTaskWorkspaceScratchGuardrailsAndValidation(t *testing.T) {
 		t.Fatalf("expected no starts, got %v", f.starts)
 	}
 }
-
 func TestTaskWorkspaceScratchOldNodeCompatibility(t *testing.T) {
 	ctx := context.Background()
-
-	// 1. Node without ScratchWorkspace capability fails cleanly before any RPC or start.
 	t.Run("capability_absent", func(t *testing.T) {
 		s, f, calls := scratchTaskService(t)
 		f.devices[0].ScratchWorkspace = false
@@ -215,8 +204,6 @@ func TestTaskWorkspaceScratchOldNodeCompatibility(t *testing.T) {
 			t.Fatalf("old node should not invoke RPC or start: calls=%v starts=%v", *calls, f.starts)
 		}
 	})
-
-	// 2. Unknown method RPC fallback maps cleanly to scratch_unsupported.
 	t.Run("unknown_method_rpc", func(t *testing.T) {
 		s, f, _ := scratchTaskService(t)
 		f.nodes[nodeproto.MethodWorkspaceScratchPrepare] = func(string, json.RawMessage) (any, error) {
@@ -233,10 +220,7 @@ func TestTaskWorkspaceScratchOldNodeCompatibility(t *testing.T) {
 		}
 	})
 }
-
 func TestTaskWorkspaceScratchAutoPlacementAndOldNodeFiltering(t *testing.T) {
-	// Fleet: linux-idle (lowest load, OLD node without ScratchWorkspace), linux-heavy (NEW node with ScratchWorkspace), hub-1 (OLD).
-	// Auto-placement must skip linux-idle with hit scratch_unsupported and place on linux-heavy without directory_missing.
 	t.Run("skips_old_node_and_places_on_capable_node", func(t *testing.T) {
 		env := newPlacementTestEnv(t)
 		env.f.devices[0].ScratchWorkspace = false // hub-1
@@ -270,8 +254,6 @@ func TestTaskWorkspaceScratchAutoPlacementAndOldNodeFiltering(t *testing.T) {
 			t.Fatalf("started cwd = %q, want managed scratch path", agent.Cwd)
 		}
 	})
-
-	// Single-hub fallback: when no non-hub computer supports scratch, hub-1 with ScratchWorkspace is selected.
 	t.Run("hub_fallback_succeeds_for_scratch", func(t *testing.T) {
 		env := newPlacementTestEnv(t)
 		env.f.devices[0].ScratchWorkspace = true  // hub-1
@@ -305,24 +287,18 @@ func TestTaskWorkspaceScratchAutoPlacementAndOldNodeFiltering(t *testing.T) {
 			t.Fatalf("started cwd = %q, want managed scratch path", agent.Cwd)
 		}
 	})
-
-	// When NO node supports scratch, manual assign to an old node returns 422 scratch_unsupported,
-	// while fallback records concrete scratch_unsupported diagnostics. A directory is only missing when the node confirms it.
 	t.Run("all_old_nodes_refused_and_directory_diagnostics_preserved", func(t *testing.T) {
 		env := newPlacementTestEnv(t)
-		// All devices have ScratchWorkspace == false.
 		ctx := context.Background()
 		args := `{"tasks":[{"title":"No scratch nodes","prompt":"Read docs","role":"worker","workspace":"scratch","readonly":true,"user_requested":true,"why":"No repo","goal":"Read"}]}`
 		if _, err := env.s.toolTaskPlanFrom(ctx, "hub-1", "conv_pub", json.RawMessage(args)); err != nil {
 			t.Fatalf("task_plan: %v", err)
 		}
 		todo := onlyTodo(env.s)
-		// Explicit assignment to an old node returns 422 scratch_unsupported.
 		rec := env.doReq(http.MethodPost, "/api/v1/assistant/placement/"+todo.ID+"/assign", roleExtension, "sched-ext", `{"machine":"linux-idle","version":1}`)
 		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "scratch_unsupported") {
 			t.Fatalf("assign old node = %d %s, want 422 scratch_unsupported", rec.Code, rec.Body.String())
 		}
-		// Fallback sweep keeps task queued with scratch_unsupported hit detail.
 		env.s.sweepPendingPlacement(ctx)
 		p, idx, pt, found := env.s.findPendingPlacementTask(ctx, todo.ID)
 		if !found || pt.Queue == nil || pt.Queue.Key != pendingPlacementQueueKey || pt.Placement == nil {
@@ -339,8 +315,6 @@ func TestTaskWorkspaceScratchAutoPlacementAndOldNodeFiltering(t *testing.T) {
 		if !sawHit {
 			t.Fatalf("expected scratch_unsupported candidate hit, got %+v", pt.Placement.Candidates)
 		}
-
-		// An empty reply from an older node cannot confirm that the directory is missing.
 		env.f.nodes = map[string]nodeAnswer{
 			"fs.stat": func(string, json.RawMessage) (any, error) {
 				return map[string]any{"stats": []any{}}, nil
@@ -372,10 +346,8 @@ func TestTaskWorkspaceScratchAutoPlacementAndOldNodeFiltering(t *testing.T) {
 		assertAssignRefusal("directory_missing")
 	})
 }
-
 func TestTaskWorkspaceScratchFlexibleHealthDetour(t *testing.T) {
 	s, f := rerouteHub(t)
-	// rerouteHub has l4 (primary), server (old node: ScratchWorkspace=false), box (new node: ScratchWorkspace=true).
 	for i := range f.devices {
 		switch f.devices[i].ID {
 		case "l4", "box":
@@ -410,5 +382,36 @@ func TestTaskWorkspaceScratchFlexibleHealthDetour(t *testing.T) {
 	}
 	if !skippedOld {
 		t.Fatalf("expected server to be skipped with scratch_unsupported hit, got %+v", pl.Candidates)
+	}
+}
+
+func TestSpaceWorkspaceFallsBackToScratchOnTheSameHost(t *testing.T) {
+	s, f, calls := scratchTaskService(t)
+	f.devices[0].SpaceWorkspace = false
+	task := PlanTask{
+		TodoID: "todo_space_old_node", Machine: "box",
+		Workspace: &TaskWorkspace{Mode: workspaceSpace, Space: "example-space",
+			SpaceDir: "/home/me/.persona/tracks/example-space", TargetSubpath: "trips"},
+	}
+	res, err := s.prepareSpaceWorkspace(context.Background(), &task, false)
+	if err != nil {
+		t.Fatalf("same-host scratch fallback: %v", err)
+	}
+	if len(*calls) != 1 || (*calls)[0].TodoID != "todo_space_old_node" {
+		t.Fatalf("scratch calls = %+v, want one on box", *calls)
+	}
+	if res.Path != "/home/me/.persona/scratch/todo_space_old_node" || res.SpaceDir != task.Workspace.SpaceDir ||
+		res.TargetDir != "/home/me/.persona/tracks/example-space/trips" {
+		t.Fatalf("fallback result = %+v", res)
+	}
+}
+
+func TestSpaceWorkspaceForgedSelectionRejectedWithoutCaller(t *testing.T) {
+	s, _, _ := scratchTaskService(t)
+	task := PlanTask{Machine: "box", Workspace: &TaskWorkspace{
+		Mode: workspaceSpace, Space: "other-space", TargetSubpath: "trips",
+	}}
+	if err := s.normalizeDispatchWorkspace(context.Background(), "box", "unknown-conversation", &task); err == nil {
+		t.Fatal("accepted a forged Space selection from a conversation with no Space caller")
 	}
 }

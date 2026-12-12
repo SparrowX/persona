@@ -281,6 +281,9 @@ func TestAgentStartBoundaryNegotiatesSingleNamespace(t *testing.T) {
 		t.Fatal("the start typed no command into the herdr pane")
 	}
 	cmd := strings.Join(starts, "\n")
+	if !strings.Contains(cmd, "--strict-mcp-config") {
+		t.Errorf("async start bypassed MCP isolation:\n%s", cmd)
+	}
 	for _, tool := range assistantwire.AgentOwnTools {
 		if !strings.Contains(cmd, "mcp__persona__"+tool) {
 			t.Errorf("start command missing canonical rule mcp__persona__%s:\n%s", tool, cmd)

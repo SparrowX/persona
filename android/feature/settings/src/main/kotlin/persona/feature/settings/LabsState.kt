@@ -22,12 +22,6 @@ internal enum class AssistantLabFlag(
     @param:StringRes val titleRes: Int,
     @param:StringRes val subtitleRes: Int,
 ) {
-    TodosV2(
-        wireKey = "todos_v2",
-        defaultValue = true,
-        titleRes = R.string.settings_labs_todos_v2_title,
-        subtitleRes = R.string.settings_labs_todos_v2_subtitle,
-    ),
     TimelineHighlights(
         wireKey = "timeline_highlights",
         defaultValue = false,
@@ -49,7 +43,6 @@ internal enum class AssistantLabFlag(
 }
 
 internal fun AssistantConfig.labValue(flag: AssistantLabFlag): Boolean? = when (flag) {
-    AssistantLabFlag.TodosV2 -> todosV2
     AssistantLabFlag.TimelineHighlights -> timelineHighlights
     AssistantLabFlag.AgentsHighlights -> agentsHighlights
     AssistantLabFlag.CollaborationRoles -> collaborationRoles
@@ -60,10 +53,6 @@ internal fun labConfigUpdate(
     nextValue: Boolean,
     expectedValue: Boolean,
 ): AssistantConfigUpdate = when (flag) {
-    AssistantLabFlag.TodosV2 -> AssistantConfigUpdate(
-        todosV2 = nextValue,
-        expectedTodosV2 = expectedValue,
-    )
     AssistantLabFlag.TimelineHighlights -> AssistantConfigUpdate(
         timelineHighlights = nextValue,
         expectedTimelineHighlights = expectedValue,

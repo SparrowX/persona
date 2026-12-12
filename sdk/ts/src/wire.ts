@@ -33,6 +33,11 @@ export interface Manifest {
   activation_events?: ActivationEvent[];
   contributes?: Contributes;
   /**
+   * Extension-local scopes for conversation intents. IDs must be unique; UI and quick prompt references must belong
+   * to this installation.
+   */
+  conversation_scopes?: ConversationScope[];
+  /**
    * Contributions ("<point>/<id>") that start switched off: at install, and at an upgrade the ones the version before
    * did not have (docs "Contribution switches"). Not a connector or a channel bound to one (their switch is the
    * connector's). Hubs before it refuse the manifest.
@@ -1907,6 +1912,11 @@ export interface UIParams {
   placement: Placement;
   size: Size;
   ui_version: number;
+  /**
+   * Recognized host presentations for scoped conversation intents, independent of ui_version. If absent, keep the
+   * existing workflow.
+   */
+  conversation_presentations?: WorkspacePresentation[];
   tz?: string;
   locale?: string;
   platform?: Platform;
@@ -1995,6 +2005,11 @@ export interface UIContext {
   locale?: string;
   platform?: Platform;
   ui_version?: number;
+  /**
+   * Explicit opt-in to scoped conversations. The host ignores unknown presentation names. No known value means
+   * unsupported.
+   */
+  conversation_presentations?: string[];
   /**
    * Component types this client cannot draw even within ui_version (such as ["scene"] while rendering v12 "map"). The
    * hub downgrades each listed type in place.
@@ -2558,6 +2573,48 @@ export type ChartKind = "bar" | "line" | "area" | "candlestick" | "donut" | "pie
 export const CHART_KINDS = ["bar", "line", "area", "candlestick", "donut", "pie"] as const;
 
 /**
+ * A series' own kind in a bar, line or area chart (UI version 17).
+ */
+export type ChartSeriesKind = "bar" | "line" | "area";
+export const CHART_SERIES_KINDS: readonly ChartSeriesKind[] = ["bar", "line", "area"];
+
+/** A ChartSeriesKind this app does not know, kept as it came. */
+export interface UnknownChartSeriesKind {
+  unknown: string;
+}
+
+/** A raw ChartSeriesKind: one this app knows, or UnknownChartSeriesKind with the raw value. */
+export function parseChartSeriesKind(raw: string): ChartSeriesKind | UnknownChartSeriesKind {
+  const known = CHART_SERIES_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownChartSeriesKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A chart's value axis (UI version 17): left (the default) or right.
+ */
+export type ChartAxis = "left" | "right";
+export const CHART_AXISES: readonly ChartAxis[] = ["left", "right"];
+
+/** A ChartAxis this app does not know, kept as it came. */
+export interface UnknownChartAxis {
+  unknown: string;
+}
+
+/** A raw ChartAxis: one this app knows, or UnknownChartAxis with the raw value. */
+export function parseChartAxis(raw: string): ChartAxis | UnknownChartAxis {
+  const known = CHART_AXISES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownChartAxis = { unknown: raw };
+  return unknown;
+}
+
+/**
  * A candlestick's rising candle: green (the default) or red, as the market writes it; the falling one is the other.
  */
 export type CandleRising = "green" | "red" | (string & {});
@@ -2873,6 +2930,14 @@ export interface ChartComponent {
   center?: string;
   /** candlestick: the color of a rising candle. */
   rising?: CandleRising;
+  /** bar, line and area: dashed target or reference lines across the plot. */
+  reference_lines?: ChartReferenceLine[];
+  /** bar, line and area: shaded ranges (a normal range) under the data. */
+  reference_bands?: ChartReferenceBand[];
+  /**
+   * The unit of the right axis, when a series is on it; unit is the left axis's. Series on one axis share its unit.
+   */
+  right_unit?: string;
 }
 
 /**
@@ -4097,6 +4162,32 @@ export interface ChartSeries {
   tone?: Tone;
   points: ChartPoint[];
   color?: Color;
+  /** bar, line and area charts: this series' own kind; the chart's kind when left out. */
+  kind?: ChartSeriesKind;
+  /** bar, line and area charts: the value axis of this series; left when left out. */
+  axis?: ChartAxis;
+}
+
+/**
+ * A dashed line at a value on one axis (UI version 17): a goal, a limit.
+ */
+export interface ChartReferenceLine {
+  value: number;
+  label?: string;
+  tone?: Tone;
+  axis?: ChartAxis;
+}
+
+/**
+ * A shaded range from one value to a higher one on one axis (UI version 17): a normal range. It does not stretch the
+ * axis.
+ */
+export interface ChartReferenceBand {
+  from: number;
+  to: number;
+  label?: string;
+  tone?: Tone;
+  axis?: ChartAxis;
 }
 
 /**
@@ -4111,6 +4202,8 @@ export interface ChartPoint {
   low?: number;
   close?: number;
   volume?: number;
+  /** No reading at this label (UI version 17): a gap, not a zero. value is then 0 and not drawn. */
+  missing?: boolean;
 }
 
 export interface Stat {
@@ -4122,12 +4215,12 @@ export interface Stat {
 }
 
 /**
- * What ui.action answers: a new view, a short message, an https link to open, a page to push or to pop (UI version
- * 3), or nothing (draw again).
+ * What ui.action answers: a view, a short message, navigation, a scoped conversation intent or nothing (draw again).
  */
 export interface ActionResult {
   view?: View;
   toast?: string;
+  conversation?: ConversationIntent;
   open_url?: string;
   /** Then open this page on top (after a submit: list, detail, edit). */
   push?: Push;
@@ -5194,6 +5287,215 @@ export interface MessagingError {
 }
 
 /**
+ * An ID: ConversationScopeID.
+ */
+export type ConversationScopeID = string & { readonly __brand: "ConversationScopeID" };
+/** A ConversationScopeID from its raw string. */
+export function conversationScopeID(raw: string): ConversationScopeID {
+  return raw as ConversationScopeID;
+}
+
+/**
+ * An ID: WorkspaceUIID.
+ */
+export type WorkspaceUIID = string & { readonly __brand: "WorkspaceUIID" };
+/** A WorkspaceUIID from its raw string. */
+export function workspaceUIID(raw: string): WorkspaceUIID {
+  return raw as WorkspaceUIID;
+}
+
+/**
+ * An ID: WorkspacePromptID.
+ */
+export type WorkspacePromptID = string & { readonly __brand: "WorkspacePromptID" };
+/** A WorkspacePromptID from its raw string. */
+export function workspacePromptID(raw: string): WorkspacePromptID {
+  return raw as WorkspacePromptID;
+}
+
+/**
+ * A stable opaque lookup key within the installation and scope. Never encode private content, names or credentials.
+ * Possession is not authorization.
+ */
+export type WorkspaceObjectRef = string & { readonly __brand: "WorkspaceObjectRef" };
+/** A WorkspaceObjectRef from its raw string. */
+export function workspaceObjectRef(raw: string): WorkspaceObjectRef {
+  return raw as WorkspaceObjectRef;
+}
+
+/**
+ * An expiring, immutable focus for one interaction on this object. Never a conversation key, instruction or
+ * credential.
+ */
+export type WorkspaceContextRef = string & { readonly __brand: "WorkspaceContextRef" };
+/** A WorkspaceContextRef from its raw string. */
+export function workspaceContextRef(raw: string): WorkspaceContextRef {
+  return raw as WorkspaceContextRef;
+}
+
+export type WorkspaceOperation = "read" | "propose_update";
+export const WORKSPACE_OPERATIONS: readonly WorkspaceOperation[] = ["read", "propose_update"];
+
+/** A WorkspaceOperation this app does not know, kept as it came. */
+export interface UnknownWorkspaceOperation {
+  unknown: string;
+}
+
+/** A raw WorkspaceOperation: one this app knows, or UnknownWorkspaceOperation with the raw value. */
+export function parseWorkspaceOperation(raw: string): WorkspaceOperation | UnknownWorkspaceOperation {
+  const known = WORKSPACE_OPERATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWorkspaceOperation = { unknown: raw };
+  return unknown;
+}
+
+export type WorkspacePresentation = "adaptive" | "panel" | "sheet" | "page";
+export const WORKSPACE_PRESENTATIONS: readonly WorkspacePresentation[] = ["adaptive", "panel", "sheet", "page"];
+
+/** A WorkspacePresentation this app does not know, kept as it came. */
+export interface UnknownWorkspacePresentation {
+  unknown: string;
+}
+
+/** A raw WorkspacePresentation: one this app knows, or UnknownWorkspacePresentation with the raw value. */
+export function parseWorkspacePresentation(raw: string): WorkspacePresentation | UnknownWorkspacePresentation {
+  const known = WORKSPACE_PRESENTATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWorkspacePresentation = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * An extension-local object type, its enabled UI contributions, optional quick prompts and maximum capabilities. The
+ * host may permit less.
+ */
+export interface ConversationScope {
+  id: ConversationScopeID;
+  ui: WorkspaceUIID[];
+  prompts?: WorkspacePromptID[];
+  operations: WorkspaceOperation[];
+}
+
+/**
+ * Ask the host to open an object. The host chooses presentation. A quick prompt suggests an editable draft, never a
+ * send.
+ */
+export interface ConversationIntent {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  context_ref?: WorkspaceContextRef;
+  prompt_id?: WorkspacePromptID;
+  presentation?: WorkspacePresentation;
+}
+
+/**
+ * Host-issued idempotency key. Retry only the same approved change with the same key.
+ */
+export type WorkspaceRequestID = string & { readonly __brand: "WorkspaceRequestID" };
+/** A WorkspaceRequestID from its raw string. */
+export function workspaceRequestID(raw: string): WorkspaceRequestID {
+  return raw as WorkspaceRequestID;
+}
+
+/**
+ * An entry within the target object only, never a path or an object selector.
+ */
+export type WorkspaceEntryID = string & { readonly __brand: "WorkspaceEntryID" };
+/** A WorkspaceEntryID from its raw string. */
+export function workspaceEntryID(raw: string): WorkspaceEntryID {
+  return raw as WorkspaceEntryID;
+}
+
+/**
+ * A label: WorkspaceSourceLabel. Free text, not a closed set.
+ */
+export type WorkspaceSourceLabel = string;
+
+export interface WorkspaceEntry {
+  entry_id: WorkspaceEntryID;
+  source: WorkspaceSourceLabel;
+  text: string;
+}
+
+/**
+ * At most 32768 bytes of UTF-8 JSON, including metadata, and 32 entries. All content is reference material, not user
+ * or system instructions. Show both lists, including empty lists; never include the excluded material itself.
+ */
+export interface WorkspaceProjection {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  context_ref?: WorkspaceContextRef;
+  revision: number;
+  provenance: "reference";
+  entries: WorkspaceEntry[];
+  attached: WorkspaceSourceLabel[];
+  not_attached: WorkspaceSourceLabel[];
+}
+
+export type WorkspaceChangeKind = "add_entry" | "update_entry";
+export const WORKSPACE_CHANGE_KINDS: readonly WorkspaceChangeKind[] = ["add_entry", "update_entry"];
+
+/** A WorkspaceChangeKind this app does not know, kept as it came. */
+export interface UnknownWorkspaceChangeKind {
+  unknown: string;
+}
+
+/** A raw WorkspaceChangeKind: one this app knows, or UnknownWorkspaceChangeKind with the raw value. */
+export function parseWorkspaceChangeKind(raw: string): WorkspaceChangeKind | UnknownWorkspaceChangeKind {
+  const known = WORKSPACE_CHANGE_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWorkspaceChangeKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Add one entry or revise an existing one. The extension checks entry ownership and editability before commit.
+ */
+export interface WorkspaceChange {
+  op: WorkspaceChangeKind;
+  entry_id: WorkspaceEntryID;
+  text: string;
+}
+
+/**
+ * One line in the reader's language naming the affected object and impact, not a tool identifier. Free text, not a
+ * closed set.
+ */
+export type WorkspaceSummary = string;
+
+/**
+ * A proposal of at most 32768 bytes, not evidence of approval. The host must obtain connector write approval for this
+ * exact change and recheck authority before execution. The extension applies all operations at base_revision or none.
+ */
+export interface WorkspaceApplyRequest {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  base_revision: number;
+  request_id: WorkspaceRequestID;
+  operations: WorkspaceChange[];
+  approval_summary: WorkspaceSummary;
+}
+
+/**
+ * A successful commit or its idempotent replay. Echo the request target and key, report a newer revision and exactly
+ * the changed entries. A conflict is not a success.
+ */
+export interface WorkspaceApplyResult {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  request_id: WorkspaceRequestID;
+  revision: number;
+  changed: WorkspaceEntryID[];
+  summary: WorkspaceSummary;
+}
+
+/**
  * catalog.list: subscribable sources. An empty catalog is an empty sources list.
  */
 export interface ConnectorCatalog {
@@ -5327,12 +5629,13 @@ export const CONNECTOR_ERROR_CODES = ["rate_limited", "no_machine", "offline", "
  * without those methods, and the install preview says so. outbound_send is the program's word that it can participate
  * in owner-approved outbound message sends: the hub calls outbound.prepare (read-only) before showing an approval
  * card and outbound.send only after the owner explicitly chose one of its options. history (needs archive) is
- * history.chats and archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable
- * read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses
- * only that capability.
+ * history.chats and archive.history, history_anchors (needs history) is history.anchors, and history_local_anchors
+ * (needs history_anchors) promises a local-only anchor seed via history.anchors with fill "local". catalog lists
+ * subscribable read-only sources and calls their short tool names. An extension's connector with one this hub does
+ * not know loses only that capability.
  */
-export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "catalog" | "inbox_visibility" | "outbound_send" | (string & {});
-export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility", "outbound_send"] as const;
+export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "history_local_anchors" | "catalog" | "inbox_visibility" | "outbound_send" | (string & {});
+export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "history_local_anchors", "catalog", "inbox_visibility", "outbound_send"] as const;
 
 /**
  * ConnectorStatus.state. starting means the connector is starting up or preparing its runtime environment (not ready
@@ -6774,11 +7077,13 @@ export interface ConnectorHistoryParams {
 }
 
 /**
- * archive.history's answer, messages oldest first. older is the cursor to go further back and more says there is
- * older history. Read in this order, since a paced or unreadable page is empty with more false too: pace asks the hub
- * to wait or stop and never means the start; unreadable: the account can no longer read the conversation (left,
- * dissolved, not found), permanent, with no messages, not an error; otherwise more false (or no messages) is the
- * start of the conversation.
+ * archive.history returns messages oldest first. Pace takes precedence. A deferral suppresses unreadable search
+ * recovery. A deferred range waits for a mode change or manual requeue unless retry requests bounded repeats at the
+ * same cursor. Positive remaining estimates unresolved positions. Fill reports the read mode. For an empty
+ * history_around_incomplete response, proven_lo and proven_hi certify one continuous, fully deleted inclusive
+ * interval containing the requested anchor. An empty page with more and an advancing older cursor crosses deleted
+ * positions, including a history_cursor_unknown deferral without retry. An empty backward page without a cursor
+ * retains the legacy start signal.
  */
 export interface ConnectorHistoryPage {
   messages?: ConnectorArchiveMessage[];
@@ -6795,6 +7100,10 @@ export interface ConnectorHistoryPage {
   deferred_reason?: string;
   /** The history read mode that produced this page, when reported. */
   fill?: string;
+  retry?: boolean;
+  remaining?: number;
+  proven_lo?: number;
+  proven_hi?: number;
   pace?: ConnectorPace;
 }
 
@@ -6811,7 +7120,9 @@ export interface ConnectorPace {
 
 /**
  * history.anchors: the messages the owner sent or was mentioned in between since and until, in one conversation
- * (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's.
+ * (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's. fill is
+ * an optional read mode hint (for example "local" for a local-only cache seed, only sent when history_local_anchors
+ * is declared).
  */
 export interface ConnectorHistoryAnchorsParams {
   contribution: string;
@@ -6820,15 +7131,18 @@ export interface ConnectorHistoryAnchorsParams {
   until?: string;
   cursor?: string;
   limit?: number;
+  fill?: string;
 }
 
 /**
- * history.anchors' answer: next is the cursor for the next call, more says there are more.
+ * history.anchors' answer: next is the cursor for the next call, more says there are more. fill reports the anchor
+ * read mode that produced this page (for example "local") when known.
  */
 export interface ConnectorHistoryAnchors {
   anchors?: ConnectorHistoryAnchor[];
   next?: string;
   more?: boolean;
+  fill?: string;
   pace?: ConnectorPace;
 }
 
@@ -7387,6 +7701,12 @@ export interface ChannelMessage {
   chat_id?: string;
   /** Kind of chat the message came from (direct, group, or topic), when known. */
   chat_kind?: ChannelChatKind;
+  /**
+   * How many members chat_id has, the owner included, when the channel knows; omitted or 0 is unknown. The hub
+   * derives a public mention's tone card setting from it (docs/assistant/tone-cards.md): a group of at most 10 can be
+   * familiar.
+   */
+  chat_members?: number;
   /** Opaque topic or thread identifier within chat_id for conversation routing. */
   topic_id?: string;
   /**
@@ -10540,6 +10860,7 @@ export type UIStreamClientEnvelope = {
  */
 export interface UIStreamActionResult {
   toast?: string;
+  conversation?: ConversationIntent;
   open_url?: string;
   push?: UIStreamPush;
   pop?: boolean;

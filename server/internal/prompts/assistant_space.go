@@ -27,3 +27,17 @@ type AssistantSpaceMD struct {
 }
 
 func RenderAssistantSpaceMD(d AssistantSpaceMD) string { return render("assistant/space_md", d) }
+
+// SpaceTaskWorkspace tells a dispatched worker which Space data it may read and where its deliverables belong.
+// Language is the answer language's own name; empty keeps the original Chinese.
+type SpaceTaskWorkspace struct {
+	Language  string
+	SpaceDir  string
+	TargetDir string
+	Readonly  bool
+}
+
+// RenderSpaceTaskWorkspace is the managed Space task's data-access boundary.
+func RenderSpaceTaskWorkspace(d SpaceTaskWorkspace) string {
+	return render("agents/space_task_workspace", d)
+}

@@ -81,11 +81,25 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32000, message: readFileSync(`${directory}/prompt-error`, 'utf8') } }) + '\n')
       return
     }
-    process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0', method: 'session/update',
-      params: { sessionId: req.params?.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } },
-    }) + '\n')
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } }) + '\n')
+    const finish = () => {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0', method: 'session/update',
+        params: { sessionId: req.params?.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } },
+      }) + '\n')
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } }) + '\n')
+    }
+    // prompt-hold keeps the turn running until the test removes it, as a long task turn does.
+    const holdPath = `${directory}/prompt-hold`
+    if (!existsSync(holdPath)) {
+      finish()
+      return
+    }
+    writeFileSync(`${directory}/prompt-held`, `${process.pid}\n`)
+    const wait = setInterval(() => {
+      if (existsSync(holdPath)) return
+      clearInterval(wait)
+      finish()
+    }, 10)
     return
   }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {} }) + '\n')

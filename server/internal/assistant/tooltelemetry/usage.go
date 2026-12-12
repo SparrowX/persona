@@ -16,35 +16,58 @@ import (
 	"github.com/nwverse/persona/server/internal/toolfold"
 )
 
-func usageWindow(window, sceneName string, now time.Time) (assistantwire.CapabilityUsage, toolfold.Scene, error) {
-	window, sceneName = cmp.Or(window, "7d"), cmp.Or(sceneName, "all")
+// capabilityScope is one usage report scope: either a concrete entry scene or the cross-scene
+// aggregate. The aggregate has no single loading surface, so it never publishes a scene budget,
+// loading state or recommendation.
+type capabilityScope struct {
+	scene toolfold.Scene
+	all   bool
+}
+
+func (s capabilityScope) name() string {
+	if s.all {
+		return "all"
+	}
+	return s.scene.Name()
+}
+
+func usageWindow(window, sceneName string, now time.Time) (assistantwire.CapabilityUsage, capabilityScope, error) {
+	window, sceneName = cmp.Or(window, "7d"), cmp.Or(strings.TrimSpace(sceneName), "all")
 	days := 7
 	switch window {
 	case "7d":
 	case "30d":
 		days = 30
 	default:
-		return assistantwire.CapabilityUsage{}, toolfold.Scene{}, i18n.Err("assistant-capabilities.invalid_window")
+		return assistantwire.CapabilityUsage{}, capabilityScope{}, i18n.Err("assistant-capabilities.invalid_window")
 	}
-	scene, err := capabilityLoadingScene(sceneName)
+	scope, err := capabilityScopeFor(sceneName)
 	if err != nil {
-		return assistantwire.CapabilityUsage{}, scene, err
+		return assistantwire.CapabilityUsage{}, scope, err
 	}
-	return assistantwire.CapabilityUsage{
+	reply := assistantwire.CapabilityUsage{
 		Window: window, StartDay: now.UTC().AddDate(0, 0, 1-days).Format(time.DateOnly), EndDay: now.UTC().Format(time.DateOnly),
-		Scene: sceneName, LoadingScene: scene.Name(), RecommendedBudgetBytes: toolfold.SceneBudget(scene),
-	}, scene, nil
+		Scene: sceneName, LoadingScene: scope.name(),
+	}
+	if !scope.all {
+		reply.RecommendedBudgetBytes = toolfold.SceneBudget(scope.scene)
+	}
+	return reply, scope, nil
 }
 
-func capabilityLoadingScene(name string) (toolfold.Scene, error) {
-	if name == "" || name == "all" {
-		return toolfold.SceneMain, nil
+// capabilityScopeFor parses the requested report scope. An empty value keeps the historical
+// all-scenes default, and "all" is the explicit read-only aggregate. A concrete scene is only
+// accepted when the loading policy owns it; the aggregate is never silently rewritten to Main.
+func capabilityScopeFor(name string) (capabilityScope, error) {
+	name = cmp.Or(strings.TrimSpace(name), "all")
+	if name == "all" {
+		return capabilityScope{all: true}, nil
 	}
-	scene, _ := toolfold.ParseScene(name)
-	if !entryScene(scene) {
-		return scene, i18n.Err("assistant-capabilities.invalid_scene")
+	scene, ok := toolfold.ParseScene(name)
+	if !ok || !entryScene(scene) {
+		return capabilityScope{scene: scene}, i18n.Err("assistant-capabilities.invalid_scene")
 	}
-	return scene, nil
+	return capabilityScope{scene: scene}, nil
 }
 
 func (c *Component) usageRows(ctx context.Context, window assistantwire.CapabilityUsage) (map[capabilityKey]dailyRow, error) {
@@ -74,9 +97,19 @@ func (c *Component) usageRows(ctx context.Context, window assistantwire.Capabili
 	return result, err
 }
 
-func summarizeUsage(reply assistantwire.CapabilityUsage, scene toolfold.Scene, rows map[capabilityKey]dailyRow, catalog Catalog,
+func summarizeUsage(reply assistantwire.CapabilityUsage, scope capabilityScope, rows map[capabilityKey]dailyRow, catalog Catalog,
 	p pins, declared func(string) toolfold.Sensitivity, now time.Time) assistantwire.CapabilityUsage {
+	if scope.all {
+		return summarizeAggregateUsage(reply, rows, catalog, p, declared, now)
+	}
+	scene := scope.scene
 	compactSurface := catalog.compactSurface(scene)
+	if compactSurface {
+		// Compact surfaces advertise the atomic task_* tools. Attribute historical todo_* calls to
+		// them and keep the compatibility aliases out of the owner report.
+		rows = canonicalTaskRows(rows)
+		p = p.canonicalTaskPins()
+	}
 	var compact compactProjection
 	var sizes map[string]int
 	var definitions map[string]proto.Tool
@@ -97,28 +130,41 @@ func summarizeUsage(reply assistantwire.CapabilityUsage, scene toolfold.Scene, r
 	}
 	keys := make(map[capabilityKey]bool)
 	var total dailyRow
-	for key, row := range rows {
-		keys[key] = true
-		total.CallsTotal += row.CallsTotal
-		total.CallsDirect += row.CallsDirect
-		total.CallsFolded += row.CallsFolded
-		total.CallsDiscovered += row.CallsDiscovered
-		total.CallsError += row.CallsError
-		total.TotalDurationMS += row.TotalDurationMS
-		if row.LastUsedAt.After(total.LastUsedAt) {
-			total.LastUsedAt = row.LastUsedAt
+	reportable := func(key capabilityKey) bool {
+		if key.kind != assistantwire.CapabilityTool {
+			return true
 		}
+		// The catalog is the single source of truth for callable tools; compact adapters are
+		// generated from it. Historical rows for disabled, retired or replaced names never
+		// become zero-call ghost entries.
+		return catalog.reportableTool(key.name, compactSurface)
+	}
+	for key, row := range rows {
+		if !reportable(key) {
+			continue
+		}
+		keys[key] = true
+		total = mergeDailyRow(total, row)
 	}
 	for name, size := range sizes {
+		if !reportable(capabilityKey{assistantwire.CapabilityTool, name}) {
+			continue
+		}
 		keys[capabilityKey{assistantwire.CapabilityTool, name}] = true
 		if states[name] == assistantwire.CapabilityStateEager {
 			reply.EagerContextBytes += size
 		}
 	}
 	for key := range p {
-		if reply.Scene == "all" || key.scene == "*" || key.scene == reply.Scene {
-			keys[key.capabilityKey] = true
+		if !reportable(key.capabilityKey) {
+			continue
 		}
+		// A pin on a tool this scene does not advertise is a stale setting, not a
+		// capability row. Non-tool pins stay in their own inventories.
+		if _, onSurface := sizes[key.name]; key.kind == assistantwire.CapabilityTool && !onSurface {
+			continue
+		}
+		keys[key.capabilityKey] = true
 	}
 	reply.Totals = usageCounts(total)
 	reply.Items = make([]assistantwire.CapabilityUsageEntry, 0, len(keys))
@@ -170,6 +216,134 @@ func summarizeUsage(reply assistantwire.CapabilityUsage, scene toolfold.Scene, r
 	return reply
 }
 
+// summarizeAggregateUsage builds the read-only cross-scene overview. Counters cover every recorded
+// scene, legacy task aliases are attributed to their canonical task tool, and no single-scene
+// loading state, budget, projection, pin suggestion or fold suggestion is produced.
+func summarizeAggregateUsage(reply assistantwire.CapabilityUsage, rows map[capabilityKey]dailyRow, catalog Catalog,
+	p pins, declared func(string) toolfold.Sensitivity, now time.Time) assistantwire.CapabilityUsage {
+	compact := catalog.sotaMain || catalog.sotaLeader
+	reportable := func(key capabilityKey) bool {
+		if key.kind != assistantwire.CapabilityTool {
+			return true
+		}
+		return catalog.reportableTool(key.name, compact)
+	}
+	merged := make(map[capabilityKey]dailyRow, len(rows))
+	var total dailyRow
+	for key, row := range rows {
+		if key.kind == assistantwire.CapabilityTool {
+			key.name = toolfold.CanonicalTaskTool(key.name)
+		}
+		if !reportable(key) {
+			continue
+		}
+		merged[key] = mergeDailyRow(merged[key], row)
+		total = mergeDailyRow(total, row)
+	}
+	sizes := foldadapt.Sizes(catalog.tools)
+	descriptions := make(map[string]string)
+	if compact {
+		// Compact adapters exist only in the generated surface. Their declaration size and text
+		// still describe the capability in the aggregate; main is the representative declaration.
+		for _, scene := range []toolfold.Scene{toolfold.SceneMain, toolfold.SceneLeader} {
+			if !catalog.compactSurface(scene) {
+				continue
+			}
+			projection := catalog.projectSOTASurface(scene, nil, declared, now)
+			for name, size := range projection.sizes {
+				if toolfold.SOTAAuthority(name) == name {
+					continue
+				}
+				if _, known := sizes[name]; known {
+					continue
+				}
+				sizes[name] = size
+				descriptions[name] = projection.definitions[name].Description
+			}
+		}
+	}
+	keys := make(map[capabilityKey]bool, len(merged)+len(sizes))
+	for key := range merged {
+		keys[key] = true
+	}
+	for name := range sizes {
+		if toolfold.LegacyTaskTool(name) && catalog.reportableTool(toolfold.CanonicalTaskTool(name), compact) {
+			continue // the canonical task tool reports the capability once
+		}
+		key := capabilityKey{assistantwire.CapabilityTool, name}
+		if reportable(key) {
+			keys[key] = true
+		}
+	}
+	for key := range p {
+		if key.kind == assistantwire.CapabilityTool {
+			canonical := key
+			canonical.name = toolfold.CanonicalTaskTool(key.name)
+			if reportable(canonical.capabilityKey) {
+				keys[canonical.capabilityKey] = true
+			}
+			continue
+		}
+		keys[key.capabilityKey] = true
+	}
+	reply.Totals = usageCounts(total)
+	reply.Items = make([]assistantwire.CapabilityUsageEntry, 0, len(keys))
+	for key := range keys {
+		available := sizes[key.name] > 0 || toolfold.SOTAAuthority(key.name) != key.name
+		item := assistantwire.CapabilityUsageEntry{
+			Name: key.name, Kind: key.kind, CapabilityUsageCounts: usageCounts(merged[key]),
+			EffectiveState: assistantwire.CapabilityStateAggregate, DefaultState: assistantwire.CapabilityStateAggregate,
+			PinOverride: assistantwire.CapabilityPinDefault, Recommendation: assistantwire.CapabilityRecommendNone,
+			SchemaBytes: sizes[key.name], Source: catalog.source(key.name, available),
+		}
+		switch key.kind {
+		case assistantwire.CapabilityTool:
+			description := catalog.toolDescription(key.name)
+			if description == "" {
+				description = descriptions[key.name]
+			}
+			item.Description = toolfold.CompactDescription(description)
+			item.SensitiveLocked = toolfold.SOTASensitivityOf(key.name, declared) == toolfold.SensitivityHigh
+		case assistantwire.CapabilityMCPServer:
+			item.Source = "external_mcp"
+		case assistantwire.CapabilitySkill:
+			item.Source = "skill"
+		case assistantwire.CapabilityCLITool:
+			item.Source = "cli"
+		}
+		reply.Items = append(reply.Items, item)
+	}
+	slices.SortFunc(reply.Items, func(a, b assistantwire.CapabilityUsageEntry) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(b.CallsTotal, a.CallsTotal), cmp.Compare(a.Name, b.Name))
+	})
+	return reply
+}
+
+// canonicalTaskRows merges historical todo_* call counts into the canonical task_* capability.
+func canonicalTaskRows(rows map[capabilityKey]dailyRow) map[capabilityKey]dailyRow {
+	out := make(map[capabilityKey]dailyRow, len(rows))
+	for key, row := range rows {
+		if key.kind == assistantwire.CapabilityTool {
+			key.name = toolfold.CanonicalTaskTool(key.name)
+		}
+		out[key] = mergeDailyRow(out[key], row)
+	}
+	return out
+}
+
+func mergeDailyRow(into, row dailyRow) dailyRow {
+	into.CallsTotal += row.CallsTotal
+	into.CallsDirect += row.CallsDirect
+	into.CallsFolded += row.CallsFolded
+	into.CallsDiscovered += row.CallsDiscovered
+	into.CallsError += row.CallsError
+	into.TotalDurationMS += row.TotalDurationMS
+	if row.LastUsedAt.After(into.LastUsedAt) {
+		into.LastUsedAt = row.LastUsedAt
+	}
+	return into
+}
+
 func (c Catalog) source(name string, available bool) string {
 	switch {
 	case c.extensions[name]:
@@ -181,6 +355,15 @@ func (c Catalog) source(name string, available bool) string {
 	default:
 		return "unknown"
 	}
+}
+
+func (c Catalog) toolDescription(name string) string {
+	for _, tool := range slices.Backward(c.tools) {
+		if tool.Name == name {
+			return tool.Description
+		}
+	}
+	return ""
 }
 
 func usageCounts(row dailyRow) assistantwire.CapabilityUsageCounts {

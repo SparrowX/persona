@@ -11,7 +11,8 @@
 // words as a label, except Codex: its panel explains why. A Persona chat (and the new-chat page) has `AssistantModelPill`
 // (#5033): the same pill over what the assistant's computer can run Persona chats on, its panel saying whether the chat
 // follows the default.
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { ComposerLayout } from "./composer-layout/host";
 import { catalogSnapshot, subscribeCatalogs, t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
 import { onModelPicker, requestModelPicker, sessionLauncher } from "../../lib/model-switch";
@@ -79,6 +80,7 @@ export function pillShortName(name: string): string {
 
 export function ModelPill({
   current,
+  variant: previewVariant,
   pending,
   loading,
   failed,
@@ -90,6 +92,7 @@ export function ModelPill({
   buttonRef,
 }: {
   current: PillSetup;
+  variant?: string;
   /** A switch accepted for the next message (#5035): a clock first, the launcher it moves to named (the engine, when
    *  that changes, #5054: Cindy's "clock · agent · model") and drawn, the tooltip both setups. */
   pending?: PillSetup | null;
@@ -111,6 +114,10 @@ export function ModelPill({
   // Late early/rest catalogs merge without a store revision; redraw read-time labels when they arrive.
   useSyncExternalStore(subscribeCatalogs, catalogSnapshot, catalogSnapshot);
   const shown = pending ?? current;
+  const layout = useContext(ComposerLayout);
+  const variant = previewVariant ?? layout?.variants["core/composer.model"];
+  const compact = variant === "compact";
+  const full = variant === "full";
   const launcher = shown.launcherName;
   const speedLabel = pillSpeedLabel(shown.speed);
   const unknown = !shown.model;
@@ -143,7 +150,7 @@ export function ModelPill({
       <span aria-hidden data-pill-engine={shown.engine} className="mr-1 flex shrink-0 items-center @max-[520px]/composer:scale-[0.933]">
         <ProviderMark engine={shown.engine} label={shown.engineLabel} className={failed && !unknown ? "text-red" : "text-ink-2"} />
       </span>
-      {(launcher || pending) && (
+      {!compact && (launcher || pending) && (
         <>
           <span data-pill-target title={target} className={cx("max-w-[96px] truncate text-ink-3", launcher ? "min-w-[3ch] shrink" : "shrink-0 @max-[600px]/composer:hidden")}>{target}</span>
           <span aria-hidden className={cx("shrink-0 text-ink-3", !launcher && "@max-[600px]/composer:hidden")}>·</span>
@@ -151,15 +158,15 @@ export function ModelPill({
       )}
       {/* the name gives way first (a far larger shrink than the effort's): narrow, the effort truncates only once the
           name has no room left */}
-      <span title={name} className={cx("shrink-[1000] truncate text-ink @max-[600px]/composer:max-w-[108px]", launcher ? "min-w-[3ch]" : "min-w-0", !launcher && ULTRA_HIDDEN)}>
+      {!compact && <span title={name} className={cx("shrink-[1000] truncate text-ink @max-[600px]/composer:max-w-[108px]", launcher ? "min-w-[3ch]" : "min-w-0", !launcher && !full && ULTRA_HIDDEN)}>
         {short === name ? name : (
           <>
             <span className="@max-[600px]/composer:hidden">{name}</span>
             <span data-pill-short className="hidden @max-[600px]/composer:inline">{short}</span>
           </>
         )}
-      </span>
-      {shown.effort && (
+      </span>}
+      {!compact && shown.effort && (
         <span title={effort} data-pill-effort className={cx("ml-1 shrink-0 whitespace-nowrap text-ink @max-[600px]/composer:min-w-0 @max-[600px]/composer:shrink @max-[600px]/composer:truncate", ULTRA_HIDDEN)}>
           {effort}
         </span>
@@ -182,13 +189,14 @@ export function ModelPill({
     // shrinks, the name first, only when the row is short of room
     "@max-[520px]/composer:text-[12px] @max-[420px]/composer:min-w-[64px]",
     // Under 420 px the fixed width fits the engine and chevron. A launcher or speed mark needs its own width.
-    (pending || launcher || speedLabel) ? "@max-[420px]/composer:w-auto" : "@max-[420px]/composer:w-[64px]",
+    compact ? "min-w-0! w-auto px-1.5" : full ? "@max-[420px]/composer:min-w-28! @max-[420px]/composer:px-1.5" :
+      (pending || launcher || speedLabel) ? "@max-[420px]/composer:w-auto" : "@max-[420px]/composer:w-[64px]",
   );
   // the clip is inside, so the touch target (touch-hit) can reach past the pill's 30 px
   const inner = "flex min-w-0 flex-1 items-center gap-1 overflow-hidden";
   if (!onOpen) {
     return (
-      <span data-model-pill="label" title={title} className={shell}>
+      <span data-model-pill="label" title={title} data-ui-placement="core/composer.model" className={shell}>
         <span className="sr-only">{accessibleLabel}</span>
         <span aria-hidden className={inner}>{body}</span>
       </span>
@@ -202,6 +210,7 @@ export function ModelPill({
       aria-haspopup="listbox"
       aria-expanded={Boolean(open) && !disabled}
       aria-label={accessibleLabel}
+      data-ui-placement="core/composer.model"
       title={title}
       disabled={disabled}
       // the caret stays in the message box (Tab still focuses the pill)

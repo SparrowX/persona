@@ -1,4 +1,6 @@
 {
+  "app_too_old": "Update the Persona app to connect to this server.",
+  "hub_too_old": "Update the Persona server to connect with this app.",
   "broadcast_busy": "Work in progress",
   "broadcast_error": "The Persona server couldn't complete the update. Open update settings for details.",
   "broadcast_held": "The Persona server is waiting for a manual review before updating.",
@@ -47,6 +49,9 @@
   "reason_no_start_other": "The new version failed to start {count} times",
   "reason_marker_unsaved": "Couldn’t save the update’s start count, so a crash loop couldn’t be caught",
   "rolled_back": "Updating to {to} didn’t work, so the Persona server went back to {from}: {reason}",
+  "compatibility_after_build": "Device compatibility will be checked after the build.",
+  "push_clients_title": "Automatic server update paused",
+  "push_clients_body": "Some devices may lose access. Review the affected devices and update their apps first, or confirm the server update.",
   "push_failed_title": "Persona server update failed",
   "push_failed_body": "{why}. This version won’t be installed automatically again.",
   "reason_no_database": "Couldn’t reach the database",

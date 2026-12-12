@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,5 +75,72 @@ return { refused, snapshot: await page.snapshot() };`,
 	}
 	if lens, _ := json.Marshal(after["value"]); string(lens) != "[0,0,0]" {
 		t.Fatalf("fields after the call: %s", lens)
+	}
+}
+
+// TestBrowserFillRealEgoFrame fills a sign-in form inside a frame of another origin through the ego lite on this Mac
+// (#30246): the page on one loopback port, the form in a frame on another (the same site, so the same renderer), and a
+// frame on localhost (another site, a renderer of its own) that is refused. Opt-in, as TestBrowserFillRealEgo.
+func TestBrowserFillRealEgoFrame(t *testing.T) {
+	if os.Getenv("PERSONA_REAL_EGO_TEST") != "1" || egoBin() == "" {
+		t.Skip("PERSONA_REAL_EGO_TEST=1 and ego lite are needed")
+	}
+	inner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/remote" {
+			_, _ = w.Write([]byte(`<!doctype html><input id="rpw" type="password">`))
+			return
+		}
+		_, _ = w.Write([]byte(`<!doctype html><form onsubmit="event.preventDefault()"><input id="fuser" type="email">` +
+			`<input id="fpw" type="password"><button>Continue</button></form>`))
+	}))
+	defer inner.Close()
+	remote := strings.Replace(inner.URL, "127.0.0.1", "localhost", 1) + "/remote"
+	outer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<!doctype html><title>Frame sign-in test</title><iframe id="signin" src="` + inner.URL + `/"></iframe>` +
+			`<iframe id="remote" src="` + remote + `"></iframe>`))
+	}))
+	defer outer.Close()
+	oldSite, oldFrame := fillSiteOrigin, fillFrameMatches
+	fillSiteOrigin = func(s string) (string, error) { return s, nil }
+	fillFrameMatches = func(origin string, websites []string) bool { return slices.Contains(websites, origin) }
+	defer func() { fillSiteOrigin, fillFrameMatches = oldSite, oldFrame }()
+	n := fillTestNode(t)
+	session := "persona-real-ego-frame-fill-test"
+	defer func() {
+		_, _, _ = callBrowser(t, map[string]any{"session": session, "script": `await task.finish({ keep: [] }); return 1;`})
+	}()
+	if _, _, err := callBrowser(t, map[string]any{"session": session, "script": `await page.goto(` + jsString(outer.URL+"/") +
+		`); await page.waitForSelector("#fpw"); await page.waitForSelector("#rpw"); return 1;`}); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := stageFillForTest(t, n, fillTestUser, fillTestPassword, fillTestOTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites := []string{outer.URL, inner.URL, strings.TrimSuffix(remote, "/remote")}
+	raw, _ := json.Marshal(map[string]any{"session": session, "screenshot": true, "script": `
+await page.fill("#fuser", {secret: "op://Personal/Example Login/username"});
+await page.fill("#fpw", {secret: "op://Personal/Example Login/password"});
+const refused = [];
+try { await page.fill("#rpw", {secret: "op://Personal/Example Login/password"}); } catch (e) { refused.push(e.code); }
+return { refused, snapshot: await page.snapshot() };`,
+		"secrets": map[string]any{"ticket": staged.Ticket, "site": outer.URL, "items": fillItems(),
+			"frame_websites": [][]string{sites, sites, sites}}})
+	res, err := browserCall(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(res.Output)
+	t.Logf("result: %s", out)
+	noValues(t, "the result", out)
+	var r map[string]any
+	_ = json.Unmarshal(res.Output, &r)
+	if r["secret_fills"] != float64(2) || r["secret_fields_cleared"] != float64(2) || r["secret_clear_error"] != nil {
+		t.Fatalf("result %s", out)
+	}
+	if !strings.Contains(out, `"refused":["frame"]`) {
+		t.Fatalf("refusals: %s", out)
 	}
 }

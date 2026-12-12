@@ -4,11 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
 import {
+  uIPlacementEntryVariantID,
   uIPlacementID,
   uIPlacementManagerID,
   uIPlacementRegionID,
   uIPlacementRevision,
   uIPlacementScope,
+  uIPlacementSlotID,
   type UIPlacementBucket,
   type UIPlacementEntry,
   type UIPlacementVisibility,
@@ -34,14 +36,16 @@ import * as api from "../../lib/api";
 import { openFirstScreenGate } from "../../lib/first-screen-gate";
 import type { Session } from "../../lib/types";
 import { AgentStatusLine } from "./AgentStatusLine";
+import { ComposerLayout } from "./composer-layout/host";
+import { ModelPill } from "./ModelPill";
+import { PermissionPicker } from "./PermissionPicker";
+import { resolveComposerLayout } from "./composer-layout/resolve";
 import { COMPOSER_ACTIONS_REGION } from "./composer-actions-placements";
 import {
   COMPOSER_STATUS_BAR_REGION,
   COMPOSER_STATUS_QUOTA,
   COMPOSER_STATUS_SOURCE,
   COMPOSER_STATUS_WORKSPACE,
-  DEFAULT_COMPOSER_STATUS_BAR,
-  projectComposerStatusBar,
 } from "./composer-status-bar-placements";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -152,8 +156,50 @@ describe("core/composer.status-bar placements (#28869 Phase 8-2)", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ["workspace-branch", "label", "bar", "summary", "full", "label"],
+    ["branch", "icon", "ring", "percent", "compact", "compact"],
+    ["compact", "icon", "percent", "percent", "compact", "compact"],
+  ])("renders six ordered bottom controls with %s workspace and %s source", async (...variants) => {
+    const ids = [COMPOSER_STATUS_WORKSPACE, COMPOSER_STATUS_SOURCE, "core/composer.context-meter", COMPOSER_STATUS_QUOTA,
+      "core/composer.model", "core/composer.permission-mode"];
+    const source = makeStatusSnapshot();
+    source.effective = [{ region_id: COMPOSER_ACTIONS_REGION, scope: uIPlacementScope("web:regular"), entries: ids.map((id, index) => ({
+      ...webEntry(id, "pinned"), slot: uIPlacementSlotID("bottom-bar"), variant: uIPlacementEntryVariantID(variants[index]),
+    })) }];
+    const plan = resolveComposerLayout(source, "regular");
+    const render = (mode: string) => act(async () => root.render(
+      <ComposerLayout.Provider value={plan}>
+        <AgentStatusLine session={sampleSession} showSource
+          leading={<PermissionPicker session={{ ...sampleSession, permission_mode: mode }} />}
+          trailing={<ModelPill current={{ engine: "claude", provider: "anthropic", model: "claude-opus-5-5", effort: "high" }} onOpen={vi.fn()} />} />
+      </ComposerLayout.Provider>,
+    ));
+    await render("default");
+    const controls = [...host.querySelectorAll<HTMLElement>("[data-ui-placement]")];
+    expect(controls.map((control) => control.dataset.uiPlacement)).toEqual(ids);
+    const [place, sourceNode, meter, quota, model, permission] = controls;
+    expect(place.textContent).toBe(variants[0] === "compact" ? "" : variants[0] === "branch" ? "main" : "personamain");
+    expect(Boolean(sourceNode.querySelector("button"))).toBe(variants[1] === "icon");
+    expect(meter.dataset.contextVariant).toBe(variants[2]);
+    expect(quota.textContent).toBe(variants[3] === "summary" ? "5h 12%" : "12%");
+    expect(Boolean(model.querySelector("[data-pill-effort]"))).toBe(variants[4] === "full");
+    if (variants[4] === "full") expect(model.className).not.toContain("@max-[420px]/composer:w-[64px]");
+    expect(Boolean(permission.textContent)).toBe(variants[5] === "label");
+    await render("bypassPermissions");
+    expect(host.querySelector('[data-mode="bypassPermissions"]')?.textContent).toBeTruthy();
+  });
+
+  it("omits the row when none of the requested status data exists", async () => {
+    const session = { ...sampleSession, cwd: "", repo_root: "", branch: "", worktree: "", context_tokens: 0, agent: "claude" };
+    await act(async () => root.render(<AgentStatusLine session={session} />));
+    expect(host.innerHTML).toBe("");
+  });
+
   it("defaults all 3 status-bar entries to pinned when unadopted", () => {
-    expect(projectComposerStatusBar(undefined, "regular")).toEqual(DEFAULT_COMPOSER_STATUS_BAR);
+    expect(resolveComposerLayout(undefined, "regular").bottomBar.map(({ id }) => id)).toEqual([
+      COMPOSER_STATUS_WORKSPACE, "core/composer.context-meter", COMPOSER_STATUS_SOURCE, COMPOSER_STATUS_QUOTA,
+    ]);
   });
 
   it("hides individual status items and returns null cleanly when all visible items are hidden", async () => {

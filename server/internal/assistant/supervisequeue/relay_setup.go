@@ -20,6 +20,12 @@ import (
 // SetupBackoffMax caps exponential retry backoff for setup-class relay failures (e.g. launcher_missing, claude_missing).
 const SetupBackoffMax = time.Hour
 
+// Startup refusals can affect the very first direct send. FailureNotNow queues
+// that send as well as retrying a queued relay, even when it is not an interjection.
+func retryableStartup(code string) bool {
+	return code == assistantwire.CodeCodexWriterBusy || code == assistantwire.CodeAssistantStartFailed
+}
+
 // RelayBusyCodes are refusals from a conversation that cannot take a message now and will later.
 var RelayBusyCodes = []string{
 	assistantwire.CodeConversationBusy, "adapter_busy", assistantwire.CodeConversationCompacting,
@@ -48,6 +54,10 @@ var RelaySetupCodes = append([]string{
 func PermanentRPCError(err error) (code string, permanent bool) {
 	if err == nil {
 		return "", false
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) && re.Code == assistantwire.CodeCodexWriterBusy {
+		return "", false // A legacy writer conflict also carries the generic -32600 code.
 	}
 	msg := strings.ToLower(err.Error())
 	switch {

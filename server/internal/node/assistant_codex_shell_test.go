@@ -2,14 +2,16 @@ package node
 
 import (
 	"context"
-	"github.com/nwverse/persona/server/internal/proto"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestCodexShellZsh(t *testing.T) {
@@ -112,18 +114,58 @@ func TestCodexShellBashFallback(t *testing.T) {
 	}
 }
 
+func TestCodexAssistantCommandResolvedExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX launcher scripts")
+	}
+	shell, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PERSONA_MODEL_SOURCE_HOSTS", "")
+	dir := filepath.Join(home, "CLI tools")
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	args := []string{"-c", `mcp_servers.persona.command="path with spaces"`, "-c", `features.memories=false`}
+	for _, name := range []string{"codex", "custom-codex"} {
+		t.Run(name, func(t *testing.T) {
+			exe := writeExecutable(t, filepath.Join(dir, name), `#!/bin/sh
+printf '%s\n' "$@"
+`)
+			withCodexLaunchers(t, map[string][]string{name: {exe}})
+			cmd := (&Node{}).codexAssistantCommand(shell, name, args)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+			if want := append([]string{"app-server"}, args...); !reflect.DeepEqual(got, want) {
+				t.Fatalf("executable received %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // Managed Codex must start app-server, retaining the gateway/MCP arguments,
 // rather than execing the interactive command behind personad launch.
 func TestManagedCodexAssistantCommandUsesAppServer(t *testing.T) {
 	f := cliTest(t)
 	n := f.n
 	n.managed.mu.Lock()
-	n.managed.byID = map[string]proto.ManagedLauncher{"provider": {Name: "provider", Agent: "codex", BaseURL: "https://models.example/v1", APIKey: "fake-key", Model: "sample-model"}}
+	n.managed.byID = map[string]proto.ManagedLauncher{"provider": {
+		Name: "provider", Agent: "codex", BaseURL: "https://models.example/v1", APIKey: "fake-key", Model: "sample-model",
+		Args: []string{"-c", "features.apps=false"},
+	}}
 	n.managed.mu.Unlock()
-	cmd := n.codexAssistantCommand("/bin/bash", "provider", []string{"-c", `mcp_servers.persona.command="sample"`})
+	assistantArgs, _ := n.codexAssistantArgs("proc-test", n.dir, "")
+	cmd := n.codexAssistantCommand("/bin/bash", "provider", assistantArgs)
 	args := strings.Join(cmd.Args, " ")
 	if strings.Contains(args, " launch ") || !strings.Contains(args, "app-server") || !strings.Contains(args, "mcp_servers.persona") || !strings.Contains(args, "model_providers") {
 		t.Fatalf("wrong assistant process: %v", cmd.Args)
+	}
+	if strings.Count(args, "features.apps=") != 1 || !strings.Contains(args, "features.apps=false") {
+		t.Fatal("managed launcher's explicit Apps opt-out must be the only Apps override")
 	}
 	if strings.Contains(args, "fake-key") {
 		t.Fatal("secret leaked into process arguments")

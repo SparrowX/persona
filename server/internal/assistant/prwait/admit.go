@@ -16,29 +16,38 @@ import (
 
 var githubPRURL = lazyre.New(`^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)\b`)
 
-// Status is the provider fact subset the admission rule needs.
+// Status is the provider fact subset the admission rule needs; NewStatus makes one.
 type Status struct {
-	State string // "open", "closed", "merged" (forge-normalized)
-	Draft bool
+	state string // "open", "closed", "merged" (forge-normalized)
+	draft bool
 }
+
+// NewStatus is a PR's forge-normalized state ("open", "closed", "merged") and whether it is a draft.
+func NewStatus(state string, draft bool) Status { return Status{state: state, draft: draft} }
 
 // Fetch reads one PR's status. The assistant root adapts its richer forge result.
 type Fetch func(ctx context.Context, repo string, number int) (Status, error)
 
-// Binding is the minimal evidence shape the rule needs.
+// Binding is the minimal evidence shape the rule needs; NewBinding makes one.
 type Binding struct {
-	URL     string
-	Kind    string // "external_event" or "merge_review"
-	PREvent string
-	Watch   bool
+	url     string
+	kind    string // "external_event" or "merge_review"
+	prEvent string
+	watch   bool
+}
+
+// NewBinding is a wait's evidence URL, its kind ("external_event" or "merge_review"), its PR event, and whether a
+// watch command observes it.
+func NewBinding(url, kind, prEvent string, watch bool) Binding {
+	return Binding{url: url, kind: kind, prEvent: prEvent, watch: watch}
 }
 
 // Fact is the subset of PR status needed to decide whether a requested wait can ever end.
 type Fact struct {
-	State     string
-	Draft     bool
-	Merged    bool
-	Available bool
+	state     string
+	draft     bool
+	merged    bool
+	available bool
 }
 
 // ReviewEvent reports whether the wait expects a review/approval outcome rather than a terminal state.
@@ -49,32 +58,38 @@ func ReviewEvent(kind, event string) bool {
 // Decision is the admission verdict. Refuse is non-empty when registration must be rejected; Warn is non-fatal
 // advisory text the receipt should surface.
 type Decision struct {
-	Refuse string
-	Warn   string
+	refuse string
+	warn   string
 }
+
+// Refuse is why registration must be rejected, or "" when it is admitted.
+func (d Decision) Refuse() string { return d.refuse }
+
+// Warn is the non-fatal advisory text the receipt should surface, or "".
+func (d Decision) Warn() string { return d.warn }
 
 // Admit evaluates a brand-new PR-bound wait against its current facts. Unknown facts never refuse: the existing
 // observation chain revalidates after registration and a provider outage must not block a legitimate wait. Reparks
 // of an existing park are gated by the caller and do not reach this rule, because the sweep fence owns captured
 // terminal facts there.
 func Admit(f Fact, kind, event string) Decision {
-	if !f.Available {
+	if !f.available {
 		return Decision{}
 	}
 	review := ReviewEvent(kind, event)
-	if f.State == "closed" && !f.Merged {
-		return Decision{Refuse: "This pull request is closed without merging, so the requested event can no longer occur. " +
+	if f.state == "closed" && !f.merged {
+		return Decision{refuse: "This pull request is closed without merging, so the requested event can no longer occur. " +
 			"Follow the successor pull request, abandon the dependency, or close the task."}
 	}
-	if f.State == "merged" {
-		return Decision{Refuse: "This pull request is already merged; the waited-for event has already happened. Close the task or update the wait."}
+	if f.state == "merged" {
+		return Decision{refuse: "This pull request is already merged; the waited-for event has already happened. Close the task or update the wait."}
 	}
-	if f.Draft && review {
-		return Decision{Refuse: "This pull request is still a draft and draft pull requests are not reviewed or merged. " +
+	if f.draft && review {
+		return Decision{refuse: "This pull request is still a draft and draft pull requests are not reviewed or merged. " +
 			"Mark it ready for review first, then register the review wait."}
 	}
-	if f.Draft {
-		return Decision{Warn: "This pull request is still a draft: it cannot be reviewed or merged until it is marked ready for review."}
+	if f.draft {
+		return Decision{warn: "This pull request is still a draft: it cannot be reviewed or merged until it is marked ready for review."}
 	}
 	return Decision{}
 }
@@ -95,10 +110,10 @@ func ParseGitHubPR(raw string) (repo string, number int, ok bool) {
 // Check fetches the PR once (bounded) and returns the decision. A fetch error yields an empty decision so the
 // caller defers to the polling observer rather than rejecting on a provider outage.
 func Check(ctx context.Context, b Binding, fetch Fetch) Decision {
-	if b.Watch || b.Kind != "external_event" && b.Kind != "merge_review" || fetch == nil {
+	if b.watch || b.kind != "external_event" && b.kind != "merge_review" || fetch == nil {
 		return Decision{}
 	}
-	repo, n, ok := ParseGitHubPR(b.URL)
+	repo, n, ok := ParseGitHubPR(b.url)
 	if !ok {
 		return Decision{}
 	}
@@ -108,13 +123,13 @@ func Check(ctx context.Context, b Binding, fetch Fetch) Decision {
 	if err != nil {
 		return Decision{}
 	}
-	return Admit(Fact{State: st.State, Draft: st.Draft, Merged: st.State == "merged", Available: true}, b.Kind, b.PREvent)
+	return Admit(Fact{state: st.state, draft: st.draft, merged: st.state == "merged", available: true}, b.kind, b.prEvent)
 }
 
 // RefusalError turns a Decision refusal into an error, or nil when admitted.
 func RefusalError(d Decision) error {
-	if d.Refuse == "" {
+	if d.refuse == "" {
 		return nil
 	}
-	return errors.New(d.Refuse)
+	return errors.New(d.refuse)
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -31,7 +32,11 @@ type automaticPark struct {
 	SummaryTo  string    `json:"summary_to,omitempty"`
 }
 
-var closeoutDate = lazyre.New(`\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2}))?\b`)
+var (
+	reportedWaitDeadline = taskapp.ReportedWaitDeadline
+	reportedTimedAction  = taskapp.ReportedTimedAction
+	reportedWaitIntent   = taskapp.ReportedWaitIntent
+)
 var closeoutSource = lazyre.New(`https?://[^\s<>"]+`)
 var closeoutPRWait = lazyre.New(`(?i)\b(review|reviews|re-review|merge|merging)\b`)
 var closeoutOwnPRWork = lazyre.New(`(?i)\b(?:my|our|own)\s+(?:(?:final|upstream)\s+)*(?:review|merge|merging)\b|\b(?:i|we)\s+(?:(?:will|must|need to|have to)\s+)?(?:review|merge|finish|complete|fix|test|verify|deploy)\b|\b(?:review|merge|merging)\s+by\s+(?:me|us)\b`)
@@ -152,8 +157,7 @@ func closeoutPark(reply string, previous *TaskReview, now time.Time, loc *time.L
 		}
 		if input.Evidence != nil && input.Until == "" && input.Evidence.Kind != parkDate {
 			// Synthesized closeout waits carry no until field in plain closeout text; apply the documented
-			// bounded automatic-closeout fallback deadline while keeping readPark's explicit-until rule
-			// for manual task_review(parked) and explicit park: lines (#9914, #21277).
+			// bounded automatic-closeout fallback deadline (#9914, #21277).
 			input.Until = parkDefault.String()
 		}
 	}

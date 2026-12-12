@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +47,53 @@ const (
 // Merged: the request is merged.
 func (r ReviewStatus) Merged() bool { return r.State == ReviewMerged }
 
+// SamePR reports whether a and b name the same review request. A canonical task link answers for a URL when the
+// host's link parser recognizes it; otherwise the raw strings are compared.
+func SamePR(a, b string) bool {
+	return a == b || CanonicalPR(a) == CanonicalPR(b)
+}
+
+// CanonicalPR returns the canonical pull-request URL when raw parses as one, else raw unchanged.
+func CanonicalPR(raw string) string {
+	if _, link, err := repositorywire.ParseTaskLink(raw); err == nil && link.Kind == "pull_request" {
+		return link.CanonicalURL
+	}
+	return raw
+}
+
+// LinkedDeliveryRefs splits saved task repository links into delivery PRs, delivery issues and excluded reference PR keys.
+func LinkedDeliveryRefs(repos []TaskRepository, prKey func(string) string) (prs []TaskLink, issues []string, referencePRs map[string]bool) {
+	referencePRs = map[string]bool{}
+	seenIssue := map[string]bool{}
+	for _, row := range repos {
+		for _, l := range row.Links {
+			u := strings.TrimSpace(l.CanonicalURL)
+			if u == "" {
+				continue
+			}
+			switch l.Kind {
+			case "pull_request":
+				role, _ := NormalizeLinkRole(l.Role)
+				if role == LinkRoleReference {
+					referencePRs[prKey(u)] = true
+				} else if role == LinkRoleDelivery {
+					prs = append(prs, l)
+				}
+			case "issue":
+				if role, _ := NormalizeLinkRole(l.Role); role == LinkRoleReference {
+					continue
+				}
+				key := strings.ToLower(u)
+				if !seenIssue[key] {
+					seenIssue[key] = true
+					issues = append(issues, u)
+				}
+			}
+		}
+	}
+	return prs, issues, referencePRs
+}
+
 // ReviewReader is the extensions' repo.pr_status (extmgr.Manager), for providers whose contribution declares the
 // pr_status capability. Errors are *ProviderError.
 type ReviewReader interface {
@@ -56,6 +104,43 @@ type ReviewReader interface {
 type PRStatusAnswer struct {
 	State, MergeCommit, HeadSHA, HeadRef, BaseRef, Author string
 	ViewerIsAuthor                                        *bool
+}
+
+// ProviderReviewStatus resolves url against info and reads its review status via the provider's reader or describe API.
+func (r Registry) ProviderReviewStatus(ctx context.Context, info ProviderInfo, url string) (ReviewStatus, error) {
+	parsed, err := r.ParseProvider(ctx, info, url, false)
+	if err != nil {
+		return ReviewStatus{}, err
+	}
+	if repositorywire.IsNodeAdapterProvider(info.ID) {
+		return r.NodeReviewStatus(ctx, parsed.Identity, url)
+	}
+	link, err := r.Link(ctx, parsed.Identity, LinkInput{URL: url})
+	if err != nil {
+		return ReviewStatus{}, err
+	}
+	if link.Kind != "pull_request" {
+		return ReviewStatus{}, ErrNotReviewRequest
+	}
+	if reader, ok := r.Extensions.(ReviewReader); ok && slices.Contains(info.Capabilities, string(repositorywire.AdapterCapabilityPRStatus)) {
+		return reader.RepositoryPRStatus(ctx, info.ID, link.CanonicalURL)
+	}
+	d, err := r.Describe(ctx, parsed.Identity, link.CanonicalURL)
+	if err != nil {
+		return ReviewStatus{}, err
+	}
+	if d.State == "" {
+		return ReviewStatus{}, ErrReviewUnsupported
+	}
+	return ReviewStatus{State: d.State}, nil
+}
+
+// IsHostNotConnectedError reports whether err indicates a provider or authentication setup gap.
+func IsHostNotConnectedError(err error) bool {
+	var pe *ProviderError
+	var ce *CheckError
+	return (errors.As(err, &ce) && ce.Code == "authentication") ||
+		(errors.As(err, &pe) && (pe.Code == "no_provider" || pe.Code == "provider_off" || pe.Code == "not_signed_in"))
 }
 
 // CheckPRStatusAnswer re-checks repo.pr_status's answer: state must be open, closed or merged (else the answer is

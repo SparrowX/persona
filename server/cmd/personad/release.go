@@ -39,7 +39,6 @@ func runRelease(args []string) error {
 		commit := fs.String("commit", "", "the commit (full id; run in its repository: its ancestors go in too)")
 		channel := fs.String("channel", "release", "release or beta (a beta versioned prerelease)")
 		notes := fs.String("notes", "", "what is new, for the app")
-		minApp := fs.Int("min-app", 0, "the oldest app build that works with it")
 		out := fs.String("out", "", "where to write latest.json")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -72,8 +71,8 @@ func runRelease(args []string) error {
 			return err
 		}
 		m, err := update.BuildManifest(*dir, update.Manifest{Version: *ver, Build: n, Commit: *commit, Released: time.Now().UTC().Truncate(time.Second),
-			MinAppBuild: *minApp, Protocol: proto.Protocol, Notes: *notes, Ancestors: ancestors, NodeProtocol: nodeproto.Version,
-			HubPreflight:    preflight,
+			Protocol: proto.Protocol, MinClientProtocol: proto.MinClientProtocol, MinAppBuild: proto.MinAppBuild, HubPreflight: preflight,
+			Notes: *notes, Ancestors: ancestors, NodeProtocol: nodeproto.Version,
 			NodeProtocolMin: nodeproto.MinManagerVersion, NodeCapabilities: nodeproto.Announced,
 			// The manifest is this program's edition: publish.sh writes each edition's with that edition's personad.
 			Edition: update.ThisEdition.Marker()})
@@ -112,11 +111,17 @@ func runRelease(args []string) error {
 		if err != nil {
 			return err
 		}
-		m, err := update.ParseManifest(b)
+		m, err := update.ParseReleaseManifest(b)
 		if err != nil {
 			return err
 		}
 		if err := m.ValidateEdition(update.ThisEdition); err != nil {
+			return err
+		}
+		if m.Protocol != proto.Protocol || m.MinClientProtocol != proto.MinClientProtocol || m.MinAppBuild != proto.MinAppBuild {
+			return errors.New("the manifest's client compatibility requirements do not match this build")
+		}
+		if err := upgrade.VerifyPublishedHubPolicy(m.HubPreflight); err != nil {
 			return err
 		}
 		if err := update.VerifyRelease(context.Background(), *dir, m); err != nil {

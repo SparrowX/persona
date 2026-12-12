@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
+	"github.com/nwverse/persona/server/internal/assistant/todopush"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -592,51 +593,31 @@ func (s *Service) todosChanged(ctx context.Context) {
 	s.directionTreeSoon() // its direction's tasks and counts (direction_tree.go)
 }
 
+// todosChangedImmediate is todosChanged for a created/deleted to-do: its frame skips the settle and precedes plan/feed.
+func (s *Service) todosChangedImmediate(ctx context.Context) {
+	s.todosChanged(ctx)
+	s.todosPushNow()
+}
+
 // todosSettle is how long a {"type":"todos"} waits for the rest of its write. One step of a task writes its to-do from
 // several places a few milliseconds apart (the to-do, its report, its check, its supervision, its leader), and every
 // event makes every app read the whole list again (#5995): they go out as one.
 const todosSettle = 100 * time.Millisecond
 
-// todosPush is the {"type":"todos"} waiting for todosSettle.
-type todosPush struct {
-	mu      sync.Mutex
-	armed   bool
-	sending int                             // armed or going out: tests wait for none before they count events
-	after   func(d time.Duration, f func()) // tests replace the timer
-}
+// todosPush is the {"type":"todos"} scheduler; its timing and generation live in todopush.
+type todosPush = todopush.Scheduler
 
-// todosPushSoon sends the apps {"type":"todos"} todosSettle from now, unless one is waiting already. It stops waiting
-// before it is sent: a change made from then on, even while it goes out, sends another, so the last read of every
-// change starts after it.
-func (s *Service) todosPushSoon() {
-	p := &s.tpush
-	p.mu.Lock()
-	if p.armed {
-		p.mu.Unlock()
-		return
-	}
-	p.armed = true
-	p.sending++
-	after := p.after
-	p.mu.Unlock()
-	send := func() {
-		p.mu.Lock()
-		p.armed = false
-		p.mu.Unlock()
-		s.todoViewPushed() // every app reads the list again from here (todo_view_push.go)
-		s.todosCountSoon() // and the counts view's to-dos follow, read by the manager if no app does (counts_view.go)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		s.broadcastEvent(ctx, assistantwire.ChangedEvent{Type: assistantwire.TodosChanged})
-		p.mu.Lock()
-		p.sending--
-		p.mu.Unlock()
-	}
-	if after != nil {
-		after(todosSettle, send)
-		return
-	}
-	time.AfterFunc(todosSettle, send)
+func (s *Service) todosPushSoon() { s.tpush.Schedule(todosSettle, false, s.sendTodos) }
+
+// todosPushNow sends without the settle delay, taking over a delayed notification already armed.
+func (s *Service) todosPushNow() { s.tpush.Schedule(0, true, s.sendTodos) }
+
+func (s *Service) sendTodos() {
+	s.todoViewPushed() // every app reads the list again from here (todo_view_push.go)
+	s.todosCountSoon() // and the counts view's to-dos follow, read by the manager if no app does (counts_view.go)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	s.broadcastEvent(ctx, assistantwire.ChangedEvent{Type: assistantwire.TodosChanged})
 }
 
 // linksChanged: which todo an agent works for changed (or a todo's title, or whether it is done): the hub is told
@@ -745,7 +726,7 @@ func (s *Service) removeTodoCheckedOpts(ctx context.Context, id string, check fu
 	}
 	s.dismissAgentSendReplyWaitsForTodo("", id, time.Now())
 	s.linksChanged(ctx)
-	s.todosChanged(ctx)
+	s.todosChangedImmediate(ctx)
 	return nil
 }
 
@@ -811,7 +792,7 @@ func (s *Service) insertTodo(ctx context.Context, row db.TodoRow, bindings ...*r
 		return Todo{}, err
 	}
 	s.categoryAfterTodoWrite(ctx, out.ID)
-	s.todosChanged(ctx)
+	s.todosChangedImmediate(ctx)
 	return out, nil
 }
 
@@ -1340,6 +1321,7 @@ func (s *Service) todoRoutes() {
 		}
 		s.serveCachedTodoList(w, r, key, func(w http.ResponseWriter, ctx context.Context) {
 			revision := s.trevision.listRevision()
+			w.Header().Set(assistantwire.TodoWriteSeqHeader, strconv.FormatUint(revision.rows, 10))
 			isExtension := r.Header.Get(RoleHeader) == roleExtension
 			snapshot, err := s.readTodoList(ctx, true)
 			if err != nil {
@@ -1440,6 +1422,7 @@ func (s *Service) todoRoutes() {
 				TodoClosedWindow: assistantwire.TodoClosedWindow{ClosedNextCursor: closedNext, ClosedHasMore: closedHasMore},
 				Todos:            list,
 				Counts:           counts,
+				TodoWriteSeq:     revision.rows,
 				Partial:          partial,
 			}
 			switch fields {

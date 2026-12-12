@@ -11510,7 +11510,19 @@
     },
     {
       "name": "phone_look_conversation_layout",
-      "value": "会话布局"
+      "value": "界面布局"
+    },
+    {
+      "name": "conversation_layout_sidebar",
+      "value": "侧栏"
+    },
+    {
+      "name": "conversation_layout_chat",
+      "value": "聊天"
+    },
+    {
+      "name": "conversation_layout_other",
+      "value": "其他区域"
     },
     {
       "name": "conversation_layout_attach_local",
@@ -11553,16 +11565,52 @@
       "value": "工具菜单中"
     },
     {
+      "name": "conversation_layout_sample_model",
+      "value": "示例模型"
+    },
+    {
+      "name": "conversation_layout_model_hint",
+      "value": "预览模型选择器，设置显示位置和样式。不会更换当前模型。"
+    },
+    {
+      "name": "conversation_layout_full_hint",
+      "value": "显示模型名称和推理强度。"
+    },
+    {
+      "name": "conversation_layout_compact_hint",
+      "value": "仅显示“模型”二字。"
+    },
+    {
+      "name": "conversation_layout_restore_style",
+      "value": "恢复默认样式"
+    },
+    {
+      "name": "conversation_layout_model_style",
+      "value": "模型选择器样式"
+    },
+    {
+      "name": "conversation_layout_model_full",
+      "value": "完整"
+    },
+    {
+      "name": "conversation_layout_model_compact",
+      "value": "紧凑"
+    },
+    {
       "name": "conversation_layout_restore_section",
       "value": "恢复此区域的默认设置"
     },
     {
       "name": "conversation_layout_scope_compact",
-      "value": "更改适用于 HarmonyOS 窄窗口。"
+      "value": "当前设备为窄窗口。以下布局适用于连接此中枢的 HarmonyOS 窄窗口。"
     },
     {
       "name": "conversation_layout_scope_regular",
-      "value": "更改适用于 HarmonyOS 宽窗口。"
+      "value": "当前设备为宽窗口。以下布局适用于连接此中枢的 HarmonyOS 宽窗口。"
+    },
+    {
+      "name": "conversation_layout_position_hint",
+      "value": "选择此项的显示位置。"
     },
     {
       "name": "conversation_layout_in_title",

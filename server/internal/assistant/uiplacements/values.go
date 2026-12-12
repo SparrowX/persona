@@ -148,6 +148,34 @@ func (v Visibility) editable() bool {
 // Wire returns the visibility for the adapter.
 func (v Visibility) Wire() string { return v.visibility }
 
+// Slot is an opaque position within a region. The zero Slot is no position.
+type Slot struct{ slot string }
+
+// ParseSlot reads a position without restricting the catalog's vocabulary.
+func ParseSlot(raw string) (out outcome.Of[Slot, Fail]) {
+	if strings.TrimSpace(raw) == "" {
+		return out.Err(bad("slot"))
+	}
+	return out.Ok(Slot{slot: raw})
+}
+
+// Wire returns the position for the adapter.
+func (value Slot) Wire() string { return value.slot }
+
+// EntryVariant identifies one entry's presentation. The zero EntryVariant is no variant.
+type EntryVariant struct{ entryVariant string }
+
+// ParseEntryVariant reads an open identifier independent of a region's variant.
+func ParseEntryVariant(raw string) (out outcome.Of[EntryVariant, Fail]) {
+	if strings.TrimSpace(raw) == "" {
+		return out.Err(bad("entryVariant"))
+	}
+	return out.Ok(EntryVariant{entryVariant: raw})
+}
+
+// Wire returns the entry variant for the adapter.
+func (value EntryVariant) Wire() string { return value.entryVariant }
+
 // Limit is a region's pinned-entry limit. The zero Limit is a limit of zero.
 type Limit struct{ limit int }
 

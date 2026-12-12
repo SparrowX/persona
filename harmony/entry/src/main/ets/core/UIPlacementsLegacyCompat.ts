@@ -1,15 +1,18 @@
 import type { UIPlacementLayout, UIPlacementOwnerRef, UIPlacementRecommendation } from '../models/UIPlacementsWire';
 
 export const UI_PLACEMENTS_FEATURE: string = 'ui_placements_v1';
+const ENTRY_PRESENTATION_FEATURE: string = 'ui_placements_entry_presentation_v1';
 
 export interface UIPlacementRead {
   layout: UIPlacementLayout;
   recommendation: UIPlacementRecommendation;
+  entryPresentation?: boolean;
 }
 
 export interface UIPlacementAccess {
   owner: UIPlacementOwnerRef;
   available: boolean;
+  view?: string;
 }
 
 export function placementOwner(raw: Object | undefined): UIPlacementOwnerRef | undefined {
@@ -28,7 +31,8 @@ export function publicPlacementAccess(hello: Record<string, Object>, hubScope: s
   const owner = placementOwner(hello['ui_placements_owner']);
   if (owner?.kind !== 'hub_public' || owner.hub_scope !== hubScope || hello['hub_id'] !== hubScope) return undefined;
   const features = hello['features'];
-  return { owner, available: Array.isArray(features) && features.includes(UI_PLACEMENTS_FEATURE) };
+  if (!Array.isArray(features) || !features.includes(UI_PLACEMENTS_FEATURE)) return { owner, available: false };
+  return { owner, available: true, view: features.includes(ENTRY_PRESENTATION_FEATURE) ? ENTRY_PRESENTATION_FEATURE : '' };
 }
 
 export function decodePlacementLayout(raw: Record<string, Object> | undefined, expected: UIPlacementOwnerRef): UIPlacementLayout | undefined {

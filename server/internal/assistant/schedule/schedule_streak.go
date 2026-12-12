@@ -21,6 +21,9 @@ const StreakLimit = 3
 // was intentional and does not count either. Any run that went
 // through, a retry or a "Run now" included, ends the streak: the task works.
 func Counted(r ScheduleRun) bool {
+	if r.Phase.Unresolved() || r.DeliveryUnknown {
+		return false
+	}
 	return r.Status == RunOK || !r.Manual && !r.Retried && !r.NotReady && !r.ConditionSkipped && !r.OwnerSkipped
 }
 

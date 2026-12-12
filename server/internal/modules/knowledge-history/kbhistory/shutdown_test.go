@@ -282,12 +282,10 @@ func TestHistoryShutdownCutsASaveShort(t *testing.T) {
 		defer cancel()
 		ht := newHistoryTest(t, src)
 		ht.plan(true, nil)
-		// A first run gathers the anchors and is cut off at its first page.
-		src.hook = func(int, connectorwire.HistoryQuery) (connectorwire.HistoryPage, error, bool) {
-			cancel()
-			return connectorwire.HistoryPage{}, nil, false
-		}
-		endedWithoutStop(t, ht, ht.d.runOnce(ctx))
+		// A first run gathers all anchors (incremental scheduling may read g's anchor window before
+		// anchors.Done, so let the first run finish gathering and then cancel ctx for the read-only save).
+		ht.run()
+		cancel()
 		cache, err := loadHistoryAnchors(ht.data, testSource)
 		if err != nil || !cache.Done {
 			t.Fatalf("anchors %+v %v", cache, err)

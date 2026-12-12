@@ -361,7 +361,11 @@ def session_clear_support():
 
 def hub_upgrade_statuses():
     for where, c in domain_cases("hub-upgrade"):
-        if status := c["event"]["update"].get("upgrade"):
+        if "http" in c:
+            yield "HubUpgradeStatus", where, c["http"]["upgrade"]
+        elif status := c["event"]["update"].get("upgrade"):
+            if "affected_clients" in status:
+                raise AssertionError(f"{where}: device details must not enter hub_update")
             yield "HubUpgradeStatus", where, status
 
 

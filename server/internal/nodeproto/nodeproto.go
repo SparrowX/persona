@@ -67,6 +67,10 @@ const ExternalLauncherInventory = "external_launcher_inventory_v1"
 // RepoAdapters is announced only by nodes with a valid local repository adapter registration.
 const RepoAdapters = "repo_adapters_v1"
 
+// DeliveryEvidence is the additive, read-only PR/gate/commit verification RPC set. Older nodes omit it and answer
+// the methods as unknown; the manager records those checks as unverified.
+const DeliveryEvidence = "delivery_evidence_v1"
+
 // Version is the node protocol this code speaks. Raise it only for a change an older peer cannot follow (a method
 // whose params or results changed meaning); additions go in as capabilities instead.
 //
@@ -362,6 +366,35 @@ const ScratchWorkspace = "scratch_workspace_v1"
 // MethodWorkspaceScratchPrepare is the node RPC method gated by ScratchWorkspace.
 const MethodWorkspaceScratchPrepare = "workspace.scratch.prepare"
 
+// SpaceWorkspace supports workspace.space.prepare: a managed isolated execution directory below
+// <persona-data>/space-work/<slug>/<todo_id>, sibling to the Space's own directory. The worker can read and,
+// unless readonly, write a validated subdirectory of that Space without inheriting its assistant instructions.
+const SpaceWorkspace = "space_workspace_v1"
+
+// MethodWorkspaceSpacePrepare is the node RPC method gated by SpaceWorkspace.
+const MethodWorkspaceSpacePrepare = "workspace.space.prepare"
+
+// SpaceWorkspaceRequest is the params for workspace.space.prepare.
+type SpaceWorkspaceRequest struct {
+	TodoID          ScratchID `json:"todo_id"`
+	Slug            string    `json:"slug"`
+	SpaceDir        string    `json:"space_dir"`
+	TargetSubpath   string    `json:"target_subpath,omitempty"`
+	Categories      []string  `json:"categories,omitempty"`
+	CategoriesKnown bool      `json:"categories_known,omitempty"`
+	Readonly        bool      `json:"readonly,omitempty"`
+	DryRun          bool      `json:"dry_run,omitempty"`
+}
+
+// SpaceWorkspaceResult is the reply to workspace.space.prepare.
+type SpaceWorkspaceResult struct {
+	Path      string `json:"path"`
+	SpaceDir  string `json:"space_dir"`
+	TargetDir string `json:"target_dir,omitempty"`
+	Created   bool   `json:"created,omitempty"`
+	Reused    bool   `json:"reused,omitempty"`
+}
+
 // ScratchID is a validated single-segment identifier for a managed scratch directory.
 type ScratchID string
 
@@ -421,7 +454,7 @@ const OwnerLines = "owner_lines_v1"
 const MarkdownCloseout = "closeout.markdown.v1"
 
 // Announced is what a node built from this code announces.
-var Announced = []string{MarkdownCloseout, TaskWorkspace, ScratchWorkspace, TaskInstructions, SourcePermissions, OwnerControls, SessionSkills, ShareProjection, ShareProjectionAgy, CreationReceipt, TodoCreationID, PersonaContracts, ManagerUpdateInventory, MCPWait, Sessions, SessionExists, SessionsSearch, SessionEchoStatus, SessionImagePreview, ModelConfiguration, AssistantConfigDir, AssistantSupervisionInstructions, AssistantStyleInstructions, AssistantSegmentClear, AssistantServiceTier, SessionStartSpeed, SessionStartServiceTier, SessionStartModelAliases, TaskExecution, TaskInput, NodeUpdate, Engines, MachineUID, HerdrServer, PluginNodeCall, Ultracode, HealthSpaces, Preview, SecretRun, SecretRunEnv, Clipboard, SecretEnv, LauncherSwitch, ModelHTTP, EngineSwitch, ModelRun, WebBundleReviewModels, LauncherSwitchNow, LauncherSwitchIdle, SessionClear, PaneCwd, NodeUpdateIdle, NodeUpdateDrain, PaneNewSpace, MachineDiagnose, MachineStorageUsage, StartGoal, StartContinue, LauncherCheckAssistantTurn, StartAnswer, AssistantToolSearchFallback, AgentDirsBlocked, HerdrSessionsBlocked, PersonaStartedSessionsOnly, NodeLanes, GoalSync, ResumeOutsideHealth, DenyDirs, StartOpID, StartIdempotency, OrcaBots, NodeInstance, BrowserSiteAllowlist, NetTunnel, BrowserSecretFill, SecretEnvLaunchers, ComputerSecretFill, OwnerLines}
+var Announced = []string{MarkdownCloseout, TaskWorkspace, ScratchWorkspace, SpaceWorkspace, TaskInstructions, SourcePermissions, OwnerControls, SessionSkills, ShareProjection, ShareProjectionAgy, CreationReceipt, TodoCreationID, PersonaContracts, ManagerUpdateInventory, MCPWait, Sessions, SessionExists, SessionsSearch, SessionEchoStatus, SessionImagePreview, ModelConfiguration, AssistantConfigDir, AssistantSupervisionInstructions, AssistantStyleInstructions, AssistantSegmentClear, AssistantServiceTier, SessionStartSpeed, SessionStartServiceTier, SessionStartModelAliases, TaskExecution, TaskInput, NodeUpdate, Engines, MachineUID, HerdrServer, PluginNodeCall, Ultracode, HealthSpaces, Preview, SecretRun, SecretRunEnv, Clipboard, SecretEnv, LauncherSwitch, ModelHTTP, EngineSwitch, ModelRun, WebBundleReviewModels, LauncherSwitchNow, LauncherSwitchIdle, SessionClear, PaneCwd, NodeUpdateIdle, NodeUpdateDrain, PaneNewSpace, MachineDiagnose, MachineStorageUsage, StartGoal, StartContinue, LauncherCheckAssistantTurn, StartAnswer, AssistantToolSearchFallback, AgentDirsBlocked, HerdrSessionsBlocked, PersonaStartedSessionsOnly, NodeLanes, GoalSync, ResumeOutsideHealth, DenyDirs, StartOpID, StartIdempotency, OrcaBots, NodeInstance, BrowserSiteAllowlist, NetTunnel, BrowserSecretFill, SecretEnvLaunchers, ComputerSecretFill, OwnerLines, DeliveryEvidence}
 
 // NodeInstance: node.info's instance, the node process answering now ({id, pid, started_at}; a new id each time the
 // process starts, an in-place exec included). Older nodes leave both the capability and the field out.

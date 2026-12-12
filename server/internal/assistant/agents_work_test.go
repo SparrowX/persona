@@ -1250,7 +1250,7 @@ func TestModelRouteCustomAnswerRefusedWhenSupervisionOff(t *testing.T) {
 	s, f, _, ix := brokenModelCardFixture(t, true)
 	f.settings = &Settings{Main: "main-conv", AutoSupervisionMode: supervisionModeOff}
 	s.prefs.mu.Lock()
-	s.prefs.cached = &Settings{Main: "main-conv", AutoSupervisionMode: supervisionModeOff}
+	s.prefs.cached = new(storedSettings{}.With(Settings{Main: "main-conv", AutoSupervisionMode: supervisionModeOff}))
 	s.prefs.mu.Unlock()
 	question := ix.Questions[0].Question
 

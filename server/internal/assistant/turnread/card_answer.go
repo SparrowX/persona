@@ -35,7 +35,7 @@ func cardAnswerAttempted(items []proto.Item) bool {
 		name = strings.ToLower(name)
 		switch name {
 		case "read", "glob", "grep", "websearch", "webfetch", "conversation_read", "conversations_list",
-			"agent_read", "agents_list", "todo_get", "todo_list", "todos_list", "interaction_list",
+			"agent_read", "agents_list", "task_get", "task_list", "todo_get", "todo_list", "todos_list", "interaction_list",
 			"supervision_finish", "todowrite", "update_plan", "toolsearch", "tool_search":
 			continue
 		default:

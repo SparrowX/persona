@@ -29,6 +29,28 @@ var sotaAssistantRequired = []string{
 	"ask_user", "notify_user", "task_list", "task_get", "agent_read", "supervision_finish",
 }
 
+// CanonicalTaskTool returns the atomic compact task tool that owns a legacy to-do name. The four
+// names map one to one; any other name comes back unchanged. Legacy names stay callable through
+// dispatch for older clients and sessions, but the compact surface and its reports use the
+// canonical task_* names.
+func CanonicalTaskTool(name string) string {
+	switch name {
+	case "todo_list":
+		return "task_list"
+	case "todo_get":
+		return "task_get"
+	case "todo_create":
+		return "task_create"
+	case "todo_update":
+		return "task_update"
+	default:
+		return name
+	}
+}
+
+// LegacyTaskTool reports whether name is a legacy to-do alias of a compact task tool.
+func LegacyTaskTool(name string) bool { return CanonicalTaskTool(name) != name }
+
 type sotaSurface struct {
 	core     []string
 	required []string
@@ -42,8 +64,11 @@ var sotaSurfaces = map[Scene]sotaSurface{
 		required: sotaAssistantRequired,
 	},
 	SceneLeader: {
-		core:     slices.Concat(sotaAssistantCore, []string{"leader_progress", "todo_get", "todo_list"}, sotaAssistantConversationTools),
-		required: slices.Concat(sotaAssistantRequired, []string{DispatchTool, "leader_progress", "todo_get", "todo_list"}),
+		// Leaders keep progress and the atomic task writes direct. task_list and task_get already
+		// arrive with the shared core; the legacy todo_get and todo_list aliases stay callable
+		// through dispatch but are not advertised twice on the compact surface.
+		core:     slices.Concat(sotaAssistantCore, []string{"leader_progress", "task_create", "task_update"}, sotaAssistantConversationTools),
+		required: slices.Concat(sotaAssistantRequired, []string{DispatchTool, "leader_progress"}),
 	},
 }
 

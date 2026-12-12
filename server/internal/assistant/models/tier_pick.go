@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -373,6 +374,23 @@ func (s *Component) chooseTierCandidate(ctx context.Context, avail *launcherAvai
 	return true
 }
 
+// WriteIntent names the part of a dispatch that asks for write capability, or "" when it is read-only or asks for
+// nothing. A read-only role refuses the former and settles the latter itself.
+func WriteIntent(capability, permissionMode, planThen string) string {
+	for _, value := range []string{capability, permissionMode} {
+		switch strings.TrimSpace(value) {
+		case "", "readonly", "plan":
+			continue
+		default:
+			return strings.TrimSpace(value)
+		}
+	}
+	if planThen = strings.TrimSpace(planThen); planThen != "" {
+		return "plan_then " + planThen
+	}
+	return ""
+}
+
 // allTierModelsRejected is true when every candidate was ruled out by a non-empty authoritative model catalog,
 // rather than by a missing launcher or health check. That exhaustion is a model-selection refusal with its own
 // diagnostic; launcher/health exhaustion keeps the existing first-candidate path.
@@ -463,6 +481,18 @@ func (p TierPick) Dispatch() *TaskDispatch {
 		Effort: p.Tier.Effort, Speed: p.Tier.Speed, Reason: p.Reason, QuotaNote: p.QuotaNote}
 	if p.Policy == CandidatePolicyOrdered {
 		d.Args = map[string]any{dispatchPolicyArg: CandidatePolicyOrdered}
+	}
+	if p.Tier.Readonly {
+		if d.Args == nil {
+			d.Args = map[string]any{}
+		}
+		d.Args["readonly_role"] = true
+	}
+	if p.Tier.Delegation() == assistantwire.DelegationModeAlways {
+		if d.Args == nil {
+			d.Args = map[string]any{}
+		}
+		d.Args["delegation_mode"] = assistantwire.DelegationModeAlways
 	}
 	if p.Reason == TierReasonUnavailable || p.Reason == DispatchQuota {
 		var passed []string

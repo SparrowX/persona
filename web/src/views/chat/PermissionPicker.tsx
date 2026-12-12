@@ -6,7 +6,8 @@
 // check row (`usePlanMode`); each mode's description is its row's tooltip. A Persona conversation keeps all its modes
 // (#2416) in the same words. A session that lists its own modes (#8261, Paseo's Grok, OpenCode, Codex) has those two
 // rows alone, "Launcher default" and Full access, a switch both ways.
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ComposerLayout } from "./composer-layout/host";
 import { bypassNote, leavePlanTo, modeConfirmation, modeMenuItems, permissionModeLook } from "../../lib/header-mode";
 import { onPermissionPicker } from "../../lib/permissions-command";
 import { BYPASS_MODE, bypassWarning, listedModeNow, listedModeOption, listedModesOf, modeTitle, permissionMode } from "../../lib/session-actions";
@@ -80,7 +81,9 @@ export const PermissionPicker = memo(function PermissionPicker({ session, assist
   const tip = session.bypass_pending ? bypassNote(session, assistant) : own && mode !== BYPASS_MODE ? own.detail : modeTip(mode);
   // the assistant's box says only what is not as usual: at the default mode the chip is its symbol, the words its name
   // and tooltip; any other mode (or one waiting to apply) shows its words, as before
-  const quiet = Boolean(assistant) && !session.bypass_pending && (mode ?? "default") === "default";
+  const variant = useContext(ComposerLayout)?.variants["core/composer.permission-mode"];
+  const quiet = !needsAction && !bypass && (variant === "compact" ||
+    (variant !== "label" && Boolean(assistant) && (mode ?? "default") === "default"));
   // the chip and the checked menu row read the same mapping: a listed session's own approval is the shield, Full access
   // the warning triangle (never the shield); only the pending wait turns the chip red.
   const look = permissionModeLook(mode, { listedDefault: Boolean(own && mode === "default"), pending: needsAction });
@@ -122,7 +125,7 @@ export const PermissionPicker = memo(function PermissionPicker({ session, assist
         )}
       >
         <Icon name={chipIcon} size={14} stroke={2} className="shrink-0" />
-        {!quiet && <span className="min-w-0 truncate @max-[300px]/composer:hidden">{label}</span>}
+        {!quiet && <span className={cx("min-w-0 truncate", !bypass && !needsAction && "@max-[300px]/composer:hidden")}>{label}</span>}
         {!quiet && <Icon name="chevron" size={14} stroke={2} className="shrink-0 @max-[300px]/composer:hidden" />}
       </button>
       {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} side="top" width={300} items={pickerItems(session, (m) => void set({ permission_mode: m }), assistant, all)} />}

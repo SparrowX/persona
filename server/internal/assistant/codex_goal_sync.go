@@ -5,11 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/codexgoal"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/codexwake"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -23,14 +30,20 @@ type goalSyncBook struct {
 	mu       sync.Mutex
 	sessions map[SessionRef]goalSyncSent
 	armed    map[string]bool
-	// terminalMu serializes read-modify-write of the durable terminal-suppression settings doc.
-	terminalMu sync.Mutex
-	// terminalDoc is the process-local cache of that document. The settings key is written only by
-	// this manager process, so the cache stays coherent; a restart starts empty and reloads the
-	// durable document. This keeps the per-agent pre-send suppression check off the database.
-	terminalDoc       codexGoalTerminalDoc
-	terminalDocLoaded bool
+	wake     dispatchguard.WakeBook
+	terminal codexgoal.Book // the durable suppression of terminal failures
 }
+
+func wakeKey(ref SessionRef) codexwake.Key {
+	return codexwake.Key{Machine: wireids.MachineID(ref.MachineID), Session: wireids.SessionID(ref.SessionID)}
+}
+
+func (s *Service) wakeStore() codexwake.Store {
+	store, _ := s.store().(codexwake.Store)
+	return store
+}
+
+var _ codexwake.Store = (*db.DB)(nil)
 
 // syncCodexGoalsSoon coalesces the several task writes of one review/report. It is not a retry
 // timer: it only schedules one comparison after a task change.
@@ -59,7 +72,9 @@ func (s *Service) syncCodexGoalsSoon(ctx context.Context) {
 		s.todos.mu.RLock()
 		tasks := make([]Todo, 0, len(s.todos.todos))
 		for _, t := range s.todos.todos {
-			if t.DoneAt == nil {
+			if t.DoneAt == nil || slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
+				return a.ReleasedAt == nil && a.DismissedAt == nil
+			}) {
 				tasks = append(tasks, copyTodoLocked(t))
 			}
 		}
@@ -75,6 +90,10 @@ type goalSyncSent struct {
 	waiting    bool
 	failed     bool
 }
+
+var goalResumeRetryDelay = time.Minute
+
+var errGoalResumeFailed = errors.New("the paused Codex goal could not be resumed")
 
 // taskGoalWait is the single definition used by both the legacy query and the push sync. A supervisor
 // park and a structured runtime wait mean the same thing here.
@@ -120,7 +139,7 @@ func (s *Service) syncCodexGoalsForTask(ctx context.Context, t Todo, reconnect .
 			continue
 		}
 		row, listed := s.devs.Session(machine, a.SessionID)
-		if !listed || row.Agent != "codex" || row.Goal == nil {
+		if !listed || row.Agent != "codex" || waiting && row.Goal == nil {
 			continue
 		}
 		if generation == "" {
@@ -129,27 +148,29 @@ func (s *Service) syncCodexGoalsForTask(ctx context.Context, t Todo, reconnect .
 		ref := SessionRef{MachineID: machine, SessionID: a.SessionID}
 		// A terminal failure (dead terminal/thread/goal) is suppressed durably until the session
 		// incarnation changes or a sync succeeds; this beats the restart reconciliation retry.
-		if rec, suppressed := s.codexGoalTerminalSuppressed(ctx, ref, row); suppressed {
-			if rec.Incarnation == "" && codexGoalIncarnation(row) != "" {
-				// The record predates incarnation capture: adopt it instead of blocking a reopened
-				// session forever when the node now reports a start time.
-				s.mutateCodexGoalTerminalDoc(ctx, func(doc codexGoalTerminalDoc) bool {
-					key := codexGoalTerminalDocKey(ref)
-					cur, ok := doc[key]
-					if !ok || cur.Incarnation != "" {
-						return false
-					}
-					cur.Incarnation = codexGoalIncarnation(row)
-					doc[key] = cur
-					return true
-				})
-			}
+		if s.goalSync.terminal.Suppressed(ctx, s.store(), s.logf, codexgoal.Key(machine, a.SessionID), codexgoal.Incarnation(row)) {
 			continue
 		}
 		if !s.goalSyncShouldSend(ref, waiting, generation, reconcile) {
 			continue
 		}
-		params := assistantwire.GoalSyncParams{SessionID: wireids.SessionID(a.SessionID), Waiting: waiting, Generation: generation}
+		params := assistantwire.GoalSyncParams{SessionID: wireids.SessionID(a.SessionID), Waiting: waiting, Generation: generation, Reconcile: reconcile}
+		if waiting {
+			s.goalSync.wake.RememberPark(wakeKey(ref), generation)
+		}
+		if !waiting && !reconcile {
+			generation, err := s.goalSync.wake.Generation(ctx, s.wakeStore(), wakeKey(ref))
+			if err != nil {
+				s.logf("task %s: wake state unavailable: %v", t.ID, err)
+				continue
+			}
+			params.Generation = generation
+			params.WakeCheck = true
+			if err := s.resumeCodexGoalForWake(ctx, t, ref, params); err != nil {
+				s.logf("task %s: wake goal resume blocked: %v", t.ID, err)
+			}
+			continue
+		}
 		callCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 		var reply assistantwire.GoalSyncReply
 		err := s.nodeCall(callCtx, machine, assistantwire.NodeGoalSync, params, &reply)
@@ -159,7 +180,7 @@ func (s *Service) syncCodexGoalsForTask(ctx context.Context, t Todo, reconnect .
 		}
 		if err == nil && reply.Action != assistantwire.GoalSyncFailed {
 			// A confirmed transition proves the session is usable again: lift terminal suppression.
-			s.clearCodexGoalTerminalSuppression(ctx, ref)
+			s.goalSync.terminal.Clear(ctx, s.store(), s.logf, codexgoal.Key(machine, a.SessionID))
 		}
 		s.goalSyncResult(ctx, t, ref, params.Generation, waiting, reply, err, row)
 	}
@@ -201,13 +222,7 @@ func (s *Service) goalSyncResult(ctx context.Context, t Todo, ref SessionRef, ge
 		detail = "the node did not apply the goal transition"
 	}
 	s.logf("task %s: Codex goal sync for %s failed once: %s", t.ID, ref.SessionID, detail)
-	code := classifyCodexGoalFailureCode(reply, callErr)
-	terminal := assistantwire.TerminalGoalSyncCode(code)
-	alert := true
-	if terminal {
-		// Persist the terminal class so restarts and reconciliation do not re-run or re-report it.
-		alert = s.rememberCodexGoalTerminalFailure(ctx, ref, code, clip(detail, 500), generation, codexGoalIncarnation(row))
-	}
+	code, terminal, alert := s.goalSync.terminal.Failed(ctx, s.store(), s.logf, codexgoal.Key(ref.MachineID, ref.SessionID), reply, callErr, clip(detail, 500), generation, codexgoal.Incarnation(row))
 	if s.goalSyncReportFailure != nil {
 		// Tests observe failures through this hook. The durable pre-send suppression is what keeps
 		// restart/reconcile re-entry from reaching here; alert marks a new terminal episode.
@@ -234,6 +249,119 @@ func (s *Service) goalSyncResult(ctx context.Context, t Todo, ref SessionRef, ge
 	})
 }
 
+// resumeCodexGoalForWake is the synchronous barrier before an Agent receives a wake. The durable episode survives a
+// manager restart; unsupported old nodes retain their previous send behavior.
+func (s *Service) resumeCodexGoalForWake(ctx context.Context, t Todo, ref SessionRef, params assistantwire.GoalSyncParams) error {
+	var failureCode assistantwire.GoalSyncErrorCode
+	result, err := s.goalSync.wake.Recover(ctx, s.wakeStore(), wakeKey(ref), params.Generation, goalResumeRetryDelay,
+		func(callCtx context.Context, attempt int) error {
+			params.Retry = attempt > 1
+			rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(callCtx), 35*time.Second)
+			defer cancel()
+			rpcCtx = dispatchguard.WithWakeBypass(rpcCtx)
+			var reply assistantwire.GoalSyncReply
+			var callErr error
+			if s.devs != nil {
+				callErr = s.nodeCall(rpcCtx, ref.MachineID, assistantwire.NodeGoalSync, params, &reply)
+			} else {
+				callErr = s.call(rpcCtx, ref.MachineID, assistantwire.NodeGoalSync, params, &reply)
+			}
+			if callErr != nil && callerror.GoalSyncUnsupported(callErr) {
+				return codexwake.ErrUnsupported
+			}
+			if callErr == nil && reply.Action != assistantwire.GoalSyncFailed {
+				s.goalSync.terminal.Clear(callCtx, s.store(), s.logf, codexgoal.Key(ref.MachineID, ref.SessionID))
+				s.goalSyncSucceeded(ref, params.Generation)
+				return nil
+			}
+			if callErr == nil {
+				callErr = errors.New(strings.TrimSpace(string(reply.Error)))
+				if callErr.Error() == "" {
+					callErr = errGoalResumeFailed
+				}
+			}
+			failureCode = codexgoal.FailureCode(reply, callErr)
+			s.logf("task %s: Codex goal/wake recovery attempt %d/3 failed for %s: %v", t.ID, attempt, ref.SessionID, callErr)
+			return callErr
+		})
+	if result.Alert {
+		detail := codexwake.TerminalError(result.State)
+		var row proto.Session
+		if s.devs != nil {
+			row, _ = s.devs.Session(ref.MachineID, ref.SessionID)
+		}
+		s.goalSyncResult(ctx, t, ref, params.Generation, false,
+			assistantwire.GoalSyncReply{Action: assistantwire.GoalSyncFailed, Code: failureCode, Error: result.State.LastError}, detail, row)
+		if markErr := s.goalSync.wake.MarkAlerted(ctx, s.wakeStore(), result.State); markErr != nil {
+			s.logf("task %s: persist wake alert marker: %v", t.ID, markErr)
+		}
+	}
+	return err
+}
+
+// goalSyncSucceeded records the in-memory pause/wake comparison after a confirmed resume.
+func (s *Service) goalSyncSucceeded(ref SessionRef, generation string) {
+	s.goalSync.mu.Lock()
+	defer s.goalSync.mu.Unlock()
+	if s.goalSync.sessions == nil {
+		s.goalSync.sessions = map[SessionRef]goalSyncSent{}
+	}
+	s.goalSync.sessions[ref] = goalSyncSent{generation: generation, waiting: false}
+}
+
+// goalWakeBeforeSend applies the recovery barrier to ordinary live sends.
+func (s *Service) goalWakeBeforeSend(ctx context.Context, device, method string, params any) error {
+	if method != DeviceSessionSend && method != DeviceSessionSendOnce {
+		return nil
+	}
+	p, ok := params.(map[string]any)
+	if !ok {
+		return nil
+	}
+	sid, _ := p["session_id"].(string)
+	if sid == "" {
+		return nil
+	}
+	machine := s.canonical(device)
+	var row proto.Session
+	var listed bool
+	if s.devs != nil {
+		row, listed = s.devs.Session(machine, sid)
+	} else {
+		row, listed = s.session(ctx, machine, sid)
+	}
+	if !listed || row.Agent != "codex" {
+		return nil
+	}
+	if s.devs != nil {
+		if summary, ok := s.devs.Summary(machine); !ok || !summary.GoalSync {
+			return nil
+		}
+	}
+	t, ok := s.openTodoOfAgent(machine, sid)
+	if !ok {
+		return nil
+	}
+	waiting, _ := taskGoalWait(t)
+	goalPaused := row.Goal != nil && row.Goal.Status == proto.GoalPaused
+	key := wakeKey(SessionRef{MachineID: machine, SessionID: sid})
+	knownPark, knownErr := s.goalSync.wake.Known(ctx, s.wakeStore(), key)
+	if knownErr != nil {
+		return knownErr
+	}
+	if !dispatchguard.WakeRequired(waiting, knownPark, goalPaused) {
+		return nil
+	}
+	ref := SessionRef{MachineID: machine, SessionID: sid}
+	generation, err := s.goalSync.wake.RetryGeneration(ctx, s.wakeStore(), key)
+	if err != nil {
+		return err
+	}
+	paramsSync := assistantwire.GoalSyncParams{SessionID: wireids.SessionID(sid), Waiting: false,
+		Generation: generation, WakeCheck: true}
+	return s.resumeCodexGoalForWake(ctx, t, ref, paramsSync)
+}
+
 // reconcileCodexGoalsForMachine runs after a node connects. Unlike ordinary updates it may ask once
 // more for a failed generation, because the node may have restarted and its app-server route changed.
 func (s *Service) reconcileCodexGoalsForMachine(ctx context.Context, machine string) {
@@ -244,9 +372,6 @@ func (s *Service) reconcileCodexGoalsForMachine(ctx context.Context, machine str
 	s.todos.mu.RLock()
 	var tasks []Todo
 	for _, t := range s.todos.todos {
-		if t.DoneAt != nil {
-			continue
-		}
 		for _, a := range t.Agents {
 			if s.canonical(a.MachineID) == machine && a.ReleasedAt == nil && a.DismissedAt == nil {
 				tasks = append(tasks, copyTodoLocked(t))

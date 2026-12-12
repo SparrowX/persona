@@ -813,7 +813,7 @@ test('guest start fails closed on invalid params, escalated modes, or rejected a
   for (const mode of ['auto', 'plan', 'acceptEdits', 'bypassPermissions']) {
     await assert.rejects(
       node.peer.call('session.start', { cwd: guestDir, assistant: true, permission_mode: mode, guest_policy: policy, guest_token: 'gtok-mode' }),
-      (err) => err.code === 'invalid_permission_mode',
+      (err) => err.code === 'invalid_permission_mode' && err.message.includes('Guest sessions only support default permission mode'),
     )
   }
 

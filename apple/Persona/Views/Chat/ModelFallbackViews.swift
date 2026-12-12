@@ -1,5 +1,56 @@
 import SwiftUI
 
+struct AgyQuotaNotice: View {
+    @Environment(AppModel.self) private var model
+    let key: SessionKey
+    let session: Session
+    var pickAccount: (() -> Void)?
+    @State private var handingOff = false
+
+    private struct HandoffStatus: Decodable {
+        var agyFallbackHandoffPending: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case agyFallbackHandoffPending = "agy_fallback_handoff_pending"
+        }
+    }
+
+    static func applies(to session: Session) -> Bool {
+        session.turnErrorKind == "usage_limit" &&
+            (session.launcher == "agy" || session.launcher?.hasPrefix("agy@") == true)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Label("Antigravity model usage limit reached", systemImage: Theme.Icon.error)
+                .font(Theme.Font.secondaryStrong).foregroundStyle(Theme.caution)
+            if handingOff {
+                Text("Preparing a summary for the Antigravity account handoff.")
+                    .font(Theme.Font.label).foregroundStyle(.secondary)
+            } else if let pickAccount {
+                Button("Switch accounts to continue", action: pickAccount)
+                    .themedButton()
+            }
+        }
+        .padding(Theme.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(in: .rect(cornerRadius: Theme.Radius.card))
+        .task(id: key) { await watchHandoff() }
+    }
+
+    private func watchHandoff() async {
+        guard session.assistant == true, let api = model.api(key.group)?.manager(session.manager) else { return }
+        while !Task.isCancelled {
+            let status = try? await api.get("/api/v1/assistant/conversations/\(key.sessionID)/segments",
+                                           query: ["machine_id": key.machineID, "agy_fallback_status": "1"],
+                                           as: HandoffStatus.self)
+            guard !Task.isCancelled else { return }
+            handingOff = status?.agyFallbackHandoffPending == true
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+}
+
 /// What an upstream refusal and its fallback say (#2528, #4489), as the web (`chat-refusal`): in every chat the refusal is
 /// the chat's model divider with its reason (#24333, the web's #23233 and #24276), and the card above the composer while
 /// the session still runs on the fallback model says one plain sentence, why, the way back, and under Details the plain

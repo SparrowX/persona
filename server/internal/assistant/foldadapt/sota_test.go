@@ -88,6 +88,7 @@ func testSOTASurfaceBudgetAndSchemas(t *testing.T, scene toolfold.Scene) {
 			}
 			for _, name := range []string{"task_plan", "task_review"} {
 				expanded := toolfold.SelectSurface(scene, candidates, 26_000, meta, []string{name})
+				t.Logf("full %s expansion: %d weighted B (26000 B limit)", name, expanded.UsedBytes())
 				if !slices.Equal(expanded.PromotedNames(), []string{name}) {
 					t.Errorf("could not discover full %s under the client budget", name)
 				}

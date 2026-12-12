@@ -588,6 +588,9 @@ func (s *Tools) historyResume(ctx context.Context, l i18n.Lang, e *kb.Engine, sr
 		if st.Pace != nil { // a person looked: the two hours of pausing count from now; rests asked for still hold
 			st.Pace.PausedSince = time.Time{}
 		}
+		if st.LocalPace != nil {
+			st.LocalPace.PausedSince = time.Time{}
+		}
 		if st.State == "stopped" || (requeued > 0 && st.State == "deferred") {
 			st.State = "idle"
 		}
@@ -613,8 +616,7 @@ func (s *Tools) historyResume(ctx context.Context, l i18n.Lang, e *kb.Engine, sr
 	return out, nil
 }
 
-// requeueDeferredChats returns deferred conversations of the approved plan to running without touching Cursor,
-// Positions, Filter or the read/write counters. Only a deferred state whose saved plan still covers what the
+// requeueDeferredChats returns deferred conversations of the approved plan to running with the read/write counters intact. Only a deferred state whose saved plan still covers what the
 // selection reads now is requeued; a widened selection already starts over on its own.
 func requeueDeferredChats(e *kb.Engine, source string, p Plan, sel *kb.Selection, ret kb.Retention, now time.Time) (int, error) {
 	n := 0
@@ -632,8 +634,7 @@ func requeueDeferredChats(e *kb.Engine, source string, p Plan, sel *kb.Selection
 		if !ok || st.State != kb.HistoryDeferred || !Covers(st.Plan, r.need) {
 			continue
 		}
-		st.State, st.LastError = kb.HistoryRunning, ""
-		st.DeferredReason, st.DeferredFill = "", ""
+		releaseDeferred(&st)
 		st.UpdatedAt = now
 		if err := e.Store.PutHistoryState(id, st); err != nil {
 			return n, err
@@ -683,8 +684,8 @@ func (s *Tools) historyStatusText(ctx context.Context, l i18n.Lang, e *kb.Engine
 			state = why
 		case "widened": // reads more than approved: it waits for the owner (the next round takes the approval back)
 			state = "not_approved"
-		case "done":
-			state = "done"
+		case "done", "error":
+			state = why
 		case "deferred":
 			state = "deferred"
 		}
@@ -710,7 +711,7 @@ func (s *Tools) historyStatusText(ctx context.Context, l i18n.Lang, e *kb.Engine
 		if sp := speed[src.Name]; sp.calls > 0 {
 			b.WriteString(i18n.T(l, "assistant-kb_history.status_speed", i18n.Args{"calls": sp.calls, "messages": sp.messages}) + "\n")
 		}
-		if !st.Until.IsZero() && (state == "resting" || state == "quiet" || state == "paused") {
+		if !st.Until.IsZero() && (state == "resting" || state == "quiet" || state == "paused" || state == "retry_wait") {
 			b.WriteString(i18n.T(l, "assistant-kb_history.status_until", i18n.Args{"at": at(st.Until)}) + "\n")
 		}
 		switch {
@@ -740,7 +741,7 @@ func (s *Tools) historyStatusText(ctx context.Context, l i18n.Lang, e *kb.Engine
 
 func historyStateKey(state string) string {
 	switch state {
-	case "running", "resting", "quiet", "paused", "stopped", "done", "idle", "unavailable", "needs_search_index", "no_plan",
+	case "running", "retry_wait", "resting", "quiet", "paused", "stopped", "done", "idle", "unavailable", "needs_search_index", "no_plan",
 		"not_approved", "plan_unreadable", "selection_unavailable", "deferred", "error", "unreadable", "pending":
 		return state
 	}
@@ -750,7 +751,7 @@ func historyStateKey(state string) string {
 // historyProgress counts the chats the selection reads by state, with what was read and written, and names a few in
 // error.
 func historyProgress(l i18n.Lang, data, source string, p *Plan, sel *kb.Selection, ret kb.Retention) string {
-	var done, todo, paused, deferred, failed, unreadable, read, written, deferredPages int
+	var done, todo, paused, deferred, retrying, failed, unreadable, read, written, deferredPages int
 	var errs []string
 	for _, r := range planReading(*p, sel, ret) {
 		c := r.chat
@@ -775,6 +776,8 @@ func historyProgress(l i18n.Lang, data, source string, p *Plan, sel *kb.Selectio
 			unreadable++
 		case hs.State == kb.HistoryDeferred && Covers(hs.Plan, r.need):
 			deferred++
+		case hs.State == kb.HistoryRunning && hs.Retries > 0 && Covers(hs.Plan, r.need):
+			retrying++
 		case hs.State == kb.HistoryPaused:
 			paused++
 		default:
@@ -782,7 +785,7 @@ func historyProgress(l i18n.Lang, data, source string, p *Plan, sel *kb.Selectio
 		}
 	}
 	out := i18n.T(l, "assistant-kb_history.status_progress", i18n.Args{"done": done, "todo": todo, "paused": paused, "deferred": deferred,
-		"errors": failed, "unreadable": unreadable, "read": read, "written": written, "deferred_pages": deferredPages})
+		"retrying": retrying, "errors": failed, "unreadable": unreadable, "read": read, "written": written, "deferred_pages": deferredPages})
 	if len(errs) > 0 {
 		out += "\n" + i18n.T(l, "assistant-kb_history.status_errors", i18n.Args{"chats": strings.Join(errs, ", ")})
 	}

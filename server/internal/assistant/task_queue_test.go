@@ -1512,6 +1512,43 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 	})
 }
 
+func TestQueuedStartWithLiveAgentIsSuppressedAndSignalsSupervisor(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	holdDigest(s)
+	f.setSessions("box", reviewWorker(proto.StatusWorking))
+	task := admissionPlanTask("box", machineFixed)
+	task.TodoID = todo.ID
+	task.Queue = &TaskQueue{Key: blockerWaitQueueKey, QueuedAt: time.Now().Add(-time.Minute)}
+	if current := todoNow(s, todo.ID); len(current.Agents) != 1 || !current.Agents[0].active() {
+		t.Fatalf("fixture agents = %+v", current.Agents)
+	}
+	if err := s.checkQueuedStartDuplicate(t.Context(), task); err == nil {
+		t.Fatal("direct duplicate guard allowed launch")
+	}
+	startsBefore := len(f.started())
+	s.runPlanTaskStart("plan_duplicate", "conv1", 0, *task, false)
+	if got := len(f.started()) - startsBefore; got != 0 {
+		t.Fatalf("duplicate queued start added %d node starts", got)
+	}
+	b := &s.supervise
+	b.mu.Lock()
+	var detail string
+	for _, signal := range b.pending {
+		if signal.Todo == todo.ID && strings.Contains(signal.Detail, "someone is already working") {
+			detail = signal.Detail
+		}
+	}
+	b.mu.Unlock()
+	if !strings.Contains(detail, "s1") || !strings.Contains(detail, "not sent") {
+		t.Fatalf("duplicate signal = %q", detail)
+	}
+
+	f.setSessions("box", reviewWorker(proto.StatusOffline))
+	if err := s.checkQueuedStartDuplicate(t.Context(), task); err != nil {
+		t.Fatalf("confirmed-stopped Agent must allow replacement: %v", err)
+	}
+}
+
 // queuedHandoffStart persists a pending TodoContextHandoff and parks its handoff PlanTask on busy's load line.
 func queuedHandoffStart(t *testing.T, s *Service, d *resourceDevs, planID string, mutate func(*PlanTask, Todo)) (*TaskPlan, Todo, TodoContextHandoff) {
 	t.Helper()

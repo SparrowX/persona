@@ -12,6 +12,38 @@ import (
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
+func TestIdleAutoRotateSettingsAPI(t *testing.T) {
+	s := newBatchService(t, newBatchTestHub("en", false), &platformtest.MemStore{})
+	request := func(method, body string, want int) map[string]any {
+		t.Helper()
+		rec := assistantHTTPRequest(t, s, method, "/api/v1/assistant", "", "", body)
+		var view map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || rec.Code != want {
+			t.Fatalf("%s %s: %d %s, want %d", method, body, rec.Code, rec.Body, want)
+		}
+		return view
+	}
+	check := func(view map[string]any, on bool, mins, turns, days int) {
+		t.Helper()
+		if view["idle_auto_rotate"] != on || view["idle_auto_rotate_minutes"] != float64(mins) ||
+			view["idle_auto_rotate_turns"] != float64(turns) || view["idle_auto_rotate_days"] != float64(days) {
+			t.Fatalf("rotation settings: %v %v %v %v", view["idle_auto_rotate"], view["idle_auto_rotate_minutes"], view["idle_auto_rotate_turns"], view["idle_auto_rotate_days"])
+		}
+	}
+	check(request(http.MethodGet, "", 200), false, 240, 100, 7)
+	for _, body := range []string{
+		`{"idle_auto_rotate":"true"}`, `{"idle_auto_rotate":true,"idle_auto_rotate_minutes":0}`, `{"idle_auto_rotate_minutes":10081}`,
+		`{"idle_auto_rotate_turns":0}`, `{"idle_auto_rotate_turns":10001}`, `{"idle_auto_rotate_turns":1.5}`,
+		`{"idle_auto_rotate_days":0}`, `{"idle_auto_rotate_days":366}`,
+	} {
+		request(http.MethodPut, body, 400)
+	}
+	check(request(http.MethodGet, "", 200), false, 240, 100, 7)
+	check(request(http.MethodPut, `{"idle_auto_rotate":true,"idle_auto_rotate_minutes":1,"idle_auto_rotate_turns":10000,"idle_auto_rotate_days":365}`, 200), true, 1, 10000, 365)
+	check(request(http.MethodPut, `{"idle_auto_rotate":false}`, 200), false, 1, 10000, 365)
+	check(request(http.MethodGet, "", 200), false, 1, 10000, 365)
+}
+
 func TestAssistantProfileETag(t *testing.T) {
 	store := &platformtest.MemStore{}
 	s := assistant.New(assistant.Options{

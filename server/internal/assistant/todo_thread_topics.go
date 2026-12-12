@@ -32,16 +32,20 @@ func (s *Service) threadOf(id string) *TodoThread {
 func (s *Service) insertDecision(ctx context.Context, st todoStore, row db.TodoDecisionRow) (bool, error) {
 	ok, err := st.InsertTodoDecision(ctx, row)
 	if err == nil && ok {
-		s.todoDecisionEvent(row)
-		if row.Source == db.DecisionManual {
-			s.askTodoDecided(context.WithoutCancel(ctx), row)
-		}
-		s.parkDecided(context.WithoutCancel(ctx), row)
-	}
-	if err == nil && ok && postable(row) && !threadguard.Suppressed(ctx) {
-		s.postThreadEvent(ctx, row.TodoID, row.SourceMachine, row.SourceSession, larkhost.ThreadEvent{Kind: larkhost.ThreadDecision, Text: decisionLine(row)})
+		s.decisionInserted(ctx, row)
 	}
 	return ok, err
+}
+
+func (s *Service) decisionInserted(ctx context.Context, row db.TodoDecisionRow) {
+	s.todoDecisionEvent(row)
+	if row.Source == db.DecisionManual {
+		s.askTodoDecided(context.WithoutCancel(ctx), row)
+	}
+	s.parkDecided(context.WithoutCancel(ctx), row)
+	if postable(row) && !threadguard.Suppressed(ctx) {
+		s.postThreadEvent(ctx, row.TodoID, row.SourceMachine, row.SourceSession, larkhost.ThreadEvent{Kind: larkhost.ThreadDecision, Text: decisionLine(row)})
+	}
 }
 
 type threadPolicy struct {

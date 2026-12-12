@@ -98,8 +98,9 @@ afterEach(() => {
   resetInboxForTests();
 });
 
+// The mode is picked with Segmented (a radiogroup, ui/Tabs.guard.test.ts): Quick draft or Draft with Agent.
 const tab = (label: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === label)!;
+  [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent === label)!;
 
 const setTextarea = (el: HTMLTextAreaElement, value: string) => {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
@@ -301,7 +302,7 @@ describe("DraftDialog on-demand Agent mode", () => {
 
     await act(async () => root.render(<DraftDialog item={it} onClose={() => {}} />));
 
-    // ArrowRight keyboard navigation switches from Quick tab to Agent tab.
+    // ArrowRight moves from Quick draft to Draft with Agent.
     await act(async () => {
       tab(t("inbox-inboxdialogs.mode_quick")).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     });

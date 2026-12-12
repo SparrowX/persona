@@ -220,7 +220,7 @@ func (c *Component) Times(ctx context.Context, id string) (lastRun, nextRun, fai
 	if !ok {
 		return time.Time{}, time.Time{}, time.Time{}, false
 	}
-	if t.LastStatus == schedule.RunFailed {
+	if t.LastStatus == schedule.RunFailed && !t.LastPhase.Unresolved() {
 		failedAt = t.LastShown()
 	}
 	return t.LastRun, t.NextRun, failedAt, true

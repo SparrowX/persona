@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -201,7 +202,7 @@ func SessionRowIdle(sess proto.Session, backgroundRunning bool) bool {
 		sess.BackgroundWorking || sess.BackgroundWaiting || backgroundRunning {
 		return false
 	}
-	if len(sess.Queued) > 0 || (sess.Undelivered != nil && len(*sess.Undelivered) > 0) {
+	if len(sess.Queued) > 0 || logicalrow.HasPendingInput(&sess) {
 		return false
 	}
 	if sess.Compaction != nil && sess.Compaction.State == proto.CompactionRunning {

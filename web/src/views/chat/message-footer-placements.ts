@@ -2,9 +2,16 @@
 // Aligns strictly with server/internal/assistant/uiplacements/uiplacementshttp/recommendation.go.
 // Falls back to legacy behavior when no snapshot is available or the region has not been adopted yet.
 import type { PublicPlacements } from "../../lib/ui-placements-client";
-import { projectUIPlacements, webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
+import { effectiveUIPlacements } from "../../lib/ui-placements-effective";
+import { webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
 import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../../lib/ui-placements-registry";
 import { uIPlacementRegionID, type UIPlacementVisibility } from "../../lib/ui-placements-wire";
+
+export type TurnUsageVariant = "summary" | "compact";
+
+export function normalizeTurnUsageVariant(variant?: string): TurnUsageVariant {
+  return variant === "compact" ? "compact" : "summary";
+}
 
 export const MESSAGE_FOOTER_REGION = uIPlacementRegionID("core/message.footer" satisfies WebUIPlacementRegionID);
 
@@ -64,6 +71,7 @@ export interface ResolvedMessageFooterPlacements {
   order: readonly MessageFooterEntryID[];
   pinned: readonly MessageFooterEntryID[];
   more: readonly MessageFooterEntryID[];
+  turnUsageVariant: TurnUsageVariant;
 }
 
 const KNOWN_IDS = new Set<string>(MESSAGE_FOOTER_ENTRY_IDS);
@@ -76,6 +84,7 @@ const BUNDLED_FALLBACK: ResolvedMessageFooterPlacements = {
   order: MESSAGE_FOOTER_ENTRY_IDS,
   pinned: MESSAGE_FOOTER_ENTRY_IDS.filter((id) => MESSAGE_FOOTER_DEFAULTS[id] === "pinned"),
   more: MESSAGE_FOOTER_ENTRY_IDS.filter((id) => MESSAGE_FOOTER_DEFAULTS[id] === "more"),
+  turnUsageVariant: "summary",
 };
 
 /** Resolve `core/message.footer` for the active Web form factor (`web:regular` / `web:compact`). */
@@ -84,21 +93,22 @@ export function resolveMessageFooterPlacements(
   formFactor: UIPlacementFormFactor,
 ): ResolvedMessageFooterPlacements {
   if (!placements) return BUNDLED_FALLBACK;
-  const bucket = projectUIPlacements(
-    placements.layout,
-    placements.recommendation,
+  const bucket = effectiveUIPlacements(
+    placements,
     webUIPlacementScope(formFactor),
   ).find((item) => item.region_id === MESSAGE_FOOTER_REGION);
   if (!bucket?.entries?.length) return BUNDLED_FALLBACK;
 
   const liveById = new Map<MessageFooterEntryID, UIPlacementVisibility>();
   const liveOrder: MessageFooterEntryID[] = [];
+  let turnUsageVariant: TurnUsageVariant = "summary";
   for (const entry of bucket.entries) {
     if (!entry.binding?.hosts.includes("web") || !entry.visibility) continue;
     if (!KNOWN_IDS.has(entry.id)) continue;
     const id = entry.id as MessageFooterEntryID;
     if (!liveById.has(id)) liveOrder.push(id);
     liveById.set(id, entry.visibility);
+    if (id === "core/message.turn-usage") turnUsageVariant = normalizeTurnUsageVariant(entry.variant);
   }
   if (!liveOrder.length) return BUNDLED_FALLBACK;
 
@@ -159,5 +169,6 @@ export function resolveMessageFooterPlacements(
     order,
     pinned,
     more: [...overflowedPinned, ...explicitMore],
+    turnUsageVariant,
   };
 }

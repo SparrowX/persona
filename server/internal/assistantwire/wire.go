@@ -275,6 +275,9 @@ type Device struct {
 	TodoCreationID bool `json:"todo_creation_id,omitempty"`
 	// ScratchWorkspace: this node supports managed isolated scratch directories (workspace.scratch.prepare).
 	ScratchWorkspace bool `json:"scratch_workspace,omitempty"`
+	// SpaceWorkspace: this node supports managed sibling-isolated Space task directories
+	// (workspace.space.prepare). An older node still supports same-host scratch fallback.
+	SpaceWorkspace bool `json:"space_workspace,omitempty"`
 	// ClaudeVersion is Claude Code's version there ("" when it has none or never said): 设置 › 模型供应商's built-in
 	// claude lists the machines that have it.
 	ClaudeVersion string `json:"claude_version,omitempty"`

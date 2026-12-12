@@ -378,8 +378,12 @@ func TestChainHelpers(t *testing.T) {
 	if st != "" || why != "" || tier != "action" || sum != "Summary" || !urg {
 		t.Fatalf("TriageOutcome ok = (%q,%q,%q,%q,%v)", st, why, tier, sum, urg)
 	}
-	if st, _, _, _, _, _ := TriageOutcome(i18n.En, true, true, false, false, "", "", "", false, nil); st != "paused" {
-		t.Fatalf("TriageOutcome paused = %q", st)
+	// The assistant root's triage states (inbox_triage.go): a model error must read "error", or its retry never starts.
+	for want, in := range map[string][4]bool{"paused": {true, true, false, false}, "unconfigured": {false, false, true, false},
+		"timeout": {false, false, false, true}, "error": {}} {
+		if st, why, _, _, _, _ := TriageOutcome(i18n.En, in[0], in[1], in[2], in[3], "", "", "", false, nil); st != want || why == "" {
+			t.Fatalf("TriageOutcome %v = (%q, %q), want state %q", in, st, why, want)
+		}
 	}
 	if CleanSourceName(i18n.En, "lark", "") == "" || CleanSourceName(i18n.En, "custom", " My App ") != "My App" || CleanSourceName(i18n.En, "custom", "") != "custom" {
 		t.Fatal("CleanSourceName mismatch")

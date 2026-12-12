@@ -68,6 +68,7 @@ type avatarStage struct {
 	reason  string
 	session int // the current session; a callback of an earlier one is dropped
 	dialing bool
+	cancel  context.CancelFunc // cancels the dial under way, for an app that stops showing the avatar meanwhile
 	link    avatarLink
 	send    *avatarSender
 	joined  time.Time
@@ -99,7 +100,8 @@ type avatarStage struct {
 	out      *avatarVideoOut // the app's video socket
 	// viewSaid: an avatar_view came (apps send their first after ready, after the call's first session started);
 	// viewWhileOff: the last one came while the avatar was off (apps stop showing an avatar that is off, and say again
-	// once it starts), so it says nothing of the page once the avatar is starting again (avatar_instructions.go).
+	// once it starts), so it says nothing of the page once the avatar is starting again (avatar_instructions.go,
+	// avatarHidden).
 	viewSaid, viewWhileOff bool
 	// lastKey is when a keyframe was last asked for; keyOwed: none came since.
 	lastKey time.Time
@@ -167,9 +169,48 @@ const (
 	avatarRouteVoice  = "voice"
 )
 
-// avatarLive: replies go to the avatar now (mu held).
+// avatarLive: the avatar's session is live (mu held): a reply pushed to it now is spoken.
 func (c *conversation) avatarLive() bool {
 	return c.av != nil && c.av.state == avatarLive && c.av.send != nil
+}
+
+// avatarRoutes: a reply that begins now is spoken by the avatar (mu held): it is live, and the app shows it or has not
+// said it does not (avatarHidden). A hidden avatar still takes a reply while it is speaking one, which queues behind it
+// there as before: voice sent now would reach the app ahead of the avatar's audio still to come. The first reply that
+// begins once it is quiet is voice, and its session ends then (avatarQuietHidden).
+func (c *conversation) avatarRoutes() bool {
+	return c.avatarLive() && (!c.avatarHidden() || c.avatarSpeaking())
+}
+
+// avatarHidden: the app said it does not show the avatar (mu held): its last avatar_view said off, and not only because
+// the avatar itself was off then (apps stop showing an avatar that is off and say again once it starts, so that off says
+// nothing of the owner's choice). No avatar_view yet is not hidden: the apps send their first after ready, and the
+// iPhone app none until it shows the video, so a call that starts without it cannot be told from one that shows it,
+// and goes on as it always did (docs/assistant/voice.md 5.13).
+func (c *conversation) avatarHidden() bool {
+	a := c.av
+	return a != nil && a.viewSaid && !a.view && !a.viewWhileOff
+}
+
+// avatarQuietHidden ends the session of an avatar the app does not show once it has nothing more to say (mu held): a dial
+// under way is cancelled, and the replies from now on are voice. The app is told the avatar is starting, not off: the
+// apps ask for its video only while it is not off, and say avatar_view on when they show it again, which dials a new
+// session (avatarView).
+func (c *conversation) avatarQuietHidden() {
+	a := c.av
+	if a == nil || !c.avatarHidden() || (!a.dialing && a.send == nil) || c.avatarSpeaking() {
+		return
+	}
+	if a.dialing {
+		c.logf("avatar: session %d stopped while starting: the app does not show the avatar", a.session)
+	} else {
+		c.logf("avatar: session %d ended: the app does not show the avatar; voice from now on", a.session)
+	}
+	if a.cancel != nil {
+		a.cancel()
+	}
+	c.avatarStopLocked("", true)
+	c.avatarState(avatarStarting, "")
 }
 
 // avatarUpGap: with no turn-end signal from the service, this long without its audio ends a reply (a call without TTS).
@@ -181,7 +222,7 @@ var avatarUpGap = 1500 * time.Millisecond
 func (c *conversation) avatarUpReply(now time.Time) {
 	a := c.av
 	c.avatarEnd(0)
-	if c.avatarLive() {
+	if c.avatarRoutes() {
 		a.upRoute = avatarRouteAvatar
 		return
 	}
@@ -202,7 +243,7 @@ func (c *conversation) avatarUpAudio(now time.Time, pcm []byte) bool {
 	a.upLast = now
 	if a.upRoute == "" {
 		a.upRoute = avatarRouteVoice
-		if c.avatarLive() {
+		if c.avatarRoutes() {
 			a.upRoute = avatarRouteAvatar
 		}
 	}
@@ -259,10 +300,16 @@ func (c *conversation) avatarFrame() map[string]any {
 }
 
 // avatarBeginLocked starts an avatar session in the background (mu held): at the call's start, in parallel with the
-// upstream's connect, and again at a wake.
+// upstream's connect, again at a wake, and when the app shows the avatar again after it said it did not (avatarView).
+// A wake while the app does not show it dials nothing: the avatar is starting as far as the app knows, so that the app
+// says when it shows it.
 func (c *conversation) avatarBeginLocked() {
 	a := c.av
 	if a == nil || c.closed || a.dialing || a.send != nil || (!a.failedAt.IsZero() && time.Since(a.failedAt) < avatarRetryAfter) {
+		return
+	}
+	if c.avatarHidden() {
+		c.avatarState(avatarStarting, "")
 		return
 	}
 	a.session++
@@ -279,8 +326,9 @@ func (c *conversation) avatarBeginLocked() {
 	}
 	ev := c.avatarEventsFor(s)
 	dial := c.pl.avatarDial
+	ctx, cancel := context.WithTimeout(c.ctx, avatarCreateMost)
+	a.cancel = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(c.ctx, avatarCreateMost)
 		defer cancel()
 		began := time.Now()
 		link, err := dial(ctx, ep, rate, ev, c.logf)
@@ -302,7 +350,7 @@ func (c *conversation) avatarJoined(s int, began time.Time, link avatarLink, ev 
 		}
 		return
 	}
-	a.dialing = false
+	a.dialing, a.cancel = false, nil
 	took := logDur(time.Since(began))
 	if err != nil {
 		reason := avatarCreateFailed
@@ -354,7 +402,7 @@ func (c *conversation) avatarStopLocked(reason string, flush bool) {
 		return
 	}
 	a.session++ // its callbacks are stale from now
-	a.dialing, a.video1 = false, false
+	a.dialing, a.video1, a.cancel = false, false, nil
 	if a.first != nil {
 		a.first.Stop()
 		a.first = nil
@@ -537,6 +585,7 @@ func (c *conversation) avatarClear(now time.Time, fallback bool) {
 		a.upRoute = "" // the next reply decides again (the rest of this one is dropped)
 	}
 	if len(turns) == 0 {
+		c.avatarQuietHidden()
 		return
 	}
 	a.cut = a.gen
@@ -571,6 +620,7 @@ func (c *conversation) avatarClear(now time.Time, fallback bool) {
 			c.avatarTurnLog(t, now, "cut")
 		}
 	}
+	c.avatarQuietHidden()
 }
 
 // avatarClearSend sends lk.clear_buffer after the cut replies' streams (mu held) and waits for its answer, which the
@@ -617,6 +667,7 @@ func (c *conversation) avatarCleared(s int, k uint64, answered bool) {
 			t.waiting, t.ended = false, true
 			c.avatarFallBack(now, t, "voice instead")
 		}
+		c.avatarQuietHidden()
 		return
 	}
 	c.logf("avatar: lk.clear_buffer answered in %v", waited)
@@ -829,6 +880,7 @@ func (c *conversation) avatarWindowEnd(now time.Time) {
 	t.stopTimers()
 	c.avatarTurnLog(t, now, "over")
 	c.closeReply(false)
+	c.avatarQuietHidden()
 }
 
 // avatarAudio relays one Opus packet of the avatar's audio: inside a reply's window only.
@@ -942,7 +994,10 @@ func (c *conversation) avatarKeyframe(now time.Time) {
 	go a.link.requestKeyframe()
 }
 
-// avatarView takes the app's avatar_view frame.
+// avatarView takes the app's avatar_view frame. The app stopping showing the avatar (avatarHidden) makes the next reply
+// voice, and ends its session once it is quiet (avatarQuietHidden); showing it again dials a new one, which speaks from
+// the first reply that begins once it is live. An off while the avatar is off keeps what the app said before it: it
+// says nothing of the owner's choice.
 func (c *conversation) avatarView(on bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -950,17 +1005,24 @@ func (c *conversation) avatarView(on bool) {
 	if a == nil {
 		return
 	}
-	a.viewSaid, a.viewWhileOff = true, a.state == avatarOff
-	if a.view == on {
-		return
+	was := c.avatarHidden()
+	a.viewSaid, a.viewWhileOff = true, a.state == avatarOff && !was
+	if a.view != on {
+		a.view = on
+		c.avatarTellLocked()
+		switch {
+		case on:
+			c.avatarRun(time.Now())
+		case a.out != nil:
+			a.out.restart() // what waits for the socket is not sent once the app stops showing the video
+		}
 	}
-	a.view = on
-	c.avatarTellLocked()
-	switch {
-	case on:
-		c.avatarRun(time.Now())
-	case a.out != nil:
-		a.out.restart() // what waits for the socket is not sent once the app stops showing the video
+	switch hidden := c.avatarHidden(); {
+	case hidden && !was:
+		c.avatarQuietHidden()
+	case !hidden && was && a.state == avatarStarting && !a.dialing && a.send == nil:
+		c.logf("avatar: the app shows the avatar again: a new session")
+		c.avatarBeginLocked()
 	}
 }
 

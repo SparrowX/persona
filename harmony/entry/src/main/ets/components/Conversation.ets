@@ -17,7 +17,7 @@ import { ConversationRecap } from './ConversationRecap';
 import { AssistantWelcome } from './AssistantWelcome';
 import { agentBrand, agentBrandColor } from '../design/AgentBrand';
 import { ComposerIdentity, sessionComposerIdentity } from '../core/ComposerIdentity';
-import { conversationActionLayout } from '../core/ConversationPlacements';
+import { composerModelVariant, conversationActionLayout } from '../core/ConversationPlacements';
 import { nativeActionOrder } from '../core/UIPlacementProjection';
 import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { SavedPromptShortcuts } from './SavedPromptShortcuts';
@@ -6316,7 +6316,7 @@ export struct Conversation {
   }
   @Builder composerModeControl(showButton: boolean) {
     SessionComposerModeChip({ model: this.model, active: this.active && !this.draftEditorOpen,
-      showButton, openMenuRequest: this.modeMenuRequest,
+      showButton, compact: composerModelVariant(this.composerPlacements) === 'compact', openMenuRequest: this.modeMenuRequest,
       onMenu: (open: boolean) => { this.modeMenuOpen = open; }
     }).layoutWeight(1)
   }

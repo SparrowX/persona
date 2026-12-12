@@ -11,6 +11,7 @@ fun SettingsPage.toInitialPage(): String = when (this) {
     SettingsPage.Notifications -> "notify"
     SettingsPage.PhoneData -> "phone"
     SettingsPage.Appearance -> "style"
+    SettingsPage.InterfaceLayout -> "interface-layout"
     SettingsPage.Devices -> "devices"
     SettingsPage.About -> "about"
     SettingsPage.Pairing -> "pair"

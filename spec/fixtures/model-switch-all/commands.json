@@ -110,7 +110,8 @@
     }
   ],
   "ModelDirectionPins": [
-    {"pins": [{"direction_id": "s-lead", "provider": "launcher.claude", "model": "claude-default", "effort": "high", "updated_at": "2026-12-12T04:00:00Z"}]},
+    {"pins": [{"direction_id": "s-lead", "provider": "launcher.claude", "model": "claude-default", "effort": "high", "updated_at": "2026-12-12T04:00:00Z"}],
+     "leads": [{"direction_id": "s-lead", "title": "Release lead", "pinned": true}, {"direction_id": "s-lead-2", "title": "Docs lead"}]},
     {"pins": []}
   ],
   "ModelDirectionPinRequest": [

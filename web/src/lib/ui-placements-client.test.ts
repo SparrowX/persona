@@ -66,15 +66,15 @@ let writes: Pending[];
 let privateReads: Pending[];
 let privateWrites: Pending[];
 const fetcher = vi.fn((url: string, init: RequestInit) => {
-  const pathname = new URL(url, window.location.origin).pathname;
+  const { pathname, search } = new URL(url, window.location.origin);
   if (pathname === path) {
     return new Promise<Response>((finish, fail) => {
-      (init.method === "PATCH" ? writes : reads).push({ url: pathname, init, finish, fail });
+      (init.method === "PATCH" ? writes : reads).push({ url: pathname + search, init, finish, fail });
     });
   }
   if (/^\/api\/v1\/managers\/[^/]+\/navigation\/placements$/.test(pathname)) {
     return new Promise<Response>((finish, fail) => {
-      (init.method === "PATCH" ? privateWrites : privateReads).push({ url: pathname, init, finish, fail });
+      (init.method === "PATCH" ? privateWrites : privateReads).push({ url: pathname + search, init, finish, fail });
     });
   }
   return Promise.resolve(Response.json({}));
@@ -266,6 +266,38 @@ const edit = (base = state(), operations: readonly UIPlacementEdit[] = [hide]) =
   patchPublicUIPlacements({ base, formFactor: "regular", operations });
 
 describe("atomic public UI placement writes", () => {
+  it("negotiates the public GET and PATCH together and retires that view on downgrade", async () => {
+    const view = "ui_placements_entry_presentation_v1";
+    const socket = open();
+    const announce = (...features: string[]) => socket.push({ type: "hello", features, ui_placements_owner: owner });
+    announce(view);
+    expect(reads).toHaveLength(0);
+    announce(UI_PLACEMENTS_FEATURE, view);
+    expect(reads[0].url).toBe(`${path}?view=${view}`);
+    const effective = [bucket(webRegular, { entries: [{ id: tasks, visibility: "hidden" }] })];
+    const canonical = { ...state(), effective };
+    reads[0].finish(Response.json(canonical));
+    await settle();
+    const base = publicPlacementsSnapshot()!;
+    expect(base).toEqual(canonical);
+    const saved = edit(base);
+    expect(writes[0].url).toBe(reads[0].url);
+    writes[0].finish(response("second"));
+    expect((await saved).status).toBe("saved");
+    expect(reads[1].url).toBe(reads[0].url);
+    announce(UI_PLACEMENTS_FEATURE);
+    expect(publicPlacementsSnapshot()).toBeUndefined();
+    expect(reads[2].url).toBe(path);
+    reads[2].finish(Response.json(canonical));
+    await settle();
+    expect(publicPlacementsSnapshot()).toEqual(state());
+    expect((await edit(base)).status).toBe("read_only");
+    const legacy = edit(publicPlacementsSnapshot());
+    expect(writes[1].url).toBe(path);
+    writes[1].finish(response("third"));
+    expect((await legacy).status).toBe("saved");
+  });
+
   it("sends only named intents using the public owner and current Web scope", async () => {
     chooseManager("shown-assistant");
     const mac = bucket(macRegular, { entries: [{ id: tasks, visibility: "more" }] });
@@ -637,8 +669,9 @@ describe("assistant-private UI placements isolation and atomic writes", () => {
     const unsub = subscribePrivateUIPlacements(() => {});
     try {
       const socket = open();
-      hello(socket, owner, true);
+      socket.push({ type: "hello", features: [UI_PLACEMENTS_FEATURE, "ui_placements_entry_presentation_v1"], ui_placements_owner: owner });
       await vi.waitFor(() => expect(privateReads).toHaveLength(1));
+      expect(privateReads[0].url).toBe("/api/v1/managers/assistant-a/navigation/placements");
       const base = privateState("assistant-a", "rev-1", { adopted: false });
       privateReads[0].finish(Response.json(base));
       await vi.waitFor(() => expect(privatePlacementsSnapshot()?.layout.revision).toBe("rev-1"));

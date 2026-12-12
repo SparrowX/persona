@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
@@ -163,10 +164,8 @@ func (r *runner) writeSourceSync(ctx context.Context, run modapi.BriefScheduleRu
 		return
 	}
 	id := "feed_brief_source_sync_" + FallbackID(run.RefID, run.Due)
-	body := struct {
-		Text string `json:"text"`
-	}{Text: sourceSyncText(f)}
-	if err := r.feed.AppendOnce(ctx, id, run.SessionID, "notice", "", body); err != nil {
+	body := assistantwire.FeedNoticeBody{Text: sourceSyncText(f)}
+	if err := r.feed.AppendOnce(ctx, id, run.SessionID, assistantwire.FeedNotice, "", body); err != nil {
 		r.logf("brief: could not write source sync facts: %v", err)
 	}
 }

@@ -21,7 +21,8 @@ func TestClientEditsRequireAcceptedAndRecommendedHosts(t *testing.T) {
 	entry := func(id uiplacements.Key, hosts ...uiplacements.Label) uiplacements.Entry {
 		var group uiplacements.Label
 		binding := uiplacements.NewBinding(group, hosts)
-		return uiplacements.NewEntry(id, opt.Some(binding), opt.Some(uiplacements.ParseVisibility("pinned")))
+		presentation := uiplacements.NewEntryPresentation(opt.Some(uiplacements.ParseVisibility("pinned")), opt.None[uiplacements.Slot](), opt.None[uiplacements.EntryVariant]())
+		return uiplacements.NewEntry(id, opt.Some(binding), presentation)
 	}
 	sheet := func(hosts ...uiplacements.Label) uiplacements.Sheet {
 		location := uiplacements.NewLocation(uiplacements.ParseScope("global"), region)
@@ -33,14 +34,19 @@ func TestClientEditsRequireAcceptedAndRecommendedHosts(t *testing.T) {
 	target := func(scope string, id uiplacements.Key) uiplacements.Target {
 		return uiplacements.NewTarget(uiplacements.NewLocation(uiplacements.ParseScope(scope), region), opt.Some(id))
 	}
+	slot := domaintest.Ok(t, uiplacements.ParseSlot("inline"))
+	variant := domaintest.Ok(t, uiplacements.ParseEntryVariant("ring"))
+	compact := target("ios:compact", meter)
+	choices := []uiplacements.EntryChoices{
+		uiplacements.NewEntryChoices(compact, []uiplacements.Slot{slot}, []uiplacements.EntryVariant{variant}, nil),
+	}
 	decide := func(accepted, recommended uiplacements.Sheet, commands ...uiplacements.Command) outcome.Of[uiplacements.Layout, uiplacements.Fail] {
 		var overrides uiplacements.Sheet
 		layout := uiplacements.NewLayout(owner, revision, accepted, overrides)
-		rec := uiplacements.NewRecommendation(digest, recommended, nil)
+		rec := domaintest.Ok(t, uiplacements.NewRecommendation(digest, recommended, nil, choices))
 		return uiplacements.Decide(layout, rec, uiplacements.NewBatch(owner, revision, commands), fresh)
 	}
 	webOnly, both := sheet(web), sheet(web, ios)
-	compact := target("ios:compact", meter)
 	hide := func(target uiplacements.Target) uiplacements.Command {
 		return uiplacements.NewSetVisibility(target, uiplacements.ParseVisibility("hidden"))
 	}
@@ -59,6 +65,12 @@ func TestClientEditsRequireAcceptedAndRecommendedHosts(t *testing.T) {
 		{"inapplicable move", webOnly, both, uiplacements.NewMoveBefore(compact, model), "invalid invalid_operation order"},
 		{"inapplicable anchor", both, webOnly, uiplacements.NewMoveBefore(target("ios:compact", model), meter), "conflict anchor_unavailable"},
 		{"inapplicable adoption", webOnly, webOnly, adopt, "invalid invalid_operation confirmation"},
+		{"slot not accepted", webOnly, both, uiplacements.NewSetSlot(compact, slot), "invalid invalid_operation slot"},
+		{"variant not offered on host", both, webOnly, uiplacements.NewSetEntryVariant(compact, variant), "invalid invalid_operation entryVariant"},
+		{"slot for another scope", both, both, uiplacements.NewSetSlot(target("ios:regular", meter), slot), "invalid invalid_operation slot"},
+		{"variant for another entry", both, both, uiplacements.NewSetEntryVariant(target("ios:compact", model), variant), "invalid invalid_operation entryVariant"},
+		{"empty host set", sheet(), both, hide(target("global", meter)), "invalid invalid_operation visibility"},
+		{"no shared host", sheet(ios), webOnly, hide(target("regular", meter)), "invalid invalid_operation visibility"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := domaintest.Fails(t, decide(test.accepted, test.recommended, test.command)); got != test.want {
@@ -70,12 +82,13 @@ func TestClientEditsRequireAcceptedAndRecommendedHosts(t *testing.T) {
 		domaintest.Ok(t, decide(webOnly, both, hide(target(scope, meter))))
 	}
 	domaintest.Ok(t, decide(webOnly, both, adopt, hide(compact), uiplacements.NewMoveBefore(compact, model)))
+	domaintest.Ok(t, decide(webOnly, both, adopt, uiplacements.NewSetSlot(compact, slot), uiplacements.NewSetEntryVariant(compact, variant)))
 
 	t.Run("reset can remove a previously supported anchor", func(t *testing.T) {
 		moved := domaintest.Ok(t, decide(both, both, uiplacements.NewMoveBefore(target("ios:compact", model), meter)))
 		clearOrder := uiplacements.NewClearOverride(uiplacements.NewConfirmation(compact, uiplacements.ParseLeaf("order")))
 		batch := uiplacements.NewBatch(owner, fresh, []uiplacements.Command{clearOrder})
-		rec := uiplacements.NewRecommendation(digest, webOnly, nil)
+		rec := domaintest.Ok(t, uiplacements.NewRecommendation(digest, webOnly, nil, nil))
 		next := domaintest.Ok(t, uiplacements.ParseRevision("reset"))
 		domaintest.Ok(t, uiplacements.Decide(moved, rec, batch, next))
 	})

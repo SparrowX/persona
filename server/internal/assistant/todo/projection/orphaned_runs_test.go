@@ -131,7 +131,7 @@ func TestOrphanedClosedRunsStopProjectingAsWorking(t *testing.T) {
 	t.Run("parent goal is not lifted to working by an orphaned closed child step", func(t *testing.T) {
 		parent := Facts{
 			ID: "todo_parent", Title: "Parent goal",
-			CreatedAt: closedAt.Add(-time.Hour), UpdatedAt: closedAt, TodosV2: true, Canonical: idleRecord(),
+			CreatedAt: closedAt.Add(-time.Hour), UpdatedAt: closedAt, Canonical: idleRecord(),
 		}
 		child := taskWithRuns("todo_child", runningRecord(), closedAt, [2]string{"run-closed", proto.StateIdle})
 		child.PartOf = parent.ID

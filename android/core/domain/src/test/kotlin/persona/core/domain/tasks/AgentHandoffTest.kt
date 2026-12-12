@@ -82,7 +82,8 @@ class AgentHandoffTest {
         )
         assertEquals("launcher missing", broken.single().failure)
         assertEquals(false, broken.single().ended)
-        val removed = taskHandoffs(null, PlannedHandoff("plan/1", "Removed task", todoId = "removed"), HandoffWake.Created, mapOf(plan.id to plan), loaded = true)
+        val removed = taskHandoffs(null, PlannedHandoff("plan/1", "Removed task", todoId = "removed"), HandoffWake.Created, mapOf(plan.id to plan), loaded = true,
+            sync = HandoffTodoSync(loaded = true, legacyRefetchDone = true, legacyElapsedMs = HANDOFF_TODO_LEGACY_GRACE_MS))
         assertEquals(true, removed.single().ended)
         assertNull(removed.single().todoId)
         assertEquals("Removed task", removed.single().title)

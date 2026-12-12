@@ -146,8 +146,10 @@ func TestInboxModelReadOnlyInvestigationAndSuggestion(t *testing.T) {
 	if calls := h.f.appParams(assistantwire.AppPhone, assistantwire.PhoneCall); len(calls) != 1 {
 		t.Fatalf("phone read executed %d times, want 1", len(calls))
 	}
-	if _, refused := h.Service.inboxModelRefusal(t.Context(), "server", "s1", OriginInbox, "agents_list"); refused {
-		t.Fatal("read-only Agent investigation was refused")
+	for _, name := range []string{"agents_list", "task_list", "task_get"} {
+		if _, refused := h.Service.inboxModelRefusal(t.Context(), "server", "s1", OriginInbox, name); refused {
+			t.Fatalf("read-only %s investigation was refused", name)
+		}
 	}
 	turn := inboxTestProcessingTurn(h, "s1")
 	args := fmt.Sprintf(`{"processing_turn":%q,"kind":"reply","text":"Suggested reply","recap":"Waiting for owner confirmation"}`, turn)
@@ -556,7 +558,7 @@ func TestAgyInboxSessionPersonaMCPPolicyEnforcement(t *testing.T) {
 	if res := h.Service.mcpCallWithOrigin(t.Context(), "server", agySid, "lark_messages", json.RawMessage(`{"chat_id":"c1"}`), true, OriginInbox); res.IsError || toolText(res) != "read lark_messages" {
 		t.Fatalf("agy inbox read-only lark_messages refused: %+v", res)
 	}
-	for _, readTool := range []string{"kb_get", "todo_get", "inbox_suggest", "inbox_draft"} {
+	for _, readTool := range []string{"kb_get", "task_list", "task_get", "todo_get", "inbox_suggest", "inbox_draft"} {
 		if _, refused := h.Service.inboxModelRefusal(t.Context(), "server", agySid, OriginInbox, readTool); refused {
 			t.Fatalf("agy inbox refused allowed tool %s", readTool)
 		}

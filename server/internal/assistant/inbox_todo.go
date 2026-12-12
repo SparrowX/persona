@@ -310,7 +310,7 @@ func (s *Service) createTodoForInbox(ctx context.Context, inboxID, title, notes 
 	s.todos.writing.Unlock()
 	if err == nil {
 		s.categoryAfterTodoWrite(ctx, td.ID)
-		s.todosChanged(ctx)
+		s.todosChangedImmediate(ctx)
 	}
 	return td, err == nil, err
 }

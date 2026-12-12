@@ -160,15 +160,41 @@ func TestHistoryMediaDisabledPerSource(t *testing.T) {
 }
 
 func TestHistoryLocalPaceProfile(t *testing.T) {
-	p := historyPaceForSource(assistantwire.KBHistorySource{}, "local")
-	if p.Profile != historyProfileLocal || p.Interval[1] > 2 || p.Batch[0] < 50 || p.LongRestEvery[1] != 0 || p.QuietPerDay[1] != 0 {
+	p := localPaceFor(assistantwire.KBHistorySource{})
+	if p.Profile != historyProfileLocal || p.Interval != (assistantwire.KBRange{0.08, 0.22}) || p.Skew != 1.5 ||
+		p.Batch != (assistantwire.KBRange{500, 1000}) || p.Rest != (assistantwire.KBRange{0.05, 0.15}) ||
+		p.LongRestEvery[1] != 0 || p.QuietPerDay[1] != 0 || p.PageLimit != historyLocalPageLimit ||
+		p.IntervalCap != 2*time.Second || p.SlowFloor != 5*time.Second || p.VerySlow != 15*time.Second ||
+		p.SlowRest != (assistantwire.KBRange{10, 30}) || p.VerySlowRest != 30*time.Second || p.VerySlowWatch != 0 {
 		t.Fatalf("local pace %+v", p)
 	}
-	if got := historyPaceForSource(assistantwire.KBHistorySource{Profile: "careful"}, "local").Profile; got != "careful" {
-		t.Fatalf("explicit profile overrides the read mode: %q", got)
+	// An explicit remote profile ("careful" / "standard") protects remote calls without throttling local history reads,
+	// while explicit page_limit and slow_factor still apply safely to the local track.
+	remoteInt := assistantwire.KBRange{5, 10}
+	remoteQuiet := assistantwire.KBRange{1, 2}
+	src := assistantwire.KBHistorySource{
+		Profile:            "careful",
+		IntervalSeconds:    &remoteInt,
+		QuietPeriodsPerDay: &remoteQuiet,
+		PageLimit:          40,
+		SlowFactor:         2,
 	}
-	if got := historyPaceForSource(assistantwire.KBHistorySource{}, "ephemeral").Profile; got != "careful" {
-		t.Fatalf("non-local mode chose %q", got)
+	lp := localPaceFor(src)
+	if lp.Profile != historyProfileLocal || lp.Interval != (assistantwire.KBRange{0.16, 0.44}) ||
+		lp.Rest != (assistantwire.KBRange{0.1, 0.3}) || lp.QuietPerDay[1] != 0 || lp.PageLimit != 40 ||
+		lp.IntervalCap != 2*time.Second || lp.SlowFloor != 5*time.Second || lp.VerySlow != 15*time.Second ||
+		lp.SlowRest != (assistantwire.KBRange{10, 30}) || lp.VerySlowRest != 30*time.Second || lp.VerySlowWatch != 0 {
+		t.Fatalf("local pace under careful remote config %+v", lp)
+	}
+	rp := PaceFor(src)
+	if rp.Profile != "careful" || rp.Interval != (assistantwire.KBRange{10, 20}) || rp.QuietPerDay != remoteQuiet || rp.PageLimit != 40 ||
+		rp.IntervalCap != time.Minute || rp.SlowFloor != 2*time.Second || rp.VerySlow != 5*time.Second ||
+		rp.SlowRest != (assistantwire.KBRange{600, 1200}) || rp.VerySlowRest != 30*time.Minute || rp.VerySlowWatch != 30*time.Minute {
+		t.Fatalf("remote pace %+v", rp)
+	}
+	// PageLimit on localPaceFor never exceeds connectorwire.HistoryMost.
+	if got := localPaceFor(assistantwire.KBHistorySource{PageLimit: 500}).PageLimit; got != connectorwire.HistoryMost {
+		t.Fatalf("local page_limit cap = %d, want %d", got, connectorwire.HistoryMost)
 	}
 }
 
@@ -271,28 +297,48 @@ func TestHistoryDeferredReleaseChecksChatFill(t *testing.T) {
 	}
 }
 
-// An implicitly fast local run stops after a page reports another mode instead of continuing at remote-API speed.
-func TestHistoryAutoLocalStopsWhenFillChanges(t *testing.T) {
+// When a page switches from local to ephemeral mid-run, the next page immediately routes to remotePacer (careful)
+// instead of staying on localPacer, while recording the mode change and pending requeue for deferred chats.
+func TestHistoryLocalSwitchesToRemoteWhenFillChanges(t *testing.T) {
 	msgs := historyConv("a", 60, recentStart(60, time.Hour), time.Hour)
+	var pageTimes []time.Time
+	var pageLimits []int
 	src := &fakeHistory{
 		info:  assistantwire.ArchiveSource{ID: testSource, History: true, HistoryFill: "local"},
 		chats: []connectorwire.HistoryChat{{ID: "a", Kind: "dm"}},
 		convs: map[string][]kb.SourceMessage{"a": msgs},
 	}
-	src.hook = func(n int, _ connectorwire.HistoryQuery) (connectorwire.HistoryPage, error, bool) {
+	src.hook = func(n int, q connectorwire.HistoryQuery) (connectorwire.HistoryPage, error, bool) {
+		pageTimes = append(pageTimes, src.clock.Now())
+		pageLimits = append(pageLimits, q.Limit)
 		if n == 1 {
 			return connectorwire.HistoryPage{Messages: []kb.SourceMessage{msgs[59]}, More: true, Older: "45", Fill: "ephemeral"}, nil, true
 		}
 		return connectorwire.HistoryPage{}, nil, false
 	}
 	ht := newHistoryTest(t, src)
-	ht.cfg.Sources[0].Profile = "" // allow the implicit local profile
+	ht.cfg.Sources[0].Profile = ""
+	ht.cfg.Sources[0].PageLimit = 0 // let each track pick its own default page limit
 	ht.plan(true, nil)
+	start := ht.clock.Now()
 	ht.run()
-	if got := src.count("page"); got != 1 {
-		t.Fatalf("pages %d, want the run to stop after the mode change: %v", got, src.calls)
+	if len(pageTimes) < 2 {
+		t.Fatalf("expected run to continue on remotePacer after fill switch, got %d pages", len(pageTimes))
 	}
-	if st := ReadStatus(ht.data)[testSource]; st.State != "idle" || !st.RequeueDeferred || st.HistoryFill != "ephemeral" {
+	if firstGap := pageTimes[0].Sub(start); firstGap > time.Second {
+		t.Fatalf("first local page waited %v, want fast local interval", firstGap)
+	}
+	if pageLimits[0] != historyLocalPageLimit {
+		t.Fatalf("first local page limit = %d, want %d", pageLimits[0], historyLocalPageLimit)
+	}
+	// Page 2 must immediately use remotePacer (careful: >= 2s interval and default limit 50).
+	if secondGap := pageTimes[1].Sub(pageTimes[0]); secondGap < 2*time.Second {
+		t.Fatalf("second page after switch to ephemeral waited only %v, want careful >= 2s", secondGap)
+	}
+	if pageLimits[1] != historyPageLimit {
+		t.Fatalf("second page limit after switch to ephemeral = %d, want %d", pageLimits[1], historyPageLimit)
+	}
+	if st := ReadStatus(ht.data)[testSource]; !st.RequeueDeferred || st.HistoryFill != "ephemeral" {
 		t.Fatalf("status %+v", st)
 	}
 }

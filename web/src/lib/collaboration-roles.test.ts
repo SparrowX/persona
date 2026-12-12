@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { collaborationReceipt, resolveCollaborationRole } from "./collaboration-roles";
+import { collaborationReceipt, fallbackDiversityIssue, resolveCollaborationRole, roleDelegationMode, roleFallbackPolicy } from "./collaboration-roles";
 import type { ModelRoles } from "./model-profiles";
 
 const catalog: ModelRoles = {
@@ -31,5 +31,33 @@ describe("collaboration role names", () => {
     expect(resolveCollaborationRole({ handle: "@retired" }).name).toBeUndefined();
     expect(resolveCollaborationRole({ handle: "@retired" }, catalog).name).toBe("@retired");
     expect(resolveCollaborationRole({ handle: "@retired" }, null).name).toBe("@retired");
+  });
+});
+
+describe("collaboration role policy", () => {
+  it("treats omitted values as the compatible defaults", () => {
+    expect(roleDelegationMode(undefined)).toBe("prefer");
+    expect(roleDelegationMode({})).toBe("prefer");
+    expect(roleDelegationMode({ delegation_mode: "always" })).toBe("always");
+    expect(roleFallbackPolicy(undefined)).toBe("pace");
+    expect(roleFallbackPolicy({ candidate_policy: "ordered" })).toBe("ordered");
+  });
+
+  it("warns only when every fallback shares one point of failure", () => {
+    expect(fallbackDiversityIssue([])).toBeUndefined();
+    expect(fallbackDiversityIssue([{ launcher: "claude", model: "m1" }])).toBeUndefined();
+    expect(fallbackDiversityIssue([
+      { launcher: "claude", model: "m1" },
+      { launcher: "claude", model: "m2" },
+    ])).toBe("source");
+    expect(fallbackDiversityIssue([
+      { launcher: "claude", model: "m1" },
+      { launcher: "codex", model: "m1" },
+    ])).toBe("model");
+    expect(fallbackDiversityIssue([
+      { launcher: "claude", model: "m1" },
+      { launcher: "codex" },
+      { launcher: "codex", model: "m2" },
+    ])).toBeUndefined();
   });
 });

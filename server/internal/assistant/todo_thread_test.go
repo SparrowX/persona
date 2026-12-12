@@ -24,9 +24,7 @@ func todosToldNow(t testing.TB, s *Service) {
 				run.(func())() // the send's own 30 s bounds a stuck one
 			}
 		}
-		s.tpush.mu.Lock()
-		defer s.tpush.mu.Unlock()
-		return s.tpush.sending == 0
+		return s.tpush.Sending() == 0
 	})
 }
 

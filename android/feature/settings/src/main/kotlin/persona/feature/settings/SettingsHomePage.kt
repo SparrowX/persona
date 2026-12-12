@@ -67,6 +67,8 @@ internal fun SettingsHomePage(
         ),
     )
     val preferencesSearchRows = listOfNotNull(
+        if (services.hasInterfaceLayout()) pageEntry(SettingsPage.InterfaceLayout, R.string.settings_layout_title,
+            PersonaIcons.options, R.string.settings_layout_detail) else null,
         pageEntry(SettingsPage.Language, R.string.settings_language_title, PersonaIcons.servedPage),
         services.sidebarNavigation?.let {
             pageEntry(

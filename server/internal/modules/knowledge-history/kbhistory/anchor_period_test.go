@@ -235,15 +235,25 @@ func newAnchorPeriodDriver(t *testing.T, answer func(q connectorwire.HistoryAnch
 	pace.Batch = assistantwire.KBRange{100000, 100000}
 	pace.Rest = assistantwire.KBRange{0, 0}
 	pace.LongRestEvery = assistantwire.KBRange{0, 0}
-	d.pacer = newHistoryPacer(pace, d.rng, time.UTC, ht.clock.Now(), time.Time{})
-	d.pacer.batchLeft = 1_000_000
+	d.remotePacer = newHistoryPacer(pace, d.rng, time.UTC, ht.clock.Now(), time.Time{})
+	d.remotePacer.batchLeft = 1_000_000
 	return d, rec
+}
+
+func gatherTestAnchors(ctx context.Context, d *historyDriver, cache *historyAnchorsCache) error {
+	search := &historyAnchorSearch{cache: cache, zone: time.UTC}
+	for !cache.Done {
+		if err := d.stepAnchors(ctx, search); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func gatherOneTestYear(t *testing.T, d *historyDriver, y historyAnchorYear) (*historyAnchorsCache, error) {
 	t.Helper()
 	c := &historyAnchorsCache{Source: testSource, Years: []historyAnchorYear{y}}
-	err := d.gatherYear(context.Background(), c, &c.Years[0], time.UTC)
+	err := gatherTestAnchors(context.Background(), d, c)
 	return c, err
 }
 

@@ -11,7 +11,7 @@ import { navigate } from "../../lib/router";
 import {
   BYPASS, DAY_NAMES, everyLabel, fromLocalInput, grantKinds, INTERVALS, lastRunText, MAX_EVERY, MIN_EVERY, momentLabel, nextRun, normalizeDays,
   parseTime, permissionModeOptions, repeatsLabel, sameTask, taskBody, taskStartsFresh, taskTitle, toLocalInput, untilLabel, validateTask,
-  INBOX_SOURCE_LABELS_FEATURE, TASK_CRON_FEATURE, TASK_INBOX_FEATURE, TASK_PUSH_FEATURE, WEEKEND, withPush, withRepeat, WORKDAYS, type GrantKind, type InboxMode, type Push, type Repeat, type Run, type Task,
+  INBOX_SOURCE_LABELS_FEATURE, TASK_CRON_FEATURE, TASK_INBOX_FEATURE, TASK_PUSH_FEATURE, WEEKEND, withPush, withRepeat, WORKDAYS, type GrantKind, type InboxMode, type Push, type Repeat, type Run, type Task, type RunHistory, historyRuns,
 } from "../../lib/routines";
 import { hubHas, useStore } from "../../lib/store";
 import { Button, cx, Dialog, Spinner, toast, useNow } from "../../ui/atoms";
@@ -40,11 +40,15 @@ const CHIP = "h-6 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-mediu
 
 export function TaskEditor({
   task,
+  history,
+  latest,
   onClose,
   onSaved,
   onDeleted,
 }: {
   task: Task;
+  history?: Run[];
+  latest?: Task;
   onClose: () => void;
   onSaved: (t: Task) => void;
   onDeleted: (t: Task) => void;
@@ -56,7 +60,9 @@ export function TaskEditor({
   const [busy, setBusy] = useState<"" | "save" | "run" | "delete" | "fresh">("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [askBypass, setAskBypass] = useState(false);
-  const [runs, setRuns] = useState<Run[]>([]);
+  const [readRuns, setRuns] = useState<Run[]>([]);
+  // Reuse the parent’s ordered reads on schedule events and reconnect. Do not replace unsaved edits.
+  const runs = history ? history.filter((row) => row.ref_id === saved?.id) : readRuns;
   const nowMs = useNow(30_000);
   const now = useMemo(() => new Date(nowMs), [nowMs]);
   /** The conversation it was scheduled from: "Continue the original chat" can be switched off (and back on before saving). */
@@ -72,15 +78,15 @@ export function TaskEditor({
   const hasCron = useStore((s) => hubHas(s.features, TASK_CRON_FEATURE)) || task.repeat === "cron";
 
   useEffect(() => {
-    if (!saved?.id) return;
+    if (history || !saved?.id) return;
     let live = true;
-    api<{ runs: Run[] }>(`/assistant/runs?ref=${enc(saved.id)}`)
-      .then((r) => live && setRuns(r.runs ?? []))
+    api<RunHistory>(`/assistant/runs?ref=${enc(saved.id)}`)
+      .then((r) => live && setRuns(historyRuns(r)))
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [saved?.id, saved?.last_run]);
+  }, [history, saved?.id, saved?.last_run]);
 
   /** What the hub said is wrong with the cron expression being typed ("" while it is fine or not checked yet). */
   const [cronProblem, setCronProblem] = useState("");
@@ -148,7 +154,7 @@ export function TaskEditor({
       const task = await persist();
       if (!task) return;
       const r = await api<{ session_id: string; machine_id: string }>(`/assistant/tasks/${enc(task.id)}/run`, { method: "POST", json: {} });
-      toast(t("assistant-taskeditor.run_started", { title: taskTitle(task) }), "ok");
+      toast(t("assistant-taskeditor.run_started", { title: taskTitle(task) }));
       onClose();
       navigate(conversationPage(r.session_id, r.machine_id, shownManager()));
     } catch (e) {
@@ -204,9 +210,9 @@ export function TaskEditor({
     }
   };
 
-  const open = (sid: string) => {
+  const open = (sid: string, mid?: string) => {
     onClose();
-    navigate(conversationPage(sid, undefined, shownManager()));
+    navigate(conversationPage(sid, mid, shownManager()));
   };
 
   const close = () => {
@@ -231,7 +237,8 @@ export function TaskEditor({
   );
 
   const next = nextRun(saved ?? draft);
-  const last = saved ? lastRunText(saved, now) : null;
+  const summary = latest ?? saved;
+  const last = summary ? lastRunText(summary, now) : null;
   const own = saved?.run_session_id;
   const freshEachRun = taskStartsFresh(draft);
 
@@ -510,9 +517,9 @@ export function TaskEditor({
               )}
               {last && <span className={cx("text-[11.5px] tabular-nums", last.failed ? "text-red" : "text-ink-3")}>{last.text}</span>}
             </div>
-            <p className={cx("mt-1.5 px-1 text-[11.5px] leading-relaxed", saved?.last_status === "failed" && saved.last_error ? "text-red" : "text-ink-3")}>
-              {saved?.last_status === "failed" && saved.last_error
-                ? t("assistant-taskeditor.last_failed", { error: saved.last_error })
+            <p className={cx("mt-1.5 px-1 text-[11.5px] leading-relaxed", last?.failed && summary?.last_error ? "text-red" : "text-ink-3")}>
+              {last?.failed && summary?.last_error
+                ? t("assistant-taskeditor.last_failed", { error: summary.last_error })
                 : creating || changed ? t("assistant-taskeditor.run_now_hint_save") : t("assistant-taskeditor.run_now_hint")}
             </p>
           </section>
@@ -522,7 +529,7 @@ export function TaskEditor({
               <SectionTitle right={runs.length > 5 ? <span className="text-[11px] text-ink-3">{t("assistant-taskeditor.run_total", { count: runs.length })}</span> : undefined}>{t("assistant-taskeditor.section_history")}</SectionTitle>
               <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
                 {runs.slice(0, 5).map((r) => (
-                  <RunLine key={r.id} run={r} now={now} onOpen={r.session_id ? () => open(r.session_id!) : undefined} />
+                  <RunLine key={r.id} run={r} now={now} onOpen={open} />
                 ))}
               </div>
             </section>

@@ -52,6 +52,7 @@ internal fun settingsHomeGroupOf(page: SettingsPage): SettingsHomeGroup = when (
     SettingsPage.Translation,
     SettingsPage.About,
     SettingsPage.Appearance,
+    SettingsPage.InterfaceLayout,
     SettingsPage.Persona,
     SettingsPage.NotificationBackground,
     SettingsPage.Notifications,
@@ -164,6 +165,7 @@ internal fun settingsHomeEntrySelected(rowKey: NavKey?, selected: NavKey?, searc
     }
     if (selected !is SettingsPageRoute) return false
     return (rowKey == SettingsPageRoute(SettingsPage.General) && selected.page in generalChildPages) ||
+        (rowKey == SettingsPageRoute(SettingsPage.Appearance) && selected.page == SettingsPage.InterfaceLayout) ||
         (rowKey == SettingsPageRoute(SettingsPage.NotificationBackground) && selected.page in notificationsChildPages) ||
         (rowKey == SettingsPageRoute(SettingsPage.AgentSettings) && selected.page in agentChildPages) ||
         (rowKey == SettingsPageRoute(SettingsPage.Advanced) && selected.page in advancedChildPages) ||

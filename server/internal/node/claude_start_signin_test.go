@@ -266,3 +266,48 @@ func TestClaudeStartSignInGateAsksTheStartsLauncherAndProfile(t *testing.T) {
 		t.Fatalf("refusal = %q %#v, want %q naming launcher claude-work and config_dir %s", code, data, claudeStartNotLoggedInCode, profile)
 	}
 }
+
+// Resuming a stopped session nothing on this computer names the launcher of (Persona did not start it, no launcher
+// matches its process or its transcript's profile) falls back to plain claude. When plain claude is signed out, the
+// refusal says the launcher was a guess and names the computer's Claude Code launchers instead of only telling the
+// caller to sign plain claude in, which was the wrong remedy for a session that ran on another profile (#30251). A
+// start that names plain claude itself keeps the plain sign-in refusal.
+func TestClaudeResumeSignedOutOnAGuessedLauncherSaysSo(t *testing.T) {
+	asked := fakeClaudeStartAuth(t, claudeSignedOut, nil)
+	n, f, home := herdrNode(t)
+	n.claudeV.set("2.1.308")
+	n.claudeStart = 100 * time.Millisecond
+	n.claudeReady = 100 * time.Millisecond
+	cwd := mkdir(t, filepath.Join(home, "proj"))
+	writeTranscript(t, home, cwd, sidA, time.Now().Add(-time.Hour),
+		`{"type":"user","cwd":"`+cwd+`","message":{"role":"user","content":"hi"},"uuid":"u1"}`)
+	withFreshLaunchers(t, []proto.Launcher{{Name: "claude"}, {Name: "claude-work", ConfigDir: filepath.Join(home, ".claude-work")},
+		{Name: "claude-gw", BaseURL: "https://gw.example.com"}, {Name: "codex", Agent: "codex"}})
+
+	_, err := request(t, n, "session.start", map[string]any{"resume_session_id": sidA, "prompt": "go on", "resume_automatic": true})
+	if err == nil {
+		t.Fatal("the resume started on a signed-out plain claude")
+	}
+	wantClaudeStartAsked(t, asked, "claude")
+	code, data := refusalOf(t, err)
+	if code != claudeStartNotLoggedInCode {
+		t.Fatalf("refusal code = %q, want %q (error: %v)", code, claudeStartNotLoggedInCode, err)
+	}
+	msg := err.Error()
+	for _, want := range []string{"no record of the launcher", "tried plain `claude`", "Nothing was started", "launchers here: claude-gw, claude-work", "claude auth login"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("refusal %q does not say %q", msg, want)
+		}
+	}
+	if launchers, _ := data["launchers"].([]any); data["launcher_guessed"] != true || len(launchers) != 2 || launchers[0] != "claude-gw" || launchers[1] != "claude-work" {
+		t.Errorf("refusal data = %#v, want launcher_guessed and the two Claude Code launchers", data)
+	}
+	if drove := f.trace("pane.send_input", "pane.send_keys", "agent.prompt", "tab.create", "pane.create"); len(drove) != 0 {
+		t.Fatalf("the refused resume drove the terminal:\n  %s", strings.Join(drove, "\n  "))
+	}
+
+	_, err = request(t, n, "session.start", map[string]any{"resume_session_id": sidA, "launcher": "claude", "prompt": "go on", "resume_automatic": true})
+	if _, data := refusalOf(t, err); data["launcher_guessed"] != nil || strings.Contains(err.Error(), "no record of the launcher") {
+		t.Errorf("a resume that named plain claude = %v %#v, want the plain sign-in refusal", err, data)
+	}
+}

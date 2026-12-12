@@ -180,7 +180,7 @@ export function SkillsPage({ manager, onOpenWriteBoundary }: SkillsPageProps) {
 
 function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; onOpenWriteBoundary: () => void }) {
   const [windowRange, setWindowRange] = useState<CapabilityWindow>("7d");
-  const [scene, setScene] = useState<CapabilityScene>("all");
+  const [scene, setScene] = useState<CapabilityScene>("main");
 
   const [usage, setUsage] = useState<CapabilityUsage | null>(null);
   const [usageLoading, setUsageLoading] = useState(true);
@@ -321,6 +321,13 @@ function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; on
     return (usage?.items ?? []).filter((it) => it.pin_override && it.pin_override !== "default").length;
   }, [overrides, usage]);
 
+  // A scene switch must never show the previous scene's budget or loading states while the
+  // new report loads: clear them together and let the loading branch take over.
+  const handleSceneChange = useCallback((next: CapabilityScene) => {
+    setScene(next);
+    setUsage(null);
+  }, []);
+
   const handleResetAll = useCallback(async () => {
     setResetting(true);
     try {
@@ -339,6 +346,7 @@ function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; on
 
   const handleSetToolPin = useCallback(
     async (toolName: string, mode: CapabilityPinMode) => {
+      if (scene === "all") return; // the all-scenes overview is read-only
       const key = `pin:tool:${toolName}`;
       setBusyKey(key);
       try {
@@ -361,10 +369,11 @@ function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; on
 
   const handleToggleToolVisibility = useCallback(
     async (toolName: string, enabled: boolean) => {
+      const role = sceneToVisibilityRole(scene);
+      if (!role) return; // the all-scenes overview has no visibility role and never writes
       const key = `vis:${toolName}`;
       setBusyKey(key);
       try {
-        const role = sceneToVisibilityRole(scene, usage?.loading_scene);
         const current = await getToolVisibility(manager);
         const next = applyToolVisibilityToggle(current, role, toolName, enabled);
         await putToolVisibility(manager, next);
@@ -375,7 +384,7 @@ function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; on
         setBusyKey(null);
       }
     },
-    [manager, scene, usage?.loading_scene],
+    [manager, scene],
   );
 
   const handleSaveMCPServer = useCallback(
@@ -453,7 +462,7 @@ function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; on
         overrideCount={overrideCount}
         resetting={resetting}
         onWindowChange={setWindowRange}
-        onSceneChange={setScene}
+        onSceneChange={handleSceneChange}
         onResetAll={handleResetAll}
         onRetry={() => setUsageTick((n) => n + 1)}
         onSurfaceChanged={() => setUsageTick((n) => n + 1)}
@@ -461,7 +470,6 @@ function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; on
 
       <PersonaToolsMcpSection
         scene={scene}
-        loadingScene={usage?.loading_scene || "main"}
         usageLoading={usageLoading}
         usageError={usageError}
         usageUnsupported={usageUnsupported}
@@ -478,6 +486,7 @@ function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; on
         onInspectTool={handleInspectTool}
         onRetryUsage={() => setUsageTick((n) => n + 1)}
         onRetryMcp={() => setMcpTick((n) => n + 1)}
+        onSelectEditableScene={() => handleSceneChange("main")}
       />
 
       <SkillsGroup

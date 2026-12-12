@@ -43,6 +43,21 @@ const OverviewScene = lazyPage(() =>
 );
 const TasksScene = lazyPage(() => import("./layout-workbench/preview/scenes/TasksScene").then((m) => m.TasksScene));
 const AgentsScene = lazyPage(() => import("./layout-workbench/preview/scenes/AgentsScene").then((m) => m.AgentsScene));
+const MessagesScene = lazyPage(() =>
+  import("./layout-workbench/preview/scenes/MessagesScene").then((m) => m.MessagesScene),
+);
+const SchedulesScene = lazyPage(() =>
+  import("./layout-workbench/preview/scenes/SchedulesScene").then((m) => m.SchedulesScene),
+);
+const DevicesScene = lazyPage(() =>
+  import("./layout-workbench/preview/scenes/DevicesScene").then((m) => m.DevicesScene),
+);
+const SpacesScene = lazyPage(() =>
+  import("./layout-workbench/preview/scenes/SpacesScene").then((m) => m.SpacesScene),
+);
+const WebDocumentPreviewScene = lazyPage(() =>
+  import("./layout-workbench/preview/scenes/WebDocumentPreviewScene").then((m) => m.WebDocumentPreviewScene),
+);
 const PreviewSidebarOverlays = lazyPage(() =>
   import("./layout-workbench/preview/PreviewSidebarOverlays").then((m) => m.PreviewSidebarOverlays),
 );
@@ -150,6 +165,26 @@ export function InterfaceLayoutPreview({
     ) : scene === "agents" ? (
       <Suspense fallback={sceneFallback}>
         <AgentsScene {...sceneCommonProps} />
+      </Suspense>
+    ) : scene === "messages" ? (
+      <Suspense fallback={sceneFallback}>
+        <MessagesScene {...sceneCommonProps} />
+      </Suspense>
+    ) : scene === "schedules" ? (
+      <Suspense fallback={sceneFallback}>
+        <SchedulesScene {...sceneCommonProps} />
+      </Suspense>
+    ) : scene === "devices" ? (
+      <Suspense fallback={sceneFallback}>
+        <DevicesScene {...sceneCommonProps} />
+      </Suspense>
+    ) : scene === "spaces" ? (
+      <Suspense fallback={sceneFallback}>
+        <SpacesScene {...sceneCommonProps} />
+      </Suspense>
+    ) : scene === "web_preview" ? (
+      <Suspense fallback={sceneFallback}>
+        <WebDocumentPreviewScene {...sceneCommonProps} />
       </Suspense>
     ) : (
       <Suspense fallback={sceneFallback}>

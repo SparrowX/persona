@@ -6,9 +6,8 @@ import (
 )
 
 func TestAssistantLarkForOtherMachinePreservesPreviewWithoutCredentials(t *testing.T) {
-	disabled := false
 	cfg := proto.AssistantLark{
-		ApprovalInlinePreview: &disabled, ApprovalInlinePreviewMaxChars: 200,
+		ApprovalInlinePreview: proto.ApprovalInlinePreviewOff, ApprovalInlinePreviewMaxChars: 200,
 		CLI: &proto.LarkCLI{Bin: "/opt/tools/lark-cli"},
 		Gates: []proto.CommandGate{
 			{Command: "local"},
@@ -16,7 +15,7 @@ func TestAssistantLarkForOtherMachinePreservesPreviewWithoutCredentials(t *testi
 		},
 	}
 	got := ForOtherMachine(cfg)
-	if got.ApprovalInlinePreview == nil || *got.ApprovalInlinePreview || got.ApprovalInlinePreviewMaxChars != 200 {
+	if got.ApprovalInlinePreview != proto.ApprovalInlinePreviewOff || got.ApprovalInlinePreviewMaxChars != 200 {
 		t.Fatal("another computer must receive the preview preference")
 	}
 	if got.CLI == nil || got.CLI.Bin != "lark-cli" || cfg.CLI.Bin != "/opt/tools/lark-cli" {

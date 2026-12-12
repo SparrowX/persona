@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
+	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
 
 // setUpgradeStatusLocked publishes a snapshot from the installer for the current candidate or recovery.
@@ -27,7 +28,11 @@ func (u *updater) setUpgradeStatusLocked(candidate proto.HubUpgradeCandidateID, 
 	}
 	u.upgradeStatus = publicUpgradeStatus(&proto.HubUpgradeStatus{
 		Epoch: epoch, Revision: revision, CandidateID: candidate, Checks: checks, Attempt: attempt,
+		Risk: installupgrade.DecideHubUpgrade(checks, attempt),
 	})
+	if u.upgradeStatus.Risk != proto.HubUpgradeRiskClientCompatWarning {
+		u.clientConfirmation = nil
+	}
 }
 
 // publicUpgradeStatus copies only declared wire vocabulary. A producer may report recovery even if corruption
@@ -37,8 +42,13 @@ func publicUpgradeStatus(s *proto.HubUpgradeStatus) *proto.HubUpgradeStatus {
 		return nil
 	}
 	out := &proto.HubUpgradeStatus{Epoch: s.Epoch, Revision: s.Revision}
+	if s.Risk.Valid() {
+		out.Risk = s.Risk
+	}
 	if upgradeOpaqueID.MatchString(s.CandidateID.String()) {
 		out.CandidateID = s.CandidateID
+		out.NewlyIncompatibleCount = max(0, s.NewlyIncompatibleCount)
+		out.PreviouslyIncompatibleCount = max(0, s.PreviouslyIncompatibleCount)
 		for _, c := range s.Checks {
 			if !c.Category.Valid() || !c.Severity.Valid() {
 				continue
@@ -51,6 +61,9 @@ func publicUpgradeStatus(s *proto.HubUpgradeStatus) *proto.HubUpgradeStatus {
 				next = proto.HubUpgradeNextStepReviewUpdate
 			}
 			check := proto.HubUpgradeCheck{Category: c.Category, Severity: c.Severity, Code: code, NextStep: next}
+			if installupgrade.IsClientIncompatibility(check) {
+				check.Severity = proto.HubUpgradeSeverityWarning
+			}
 			for _, affected := range c.Affected {
 				if affected.Valid() {
 					check.Affected = append(check.Affected, affected)
@@ -182,7 +195,11 @@ func publicUpdateView(v updateView, lang i18n.Lang) updateView {
 	}
 	for i := range out.Busy {
 		// Only the count and a row identity are needed in the shared event. The authorized read can name the work.
-		out.Busy[i] = busyItem{SessionID: strconv.Itoa(i + 1), Title: su(lang, "broadcast_busy"), Code: v.Busy[i].Code}
+		out.Busy[i] = busyItem{SessionID: strconv.Itoa(i + 1), Title: su(lang, "broadcast_busy")}
+		switch code := v.Busy[i].Code; code {
+		case busyConversationTurn, busyConversationNeedsYou, busyMachineRedeploying:
+			out.Busy[i].Code = code
+		}
 	}
 	if l := v.Latest; l != nil {
 		out.Latest = &latestView{Version: publicUpdateVersion(l.Version), Build: l.Build, Released: l.Released,

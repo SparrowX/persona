@@ -1,11 +1,5 @@
-/**
- * Navigation Order, Visibility & Start Page Editor (`GET`/`PUT /api/v1/navigation`)
- * aligned with `web/src/views/settings/SidebarPages.tsx` and Android `SidebarNavigation.kt`.
- */
-
 import { LengthMetrics } from '@kit.ArkUI';
 import { Colors } from '../design/Colors';
-import { ButtonStyles } from '../design/Controls';
 import { PersonaSectionLabel, PersonaSheetHeader } from '../design/NormalizedPrimitives';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { tr, trError } from '../design/Strings';
@@ -21,12 +15,12 @@ import {
   canonicalSidebarPageKey,
   hasSidebarPagesChoices,
   normalizeNavigationOrderList,
-  orderNavigationKeys,
-  preserveReorderedNavigationKeys
+  orderNavigationKeys
 } from '../core/SidebarNavigation';
 import { ClientModel } from '../models/ClientModel';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
+import { SidebarLayoutSettings, sidebarPageTitle } from './SidebarLayoutSettings';
 
 @ComponentV2
 export struct NavigationOrderSheet {
@@ -51,26 +45,6 @@ export struct NavigationOrderSheet {
     return this.currentPages().hidden.some((item: string) => canonicalSidebarPageKey(item) === canon);
   }
 
-  private pageTitle(key: string): string {
-    if (!key) return tr('main_chat');
-    if (key.startsWith('p:')) {
-      const rest = key.slice(2);
-      const slash = rest.indexOf('/');
-      return slash > 0 && slash < rest.length - 1 ? rest.slice(slash + 1) : rest;
-    }
-    const k = canonicalSidebarPageKey(key);
-    if (k === 'persona') return tr('main_chat');
-    if (k === 'home') return tr('overview');
-    if (k === 'todos') return tr('todos');
-    if (k === 'health') return tr('phone_drawer_health');
-    if (k === 'routines') return tr('phone_drawer_schedules');
-    if (k === 'kb') return tr('knowledge');
-    if (k === 'machines') return tr('resources');
-    if (k === 'notifications') return tr('notif_center_title');
-    if (k === 'recordings') return tr('knowledge_kind_meetings');
-    return tr(k);
-  }
-
   private syncBadgeText(status: NavigationSyncStatus): string {
     if (status === 'synced') return tr('navigation_sync_synced');
     if (status === 'localOnly') return tr('navigation_sync_local_only');
@@ -83,57 +57,6 @@ export struct NavigationOrderSheet {
     if (status === 'synced') return Colors.positive;
     if (status === 'readOnly' || status === 'error') return Colors.danger;
     return Colors.secondary;
-  }
-
-  private movePage(key: string, delta: -1 | 1): void {
-    const canon = canonicalSidebarPageKey(key);
-    const keys = this.editableKeys();
-    const index = keys.indexOf(canon);
-    const nextIndex = index + delta;
-    if (index < 0 || nextIndex < 0 || nextIndex >= keys.length) return;
-    const reordered = keys.slice();
-    const temp = reordered[index];
-    reordered[index] = reordered[nextIndex];
-    reordered[nextIndex] = temp;
-    Haptics.selection();
-    const prev = this.currentPages();
-    const updated: SidebarPagesConfig = {
-      order: preserveReorderedNavigationKeys(normalizeNavigationOrderList(prev.order), reordered),
-      shown: normalizeNavigationOrderList(prev.shown),
-      hidden: normalizeNavigationOrderList(prev.hidden),
-      more: prev.more,
-      groups: prev.groups,
-      assign: prev.assign,
-      removed: prev.removed,
-      otherFields: prev.otherFields
-    };
-    const patch: NavigationPatchOptions = { pages: updated };
-    void this.model.saveNavigationPatch(patch);
-  }
-
-  private toggleVisibility(key: string, show: boolean): void {
-    const canon = canonicalSidebarPageKey(key);
-    if (!canon || canon === 'settings') return;
-    Haptics.selection();
-    const prev = this.currentPages();
-    const shown = normalizeNavigationOrderList(prev.shown).filter((item: string) => item !== canon);
-    const hidden = normalizeNavigationOrderList(prev.hidden).filter((item: string) => item !== canon);
-    if (show) shown.push(canon);
-    else hidden.push(canon);
-    const baseOrder = this.editableKeys();
-    const normalizedExisting = normalizeNavigationOrderList(prev.order);
-    const updated: SidebarPagesConfig = {
-      order: normalizedExisting.length ? preserveReorderedNavigationKeys(normalizedExisting, baseOrder) : baseOrder,
-      shown: shown,
-      hidden: hidden,
-      more: prev.more,
-      groups: prev.groups,
-      assign: prev.assign,
-      removed: prev.removed,
-      otherFields: prev.otherFields
-    };
-    const patch: NavigationPatchOptions = { pages: updated };
-    void this.model.saveNavigationPatch(patch);
   }
 
   private selectStartPage(key: string): void {
@@ -206,7 +129,7 @@ export struct NavigationOrderSheet {
                 .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                 .fontColor(Colors.link)
                 .constraintSize({ minHeight: Tokens.controlBar })
-                .enabled(!this.model.navigationSaving)
+                .enabled(!this.model.navigationSaving && !this.model.sidebarVisibilitySaving && this.model.navigationSyncStatus !== 'readOnly')
                 .onClick(() => this.resetLayout())
                 .id('navigation.order.reset')
             }
@@ -243,7 +166,7 @@ export struct NavigationOrderSheet {
               .flexShrink(1)
             Button({ type: ButtonType.Normal }) {
               Row({ space: 6 }) {
-                Text(this.pageTitle(this.model.startPageKey ? canonicalSidebarPageKey(this.model.startPageKey) : ''))
+                Text(sidebarPageTitle(this.model.startPageKey))
                   .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
                   .minFontScale(Tokens.typeMinScale('secondary'))
                   .maxFontScale(Tokens.typeMaxScale('secondary'))
@@ -258,7 +181,8 @@ export struct NavigationOrderSheet {
             .backgroundColor(Colors.control)
             .borderRadius(Tokens.radiusCapsule)
             .flexShrink(0)
-            .enabled(!this.model.navigationSaving && this.model.navigationSyncStatus !== 'readOnly')
+            .enabled(!this.model.navigationSaving && !this.model.sidebarVisibilitySaving && this.model.navigationSyncStatus !== 'readOnly')
+            .accessibilityText(tr('navigation_start_page_label') + ' · ' + sidebarPageTitle(this.model.startPageKey))
             .bindMenu(this.startPageMenu)
             .id('navigation.start_page.picker')
           }
@@ -268,87 +192,7 @@ export struct NavigationOrderSheet {
           .backgroundColor(Colors.sheetCard)
           .borderRadius(PhoneStyle.cardRadius)
 
-          PersonaSectionLabel({ text: tr('navigation_pages_section') })
-          Column() {
-            ForEach(this.editableKeys(), (key: string, idx: number) => {
-              if (idx > 0) {
-                Divider().strokeWidth(0.5).color(Colors.divider).margin({ left: 16 })
-              }
-              Row({ space: Tokens.spaceS }) {
-                Text(this.pageTitle(key))
-                  .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
-                  .minFontScale(Tokens.typeMinScale('bodyUi'))
-                  .maxFontScale(Tokens.typeMaxScale('bodyUi'))
-                  .fontColor(this.isHidden(key) ? Colors.secondary : Colors.ink)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
-
-                Button({ type: ButtonType.Circle }) {
-                  SymbolGlyph(Symbols.up).fontSize('14vp').fontColor([idx > 0 ? Colors.link : Colors.tertiary])
-                }
-                .width(36)
-                .height(36)
-                .padding(0)
-                .backgroundColor(Colors.control)
-                .responseRegion(ButtonStyles.touchRegion(36))
-                .enabled(idx > 0 && !this.model.navigationSaving && this.model.navigationSyncStatus !== 'readOnly')
-                .accessibilityText(tr('navigation_move_up').replace('{name}', this.pageTitle(key)))
-                .onClick(() => this.movePage(key, -1))
-                .id('navigation.page.up.' + key)
-
-                Button({ type: ButtonType.Circle }) {
-                  SymbolGlyph(Symbols.down).fontSize('14vp').fontColor([idx + 1 < this.editableKeys().length ? Colors.link : Colors.tertiary])
-                }
-                .width(36)
-                .height(36)
-                .padding(0)
-                .backgroundColor(Colors.control)
-                .responseRegion(ButtonStyles.touchRegion(36))
-                .enabled(idx + 1 < this.editableKeys().length && !this.model.navigationSaving && this.model.navigationSyncStatus !== 'readOnly')
-                .accessibilityText(tr('navigation_move_down').replace('{name}', this.pageTitle(key)))
-                .onClick(() => this.movePage(key, 1))
-                .id('navigation.page.down.' + key)
-
-                if (key === 'settings') {
-                  Text(tr('navigation_always_shown'))
-                    .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
-                    .minFontScale(Tokens.typeMinScale('caption'))
-                    .maxFontScale(Tokens.typeMaxScale('caption'))
-                    .fontColor(Colors.secondary)
-                    .padding({ left: 6, right: 6 })
-                    .id('navigation.page.locked.settings')
-                } else {
-                  Toggle({ type: ToggleType.Switch, isOn: !this.isHidden(key) })
-                    .selectedColor(Colors.positive)
-                    .enabled(!this.model.navigationSaving && this.model.navigationSyncStatus !== 'readOnly')
-                    .accessibilityText(this.pageTitle(key))
-                    .onChange((isOn: boolean) => {
-                      if (isOn === this.isHidden(key)) {
-                        this.toggleVisibility(key, isOn);
-                      }
-                    })
-                    .id('navigation.page.visible.' + key)
-                }
-              }
-              .width('100%')
-              .constraintSize({ minHeight: PhoneStyle.groupedRowHeight(this.env.fontScale) })
-              .padding({ left: 16, right: 16, top: 6, bottom: 6 })
-              .id('navigation.page.row.' + key)
-            }, (key: string) => key)
-          }
-          .width('100%')
-          .backgroundColor(Colors.sheetCard)
-          .borderRadius(PhoneStyle.cardRadius)
-          .clip(true)
-
-          Text(tr('navigation_order_footer'))
-            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
-            .minFontScale(Tokens.typeMinScale('caption'))
-            .maxFontScale(Tokens.typeMaxScale('caption'))
-            .fontColor(Colors.secondary)
-            .width('100%')
-            .padding({ left: 8, right: 8, bottom: 24 })
+          SidebarLayoutSettings({ model: this.model })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
@@ -366,7 +210,7 @@ export struct NavigationOrderSheet {
   @Builder startPageMenu() {
     Menu() {
       ForEach(this.startPageOptions(), (key: string) => {
-        MenuItem({ content: this.pageTitle(key) })
+        MenuItem({ content: sidebarPageTitle(key) })
           .selectIcon(true)
           .selected((this.model.startPageKey ? canonicalSidebarPageKey(this.model.startPageKey) : '') === key)
           .onClick(() => this.selectStartPage(key))

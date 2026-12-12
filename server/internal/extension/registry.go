@@ -575,6 +575,34 @@ func (r *Registry) HubScopeGranted(id, scope string) bool {
 	return p != nil && p.Record.Enabled && p.Problem == "" && slices.Contains(p.Record.Granted.Hub, scope)
 }
 
+// GrantedSettingStrings are the strings in the top-level list setting key (the schema's default where the user saved
+// none) of every enabled, compatible extension the user granted scope by name (HubScopeGranted), sorted, each once. A
+// value that is not a list of strings counts as none.
+func (r *Registry) GrantedSettingStrings(scope, key string) []string {
+	type held struct {
+		schema *Schema
+		raw    json.RawMessage
+	}
+	var granted []held
+	r.mu.Lock()
+	for _, p := range r.extensions {
+		if p.Record.Enabled && p.Problem == "" && slices.Contains(p.Record.Granted.Hub, scope) {
+			granted = append(granted, held{p.Schema, slices.Clone(p.Record.Config)})
+		}
+	}
+	r.mu.Unlock()
+	var out []string
+	for _, g := range granted {
+		var settings map[string]json.RawMessage
+		var list []string
+		if json.Unmarshal(g.schema.Effective(g.raw), &settings) == nil && json.Unmarshal(settings[key], &list) == nil {
+			out = append(out, list...)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // SendsAsUser says whether extension id, enabled and compatible, has a connector contribution with this id that
 // declares sends_as_user (ConnectorItem.SendsAsUser). It reads the live record under the registry lock, like
 // HubScopeAllowed, and the manifest as installed (Full: what the user agreed to), not the one without the contributions

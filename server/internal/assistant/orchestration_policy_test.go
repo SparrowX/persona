@@ -318,6 +318,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 				"reason":     "Waiting for scheduled deploy window",
 				"evidence": map[string]any{
 					"kind":       "date",
+					"url":        "https://example.com/releases/window",
 					"target":     until,
 					"wake":       "scheduled deploy window opens",
 					"next_actor": nextActorExternal,
@@ -591,6 +592,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 			"reason":     "Still waiting",
 			"evidence": map[string]any{
 				"kind":       "date",
+				"url":        "https://example.com/releases/window",
 				"target":     until,
 				"wake":       "scheduled deploy window opens",
 				"next_actor": nextActorExternal,
@@ -863,6 +865,7 @@ func TestOrchestrationPolicyReparkRemainingBudget(t *testing.T) {
 			"reason":     "Waiting for scheduled deploy window",
 			"evidence": map[string]any{
 				"kind":       "date",
+				"url":        "https://example.com/releases/window",
 				"target":     until,
 				"wake":       "scheduled deploy window opens",
 				"next_actor": nextActorExternal,

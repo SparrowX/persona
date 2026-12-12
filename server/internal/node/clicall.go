@@ -557,7 +557,7 @@ type assistantPrepareState struct {
 	connectors        []string
 	workGuide         bool
 	workGuideFeatures nodeproto.WorkGuideFeatures
-	settingsV2        bool
+	settingsSkill     bool
 	clis              map[string]string // command name → connector id
 	mcpMounts         assistantwire.AssistantMCPMounts
 	// trackKind is the kind of the directory's track as the manager last said it (assistant.prepare track_kind):
@@ -1217,7 +1217,7 @@ func (n *Node) skillSelection(cwd string) assistantskills.Selection {
 		state.workGuide = assistantskills.WorkGuideInstalled(filepath.Join(cwd, ".claude", "skills"))
 	}
 	return assistantskills.Selection{Connectors: slices.Clone(state.connectors), WorkGuide: state.workGuide,
-		WorkGuideFeatures: state.workGuideFeatures, SettingsV2: state.settingsV2}
+		WorkGuideFeatures: state.workGuideFeatures, SettingsSkill: state.settingsSkill}
 }
 
 // syncRuntimeSkillDir refreshes one runtime's native skills when an Assistant starts.

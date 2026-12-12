@@ -85,6 +85,9 @@ struct ClaudeSettingsView: View {
             // `.id(ref)` drops the previous computer's rows, input and busy at once; without it Block / Unblock
             // would build a list from the old state and send it to the computer just picked (#9276).
             if agent == .claude, !machineID.isEmpty { ClaudeDirsSection(ref: ref).id(ref) }
+            if agent == .agy, !machineID.isEmpty, let api = requestScope.api(model) {
+                AgySchedulingSection(machine: ref, api: api).id(ref)
+            }
         }
         .themedPage()
         .detailTitle(agent.title)

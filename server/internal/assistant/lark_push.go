@@ -2,11 +2,13 @@ package assistant
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/feishutier"
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -23,29 +25,29 @@ func (s *Service) feishuPush(machine, session, title, body string) {
 func (s *Service) feishuPushKeyed(ctx context.Context, machine, session, title, body, key string) error {
 	return s.feishuPushTold(ctx, machine, session, title, body, key, nil)
 }
-func (s *Service) feishuPushTold(ctx context.Context, machine, session, title, body, key string, r *copyReport) error {
+func (s *Service) feishuPushTold(ctx context.Context, machine, session, title, body, key string, r *pushgrade.CopyReport) error {
 	return s.feishuPushToldFor(ctx, "", machine, session, title, body, key, r)
 }
-func (s *Service) feishuPushToldFor(ctx context.Context, notifID, machine, session, title, body, key string, r *copyReport) error {
+func (s *Service) feishuPushToldFor(ctx context.Context, notifID, machine, session, title, body, key string, r *pushgrade.CopyReport) error {
 	if s.larkAbsent() {
-		r.skipped(channel.Feishu)
+		r.Skipped(channel.Feishu)
 		return nil
 	}
 	started := false
 	to := assistantwire.SessionRef{MachineID: machine, SessionID: session}
 	receipt := assistantwire.LarkPushCopy{
-		Started: func() { started = true; r.going(pushCopy{channel: channel.Feishu}) },
+		Started: func() { started = true; r.Going(pushgrade.Copy{Channel: channel.Feishu}) },
 		Delivered: func() {
 			s.markPushed(channel.Feishu, machine, session)
 			s.markNotificationFeishuCopied(notifID)
-			r.went(channel.Feishu, nil)
+			r.Went(channel.Feishu, nil)
 		},
 	}
 	err := s.larkModule().PushKeyed(ctx, to, title, body, key, receipt)
 	if started {
-		r.went(channel.Feishu, errNoCopy) // ignored if the first card already landed
+		r.Went(channel.Feishu, errors.New("nothing was sent")) // ignored if the first card already landed
 	} else {
-		r.going() // an on but unready bot has no copy in the report
+		r.Going() // an on but unready bot has no copy in the report
 	}
 	return err
 }

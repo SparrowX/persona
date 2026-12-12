@@ -911,7 +911,7 @@ export function TouchReplyBar({ text = "", copy, menuOpen, onMore, ts, itemId, i
         <Icon name="more" size={14} />
       </button>
       {ts && <span data-latest-time className="-ml-3 text-xs whitespace-nowrap text-ink-3 tabular-nums">{clock(ts)}</span>}
-      {usage && showTurnUsage && <TurnUsage usage={usage} ms={usageMs} ttftMs={ttftMs} persona={persona} model={model} onPriced={onPriced} touch />}
+      {usage && showTurnUsage && <TurnUsage usage={usage} ms={usageMs} ttftMs={ttftMs} persona={persona} model={model} onPriced={onPriced} touch variant={placements.turnUsageVariant} />}
     </div>
   );
 }
@@ -1202,7 +1202,7 @@ export function ReplyBar({ text, copy, plain, ts, itemId, isUser, pick, more: ac
           {time}
         </time>
       )}
-      {usage && showTurnUsage && <TurnUsage usage={usage} ms={usageMs} ttftMs={ttftMs} persona={persona} model={model} onOpen={setCard} onPriced={onPriced} />}
+      {usage && showTurnUsage && <TurnUsage usage={usage} ms={usageMs} ttftMs={ttftMs} persona={persona} model={model} onOpen={setCard} onPriced={onPriced} variant={placements?.turnUsageVariant} />}
       {menu &&
         // ui-placement-ok: renders the projected footer overflow
         <Menu anchor={menu} onClose={() => setMenu(null)} items={more} width={more.some((a) => a.hint) ? 200 : 184} />}

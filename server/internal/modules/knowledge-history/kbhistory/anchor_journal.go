@@ -45,6 +45,7 @@ type historyAnchorDelta struct {
 	UpdatedAt time.Time                     `json:"updated_at"`
 	Done      bool                          `json:"done,omitempty"`
 	Since     time.Time                     `json:"since,omitzero"`
+	LocalSeed *historyLocalAnchorSeed       `json:"local_seed,omitempty"`
 	Years     []historyAnchorYear           `json:"years,omitempty"`
 	Anchors   []connectorwire.HistoryAnchor `json:"anchors,omitempty"`
 }
@@ -160,6 +161,10 @@ func (c *historyAnchorsCache) applyDelta(d historyAnchorDelta) {
 	c.Done = d.Done
 	c.Since = d.Since
 	c.UpdatedAt = d.UpdatedAt
+	if d.LocalSeed != nil {
+		cp := *d.LocalSeed
+		c.LocalSeed = &cp
+	}
 	for _, y := range d.Years {
 		i := slices.IndexFunc(c.Years, func(old historyAnchorYear) bool { return old.Year == y.Year })
 		if i >= 0 {
@@ -256,11 +261,17 @@ func saveHistoryAnchors(data, source string, c *historyAnchorsCache, now time.Ti
 		return err
 	}
 
+	var seed *historyLocalAnchorSeed
+	if c.LocalSeed != nil {
+		cp := *c.LocalSeed
+		seed = &cp
+	}
 	d := historyAnchorDelta{
 		V:         historyAnchorDeltaVersion,
 		UpdatedAt: c.UpdatedAt,
 		Done:      c.Done,
 		Since:     c.Since,
+		LocalSeed: seed,
 		Years:     c.changedYears(),
 		Anchors:   c.pendingAnchors,
 	}

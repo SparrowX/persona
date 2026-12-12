@@ -32,6 +32,7 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/settingshape"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
@@ -63,7 +64,8 @@ const settingsFresh = 5 * time.Second
 // modelSettings are the settings in effect as the models read them (settingsView).
 func (s *Service) modelSettings(ctx context.Context) models.SettingsView {
 	v := s.settings(ctx)
-	return models.NewSettingsView(v.MachineID, v.Main, v.mainRouteMachine(), v.Launcher, v.DefaultPermissionMode, v.LimitFallbacks, v.collaborationRolesOn())
+	return models.NewSettingsView(v.MachineID, v.Main, v.mainRouteMachine(), v.Launcher, v.DefaultPermissionMode, v.LimitFallbacks, v.collaborationRolesOn()).
+		WithAutomaticLimitFallbacks(autonomy.LimitFallbacksAuto(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks))
 }
 
 // savedLauncher is the main chat's launcher as saved ("": none); false while the settings cannot be read.
@@ -563,11 +565,14 @@ type FormerMain struct {
 	Until     time.Time `json:"until"`
 }
 
+type storedSettings = settingshape.Preserving[Settings]
+type settingsWriter func(context.Context, Store, storedSettings) error
+
 // settingsBook keeps the settings read last (with no database: the only copy).
 type settingsBook struct {
 	change      sync.Mutex // one change at a time
 	mu          sync.Mutex
-	cached      *Settings
+	cached      *storedSettings
 	at          time.Time
 	gen         uint64 // counts the changes saved: a read begun before one does not replace what it saved
 	mcpLanguage string
@@ -579,37 +584,61 @@ type settingsBook struct {
 
 // savedSettings are the settings as saved (zero when never written); false when they could not be read.
 func (s *Service) savedSettings(ctx context.Context) (Settings, bool) {
+	record, ok := s.savedProfile(ctx, false)
+	return record.Value(), ok
+}
+
+func (s *Service) savedProfile(ctx context.Context, refresh bool) (storedSettings, bool) {
 	b := &s.prefs
 	st := s.store()
 	b.mu.Lock()
+	if refresh {
+		b.at = time.Time{}
+	}
 	if b.cached != nil && (st == nil || time.Since(b.at) < settingsFresh) {
-		v := *b.cached
+		record := *b.cached
 		b.mu.Unlock()
-		return v, true
+		return record, true
 	}
 	gen := b.gen
 	b.mu.Unlock()
-	var v Settings
+	var record storedSettings
 	if st != nil {
 		var err error
+		var digest *int
 		if attention, ok := st.(attentionPreferenceStore); ok {
-			v.attentionDigest, err = attention.SettingsWithAttentionDigest(ctx, settingsKey, &v)
+			digest, err = attention.SettingsWithAttentionDigest(ctx, settingsKey, &record)
 		} else {
-			_, err = st.Setting(ctx, settingsKey, &v)
+			_, err = st.Setting(ctx, settingsKey, &record)
 		}
 		if err != nil {
 			s.logf("assistant: settings: %v", err)
-			return Settings{}, false
+			return storedSettings{}, false
+		}
+		if digest != nil {
+			profile := record.Value()
+			profile.attentionDigest = digest
+			record = record.With(profile)
 		}
 	}
 	b.mu.Lock()
 	if b.gen == gen { // no change was saved meanwhile (else what this read is older than what is cached)
-		b.cached, b.at = &v, time.Now()
+		b.cached, b.at = &record, time.Now()
 	} else if b.cached != nil {
-		v = *b.cached
+		record = *b.cached
 	}
 	b.mu.Unlock()
-	return v, true
+	return record, true
+}
+
+// cachedSettingsRead returns the last in-memory Settings snapshot without DB or hub RPC.
+func (s *Service) cachedSettingsRead() (Settings, bool) {
+	s.prefs.mu.Lock()
+	defer s.prefs.mu.Unlock()
+	if s.prefs.cached == nil {
+		return Settings{}, false
+	}
+	return s.prefs.cached.Value(), true
 }
 
 // updateSettings changes the saved settings with fn (which may refuse) and saves them.
@@ -625,22 +654,20 @@ func (s *Service) updateSettingsChecked(ctx context.Context, fn func(*Settings) 
 
 // updateSettingsSave is updateSettings with an optional atomic writer for state that must change with the settings.
 // The ordinary path still writes only the assistant setting; a custom writer receives the store and complete value.
-func (s *Service) updateSettingsSave(ctx context.Context, fn func(*Settings) error, save func(context.Context, Store, Settings) error) (Settings, error) {
+func (s *Service) updateSettingsSave(ctx context.Context, fn func(*Settings) error, save settingsWriter) (Settings, error) {
 	return s.updateSettingsSaveChecked(ctx, fn, save, nil)
 }
 
 // updateSettingsSaveChecked composes the optional freshly-read-state check and atomic writer under one settings lock.
-func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settings) error, save func(context.Context, Store, Settings) error, check func(Settings) error) (Settings, error) {
+func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settings) error, save settingsWriter, check func(Settings) error) (Settings, error) {
 	b := &s.prefs
 	b.change.Lock()
 	defer b.change.Unlock()
-	b.mu.Lock()
-	b.at = time.Time{} // read them again
-	b.mu.Unlock()
-	v, ok := s.savedSettings(ctx)
+	record, ok := s.savedProfile(ctx, true)
 	if !ok {
 		return Settings{}, errAssistantSettingsUnread
 	}
+	v := record.Value()
 	if check != nil {
 		if err := check(v); err != nil {
 			return Settings{}, err
@@ -659,23 +686,22 @@ func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settin
 	if proto.IsExternalLauncher(v.Launcher) {
 		return Settings{}, i18n.Err("external-adapter.purpose_unsupported")
 	}
-	st := s.store()
-	if st == nil && save != nil {
-		return Settings{}, errors.New("no database on this hub")
-	}
-	if st != nil {
+	record = record.With(v)
+	if st := s.store(); st != nil {
 		var err error
 		if save != nil {
-			err = save(ctx, st, v)
+			err = save(ctx, st, record)
 		} else {
-			err = st.PutSetting(ctx, settingsKey, v)
+			err = st.PutSetting(ctx, settingsKey, record)
 		}
 		if err != nil {
 			return Settings{}, err
 		}
+	} else if save != nil {
+		return Settings{}, errors.New("no database on this hub")
 	}
 	b.mu.Lock()
-	b.cached, b.at = &v, time.Now()
+	b.cached, b.at = &record, time.Now()
 	b.gen++
 	b.mu.Unlock()
 	if before.Changed(mcpSettings(v)) {
@@ -1024,14 +1050,7 @@ func (s *Service) settingsLastGood(ctx context.Context) (Settings, bool) {
 		return v, true
 	}
 	rejectTodoListCache(ctx)
-	s.prefs.mu.Lock()
-	cached := s.prefs.cached // a save during the failed read may already have put newer settings here
-	var v Settings
-	if cached != nil {
-		v = *cached
-	}
-	s.prefs.mu.Unlock()
-	return v, cached != nil
+	return s.cachedSettingsRead()
 }
 
 // ensureSettingsReadable lets channel entry points retry a cold read failure. An empty store is a valid profile.
@@ -1881,7 +1900,7 @@ func (s *Service) assistantDefaultLauncher(ctx context.Context) string {
 	var v Settings
 	s.prefs.mu.Lock()
 	if s.prefs.cached != nil && (s.store() == nil || time.Since(s.prefs.at) < settingsFresh) {
-		v = *s.prefs.cached
+		v = s.prefs.cached.Value()
 		s.prefs.mu.Unlock()
 		return s.effective(ctx, v).Launcher
 	}

@@ -10,9 +10,6 @@ import (
 )
 
 func TestFitHeaderThumbnail(t *testing.T) {
-	if UIVersion != 16 {
-		t.Fatalf("UIVersion = %d, want 16", UIVersion)
-	}
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "schema", "extension", "examples", "View.v16-header-thumbnail.json"))
 	if err != nil {
 		t.Fatal(err)

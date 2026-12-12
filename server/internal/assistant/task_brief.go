@@ -484,12 +484,12 @@ func (tb *taskBrief) estimateDueToldAt() *time.Time {
 	return told
 }
 
-// roundFor names the current task_plan round on t. A manual reopen starts a new measurement from ReopenedAt;
-// a task_plan continuation has a later dispatch event and therefore already has a new round.
-func (tb *taskBrief) roundFor(t Todo) (id string, start time.Time, ok bool) {
+// RoundFor names the current task_plan round on the to-do todoID. A manual reopen starts a new measurement from
+// reopenedAt; a task_plan continuation has a later dispatch event and therefore already has a new round.
+func (tb *taskBrief) RoundFor(todoID string, reopenedAt *time.Time) (id string, start time.Time, ok bool) {
 	for i := len(tb.st.Log) - 1; i >= 0; i-- {
 		e := tb.st.Log[i]
-		if e.Kind != briefEventDispatch || e.Todo != t.ID || e.RoundID == "" {
+		if e.Kind != briefEventDispatch || e.Todo != todoID || e.RoundID == "" {
 			continue
 		}
 		id, start = e.RoundID, e.At
@@ -498,15 +498,15 @@ func (tb *taskBrief) roundFor(t Todo) (id string, start time.Time, ok bool) {
 	if id == "" {
 		return "", time.Time{}, false
 	}
-	if t.ReopenedAt != nil && t.ReopenedAt.After(start) {
-		start = t.ReopenedAt.UTC()
+	if reopenedAt != nil && reopenedAt.After(start) {
+		start = reopenedAt.UTC()
 		id += "@reopened:" + start.Format(time.RFC3339Nano)
 	}
 	return id, start, true
 }
 
-// completionFor is this round's first active completion report, nil when it has none.
-func (tb *taskBrief) completionFor(roundID, todoID string) *BriefEvent {
+// CompletionFor is this round's first active completion report, nil when it has none.
+func (tb *taskBrief) CompletionFor(roundID, todoID string) *BriefEvent {
 	for i := len(tb.st.Log) - 1; i >= 0; i-- {
 		e := &tb.st.Log[i]
 		if e.Kind == briefEventCompletion && e.RoundID == roundID && e.Todo == todoID {
@@ -743,9 +743,9 @@ func (s *Service) taskLineage(id string) []LineageStep {
 // each brief with their links, and the conversations each brief names. Reading them for every to-do would read every
 // link n times (#5995).
 type briefLinks struct {
-	of    map[string]string                   // brief id by to-do id
-	on    map[string]map[string]taskBriefLink // the links on a brief, by brief id and to-do id
-	convs map[string][]string                 // conversations referenced by each brief (record, request, log)
+	Of    map[string]string                   // brief id by to-do id
+	On    map[string]map[string]taskBriefLink // the links on a brief, by brief id and to-do id
+	Convs map[string][]string                 // conversations referenced by each brief (record, request, log)
 }
 
 func briefConversationsOf(rec briefRecord, log []BriefEvent) []string {
@@ -779,22 +779,22 @@ func (s *Service) briefLinksNow() briefLinks {
 	defer b.mu.Unlock()
 	b.init()
 	out := briefLinks{
-		of:    make(map[string]string, len(b.links)),
-		on:    map[string]map[string]taskBriefLink{},
-		convs: map[string][]string{},
+		Of:    make(map[string]string, len(b.links)),
+		On:    map[string]map[string]taskBriefLink{},
+		Convs: map[string][]string{},
 	}
 	for todo, l := range b.links {
-		out.of[todo] = l.Brief
+		out.Of[todo] = l.Brief
 		if l.Brief == "" {
 			continue
 		}
-		on := out.on[l.Brief]
+		on := out.On[l.Brief]
 		if on == nil {
 			on = map[string]taskBriefLink{}
-			out.on[l.Brief] = on
+			out.On[l.Brief] = on
 			if tb := b.briefs[l.Brief]; tb != nil {
 				if cs := briefConversationsOf(tb.rec, tb.st.Log); len(cs) > 0 {
-					out.convs[l.Brief] = cs
+					out.Convs[l.Brief] = cs
 				}
 			}
 		}
@@ -886,7 +886,7 @@ func (s *Service) withBriefFrom(t Todo, links briefLinks) Todo {
 	if v, ok := s.briefOfTodo(t.ID); ok {
 		t.Brief = &v
 		t = withoutRequestEcho(t, v)
-		t.Lineage = s.lineageOf(t.ID, links.on[links.of[t.ID]])
+		t.Lineage = s.lineageOf(t.ID, links.On[links.Of[t.ID]])
 	}
 	return t
 }
@@ -1172,7 +1172,7 @@ func (s *Service) changeBriefLocked(ctx context.Context, id string, change func(
 // goal, its notes as the prompt at hand-over (not the owner's words), when it was made, its conversation and its
 // ledger's criteria. Nothing else is invented, and it is marked reconstructed.
 func (s *Service) ensureTaskBrief(ctx context.Context, t Todo) (TaskBrief, error) {
-	if v, ok := s.briefOfTodo(t.ID); ok {
+	if v, ok := s.committedBriefOfTodo(t.ID); ok {
 		return v, nil
 	}
 	rec := briefRecord{CreatedAt: t.CreatedAt, StartedBy: briefByUnknown, Conversation: t.Origin, Goal: t.Title,
@@ -1183,7 +1183,7 @@ func (s *Service) ensureTaskBrief(ctx context.Context, t Todo) (TaskBrief, error
 	if _, err := s.putTaskBrief(ctx, rec, t.ID); err != nil {
 		return TaskBrief{}, err
 	}
-	v, _ := s.briefOfTodo(t.ID) // the one it is on now: another call may have linked it first
+	v, _ := s.committedBriefOfTodo(t.ID) // the one it is on now: another call may have linked it first
 	return v, nil
 }
 
@@ -1218,16 +1218,6 @@ func ownerAsked(b TaskBrief) bool {
 }
 
 // ---- who asked ----
-
-// toolCallerKey carries the conversation a model's tool call came from (Tool), for what is made deep inside a tool to
-// say who asked for it. The hub's own calls of a tool (runTool) carry none.
-type toolCallerKey struct{}
-
-type toolCaller struct{ machine, conversation string }
-
-func withToolCaller(ctx context.Context, machine, conversation string) context.Context {
-	return context.WithValue(ctx, toolCallerKey{}, toolCaller{machine, conversation})
-}
 
 // briefOrigin is who started the work conversation is handing out now, read off that conversation on machine: the
 // latest message in it decides. One the owner wrote is the request, verbatim. One Persona or another conversation put

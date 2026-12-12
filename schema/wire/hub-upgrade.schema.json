@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "hub-upgrade.schema.json",
   "title": "Hub controlled update status",
-  "description": "The public upgrade member of Hub update HTTP responses and hub_update events. It carries typed findings and coarse progress for the Hub owner.",
+  "description": "The upgrade member of Hub update HTTP responses and hub_update events. Device details are restricted to full-access HTTP responses.",
   "x-out": {
     "go": "server/internal/proto/hub_upgrade_gen.go",
     "ts": "web/src/lib/hub-upgrade-wire.ts"
@@ -85,6 +85,28 @@
         "next_step": {"$ref": "#/$defs/HubUpgradeNextStep"}
       }
     },
+    "HubUpgradeRisk": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "A hard block forbids installation. A client warning pauses automatic installation and requires explicit confirmation, not just can_update.",
+      "enum": ["client_compat_warning", "hard_block"]
+    },
+    "HubUpgradeClient": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One incompatible app, from a live connection or its last observation. Full-access HTTP only.",
+      "required": ["online", "previously_incompatible", "collapsed"],
+      "properties": {
+        "name": {"type": "string"},
+        "platform": {"type": "string"},
+        "version": {"type": "string"},
+        "build": {"type": "string"},
+        "online": {"type": "boolean"},
+        "last_seen": {"type": "string"},
+        "previously_incompatible": {"type": "boolean"},
+        "collapsed": {"type": "boolean"}
+      }
+    },
     "HubUpgradeStatus": {
       "type": "object",
       "additionalProperties": false,
@@ -93,6 +115,10 @@
         "epoch": {"$ref": "#/$defs/HubUpgradeEpoch"},
         "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "candidate_id": {"$ref": "#/$defs/HubUpgradeCandidateID"},
+        "risk": {"$ref": "#/$defs/HubUpgradeRisk"},
+        "newly_incompatible_count": {"type": "integer", "minimum": 0},
+        "previously_incompatible_count": {"type": "integer", "minimum": 0},
+        "affected_clients": {"type": "array", "items": {"$ref": "#/$defs/HubUpgradeClient"}},
         "checks": {"type": "array", "items": {"$ref": "#/$defs/HubUpgradeCheck"}},
         "attempt": {"$ref": "#/$defs/HubUpgradeAttempt"}
       }

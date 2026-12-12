@@ -86,7 +86,7 @@ class QuietTasksUiTest {
     private val waiting = Todo("limit", "Wait out the limit", origin = "main", createdAt = at, updatedAt = at,
         agents = listOf(TodoAgent("desk", "limit", linkedAt = at)))
     private val finished = Todo("done", "Rename the button", origin = "main", doneAt = at, createdAt = at, updatedAt = at)
-    private val receipt = FeedItem("receipt", "main", at, "receipt", "done", buildJsonObject { put("summary", "Renamed the button") })
+    private val receipt = FeedItem("receipt", "main", at, "receipt", "done", body = buildJsonObject { put("summary", "Renamed the button") })
     private val handoffs = listOf(
         AgentHandoff("cut", "Rewrite the intro", HandoffWake.Created, machineId = "desk", sessionId = "cut", todoId = "cut"),
         AgentHandoff("failed", "Publish the notes", HandoffWake.Created, todoId = "failed", failure = "rpc: connection closed"),

@@ -15,6 +15,10 @@ type SnapshotRole struct {
 	Handle, Name, Description      string
 	Launcher, Model, Effort, Speed string
 	FallbackModels                 []string
+	// Readonly is the role's hard read-only contract; DelegationMode is "always" when its work should be handed to
+	// an Agent on it rather than done in the conversation ("prefer", the default, is left out of the snapshot).
+	Readonly       bool
+	DelegationMode string
 }
 
 func snapshotFallbackModels(cands []assistantwire.TierCandidate, includeExecution bool) []string {
@@ -71,6 +75,7 @@ func (out *Snapshot) SetRoleCatalog(profile assistantwire.ModelProfile, defaultR
 			Handle: handle, Name: display, Description: textfmt.Clip(textfmt.OneLine(tier.Description), 100),
 			Launcher: textfmt.Clip(textfmt.OneLine(binding.Launcher), 32), Model: textfmt.Clip(textfmt.OneLine(binding.Model), 44),
 			Effort: binding.Effort, Speed: binding.Speed, FallbackModels: snapshotFallbackModels(tier.List(), true),
+			Readonly: tier.Readonly, DelegationMode: textfmt.OneLine(tier.Delegation()),
 		})
 	}
 }

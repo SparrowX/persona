@@ -47,12 +47,3 @@ func hostDirsOf(list func() []Device) func(machine, dir string) bool {
 		return dispatchmatch.HostDir(dir, h[0], h[1])
 	}
 }
-
-// sharedWorkDir: a and b are one working directory or one inside the other (dirsOverlap), and neither is a host
-// directory (isHost tells, for a's and b's machines).
-func sharedWorkDir(isHost func(machine, dir string) bool, machineA, a, machineB, b string) bool {
-	return dispatchmatch.DirsOverlap(a, b) && !isHost(machineA, a) && !isHost(machineB, b)
-}
-
-// homelessHostDir is hostDir for a directory whose machine's home is unknown.
-func homelessHostDir(_, dir string) bool { return dispatchmatch.HostDir(dir, "", "") }

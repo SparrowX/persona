@@ -60,7 +60,6 @@ interface AssistantState extends AgentAutoNamingState, AutoCompactProfile, Todos
   dictation_transcription_extension?: string;
   dictation_transcription_ready?: boolean;
   manager?: string;
-  todos_v2?: boolean;
   default_permission_mode?: string;
   readonly_mode?: "sandbox" | "prompt";
   machine_id?: string;

@@ -78,6 +78,15 @@ func TestClassifyCardAnswerTurn(t *testing.T) {
 			want: CardAnswerReadOnly,
 		},
 		{
+			name: "pre_tool_text_then_task_list_without_reply",
+			items: []proto.Item{
+				{Role: "assistant", Kind: proto.KindText, Text: "Let me check."},
+				{Role: "assistant", Kind: proto.KindToolUse, ToolName: "mcp__persona__task_list", ToolUseID: "r1"},
+				{Role: "user", Kind: proto.KindToolResult, ToolUseID: "r1", Text: "[]"},
+			},
+			want: CardAnswerReadOnly,
+		},
+		{
 			name: "folded_supervision_finish_then_placeholder",
 			items: []proto.Item{
 				{Role: "assistant", Kind: proto.KindToolUse, ToolName: "persona_tool_call", ToolUseID: "r1", ToolInput: []byte(`{"name":"supervision_finish","arguments":{"visibility":"silent"}}`)},

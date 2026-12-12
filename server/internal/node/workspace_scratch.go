@@ -171,8 +171,13 @@ func (n *Node) prepareScratchWorkspace(ctx context.Context, req nodeproto.Scratc
 }
 
 func checkManagedScratchContainer(path, label string) error {
+	return checkManagedContainer(path, label, "scratch_path_unsafe")
+}
+
+// checkManagedContainer is the shared directory-safety core for scratch and Space task workspaces.
+func checkManagedContainer(path, label, code string) error {
 	if err := managedworkspace.NoLinks(path); err != nil {
-		return refusal("scratch_path_unsafe", fmt.Sprintf("%s contains a symbolic link or invalid path", label), nil)
+		return refusal(code, fmt.Sprintf("%s contains a symbolic link or invalid path", label), nil)
 	}
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -182,7 +187,7 @@ func checkManagedScratchContainer(path, label string) error {
 		return fmt.Errorf("inspect %s: %w", label, err)
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-		return refusal("scratch_path_unsafe", fmt.Sprintf("%s is not a real directory", label), nil)
+		return refusal(code, fmt.Sprintf("%s is not a real directory", label), nil)
 	}
 	return nil
 }

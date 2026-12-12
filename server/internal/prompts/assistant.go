@@ -168,18 +168,6 @@ func RenderAssistantHealthClaudeMD(d AssistantHealthClaudeMD) string {
 	return render("assistant/health_claude_md", d)
 }
 
-// Render is RenderAssistantHealthClaudeMD(d): the full form, as nodes without the persona-views skill use it.
-func (d AssistantHealthClaudeMD) Render() string { return RenderAssistantHealthClaudeMD(d) }
-
-// RenderAssistantHealthClaudeMDVariants renders the Health space's full CLAUDE.md and its views-guide variant, which
-// the node uses in place of the full one only once the persona-views skill is ready in the Health directory.
-func RenderAssistantHealthClaudeMDVariants(d AssistantHealthClaudeMD) (full, views string) {
-	d.ViewsSkill = false
-	full = RenderAssistantHealthClaudeMD(d)
-	d.ViewsSkill = true
-	return full, RenderAssistantHealthClaudeMD(d)
-}
-
 // AssistantGuestClaudeMD is a guest conversation's CLAUDE.md (docs/assistant/assistant.md ("Guest conversations")).
 type AssistantGuestClaudeMD struct {
 	Owner     string // An empty name uses the generic user label.
@@ -292,6 +280,12 @@ type SnapshotAsked struct {
 	TodoID   string
 	Question string
 	At       time.Time
+	// AskerMachine/Asker are the asking conversation (not shown); Mine: the snapshot is that conversation's, the one that
+	// judges whether the question was answered or overtaken (#18759). UserSince: the owner wrote in the asking
+	// conversation after it was asked; Irreversible: asked as a decision that cannot be undone, so closing it takes the
+	// owner's confirmation.
+	AskerMachine, Asker           string
+	Mine, UserSince, Irreversible bool
 }
 
 // SnapshotRoutine is a daily scheduled task (morning brief, evening brief…): its rule, and how its last run went (LastAt zero: it never
@@ -353,12 +347,6 @@ type SnapshotTask struct {
 	OriginID, OriginTitle, OriginLink string
 	// SupervisedElsewhere marks a task supervised by another conversation, shown read-only in the main overview.
 	SupervisedElsewhere bool
-}
-
-// SnapshotAfter describes a to-do's prerequisite wait when no Agent is attached.
-type SnapshotAfter struct {
-	Ready                  bool
-	Cancelled, StartFailed int
 }
 
 // SnapshotOwner is whose a task in the snapshot is, never rendered: the conversation that handed it out (its todo's
@@ -1002,6 +990,8 @@ type SuperviseEntry struct {
 	AgentSendIncomplete bool
 	// DriftCheck carries a read-only [Drift Check] advisory block attached in model_led supervision.
 	DriftCheck string
+	// DeliveryEvidence carries the automatic PR/gate/commit verification summary for review and done-report signals.
+	DeliveryEvidence string
 }
 
 // SuperviseTodoReady describes an open, unstarted to-do whose prerequisites are settled.
@@ -1022,11 +1012,6 @@ type SupervisePrerequisite struct {
 	Title     string
 	Reason    string // "done", "pr_merged", "user_check", "cancelled", "start_failed", or empty while unresolved
 	MergedPRs []string
-}
-
-// NeedsAttention reports a terminal outcome that leaves the dependency blocked.
-func (p SupervisePrerequisite) NeedsAttention() bool {
-	return p.Reason == ParentCloseoutOutcomeCancelled || p.Reason == ParentCloseoutOutcomeStartFailed
 }
 
 // SuperviseLastReview is a task's last task_review as a Fresh supervision message repeats it: the verdict, when (local

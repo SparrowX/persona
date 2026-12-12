@@ -35,7 +35,7 @@ const (
 )
 
 // Copy is one chat channel a notify_user copy goes to, as the answer needs it: an alias of the anonymous shape, since
-// it is the copy report's own words (channels_copies.go) and no concept of its own.
+// it is the copy report's own words (copies.go) and no concept of its own.
 type Copy = struct {
 	Channel string // a channel id ("feishu" for the Feishu bot, or an extension channel's id)
 	Name    string // an extension channel's name; the Feishu bot is named in the answer's language

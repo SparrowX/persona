@@ -19,6 +19,7 @@ func TestArchiveEndsDirection(t *testing.T) {
 			s, _ := directionRouteEnv(t, "side1", "side2")
 			ctx := t.Context()
 			setSettings(t, s, func(v *Settings) { v.Leaders = []string{"side1", "side2"} })
+			readBack := probeProfileWrite(t, s.store())
 			path := "/api/v1/assistant/conversations/side1"
 			if w := serve(s, "DELETE", path, `{"machine_id":"server"}`); w.Code != 400 {
 				t.Fatalf("delete active direction: %d %s", w.Code, w.Body)
@@ -30,7 +31,7 @@ func TestArchiveEndsDirection(t *testing.T) {
 			} else if w := serve(s, "POST", path+"/archive", ""); w.Code != 200 {
 				t.Fatalf("archive: %d %s", w.Code, w.Body)
 			}
-			if !s.isArchived("side1") || !slices.Equal(s.settings(ctx).Leaders, []string{"side2"}) {
+			if !s.isArchived("side1") || !slices.Equal(s.settings(ctx).Leaders, []string{"side2"}) || !slices.Equal(readBack().Leaders, []string{"side2"}) {
 				t.Fatalf("archived=%v, leaders=%v", s.isArchived("side1"), s.settings(ctx).Leaders)
 			}
 			s.directionsSync(ctx)

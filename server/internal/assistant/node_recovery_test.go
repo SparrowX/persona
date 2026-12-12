@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type recoveryNodeMeta struct {
@@ -225,22 +226,41 @@ func TestNodeRecoveryReboot(t *testing.T) {
 
 	s.noteNodeOffline("builder", base)
 
-	// Task 1: Agent on rebooted node became interrupted after reboot (cannot auto-resume).
+	// Task 1: Agent on rebooted node became interrupted after reboot (cannot auto-resume, but the supervisor may).
 	tInterrupted := createSupervisedRecoveryTodo(t, s, "Build release on builder", "builder", "s-interrupted")
 	// Task 2: Waiter Agent on controller waiting on a CI job routed to builder.
 	tWaiter := createSupervisedRecoveryTodo(t, s, "Run remote CI on builder", "controller", "s-ci-waiter")
 	// Task 3: Agent whose wake fails falls back to sigRecovered.
 	tWakeFail := createSupervisedRecoveryTodo(t, s, "Wake failure fallback", "builder", "s-wake-fail")
+	// Task 4: Agent the user stopped before the reboot: listed as interrupted, but it is not the reboot's doing.
+	tUserStopped := createSupervisedRecoveryTodo(t, s, "User stopped before reboot", "builder", "s-user-stopped")
+	// Task 5: Agent the rebooted node does not list again yet.
+	tMissing := createSupervisedRecoveryTodo(t, s, "Missing after reboot", "builder", "s-missing")
+	// Task 6: its only wake comes back in doubt (send_now_in_doubt); Task 1 has such a wake beside its cut-off Agent.
+	tQueued := createSupervisedRecoveryTodo(t, s, "Queued wake only", "builder", "s-queued")
+	if err := s.linkTodoAgent(ctx, tInterrupted.ID, "builder", "s-beside", "Build release on builder", "/code/app", "claude"); err != nil {
+		t.Fatal(err)
+	}
 
 	f.setSessions("builder",
 		proto.Session{
 			SessionID: "s-interrupted", MachineID: "builder", Status: proto.StatusInterrupted, State: proto.StateUnknown,
 			StartedByPersona: true, UpdatedAt: base, Plan: &proto.PlanInfo{Current: "compile server binary"},
+			Capabilities: &proto.SessionCapabilities{StopCause: proto.StopRestart},
 		},
 		proto.Session{
 			SessionID: "s-wake-fail", MachineID: "builder", Status: proto.StatusIdle, State: proto.StateIdle,
 			PaneID: "w1:p9", StartedByPersona: true, UpdatedAt: base, Activity: "syncing cache",
 		},
+		proto.Session{
+			SessionID: "s-user-stopped", MachineID: "builder", Status: proto.StatusInterrupted, State: proto.StateUnknown,
+			StartedByPersona: true, UpdatedAt: base, Activity: "drafting changelog",
+			Capabilities: &proto.SessionCapabilities{StopCause: proto.StopUser},
+		},
+		proto.Session{SessionID: "s-queued", MachineID: "builder", Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w1:p1",
+			StartedByPersona: true, UpdatedAt: base, Activity: "running unit tests"},
+		proto.Session{SessionID: "s-beside", MachineID: "builder", Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w1:p2",
+			StartedByPersona: true, UpdatedAt: base, Activity: "rebasing branch"},
 	)
 	f.setSessions("controller",
 		proto.Session{
@@ -263,6 +283,10 @@ func TestNodeRecoveryReboot(t *testing.T) {
 		if p.SessionID == "s-wake-fail" {
 			return nil, errors.New("pane busy")
 		}
+		if p.SessionID == "s-queued" || p.SessionID == "s-beside" {
+			return nil, &rpc.Error{Code: "send_now_in_doubt", Message: "the queued messages are still shown as queued",
+				Data: json.RawMessage(`{"delivered":"unknown"}`)}
+		}
 		wakeMu.Lock()
 		wakes[machine+"/"+p.SessionID] = p.Text
 		wakeMu.Unlock()
@@ -275,7 +299,7 @@ func TestNodeRecoveryReboot(t *testing.T) {
 	nodes.set("builder", "Builder Box", "builder-host", newBoot, reconnectedAt)
 
 	res := s.nodeConnectedAt(ctx, "builder", reconnectedAt)
-	if !res.Triggered || !res.Rebooted || res.Checked != 3 || res.Woken != 1 || res.Signalled != 2 {
+	if !res.Triggered || !res.Rebooted || res.Checked != 6 || res.Woken != 1 || res.WakeQueued != 2 || res.Signalled != 4 {
 		t.Fatalf("unexpected reboot sweep result: %+v", res)
 	}
 
@@ -286,6 +310,26 @@ func TestNodeRecoveryReboot(t *testing.T) {
 		t.Fatalf("waiter wake message on reboot missing reboot/target info: %q", waiterMsg)
 	}
 
+	// #30254 (noderecovery.Report): Agents the reboot cut off, listed or missing, are reported as resumable, with a wake
+	// in doubt beside them as queued; the user's stop stays orphaned as closed; a task whose only wake is queued is not
+	// signalled at all.
+	s.supervise.mu.Lock()
+	gCut, okCut := s.supervise.pending[tInterrupted.ID+"|"+sigRecovered]
+	gUser, okUser := s.supervise.pending[tUserStopped.ID+"|"+sigOrphaned]
+	gMissing, okMissing := s.supervise.pending[tMissing.ID+"|"+sigRecovered]
+	_, queuedRecovered := s.supervise.pending[tQueued.ID+"|"+sigRecovered]
+	_, queuedOrphaned := s.supervise.pending[tQueued.ID+"|"+sigOrphaned]
+	s.supervise.mu.Unlock()
+	if !okCut || !strings.Contains(gCut.Detail, "agent_send resume: true") || !strings.Contains(gCut.Detail, "rebasing branch (wake queued") {
+		t.Fatalf("reboot-interrupted Agent beside a queued wake: want a recovered signal saying both, got %+v (ok=%v)", gCut, okCut)
+	}
+	if !okUser || gUser.Orphan != orphanClosed || !okMissing || !strings.Contains(gMissing.Detail, "(a missing one only once") {
+		t.Fatalf("user-stopped: %+v (ok=%v); missing: %+v (ok=%v)", gUser, okUser, gMissing, okMissing)
+	}
+	if queuedRecovered || queuedOrphaned {
+		t.Fatalf("a task whose only wake is queued needs no supervisor signal")
+	}
+
 	// Deliver digest and confirm signals go to supervisor silently (holdPushesParam=true, no owner push).
 	flushRecoveryDigest(ctx, s)
 	notices := f.notices()
@@ -293,7 +337,7 @@ func TestNodeRecoveryReboot(t *testing.T) {
 		t.Fatalf("expected 1 supervision digest notice, got %d: %v", len(notices), notices)
 	}
 	msg := notices[0]
-	for _, want := range []string{tInterrupted.ID, "signal=orphaned", "compile server binary", "rebooted", tWakeFail.ID, "signal=recovered", "syncing cache", "auto-wake failed"} {
+	for _, want := range []string{tInterrupted.ID, "compile server binary", "rebooted", "agent_send resume: true", tWakeFail.ID, "signal=recovered", "syncing cache", "auto-wake failed"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("supervision digest missing %q:\n%s", want, msg)
 		}

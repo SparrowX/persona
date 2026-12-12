@@ -82,12 +82,17 @@ func TestLeaderSurfaceKeepsRequiredSupervisionToolsThroughDiscovery(t *testing.T
 		t.Fatal("startup did not use the scene-specific cores")
 	}
 	expanded := SelectSurface(SceneLeader, candidates, 3000, 100, []string{"task_plan"})
-	if !slices.Equal(expanded.PromotedNames(), []string{"task_plan"}) || expanded.Eager("list_followups") {
+	if !slices.Equal(expanded.PromotedNames(), []string{"task_plan"}) || !expanded.Eager("list_followups") {
 		t.Fatalf("unexpected leader expansion: promoted=%v, list_followups=%v", expanded.PromotedNames(), expanded.Eager("list_followups"))
 	}
-	for _, name := range []string{DispatchTool, "leader_progress", "task_get", "todo_get", "todo_list"} {
+	for _, name := range []string{DispatchTool, "leader_progress", "task_get"} {
 		if !startup.Eager(name) || !expanded.Eager(name) || expanded.Reason(name) != SOTAReasonRequired {
 			t.Errorf("leader startup or discovery lost required %s", name)
+		}
+	}
+	for _, name := range []string{"todo_get", "todo_list"} {
+		if expanded.Reason(name) == SOTAReasonRequired {
+			t.Errorf("legacy alias %s is still required on the compact surface", name)
 		}
 	}
 	if ordinary := SelectSurface(SceneOrdinary, candidates, 3000, 100, nil); ordinary.HasMeta() || ordinary.UsedBytes() != 0 {

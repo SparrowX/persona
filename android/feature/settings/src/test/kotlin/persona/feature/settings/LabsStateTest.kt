@@ -33,7 +33,6 @@ class LabsStateTest {
         override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig {
             updates += update
             val next = onUpdate?.invoke(update) ?: current.copy(
-                todosV2 = update.todosV2 ?: current.todosV2,
                 timelineHighlights = update.timelineHighlights ?: current.timelineHighlights,
                 agentsHighlights = update.agentsHighlights ?: current.agentsHighlights,
                 collaborationRoles = update.collaborationRoles ?: current.collaborationRoles,
@@ -52,7 +51,6 @@ class LabsStateTest {
         val api = FakeLabsApi(
             AssistantConfig(
                 manager = "assistant",
-                todosV2 = true,
                 timelineHighlights = false,
                 agentsHighlights = false,
                 collaborationRoles = false,
@@ -66,20 +64,15 @@ class LabsStateTest {
         assertEquals(1, synced.size)
         assertFalse(synced.last().second)
 
-        controller.toggle(AssistantLabFlag.TodosV2, false)
-        assertEquals(AssistantConfigUpdate(todosV2 = false, expectedTodosV2 = true), api.updates[0])
-        assertEquals(false, controller.state.value.valueOf(AssistantLabFlag.TodosV2))
+        controller.toggle(AssistantLabFlag.TimelineHighlights, true)
+        assertEquals(AssistantConfigUpdate(timelineHighlights = true, expectedTimelineHighlights = false), api.updates[0])
+        assertEquals(true, controller.state.value.valueOf(AssistantLabFlag.TimelineHighlights))
         assertEquals(LabsNoticeKind.Info, controller.state.value.notice?.kind)
         assertEquals(R.string.settings_labs_saved, controller.state.value.notice?.messageRes)
         assertTrue(synced.last().second)
-        assertEquals(false, synced.last().first.todosV2)
-
-        controller.toggle(AssistantLabFlag.TimelineHighlights, true)
-        assertEquals(AssistantConfigUpdate(timelineHighlights = true, expectedTimelineHighlights = false), api.updates[1])
-        assertEquals(true, controller.state.value.valueOf(AssistantLabFlag.TimelineHighlights))
 
         controller.toggle(AssistantLabFlag.AgentsHighlights, true)
-        assertEquals(AssistantConfigUpdate(agentsHighlights = true, expectedAgentsHighlights = false), api.updates[2])
+        assertEquals(AssistantConfigUpdate(agentsHighlights = true, expectedAgentsHighlights = false), api.updates[1])
         assertEquals(true, controller.state.value.valueOf(AssistantLabFlag.AgentsHighlights))
 
         val roleFlag = AssistantLabFlag.CollaborationRoles
@@ -120,21 +113,18 @@ class LabsStateTest {
         api = FakeLabsApi(
             current = AssistantConfig(
                 manager = "assistant",
-                todosV2 = true,
-                timelineHighlights = false,
+                timelineHighlights = true,
                 agentsHighlights = false,
             ),
             onUpdate = {
-                // Another device already turned todos_v2 off and agents_highlights on.
                 api.setServerConfig(
                     AssistantConfig(
                         manager = "assistant",
-                        todosV2 = false,
                         timelineHighlights = false,
                         agentsHighlights = true,
                     ),
                 )
-                throw ConflictError("todos_v2 setting changed")
+                throw ConflictError()
             },
         )
         val synced = mutableListOf<AssistantConfig>()
@@ -143,11 +133,11 @@ class LabsStateTest {
         controller.load()
         assertEquals(1, api.configCalls)
 
-        controller.toggle(AssistantLabFlag.TodosV2, false)
+        controller.toggle(AssistantLabFlag.TimelineHighlights, false)
         // Expected CAS was sent, 409 triggered automatic refresh, latest values synced, error notice surfaced.
-        assertEquals(AssistantConfigUpdate(todosV2 = false, expectedTodosV2 = true), api.updates.single())
+        assertEquals(AssistantConfigUpdate(timelineHighlights = false, expectedTimelineHighlights = true), api.updates.single())
         assertEquals(2, api.configCalls)
-        assertEquals(false, controller.state.value.valueOf(AssistantLabFlag.TodosV2))
+        assertEquals(false, controller.state.value.valueOf(AssistantLabFlag.TimelineHighlights))
         assertEquals(true, controller.state.value.valueOf(AssistantLabFlag.AgentsHighlights))
         assertTrue(controller.state.value.savingFlags.isEmpty())
         assertEquals(LabsNoticeKind.Error, controller.state.value.notice?.kind)
@@ -157,14 +147,14 @@ class LabsStateTest {
 
     @Test fun nonConflictFailureKeepsConfirmedValueAndShowsErrorNotice() = runTest {
         val api = FakeLabsApi(
-            current = AssistantConfig(manager = "assistant", todosV2 = true),
+            current = AssistantConfig(manager = "assistant", timelineHighlights = true),
             onUpdate = { throw IllegalStateException("hub offline") },
         )
         val controller = LabsController("assistant", api)
         controller.load()
 
-        controller.toggle(AssistantLabFlag.TodosV2, false)
-        assertEquals(true, controller.state.value.valueOf(AssistantLabFlag.TodosV2))
+        controller.toggle(AssistantLabFlag.TimelineHighlights, false)
+        assertEquals(true, controller.state.value.valueOf(AssistantLabFlag.TimelineHighlights))
         assertTrue(controller.state.value.savingFlags.isEmpty())
         assertEquals(LabsNoticeKind.Error, controller.state.value.notice?.kind)
         assertEquals(R.string.settings_labs_save_failed, controller.state.value.notice?.messageRes)
@@ -187,7 +177,7 @@ class LabsStateTest {
     @Test fun demoNullApiPerformsZeroNetworkWork() = runTest {
         val controller = LabsController("assistant", api = null)
         controller.load()
-        controller.toggle(AssistantLabFlag.TodosV2, false)
+        controller.toggle(AssistantLabFlag.TimelineHighlights, false)
         assertFalse(controller.state.value.loading)
         assertNull(controller.state.value.config)
         assertNull(controller.state.value.notice)

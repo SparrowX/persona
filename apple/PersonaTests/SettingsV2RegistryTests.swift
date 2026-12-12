@@ -199,9 +199,8 @@ struct SettingsV2RegistryTests {
         #expect(Registry.modifiedCategories(state: state) == [.automation])
     }
 
-    @Test func labsModifiedFilterIgnoresTheRetiredLayoutPreference() {
+    @Test func labsModifiedFilterTracksAgentsHighlights() {
         var state = APIClient.AssistantState(machineID: "node", launcher: "claude", cwd: "/work", conversations: [])
-        state.settingsV2 = false
         #expect(Registry.modifiedCategories(state: state).isEmpty)
 
         state.agentsHighlights = true

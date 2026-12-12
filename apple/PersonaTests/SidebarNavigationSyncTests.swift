@@ -248,6 +248,73 @@ import Testing
         #expect(controller.confirmedArrangement == arrangement)
     }
 
+    @Test func sidebarEntryWritesRequireTheFeatureAndFullAccessAndProtectSettings() async throws {
+        let hub = FakeHub()
+        let features: Set<String> = ["navigation_sidebar_visibility_v1"]
+        hub.on("GET", Self.path, json: #"{"pages":{"hidden":["todos"]},"sidebar_omitted":["inbox"]}"#)
+        hub.on("PATCH", Self.path, json: #"{"sidebar_omitted":[]}"#)
+        let controller = SidebarNavigationController()
+        let inbox = SidebarNavigationCatalog.inbox
+        controller.bind(group: "", linkID: nil, api: hub.client, hasFullAccess: false)
+        await controller.refresh()?.value
+        #expect(controller.updateSidebar(.restore, page: inbox, features: features) == nil)
+        controller.bind(group: "", linkID: nil, api: hub.client)
+        await controller.refresh()?.value
+        #expect(controller.updateSidebar(.restore, page: inbox, features: []) == nil)
+        #expect(controller.updateSidebar(.omit, page: .init(rawValue: "settings"), features: features) == nil)
+        #expect(hub.sent("PATCH", Self.path).isEmpty)
+        let restore = controller.updateSidebar(.restore, page: inbox, features: features)
+        #expect(controller.updatingEntry == inbox)
+        #expect(controller.updateSidebar(.restore, page: inbox, features: features) == nil)
+        await restore?.value
+        let request = try #require(hub.sent("PATCH", Self.path).first)
+        let fields = try JSONDecoder().decode([String: String].self, from: #require(request.body))
+        #expect(fields == ["op": "restore_page", "page": "inbox"])
+        #expect(controller.snapshot.sidebarOmitted.isEmpty)
+        #expect(controller.confirmedArrangement.hidden == [SidebarNavigationCatalog.todos])
+        #expect(hub.sent("PUT", Self.path).isEmpty)
+    }
+
+    @Test func sidebarEntryFailureAndStaleRetryCannotChangeAnotherHub() async {
+        let hub = FakeHub(), next = FakeHub()
+        let features: Set<String> = ["navigation_sidebar_visibility_v1"]
+        hub.on("GET", Self.path, json: #"{"sidebar_omitted":["inbox"]}"#)
+        hub.on("PATCH", Self.path) { _ in throw APIError(status: 503, message: "Unavailable") }
+        let controller = SidebarNavigationController()
+        controller.bind(group: "first", linkID: nil, api: hub.client)
+        await controller.refresh()?.value
+        let inbox = SidebarNavigationCatalog.inbox
+        await controller.updateSidebar(.restore, page: inbox, features: features)?.value
+        #expect(controller.sidebarFailure == .httpStatus(503))
+        #expect(controller.snapshot.sidebarOmitted == [inbox])
+        let gate = AsyncGate()
+        hub.onAsync("PATCH", Self.path) { _ in await gate.wait() }
+        let retry = controller.updateSidebar(.restore, page: inbox, features: features)
+        await gate.arrived()
+        next.on("GET", Self.path, json: #"{"sidebar_omitted":["routines"]}"#)
+        controller.bind(group: "second", linkID: nil, api: next.client)
+        await controller.refresh()?.value
+        gate.resume(Data(#"{"sidebar_omitted":[]}"#.utf8))
+        await retry?.value
+        #expect(controller.sidebarFailure == nil)
+        #expect(controller.updatingEntry == nil)
+        #expect(controller.snapshot.sidebarOmitted == [SidebarNavigationCatalog.routines])
+    }
+
+    @Test func sidebarEditorSeparatesHiddenShortcutsFromPageAccessAndOrder() {
+        let pages = SidebarNavigationCatalog.availablePages(hasMessages: false, hasStarred: false, hasTodos: true,
+                                                           todosSplit: false, hasPersonalTodos: false, hasHealth: false, extensionPages: [])
+        let inbox = SidebarNavigationCatalog.inbox
+        let todos = SidebarNavigationCatalog.todos
+        let home = NavigationPageID(rawValue: "home")
+        let arrangement = NavigationArrangement(order: [inbox, todos], hidden: [todos])
+        let editor = SidebarNavigationCatalog.EditorPages(pages, arrangement: arrangement,
+                                                         omitted: [inbox, home, .init(rawValue: "settings")])
+        #expect(editor.hidden.map(\.id) == [inbox, home])
+        #expect(editor.pages.first?.id == todos)
+        #expect(!editor.pages.contains { $0.id == inbox })
+    }
+
     @Test func explicitHiddenWinsOverShownAndDefaults() {
         let arrangement = NavigationArrangement(
             order: [SidebarNavigationCatalog.routines, SidebarNavigationCatalog.inbox, SidebarNavigationCatalog.todos],

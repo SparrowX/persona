@@ -4,17 +4,17 @@
 import { Suspense, lazy, useMemo, useState } from "react";
 import { t } from "../i18n";
 import { spaceNavKey } from "../lib/persona-nav";
-import { href, type Route } from "../lib/router";
+import { href, navigate, type Route } from "../lib/router";
 import { sidebarSpaces, spaceIcon, useTracks, type Track } from "../lib/tracks";
 import { useFolded } from "../lib/use-folded";
-import { Collapse, cx, SidebarFoldChevron } from "../ui/atoms";
+import { Collapse, cx, Menu, SidebarFoldChevron, type MenuItem } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { conversationTitle } from "./assistant/conversations";
 import { CURRENT_ROW, GroupCount, Section, type GoFn, type RegFn } from "./SidebarParts";
 import { NavRow, SessionRow } from "./SidebarRows";
 import { useSpaceConversations } from "./spaces/conversations";
 
-import { NAV_SIDEBAR_SPACES } from "./sidebar-placements";
+import { NAV_SIDEBAR_SPACES, type SidebarSpacesVariant } from "./sidebar-placements";
 
 const SpaceMdEditor = lazy(() => import("./spaces/SpaceMdEditor").then((m) => ({ default: m.SpaceMdEditor })));
 
@@ -23,10 +23,11 @@ const AUTO_EXPAND_MAX_SPACES = 3;
 const MORE_BUTTON = "whitespace-nowrap rounded-row px-2 py-1 text-left text-label text-ink-3 hover:text-ink-2 [@media(pointer:coarse)]:min-h-11";
 const ACTION_BUTTON = "inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink [@media(pointer:coarse)]:size-9";
 
-export function SidebarSpaces({ route, reg, hover, activeKey, go }: { route: Route; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn }) {
+export function SidebarSpaces({ route, reg, hover, activeKey, go, onNavigate, variant = "icon-label" }: { route: Route; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn; onNavigate?: () => void; variant?: SidebarSpacesVariant }) {
   const { tracks, supported } = useTracks();
   const spaces = useMemo(() => (tracks ? sidebarSpaces(tracks) : []), [tracks]);
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const holdsSection = spaces.some((s) => activeKey === spaceNavKey(s.slug)) || activeKey === "track-new";
   const [folded, toggle] = useFolded("domain-spaces", false, { holds: holdsSection });
 
@@ -34,6 +35,67 @@ export function SidebarSpaces({ route, reg, hover, activeKey, go }: { route: Rou
   if (!supported || !tracks || spaces.length === 0) return null;
 
   const newSpaceRoute: Route = { name: "track-new" };
+  if (variant === "icon" || variant === "icon-badge") {
+    const withBadge = variant === "icon-badge";
+    const baseLabel = t("sidebar.spaces");
+    const ariaLabel = withBadge ? `${baseLabel} (${spaces.length})` : baseLabel;
+    const openRoute = (to: Route) => {
+      navigate(to);
+      onNavigate?.();
+    };
+    const items: MenuItem[] = [
+      ...spaces.map((space): MenuItem => {
+        const to: Route = { name: "track", slug: space.slug };
+        return {
+          key: `space:${space.slug}`,
+          label: space.title || space.slug,
+          icon: spaceIcon(space),
+          checked: route.name === "track" && route.slug === space.slug,
+          onSelect: () => openRoute(to),
+        };
+      }),
+      {
+        key: "space:new",
+        label: t("sidebar.new_space"),
+        icon: "plus",
+        divider: true,
+        onSelect: () => openRoute(newSpaceRoute),
+      },
+    ];
+    return (
+      <div data-ui-placement={NAV_SIDEBAR_SPACES} data-ui-variant={variant} className="my-1 flex items-center">
+        {/* ui-placement-ok: renders compact sidebar-spaces trigger */}
+        <button
+          type="button"
+          data-sidebar-spaces-trigger
+          aria-label={ariaLabel}
+          title={ariaLabel}
+          aria-haspopup="menu"
+          aria-expanded={Boolean(menuAnchor)}
+          onClick={(e) => {
+            const target = e.currentTarget;
+            setMenuAnchor((cur) => (cur ? null : target));
+          }}
+          className={cx(
+            "touch-hit inline-flex items-center justify-center rounded-control text-ink-2 transition-[background-color,color,transform] duration-150 hover:bg-hover hover:text-ink active:scale-[0.96]",
+            withBadge ? "h-7 gap-1 px-1.5" : "size-7",
+            (holdsSection || Boolean(menuAnchor)) && "bg-hover text-ink",
+          )}
+        >
+          <Icon name="layers" size={withBadge ? 14 : 15} stroke={1.8} className="shrink-0" />
+          {withBadge && (
+            <span
+              data-spaces-badge
+              className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-field px-1 text-submeta leading-none font-semibold text-ink-2 tabular-nums"
+            >
+              {spaces.length}
+            </span>
+          )}
+        </button>
+        {menuAnchor && <Menu anchor={menuAnchor} onClose={() => setMenuAnchor(null)} align="left" items={items} />}
+      </div>
+    );
+  }
   return (
     <div data-ui-placement={NAV_SIDEBAR_SPACES}>
       <Section

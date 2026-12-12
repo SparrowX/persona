@@ -161,7 +161,7 @@ func TestAgentRulesOnStartNotResume(t *testing.T) {
 			t.Fatalf("resume state=%+v", st)
 		}
 		want := call("pane.send_input", map[string]any{"pane_id": "w7:p1", "keys": []string{"Enter"},
-			"text": startCmd("claude", "--session-id "+startID, personaDir(home))})
+			"text": startCmd("claude", "--session-id "+startID, personaDir(home)) + " --strict-mcp-config"})
 		if trace := f.trace(); !slices.Contains(trace, want) {
 			t.Fatalf("no plain --session-id start in %v", trace)
 		}

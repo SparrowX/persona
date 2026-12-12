@@ -22,12 +22,12 @@ func (c *Component) Routes(handle func(string, http.HandlerFunc), catalog func(c
 	handle(assistantwire.RouteCapabilityUsage, ownerOnly(func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		query, ctx := r.URL.Query(), r.Context()
-		reply, scene, err := usageWindow(query.Get("window"), query.Get("scene"), now)
+		reply, scope, err := usageWindow(query.Get("window"), query.Get("scene"), now)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		reply, err = c.usageReport(ctx, reply, scene, func() Catalog { return catalog(ctx) }, sensitivity, now)
+		reply, err = c.usageReport(ctx, reply, scope, func() Catalog { return catalog(ctx) }, sensitivity, now)
 		if err != nil {
 			c.unavailable(w, err)
 			return

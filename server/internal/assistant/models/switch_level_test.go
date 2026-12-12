@@ -7,6 +7,20 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestAgyAccountSwitchRequiresHandoff(t *testing.T) {
+	d := switchDecl()
+	account := proto.ShellChannel("agy@work")
+	d.Channels[account] = proto.ChannelSupply{Name: account, Kind: proto.ChannelExternalShell, Runtime: "agy"}
+	runtime := d.Runtimes["agy"]
+	runtime.ResumeAcrossChannel = true
+	d.Runtimes["agy"] = runtime
+	from := ConversationExecution{Machine: "m1", Runtime: "agy", Channel: "gem", Model: "x"}
+	to := ConversationExecution{Machine: "m1", Runtime: "agy", Channel: account, Model: "x"}
+	if got := d.ClassifySwitch(from, to); got != SwitchHandoff {
+		t.Fatalf("cross-account switch = %s, want handoff", got)
+	}
+}
+
 // Hub classifySwitch must agree with the node's private-profile boundary for Claude Code: managed API-key channels
 // resume across channels, while leaving a managed private profile for native/shell or touching an OAuth-only managed
 // profile hands off cleanly instead of saving a pick that later fails with HTTP 409 on send.

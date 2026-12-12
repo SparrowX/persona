@@ -528,7 +528,7 @@ func TestAdmissionDirectionCapResolution(t *testing.T) {
 		t.Fatalf("the unset direction line must be unlimited, got %d", got)
 	}
 	// A direction name entry resolves through the displayed name of a current leader.
-	s.prefs.cached = &Settings{Main: "main-conv", Leaders: []string{"dir-4"}}
+	s.prefs.cached = new(storedSettings{}.With(Settings{Main: "main-conv", Leaders: []string{"dir-4"}}))
 	s.prefs.at = time.Now()
 	s.directions.mu.Lock()
 	s.directions.m["dir-4"] = &direction{By: directionByUser, Name: "Infra", At: time.Now()}

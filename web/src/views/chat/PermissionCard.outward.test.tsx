@@ -89,7 +89,7 @@ describe("an outward message's preview on its approval card", () => {
   };
   const preview = () => host.querySelector<HTMLElement>("[data-message-preview]");
 
-  it("shows the target, the @ mentions and the whole text with its line breaks before Details", async () => {
+  it("shows the target, the @ mentions and the text with its line breaks before Details, folded like every card text (#24195)", async () => {
     await draw(send);
     const block = preview()!;
     expect(block).not.toBeNull();
@@ -97,15 +97,19 @@ describe("an outward message's preview on its approval card", () => {
     expect(block.querySelector("[data-message-preview-target]")?.getAttribute("data-message-preview-target")).toBe("group");
     expect([...block.querySelectorAll("[data-message-preview-mentions] span")].map((s) => s.textContent)).toContain("@Alex");
     const body = block.querySelector<HTMLElement>("[data-message-preview-body]")!;
-    expect(body.textContent).toBe("Deploy is done.\n\nPlease verify the dashboards.");
+    // its first lines, a blank line left out while folded, and nothing scrolling inside the card
+    expect(body.textContent).toBe("Deploy is done.\nPlease verify the dashboards.");
     expect(body.className).toContain("whitespace-pre-wrap");
-    expect(body.className).toContain("max-h-56");
-    expect(body.className).toContain("overflow-y-auto");
+    expect(body.className).toContain("line-clamp-6");
+    expect(body.className).not.toMatch(/overflow-(?:[xy]-)?(?:auto|scroll)|max-h-/);
     expect(block.querySelector("[data-message-preview-truncated]")).toBeNull();
     // the preview sits above the Details fold, and the raw command is still behind Details
     const toggle = host.querySelector<HTMLElement>("[data-testid=approval-details-toggle]")!;
     expect(block.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(host.querySelector("[data-gated-command]")).toBeNull();
+    // the exact text, blank line and all, is one press away in the preview's own Details
+    act(() => block.querySelector<HTMLButtonElement>("[data-card-text] > button[aria-expanded]")!.click());
+    expect(document.querySelector("[role=dialog] [data-card-whole-text]")?.textContent).toBe("Deploy is done.\n\nPlease verify the dashboards.");
   });
 
   it("names the target id when the chat name is unknown, and omits empty parts", async () => {

@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import persona.core.contracts.api.MODEL_ROLE_LIMIT
 import persona.core.contracts.api.ModelProfileTierCandidate
 import persona.core.contracts.api.ModelProvider
@@ -102,17 +104,42 @@ private fun CollaborationRoleItem(
         stringResource(R.string.settings_roles_fallback_summary, fallback.joinToString(" → ")) else null
     val summary = listOfNotNull(role.tier.description?.takeIf(String::isNotBlank), setup, fallbackLine)
         .joinToString("\n").ifEmpty { null }
-    val badge: (@Composable () -> Unit)? = when {
-        isSystem -> { { JTag(stringResource(R.string.settings_roles_system_badge)) } }
-        isDefault -> { { JTag(stringResource(R.string.settings_roles_default_badge), Modifier.testTag("collaboration-role-effective-default")) } }
-        else -> null
-    }
+    val readonly = role.tier.readonly == true
+    val always = roleDelegationMode(role.tier) == "always"
+    val ordered = role.tier.candidates.size > 1 && roleFallbackPolicy(role.tier) == "ordered"
     val title = role.tier.displayName?.takeIf { it.isNotBlank() && it != id }?.let { name ->
         stringResource(R.string.settings_roles_handle_name, "@$id", name)
     } ?: "@$id"
     JGroupItem(position) {
-        JRow(title, Modifier.testTag("collaboration-role-$id"), subtitle = summary, subtitleLines = 6, titleLines = 2,
-            titleAccessory = badge, enabled = enabled, onClick = onOpen)
+        JRow(
+            Modifier.testTag("collaboration-role-$id"),
+            onClick = onOpen,
+            enabled = enabled,
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                        Text(title, Modifier.weight(1f, fill = false), style = PersonaTheme.type.body,
+                            color = PersonaTheme.palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        when {
+                            isSystem -> JTag(stringResource(R.string.settings_roles_system_badge))
+                            isDefault -> JTag(stringResource(R.string.settings_roles_default_badge),
+                                Modifier.testTag("collaboration-role-effective-default"))
+                        }
+                    }
+                    if (!isSystem && (readonly || always || ordered)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                            if (readonly) JTag(stringResource(R.string.settings_roles_readonly_badge), Modifier.testTag("collaboration-role-readonly-tag"))
+                            if (always) JTag(stringResource(R.string.settings_roles_always_badge), Modifier.testTag("collaboration-role-always-tag"))
+                            if (ordered) JTag(stringResource(R.string.settings_roles_ordered_badge), Modifier.testTag("collaboration-role-ordered-tag"))
+                        }
+                    }
+                    summary?.let {
+                        Text(it, style = PersonaTheme.type.caption.copy(fontWeight = FontWeight.Normal),
+                            color = PersonaTheme.palette.ink2, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -183,6 +210,7 @@ internal fun CollaborationRoleEditor(
                 }
             }
             if (!draft.inherit) RoleCandidateFields(draft, binding, !busy, onChange = { draft = it })
+            if (!draft.inherit && !editor.system) RolePolicyFields(draft, binding, !busy, onChange = { draft = it })
 
             JTextField(draft.prompt, { draft = draft.copy(prompt = it) }, Modifier.fillMaxWidth(),
                 label = stringResource(R.string.settings_roles_prompt), enabled = !busy, readingContent = true)
@@ -275,4 +303,137 @@ private fun RoleCandidateFields(draft: RoleDraft, catalog: RoleBindingCatalog, e
     }, modifier = Modifier.heightIn(min = Tokens.MinTouch.android),
         kind = JButtonKind.Quiet, size = JButtonSize.Small, icon = PersonaIcons.add,
         enabled = enabled && candidates.size < MAX_ROLE_CANDIDATES)
+}
+
+private enum class RolePolicyPicker { Fallback, Delegation, Permission }
+
+private fun RoleDraft.readOnly(next: Boolean): RoleDraft = if (!next) copy(readonly = false) else copy(
+    readonly = true,
+    candidates = candidates.mapIndexed { index, candidate ->
+        candidate.copy(permissionMode = when {
+            index == 0 -> "plan"
+            else -> candidate.permissionMode?.takeIf { it == "plan" || it == "readonly" }
+        })
+    },
+)
+
+/**
+ * The role contract (web #30373): fallback strategy, hand-off mode, read-only and the role permission. A read-only
+ * role's permission is locked to Plan because the hub refuses a write dispatch on it.
+ */
+@Composable
+private fun RolePolicyFields(draft: RoleDraft, catalog: RoleBindingCatalog, enabled: Boolean, onChange: (RoleDraft) -> Unit) {
+    val res = LocalResources.current
+    var picker by remember { mutableStateOf<RolePolicyPicker?>(null) }
+    val primary = draft.candidates.first()
+    val provider = remember(catalog.providers, primary.providerId) { catalog.providers.firstOrNull { it.id == primary.providerId } }
+    val modes = provider?.permissionModes?.takeIf { it.size >= 2 } ?: ModelProfileRules.PERMISSION_MODES
+    val permission = primary.permissionMode?.trim().orEmpty()
+    val diversity = remember(draft.candidates) { fallbackDiversity(draft.candidates) }
+    JSectionHeader(stringResource(R.string.settings_roles_policy))
+    if (draft.candidates.size > 1) {
+        JGroupItem(GroupPosition.Single) {
+            JRow(
+                stringResource(R.string.settings_roles_fallback_strategy),
+                Modifier.heightIn(min = Tokens.MinTouch.android).testTag("collaboration-role-fallback-strategy"),
+                value = stringResource(if (draft.candidatePolicy == "ordered") R.string.settings_roles_fallback_strategy_ordered
+                    else R.string.settings_roles_fallback_strategy_pace),
+                enabled = enabled,
+                onClick = { picker = RolePolicyPicker.Fallback },
+            )
+        }
+        SettingsCaption(stringResource(if (draft.candidatePolicy == "ordered") R.string.settings_roles_fallback_strategy_ordered_hint
+            else R.string.settings_roles_fallback_strategy_pace_hint), Modifier.padding(horizontal = rowPadding))
+    }
+    diversity?.let { issue ->
+        Text(
+            stringResource(if (issue == FallbackDiversity.Source) R.string.settings_roles_fallback_diversity_source
+            else R.string.settings_roles_fallback_diversity_model),
+            Modifier.padding(horizontal = rowPadding, vertical = Tokens.Space.xs).testTag("collaboration-role-fallback-diversity"),
+            style = PersonaTheme.type.caption,
+            color = PersonaTheme.palette.ink2,
+        )
+    }
+    JGroupItem(GroupPosition.Single) {
+        JRow(
+            stringResource(R.string.settings_roles_delegation),
+            Modifier.heightIn(min = Tokens.MinTouch.android).testTag("collaboration-role-delegation"),
+            value = stringResource(if (draft.delegationMode == "always") R.string.settings_roles_delegation_always
+                else R.string.settings_roles_delegation_prefer),
+            enabled = enabled,
+            onClick = { picker = RolePolicyPicker.Delegation },
+        )
+    }
+    if (draft.delegationMode == "always") {
+        SettingsCaption(stringResource(R.string.settings_roles_delegation_always_hint), Modifier.padding(horizontal = rowPadding))
+    }
+    JGroupItem(GroupPosition.Single) {
+        JSwitchRow(
+            stringResource(R.string.settings_roles_readonly),
+            draft.readonly,
+            { onChange(draft.readOnly(it)) },
+            Modifier.testTag("collaboration-role-readonly"),
+            subtitle = stringResource(R.string.settings_roles_readonly_hint),
+            enabled = enabled,
+            subtitleLines = Int.MAX_VALUE,
+            titleLines = Int.MAX_VALUE,
+        )
+    }
+    JGroupItem(GroupPosition.Single) {
+        JRow(
+            stringResource(R.string.settings_roles_permission),
+            Modifier.heightIn(min = Tokens.MinTouch.android).testTag("collaboration-role-permission"),
+            value = when {
+                draft.readonly -> stringResource(R.string.settings_model_profiles_permission_plan)
+                permission.isEmpty() -> stringResource(R.string.settings_roles_permission_default)
+                else -> permissionModeDisplayLabel(res, permission)
+            },
+            enabled = enabled && !draft.readonly,
+            chevron = !draft.readonly,
+            onClick = if (draft.readonly) null else ({ picker = RolePolicyPicker.Permission }),
+        )
+    }
+    if (draft.readonly) {
+        SettingsCaption(stringResource(R.string.settings_roles_readonly_permission_hint), Modifier.padding(horizontal = rowPadding))
+    }
+    when (picker) {
+        RolePolicyPicker.Fallback -> JActionSheet(
+            listOf("pace", "ordered").map { policy ->
+                JAction(
+                    stringResource(if (policy == "ordered") R.string.settings_roles_fallback_strategy_ordered
+                    else R.string.settings_roles_fallback_strategy_pace),
+                    checked = draft.candidatePolicy == policy,
+                ) { onChange(draft.copy(candidatePolicy = policy)) }
+            },
+            { picker = null },
+            title = stringResource(R.string.settings_roles_fallback_strategy),
+        )
+        RolePolicyPicker.Delegation -> JActionSheet(
+            listOf("prefer", "always").map { mode ->
+                JAction(
+                    stringResource(if (mode == "always") R.string.settings_roles_delegation_always
+                    else R.string.settings_roles_delegation_prefer),
+                    checked = draft.delegationMode == mode,
+                ) { onChange(draft.copy(delegationMode = mode)) }
+            },
+            { picker = null },
+            title = stringResource(R.string.settings_roles_delegation),
+        )
+        RolePolicyPicker.Permission -> JActionSheet(
+            listOf(JAction(stringResource(R.string.settings_roles_permission_default), checked = permission.isEmpty()) {
+                onChange(draft.copy(candidates = draft.candidates.mapIndexed { index, candidate ->
+                    if (index == 0) candidate.copy(permissionMode = null) else candidate
+                }))
+            }) + modes.map { mode ->
+                JAction(permissionModeDisplayLabel(res, mode), checked = permission == mode) {
+                    onChange(draft.copy(candidates = draft.candidates.mapIndexed { index, candidate ->
+                        if (index == 0) candidate.copy(permissionMode = mode) else candidate
+                    }))
+                }
+            },
+            { picker = null },
+            title = stringResource(R.string.settings_roles_permission),
+        )
+        null -> Unit
+    }
 }

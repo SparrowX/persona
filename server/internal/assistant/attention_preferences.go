@@ -25,30 +25,32 @@ func (v *Settings) setAttentionDigest(minutes int, workspaceSave bool) {
 	v.TodosV2DigestWindowMinutes = &minutes
 }
 
-func saveSettingsWithAttentionDigest(ctx context.Context, st Store, v Settings) error {
-	if v.attentionDigest == nil {
-		return st.PutSetting(ctx, settingsKey, v)
+func saveSettingsWithAttentionDigest(ctx context.Context, st Store, profile storedSettings) error {
+	digest := profile.Value().attentionDigest
+	if digest == nil {
+		return st.PutSetting(ctx, settingsKey, profile)
 	}
 	store, ok := st.(attentionPreferenceStore)
 	if !ok {
 		return errAttentionPrefsStore
 	}
-	return store.PutSettingsWithAttentionDigest(ctx, map[string]any{settingsKey: v}, *v.attentionDigest)
+	return store.PutSettingsWithAttentionDigest(ctx, map[string]any{settingsKey: profile}, *digest)
 }
 
 func (s *Service) updateAttentionDigest(ctx context.Context, minutes int, workspaceSave bool, expected *int) (Settings, error) {
 	return s.updateSettingsSaveChecked(ctx, func(v *Settings) error {
 		v.setAttentionDigest(minutes, workspaceSave)
 		return nil
-	}, func(ctx context.Context, st Store, v Settings) error {
-		if v.attentionDigest == nil {
-			return st.PutSetting(ctx, settingsKey, v)
+	}, func(ctx context.Context, st Store, profile storedSettings) error {
+		digest := profile.Value().attentionDigest
+		if digest == nil {
+			return st.PutSetting(ctx, settingsKey, profile)
 		}
 		store, ok := st.(attentionPreferenceStore)
 		if !ok {
 			return errAttentionPrefsStore
 		}
-		return store.PutAttentionDigest(ctx, *v.attentionDigest)
+		return store.PutAttentionDigest(ctx, *digest)
 	}, func(v Settings) error {
 		if expected != nil && v.todosV2DigestWindowMinutes() != *expected {
 			return approvalops.ErrStale

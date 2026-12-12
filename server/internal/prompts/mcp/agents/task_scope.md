@@ -37,7 +37,7 @@ Revise title, criteria, modes or estimate. The owner digest keeps the original b
     "completion_mode": {
       "type": "string",
       "enum": ["inherit", "draft", "ready", "landed", "verified"],
-      "description": "Omit to keep; inherit uses the delivery gate."
+      "description": "Omit to keep; never lower, even via inherit."
     },
     "done_when": {
       "type": "array",

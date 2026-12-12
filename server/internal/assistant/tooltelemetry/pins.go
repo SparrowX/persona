@@ -77,6 +77,32 @@ func (p pins) mode(key capabilityKey, scene toolfold.Scene) assistantwire.Capabi
 	return cmp.Or(p[pinKey{key, scene.Name()}], p[pinKey{key, "*"}], assistantwire.CapabilityPinDefault)
 }
 
+// canonicalTaskPins attributes legacy to-do pins to the canonical compact task tools for reports
+// of the compact surface and the cross-scene aggregate. A direct canonical choice wins over an
+// alias, and legacy surfaces keep their own names untouched.
+func (p pins) canonicalTaskPins() pins {
+	out := make(pins, len(p))
+	var aliases []pinKey
+	for key, mode := range p {
+		if key.kind == assistantwire.CapabilityTool && toolfold.LegacyTaskTool(key.name) {
+			aliases = append(aliases, key)
+			continue
+		}
+		out[key] = mode
+	}
+	slices.SortFunc(aliases, func(a, b pinKey) int {
+		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.scene, b.scene))
+	})
+	for _, key := range aliases {
+		canonical := key
+		canonical.name = toolfold.CanonicalTaskTool(key.name)
+		if _, chosen := out[canonical]; !chosen {
+			out[canonical] = p[key]
+		}
+	}
+	return out
+}
+
 func (p pins) option(scene toolfold.Scene) toolfold.Option {
 	var pinned, folded []string
 	if entryScene(scene) {

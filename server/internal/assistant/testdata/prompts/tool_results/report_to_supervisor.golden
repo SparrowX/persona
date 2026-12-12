@@ -31,8 +31,8 @@ urgent:false was ignored: the queue of questions that can wait could not take it
 ## urgent:false, no briefing lists it
 urgent:false was ignored: no morning or evening briefing is switched on to list it, so it is sent as an urgent question. Sent to your supervisor: it reads it within minutes and answers you by message. Don't wait idle for it if there is other work in the task; stop when you cannot go on.
 
-## an external wait without until [error]
-external wait requires an explicit until recheck time or a blocked report with a command watch
+## an external wait without until
+Noted for your supervisor: it reads it with its next supervision message. Go on with the work.
 
 ## findings on a task not started with multi_issue_report [error]
 report_to_supervisor findings require a task started with multi_issue_report: true

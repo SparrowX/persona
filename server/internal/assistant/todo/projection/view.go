@@ -87,7 +87,7 @@ func (r *reading) place() placement {
 func (r *reading) legacyPlace() placement {
 	// A gate, a blocker, a wait or a queued start below fills a row in To do; only a row with none of them may be led
 	// by a step's finished work.
-	held := r.f.TodosV2 && r.f.RepoGate != nil || len(r.f.BlockerWaits) > 0 || r.f.ledgerWait() != nil || !r.f.StartQueuedAt.IsZero()
+	held := r.f.RepoGate != nil || len(r.f.BlockerWaits) > 0 || r.f.ledgerWait() != nil || !r.f.StartQueuedAt.IsZero()
 	p := r.withSteps(r.legacyOwn(), !held)
 	if p.Section != assistantwire.TodoListSectionTodo {
 		return p
@@ -95,7 +95,7 @@ func (r *reading) legacyPlace() placement {
 	// A gate, a blocker or the to-do's own external wait fills an otherwise idle row before it is ranked or rolled up
 	// to a parent.
 	switch {
-	case r.f.TodosV2 && r.f.RepoGate != nil:
+	case r.f.RepoGate != nil:
 		p.Reason = assistantwire.TodoReasonPrOpen
 		p.Line = line(assistantwire.TodoLineKeyPrOpen)
 		p.wait = copyWait(*r.f.RepoGate)
@@ -532,23 +532,19 @@ func (r *reading) ownAsk() (assistantwire.OwnerAsk, *Ask) {
 func canWaitDecision(a *Ask) bool { return a.Outcome == outcomeDecide && a.ForBriefing }
 
 // canWaitAsk reports whether decision ask a retains deferred urgency at r.now.
-// Owner decisions are always visible; under todos_v2 they lose deferred urgency after the configured SLA
+// Owner decisions are always visible; they lose deferred urgency after the configured SLA
 // (default 48h; disabled when CanWaitSLADisabled is true).
 func (r *reading) canWaitAsk(a *Ask) bool {
 	if !canWaitDecision(a) {
 		return false
 	}
-	if r.f.TodosV2 && !a.AskedAt.IsZero() {
-		if d, ok := canWaitSLADuration(r.f); ok && !r.now.Before(a.AskedAt.Add(d)) {
-			return false
-		}
-	}
-	return true
+	duration, enabled := canWaitSLADuration(r.f)
+	return !enabled || r.now.Before(a.AskedAt.Add(duration))
 }
 
-// pendingReviewWaiting reports whether f is in pending_review without an open owner ask under todos_v2.
+// pendingReviewWaiting reports whether f is in pending_review without an open owner ask.
 func (r *reading) pendingReviewWaiting() bool {
-	return r.f.TodosV2 && reviewState(r.f) == reviewPending && !r.settled() && openAsk(r.f) == nil
+	return reviewState(r.f) == reviewPending && !r.settled() && openAsk(r.f) == nil
 }
 
 // ---- row 3: the owner decides ----
@@ -748,13 +744,9 @@ func (r *reading) structuredWait() (placement, bool) {
 		return placement{}, false
 	}
 	p := r.at(assistantwire.TodoPhaseWaiting, assistantwire.TodoListSectionWaiting, assistantwire.TodoReasonParked)
-	var blockers []assistantwire.TodoActiveBlocker
-	if r.f.TodosV2 {
-		blockers = r.f.ActiveBlockers
-	}
-	p.wait = buildRuntimeWait(w, r.f.RuntimeAt, blockers)
+	p.wait = buildRuntimeWait(w, r.f.RuntimeAt, r.f.ActiveBlockers)
 	label := p.wait.Reason
-	if r.f.TodosV2 && p.wait.Kind == assistantwire.TodoWaitKindTodoHandoff && label == "" {
+	if p.wait.Kind == assistantwire.TodoWaitKindTodoHandoff && label == "" {
 		label = p.wait.WaitingOn
 	}
 	p.Line = line(assistantwire.TodoLineKeyParked, assistantwire.TodoLineArgReason, label, assistantwire.TodoLineArgUntil, stamp(p.wait.Until))
@@ -789,8 +781,8 @@ func (r *reading) finish() (time.Time, *assistantwire.TodoLine, bool) {
 		}
 		return at, line(assistantwire.TodoLineKeyFinished, "run", rn.title()), true
 	}
-	if r.f.TodosV2 && r.f.ExternalRun != nil && r.f.ExternalRun.Status == assistantwire.TodoExternalRunStatusDone {
-		return r.f.ExternalRun.UpdatedAt, line(assistantwire.TodoLineKeyFinished, "run", r.f.ExternalRun.Source), true
+	if run := f.ExternalRun; run != nil && run.Status == assistantwire.TodoExternalRunStatusDone {
+		return run.UpdatedAt, line(assistantwire.TodoLineKeyFinished, "run", run.Source), true
 	}
 	if rn, ok := firstRun(r.runs, runUnread); ok {
 		return rn.since(), line(assistantwire.TodoLineKeyFinished, "run", rn.title()), true
@@ -968,20 +960,10 @@ func (r *reading) withSteps(own placement, finished bool) placement {
 	own.Steps = &assistantwire.TodoStepCount{Total: len(f.Steps)}
 	var steps []part
 	for i := range f.Steps {
-		s := &f.Steps[i]
-		if s.closed() {
+		if f.Steps[i].closed() {
 			own.Steps.Done++
 		} else if !f.closed() {
-			step := s
-			if r.f.TodosV2 {
-				cp := *s
-				cp.TodosV2 = true
-				cp.PendingReviewSLAHours = r.f.PendingReviewSLAHours
-				cp.PendingReviewSLADisabled = r.f.PendingReviewSLADisabled
-				cp.CanWaitSLAHours = r.f.CanWaitSLAHours
-				cp.CanWaitSLADisabled = r.f.CanWaitSLADisabled
-				step = &cp
-			}
+			step := f.stepWithSLA(i)
 			sr := read(step, r.now)
 			steps = append(steps, part{placement: sr.place(), step: step, last: sr.last})
 		}
@@ -1177,32 +1159,20 @@ func moments(f *Facts, now time.Time) []time.Time {
 	if due, ok := dueEnd(f); ok {
 		add(due)
 	}
-	if f.TodosV2 {
-		if reviewState(f) == reviewPending {
-			if since := pendingReviewSince(f); !since.IsZero() {
-				if d, ok := pendingReviewSLADuration(f); ok {
-					add(since.Add(d))
-				}
-			}
-		}
-		if a := openAsk(f); a != nil && canWaitDecision(a) && !a.AskedAt.IsZero() {
-			if d, ok := canWaitSLADuration(f); ok {
-				add(a.AskedAt.Add(d))
+	if reviewState(f) == reviewPending {
+		if since := pendingReviewSince(f); !since.IsZero() {
+			if duration, ok := pendingReviewSLADuration(f); ok {
+				add(since.Add(duration))
 			}
 		}
 	}
-	for i := range f.Steps {
-		if f.TodosV2 {
-			cp := f.Steps[i]
-			cp.TodosV2 = true
-			cp.PendingReviewSLAHours = f.PendingReviewSLAHours
-			cp.PendingReviewSLADisabled = f.PendingReviewSLADisabled
-			cp.CanWaitSLAHours = f.CanWaitSLAHours
-			cp.CanWaitSLADisabled = f.CanWaitSLADisabled
-			out = append(out, moments(&cp, now)...)
-		} else {
-			out = append(out, moments(&f.Steps[i], now)...)
+	if ask := openAsk(f); ask != nil && canWaitDecision(ask) {
+		if duration, ok := canWaitSLADuration(f); ok {
+			add(ask.AskedAt.Add(duration))
 		}
+	}
+	for i := range f.Steps {
+		out = append(out, moments(f.stepWithSLA(i), now)...)
 	}
 	return out
 }

@@ -4,68 +4,51 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
+	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ---- duplicates ----
 
-// duplicateHints are the tasks going on and the agents at work that look like the same work as task t: a shared
-// issue / PR number, or the same machine and directory with a similar title, or a very similar title anywhere. A host
-// directory is no shared directory (isHost tells; nil judges without the machines' homes, hostDir).
-func duplicateHints(t PlanTask, todos []Todo, sessions []proto.Session, isHost func(machine, dir string) bool) []string {
-	if isHost == nil {
-		isHost = homelessHostDir
+// startDuplicates is what agent_start t adds to its answer when work on its computer already looks like it, whichever
+// conversation runs it (duphints.StartNote, #30249). list is the computer's sessions the start read already (its
+// knownIDs), so the check costs no node call; nil when that read failed leaves only the starts on their way.
+func (s *Service) startDuplicates(ctx context.Context, self string, t PlanTask, list []proto.Session) string {
+	var todos []duphints.Todo
+	if s.ensureTodosLoaded(ctx) == nil {
+		s.todos.mu.RLock()
+		for _, o := range s.todos.todos {
+			if o.DoneAt == nil && !o.Cancelled() && slices.ContainsFunc(o.Agents, func(a TodoAgent) bool {
+				return a.active() && a.MachineID == t.Machine
+			}) {
+				todos = append(todos, dupTodo(o))
+			}
+		}
+		s.todos.mu.RUnlock()
 	}
-	refs := dispatchmatch.IssueRefs(t.Title + " " + t.Prompt)
-	var out []string
-	seen := map[string]bool{}
-	add := func(key, line string) {
-		if !seen[key] && len(out) < 4 {
-			seen[key] = true
-			out = append(out, line)
-		}
-	}
-	for _, o := range todos {
-		if o.DoneAt != nil {
-			continue
-		}
-		if shared := dispatchmatch.SharedRef(refs, dispatchmatch.IssueRefs(o.Title+" "+o.Notes+" "+o.PRURL)); shared != "" {
-			add("todo:"+o.ID, fmt.Sprintf("任务「%s」（%s）也提到 %s", o.Title, o.ID, shared))
-		} else if similar, sameDir := similarPlanTodoTitle(t, o, isHost); similar {
-			add("todo:"+o.ID, fmt.Sprintf("任务「%s」（%s）标题相近%s", o.Title, o.ID, map[bool]string{true: "，在同一个目录", false: ""}[sameDir]))
-		}
-	}
-	for _, c := range sessions {
-		if c.Assistant || c.Archived || switchStopped(c) || c.State != proto.StateWorking && c.State != proto.StateNeedsYou {
-			continue
-		}
-		title := cmp.Or(c.Title, c.LastText)
-		where := fmt.Sprintf("%s 上的 Agent「%s」（session_id=%s）", c.MachineID, clip(oneLine(title), 40), short(c.SessionID))
-		sameDir := c.MachineID == t.Machine && sharedWorkDir(isHost, c.MachineID, c.Cwd, t.Machine, t.Cwd)
-		if shared := dispatchmatch.SharedRef(refs, dispatchmatch.IssueRefs(c.Title+" "+c.LastText)); shared != "" {
-			add("agent:"+c.MachineID+"/"+c.SessionID, where+"也在做 "+shared)
-		} else if sim := dispatchmatch.TitleSimilarity(t.Title, c.Title); sim >= 0.7 || sameDir && sim >= 0.4 {
-			add("agent:"+c.MachineID+"/"+c.SessionID, where+"在做相近的事")
-		}
-	}
-	return out
+	w := duphints.NewWork(todos, list, s.hostDirs(ctx), switchStopped)
+	return duphints.StartNote(self, dupTask(t), w, &s.tasks.starting, func(id string) string { return s.conversationWords(ctx, id) })
 }
 
-func similarPlanTodoTitle(t PlanTask, todo Todo, isHost func(machine, dir string) bool) (similar, sameDir bool) {
-	sameDir = slices.ContainsFunc(todo.Agents, func(a TodoAgent) bool {
-		return a.ReleasedAt == nil && a.DismissedAt == nil && a.MachineID == t.Machine &&
-			sharedWorkDir(isHost, a.MachineID, a.Cwd, t.Machine, t.Cwd)
-	})
-	sim := dispatchmatch.TitleSimilarity(t.Title, todo.Title)
-	return sim >= 0.7 || sameDir && sim >= 0.4, sameDir
+// dupTask and dupTodo are a task and a to-do as package duphints reads them.
+func dupTask(t PlanTask) duphints.Task {
+	return duphints.NewTask(t.Machine, t.Cwd, t.Title, t.Prompt, distinctReasonMap(t))
+}
+
+func dupTodo(o *Todo) duphints.Todo {
+	agents := make([]duphints.Agent, 0, len(o.Agents))
+	for _, a := range o.Agents {
+		agents = append(agents, duphints.NewAgent(a.MachineID, a.SessionID, a.Cwd, a.active()))
+	}
+	return duphints.NewTodo(o.ID, o.Title, o.Notes, o.PRURL, cmp.Or(supervisorOf(*o), o.Origin), o.DoneAt != nil, agents...)
 }
 
 // reuseHint is an active agent on an open to-do the caller opened or supervises, working in the same directory as new
-// work being planned. Unlike duplicateHints it does not rely on title similarity: a follow-up is often worded very
+// work being planned. Unlike duphints.Hints it does not rely on title similarity: a follow-up is often worded very
 // differently from the original task, so a same-directory active agent is itself the signal (#13192).
 type reuseHint struct {
 	todoID    string
@@ -223,7 +206,7 @@ func (s *Service) planReuseHints(ctx context.Context, self string, tasks []PlanT
 // planDuplicates adds existing work and idle reuse hints to the task_plan receipt.
 // A nil reuseSpace excludes idle hints for Agent callers with restricted messaging.
 func (s *Service) planDuplicates(ctx context.Context, tasks []PlanTask, reuseSpace *string) string {
-	var open []Todo
+	var open []duphints.Todo
 	todosLoaded := s.ensureTodosLoaded(ctx) == nil
 	if todosLoaded {
 		own := map[string]bool{} // a todo a task runs on is that task, not a copy of it
@@ -235,7 +218,7 @@ func (s *Service) planDuplicates(ctx context.Context, tasks []PlanTask, reuseSpa
 		s.todos.mu.RLock()
 		for _, t := range s.todos.todos {
 			if t.DoneAt == nil && !own[t.ID] {
-				open = append(open, copyTodoLocked(t))
+				open = append(open, dupTodo(t))
 			}
 		}
 		s.todos.mu.RUnlock()
@@ -267,9 +250,9 @@ func (s *Service) planDuplicates(ctx context.Context, tasks []PlanTask, reuseSpa
 		if t.Continues != "" {
 			// The to-do it says it carries on (task_brief_plan.go) is not a copy of it; any other open to-do like it is
 			// (#6427: two continuations of one stopped task).
-			todos = slices.DeleteFunc(slices.Clone(open), func(o Todo) bool { return o.ID == t.Continues })
+			todos = slices.DeleteFunc(slices.Clone(open), func(o duphints.Todo) bool { return o.Is(t.Continues) })
 		}
-		hints := duplicateHints(t, todos, sessions, isHost)
+		hints := duphints.Hints(dupTask(t), duphints.NewWork(todos, sessions, isHost, switchStopped))
 		if len(hints) == 0 {
 			continue
 		}

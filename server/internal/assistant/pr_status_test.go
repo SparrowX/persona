@@ -7,6 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,13 +19,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistant/repository"
-	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
-
-	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
 func TestPRStatusPollsNodeAdapterDelivery(t *testing.T) {
@@ -39,7 +37,6 @@ func TestPRStatusPollsNodeAdapterDelivery(t *testing.T) {
 		facts.Review != "changes_requested" || facts.Checks != "failure" || !facts.Conflicts || !facts.CheckedAt.Equal(now) {
 		t.Fatalf("polled adapter facts: %+v", facts)
 	}
-
 	node := d.nodes["computer-a"]
 	node.online = false
 	d.set("computer-a", node)
@@ -75,8 +72,7 @@ func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) 
 	}
 	var pushes []observed
 	var mu sync.Mutex
-	s.tpush.mu.Lock()
-	s.tpush.after = func(_ time.Duration, send func()) {
+	s.tpush.SetAfter(func(_ time.Duration, send func()) {
 		current, ok := s.todoNow(upstream.ID)
 		facts := prFacts(current, pr)
 		wait, waitErr := st.ListTodoBlockersByTodo(ctx, waiter.ID)
@@ -94,14 +90,8 @@ func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) 
 		pushes = append(pushes, state)
 		mu.Unlock()
 		send()
-	}
-	s.tpush.mu.Unlock()
-	t.Cleanup(func() {
-		s.tpush.mu.Lock()
-		s.tpush.after = nil
-		s.tpush.mu.Unlock()
 	})
-
+	t.Cleanup(func() { s.tpush.SetAfter(nil) })
 	now := time.Now()
 	for _, step := range []struct {
 		status TodoPRStatus

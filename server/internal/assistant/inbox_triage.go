@@ -250,12 +250,12 @@ func (b *inboxBook) retriageStale(it *InboxItem, asked bool) bool {
 
 // Why the model gave no tier (a triage verdict's state, GET /api/v1/inbox triage.state), the most telling first.
 const (
-	triageUnconfigured = "unconfigured" // no model is set up for inbox.triage
-	triagePaused       = "paused"       // its connection is held: quota used up, or busy
-	triageFailed       = "error"        // it failed or answered without a tier
-	triageTimeout      = "timeout"      // too slow
-	triageBehind       = "behind"       // not asked: the round had more new items than it triages (admitInbox)
-	triageExcluded     = "excluded"     // not asked: the source-privacy boundary leaves the item for the owner
+	triageUnconfigured = inboxcontext.TriageUnconfigured // the model's outcomes are TriageOutcome's (one definition)
+	triagePaused       = inboxcontext.TriagePaused
+	triageFailed       = inboxcontext.TriageFailed
+	triageTimeout      = inboxcontext.TriageTimeout
+	triageBehind       = "behind"   // not asked: the round had more new items than it triages (admitInbox)
+	triageExcluded     = "excluded" // not asked: the source-privacy boundary leaves the item for the owner
 )
 
 var triageStates = []string{triageUnconfigured, triagePaused, triageFailed, triageTimeout, triageBehind}

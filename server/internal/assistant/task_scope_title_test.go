@@ -42,7 +42,7 @@ func supervisionTurnItem(todo Todo, at time.Time) proto.Item {
 func TestTaskScopeOptionalTitleUpdatesAtomicallyAndBroadcasts(t *testing.T) {
 	s, f, asked := briefService(t, "please fix the login crash before Friday")
 	// Fire {"type":"todos"} broadcasts deterministically without real timers.
-	s.tpush.after = func(_ time.Duration, send func()) { send() }
+	s.tpush.SetAfter(func(_ time.Duration, send func()) { send() })
 
 	if got, isErr := tool(t, s, "task_plan", briefTask(nil)); isErr {
 		t.Fatalf("task_plan: %s", got)
@@ -230,7 +230,7 @@ func TestTaskScopeOmittedBlankAndSameTitleKeepOriginal(t *testing.T) {
 
 func TestTaskScopeTitleCombinedWithDoneWhenAndExpectMinutes(t *testing.T) {
 	s, f, asked := briefService(t, "please fix the login crash before Friday")
-	s.tpush.after = func(_ time.Duration, send func()) { send() }
+	s.tpush.SetAfter(func(_ time.Duration, send func()) { send() })
 	if got, isErr := tool(t, s, "task_plan", briefTask(nil)); isErr {
 		t.Fatalf("task_plan: %s", got)
 	}
@@ -293,7 +293,7 @@ func TestTaskScopeTitleCombinedWithDoneWhenAndExpectMinutes(t *testing.T) {
 func TestTaskScopeTitleValidationAndGuardsRefuse(t *testing.T) {
 	t.Run("invalid_titles_and_ownership", func(t *testing.T) {
 		s, f, asked := briefService(t, "please fix the login crash before Friday")
-		s.tpush.after = func(_ time.Duration, send func()) { send() }
+		s.tpush.SetAfter(func(_ time.Duration, send func()) { send() })
 		if got, isErr := tool(t, s, "task_plan", briefTask(nil)); isErr {
 			t.Fatalf("task_plan: %s", got)
 		}

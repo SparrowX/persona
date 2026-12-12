@@ -279,6 +279,40 @@ test('a natively running conversation starts no ACP worker for quota', async (t)
   assert.deepEqual(calls(), [])
 })
 
+test('a quota read during a turn in another workspace reuses that workspace\'s live worker', async (t) => {
+  // A task runs in its own directory, so its ACP worker is a session pool worker rather than the default one in the
+  // home directory. The session-list and hub-reconnect reads name no worker; they must still find this live one
+  // instead of skipping the read for the whole turn.
+  const { home, node, quotaFile, calls, starts } = await fixture(t, ['usage_windows'], {
+    sharedAcpIdleMs: 60_000, usageWindowsTtlMs: 50,
+  })
+  const workspace = join(home, 'task-workspace')
+  mkdirSync(workspace)
+  const { session } = await node.peer.call('session.start', { cwd: workspace })
+  await until('session open samples quota from the workspace worker', () => node.last('usage.windows')?.windows?.[0]?.used_percent === 25)
+  assert.equal(starts().length, 1)
+  const workerPid = starts()[0]
+
+  writeFileSync(join(home, 'prompt-hold'), '')
+  t.after(() => rmSync(join(home, 'prompt-hold'), { force: true }))
+  const sent = node.peer.call('session.send', { session_id: session.session_id, text: 'long task turn' })
+  sent.catch(() => {})
+  await until('the turn is running', () => existsSync(join(home, 'prompt-held')))
+  writeFileSync(quotaFile, JSON.stringify({ buckets: [
+    { bucketId: '3p-5h', window: '18000s', remainingFraction: 0.4, resetTime: '2099-01-01T00:00:00Z' },
+  ] }))
+  await new Promise((resolve) => setTimeout(resolve, 120)) // the last sample is now older than usageWindowsTtlMs
+
+  await refreshOnHubReconnect(node)
+  await until('a read during the turn publishes the new quota', () => node.last('usage.windows')?.windows?.[0]?.used_percent === 60)
+  assert.equal(existsSync(join(home, 'prompt-hold')), true, 'the turn is still running')
+  assert.deepEqual(starts(), [workerPid], 'no extra ACP worker starts for quota')
+  assert.equal(calls().filter((c) => c.method === 'RetrieveUserQuotaSummary').at(-1)?.worker, workerPid)
+
+  rmSync(join(home, 'prompt-hold'))
+  await sent
+})
+
 test('availability checks explicitly query native quota while idle and debounce fresh samples', async (t) => {
   const { node, home, calls } = await fixture(t, ['usage_windows'], { usageWindowsEveryMs: 0 })
   await node.peer.call('launchers.check', { cwd: home, prompt: 'Reply with OK' })

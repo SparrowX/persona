@@ -378,6 +378,49 @@ func TestModelRolesWithDeletedActiveProfile(t *testing.T) {
 	}
 }
 
+func TestModelRoleReadonlyAndDelegationRoundTrip(t *testing.T) {
+	_, h := newProfileRouteTestComponent(t)
+	const path = "/api/v1/model-roles/guarded"
+	put := func(body string, status int) {
+		t.Helper()
+		if w := h.do(http.MethodPut, path, body); w.Code != status {
+			t.Fatalf("save role: %d %s", w.Code, w.Body.String())
+		}
+	}
+	read := func() modelRolesView {
+		t.Helper()
+		return readTestModelRoles(t, h)
+	}
+
+	catalog := read()
+	put(fmt.Sprintf(`{"revision":%d,"launcher":"claude","permission_mode":"plan","readonly":true,"delegation_mode":"always"}`, catalog.Revision), http.StatusOK)
+	role := read().Roles["guarded"]
+	if !role.Readonly || role.Delegation() != assistantwire.DelegationModeAlways || role.PermissionMode != "plan" {
+		t.Fatalf("saved role contract = %+v", role)
+	}
+
+	// An older client that does not know the fields keeps them.
+	put(fmt.Sprintf(`{"revision":%d,"launcher":"claude","model":"m2"}`, read().Revision), http.StatusOK)
+	role = read().Roles["guarded"]
+	if !role.Readonly || role.Delegation() != assistantwire.DelegationModeAlways || role.Model != "m2" {
+		t.Fatalf("omitted role contract fields were not preserved: %+v", role)
+	}
+
+	revision := read().Revision
+	put(fmt.Sprintf(`{"revision":%d,"launcher":"claude","delegation_mode":"sometimes"}`, revision), http.StatusBadRequest)
+	put(fmt.Sprintf(`{"revision":%d,"launcher":"claude","readonly":true,"permission_mode":"bypassPermissions"}`, revision), http.StatusBadRequest)
+	if w := h.do(http.MethodPut, "/api/v1/model-roles/supervise",
+		fmt.Sprintf(`{"revision":%d,"launcher":"claude","readonly":true}`, revision)); w.Code != http.StatusBadRequest {
+		t.Fatalf("read-only supervisor: %d %s", w.Code, w.Body.String())
+	}
+
+	put(fmt.Sprintf(`{"revision":%d,"launcher":"claude","readonly":false,"delegation_mode":"prefer"}`, read().Revision), http.StatusOK)
+	role = read().Roles["guarded"]
+	if role.Readonly || role.DelegationMode != "" {
+		t.Fatalf("role contract was not cleared: %+v", role)
+	}
+}
+
 func TestModelProfilePutCrossVersionTolerantDecoding(t *testing.T) {
 	c, h := newProfileRouteTestComponent(t)
 	ctx := t.Context()

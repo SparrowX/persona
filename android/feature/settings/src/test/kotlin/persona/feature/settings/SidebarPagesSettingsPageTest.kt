@@ -1,11 +1,22 @@
 package persona.feature.settings
 
+import android.graphics.Bitmap
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -14,11 +25,15 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,9 +47,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Machine
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.Session
+import persona.core.contracts.UIPlacementEdit
+import persona.core.contracts.UIPlacementEditor
+import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.api.AppUpdate
 import persona.core.contracts.api.AppUpdates
 import persona.core.contracts.api.ConnectionState
@@ -47,9 +67,12 @@ import persona.core.contracts.api.SidebarNavigationState
 import persona.core.contracts.api.SidebarNavigationStore
 import persona.core.contracts.api.SidebarPageGroup
 import persona.core.contracts.api.SidebarPrefs
+import persona.core.designsystem.AppStyleStore
+import persona.core.designsystem.LocalAppStyleStore
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.navigation.SettingsPage
+import java.io.File
 
 // Robolectric's own screen size: under custom w/h qualifiers a Compose dialog with a text field never idles.
 @RunWith(AndroidJUnit4::class)
@@ -63,6 +86,13 @@ class SidebarPagesSettingsPageTest {
         private val mutable = MutableStateFlow(initial)
         override val state: StateFlow<SidebarNavigationState> = mutable.asStateFlow()
         val updates = mutableListOf<SidebarPrefs>()
+        val visibilityEdits = mutableListOf<Pair<String, Boolean>>()
+        override suspend fun setOmitted(page: String, omitted: Boolean): Boolean {
+            visibilityEdits += page to omitted
+            val keys = mutable.value.sidebarOmitted
+            mutable.value = mutable.value.copy(sidebarOmitted = if (omitted) keys + page else keys - page)
+            return true
+        }
         var refreshes = 0
         override suspend fun refresh() { refreshes++ }
         override suspend fun update(prefs: SidebarPrefs): Boolean {
@@ -83,6 +113,43 @@ class SidebarPagesSettingsPageTest {
         SidebarOrganizerPage("p:fin/budget", "Budget", PersonaIcons.skills, group = SidebarPageGroup("finance", "Finance")),
         SidebarOrganizerPage("settings", "Settings", PersonaIcons.settings),
     )
+
+    @Test fun hiddenEntriesCanBeRestoredWithoutChangingMoreOrTheGroupOrder() {
+        val prefs = SidebarPrefs(order = listOf("todos", "inbox"), hidden = listOf("inbox"))
+        val store = FakeStore(SidebarNavigationState(prefs, listOf("inbox", "settings", "p:fin/budget", "unavailable"),
+            NavigationSyncStatus.Synced, sidebarVisibilityAvailable = true))
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) { SidebarPagesSettingsPage(store, samplePages(), {}) }
+        }
+        rule.onNodeWithText("Hidden sidebar entries").assertExists()
+        rule.onNodeWithContentDescription("Restore Budget to its previous location").assertIsEnabled()
+        rule.onNodeWithContentDescription("Restore Settings to its previous location").assertDoesNotExist()
+        rule.onNodeWithText("unavailable").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Restore Inbox to its previous location").performClick()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-inbox"))
+        rule.onNodeWithTag("sidebar-organizer-toggle-inbox").assertIsOff().assert(SemanticsMatcher.expectValue(
+            SemanticsProperties.StateDescription, "Under More"))
+        rule.onNodeWithContentDescription("Hide Inbox from the sidebar and More").performScrollTo().assertIsDisplayed().performClick()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-settings"))
+        rule.onNodeWithContentDescription("Hide Settings from the sidebar and More").assertDoesNotExist()
+        rule.onNodeWithTag("sidebar-organizer-toggle-settings").assertIsEnabled()
+        assertEquals(listOf("inbox" to false, "inbox" to true), store.visibilityEdits)
+        assertEquals(prefs, store.state.value.prefs)
+        assertTrue(store.updates.isEmpty())
+    }
+
+    @Test fun oldHubShowsCachedOmissionsWithoutOfferingVisibilityWrites() {
+        val store = FakeStore(SidebarNavigationState(sidebarOmitted = listOf("inbox"), syncStatus = NavigationSyncStatus.Synced))
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) { SidebarPagesSettingsPage(store, samplePages(), {}) }
+        }
+        rule.onNodeWithText("Hidden sidebar entries").assertExists()
+        rule.onNodeWithText("Inbox").assertExists()
+        rule.onNodeWithText("Restore").assertDoesNotExist()
+        rule.onNodeWithTag("sidebar-organizer-toggle-todos").assertIsEnabled()
+        rule.onNodeWithText("Hide").assertDoesNotExist()
+        assertTrue(store.visibilityEdits.isEmpty())
+    }
 
     @Test fun defaultSwitchesMatchWebAndSettingsCanToggleGroupAndReset() {
         val store = FakeStore()
@@ -227,6 +294,7 @@ class SidebarPagesSettingsPageTest {
             SidebarNavigationState(
                 prefs = SidebarPrefs(hidden = listOf("routines")),
                 syncStatus = NavigationSyncStatus.ReadOnly,
+                sidebarVisibilityAvailable = true,
             ),
         )
         rule.setContent {
@@ -235,6 +303,7 @@ class SidebarPagesSettingsPageTest {
             }
         }
         rule.onNodeWithTag("sidebar-organizer-readonly").assertExists()
+        rule.onNodeWithText("Hide").assertDoesNotExist()
         rule.onNodeWithText("Read-only device").assertExists()
         rule.onNodeWithTag("sidebar-organizer-toggle-inbox").assertIsNotEnabled()
         rule.onAllNodesWithTag("sidebar-organizer-reset").assertCountEquals(0)
@@ -252,10 +321,7 @@ class SidebarPagesSettingsPageTest {
         rule.onNodeWithText("Saved on this device only. Update your Hub to sync across devices.").assertExists()
     }
 
-    @Test fun settingsHomeShowsOrganizeSidebarEntryAndOpensIt() {
-        val store = FakeStore()
-        val opened = mutableListOf<SettingsPage>()
-        val services = SettingsServices(
+    private fun services(store: FakeStore) = SettingsServices(
             pairing = object : PairingService {
                 override val isPaired = MutableStateFlow(true)
                 override suspend fun pair(request: PairingRequest) = Unit
@@ -276,6 +342,10 @@ class SidebarPagesSettingsPageTest {
             sidebarNavigation = store,
             sidebarOrganizerPages = samplePages(),
         )
+
+    @Test fun settingsHomeShowsOrganizeSidebarEntryAndOpensIt() {
+        val opened = mutableListOf<SettingsPage>()
+        val services = services(FakeStore())
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
                 SettingsHomePage(
@@ -290,5 +360,56 @@ class SidebarPagesSettingsPageTest {
         }
         rule.onNodeWithText("Organize sidebar").assertExists().performClick()
         assertEquals(listOf(SettingsPage.SidebarPages), opened)
+    }
+
+    @Config(qualifiers = "en-w360dp-h960dp-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun interfaceLayoutGroupsChatAndOtherPagesByWindowAndRestoresSharedEntries() = layoutFlow(1f)
+
+    @Config(qualifiers = "en-w360dp-h960dp-xhdpi", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun interfaceLayoutAndSidebarAtLargeText() = layoutFlow(2f)
+
+    private fun layoutFlow(scale: Float) {
+        val store = FakeStore(SidebarNavigationState(sidebarOmitted = listOf("inbox"), syncStatus = NavigationSyncStatus.Synced,
+            sidebarVisibilityAvailable = true))
+        val services = services(store).copy(uiPlacements = object : UIPlacementEditor {
+            override val state = MutableStateFlow(UIPlacementEditorState())
+            override fun refresh() = Unit
+            override suspend fun edit(preview: UIPlacementSnapshot, change: UIPlacementEdit) = error("Unexpected placement edit")
+        })
+        val dark = mutableStateOf(false)
+        rule.setContent {
+            val context = LocalContext.current
+            val styles = remember { AppStyleStore(context) }
+            CompositionLocalProvider(LocalAppStyleStore provides styles, LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                PersonaTheme(reduceMotion = true, darkTheme = dark.value) { SettingsScreen(services, initialPage = "style") }
+            }
+        }
+        fun capture(page: String) {
+            val folder = System.getenv("PERSONA_PLACEMENT_SHOTS")?.let { File(it, "layout").apply { mkdirs() } } ?: return
+            for (theme in listOf("light", "dark")) {
+                rule.runOnIdle { dark.value = theme == "dark" }
+                val image = rule.onRoot().captureToImage().asAndroidBitmap()
+                File(folder, "$page-$scale-$theme.png").outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            }
+        }
+        capture("appearance")
+        rule.onNodeWithText("Interface layout").performClick()
+        rule.onNodeWithText("Chat").assertExists()
+        rule.onNodeWithText("Composer tools").assertExists()
+        rule.onNodeWithText("Sidebar").assertExists()
+        capture("layout")
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Other pages"))
+        rule.onNodeWithText("Other pages").assertExists()
+        rule.onNodeWithContentDescription("Restore Inbox to its previous location").performClick()
+        rule.onNodeWithText("No entries are hidden.").assertExists()
+        assertEquals(listOf("inbox" to false), store.visibilityEdits)
+        rule.onNodeWithText("Organize sidebar").performClick()
+        rule.onNodeWithContentDescription("Hide Inbox from the sidebar and More").performClick()
+        rule.onNodeWithContentDescription("Restore Inbox to its previous location").assertExists()
+        rule.mainClock.advanceTimeBy(5000)
+        capture("sidebar")
+        assertTrue(store.updates.isEmpty())
     }
 }

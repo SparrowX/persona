@@ -22,10 +22,9 @@ var (
 	short         = textfmt.Short
 	agentLabel    = textfmt.AgentLabel
 	stateNames    = textfmt.StateNames
-	// ixToolName and toolDisplayName name a card's tool for a sentence; the fleet's rows name it the same way
+	// ixToolName names a card's tool for a sentence; the fleet's rows name it the same way
 	// (fleetview.InteractionDetail).
-	ixToolName      = textfmt.ToolName
-	toolDisplayName = textfmt.ToolDisplayName
+	ixToolName = textfmt.ToolName
 )
 
 // cmpOr is s, or fallback when s is blank.

@@ -141,6 +141,12 @@ func (n *Node) readonlyReportRPC(ctx context.Context, req sockRequest) any {
 	if !bound {
 		return proto.TextResult("Read-only report grant does not permit this request", true)
 	}
+	if name == "report_to_supervisor" {
+		if req.Guest {
+			return reportRefused()
+		}
+		return n.acceptWorkerReport(ctx, grant.session, grant.pane, "", req.OpID, req.Args)
+	}
 	var res proto.ToolResult
 	params := map[string]any{"name": name, "args": req.Args, "session_id": grant.session,
 		"assistant": false, "guest": req.Guest || n.guestOf(grant.session) != nil}

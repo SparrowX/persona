@@ -83,7 +83,7 @@ export default function TaskPanelDetails({ todo, verification = false, hideOrigi
       <ExternalSourcesEntry manager={manager} kind="todo" id={todo.id} title={todo.title} hideWhenEmpty>
         <TodoRepositoryBindings manager={manager} owner={owner} todoId={todo.id}
           prStatus={todo.pr_status} otherPRs={todo.other_prs} legacyPRs={legacyPR ? [legacyPR] : []}
-          version={todo.updated_at} hideWhenEmpty compactEmpty hideRepoGateBanner />
+          version={todo.updated_at} hideWhenEmpty compactEmpty />
       </ExternalSourcesEntry>
       <div className="flex flex-wrap gap-2">
         {!verification && (!open || todo.kind !== "concern") && (

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 //go:embed hub-preflight.json
@@ -18,14 +19,49 @@ var publishedHubPolicy []byte
 // PublishedHubPolicy is the release's explicit requirements. A format-only declaration also opts in to
 // proving write compatibility after a database cutover without declaring another migration.
 func PublishedHubPolicy() (json.RawMessage, error) {
-	p, err := ParseHubPolicy(publishedHubPolicy)
-	if err != nil || !p.Declared() {
+	return compiledHubPolicy(publishedHubPolicy, HubMigrationRegistry())
+}
+
+func VerifyPublishedHubPolicy(declaration []byte) error {
+	policy, err := ParseHubPolicy(declaration)
+	if err != nil {
+		return err
+	}
+	return policy.rules.verifyCompiled(publishedHubPolicy, HubMigrationRegistry())
+}
+
+func (rules hubPolicyWire) verifyCompiled(source []byte, registry Registry) error {
+	compiled, err := compiledHubPolicy(source, registry)
+	if err != nil {
+		return err
+	}
+	declared, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(declared, compiled) {
+		return errors.New("candidate Hub preflight declaration does not match this build")
+	}
+	return nil
+}
+
+func compiledHubPolicy(source []byte, registry Registry) (json.RawMessage, error) {
+	var rules hubPolicyWire
+	if err := decodePreflight(source, &rules.hubRequirements); err != nil {
 		return nil, err
 	}
-	if err := p.checkMigrations(HubMigrationRegistry()); err != nil {
+	if rules.Format != preflightFormat {
+		return nil, errors.New("missing or unsupported compiled Hub preflight declaration")
+	}
+	rules.Client = clientRule{MinAppBuild: proto.MinAppBuild, MinClientProtocol: proto.MinClientProtocol}
+	policy, err := rules.validate()
+	if err != nil {
 		return nil, err
 	}
-	return bytes.TrimSpace(publishedHubPolicy), nil
+	if err := policy.checkMigrations(registry); err != nil {
+		return nil, err
+	}
+	return json.Marshal(policy.rules)
 }
 
 const preflightFormat = 1
@@ -35,12 +71,16 @@ const preflightLimit = 64 << 10
 type HubPolicy struct{ rules hubPolicyWire }
 
 type hubPolicyWire struct {
+	hubRequirements
+	Client clientRule `json:"client,omitzero"`
+}
+
+type hubRequirements struct {
 	Format             int                 `json:"format"`
 	HubFrom            int64               `json:"hub_from_generation,omitempty"`
 	ManagerFrom        int64               `json:"manager_from_generation,omitempty"`
 	Extensions         bool                `json:"extensions,omitempty"`
 	RequiredCapability map[string][]string `json:"extension_capabilities,omitempty"`
-	Client             clientRule          `json:"client,omitempty"`
 	Retired            []retiredRule       `json:"retired,omitempty"`
 	Config             []configRule        `json:"config,omitempty"`
 }
@@ -74,6 +114,10 @@ func ParseHubPolicy(raw []byte) (HubPolicy, error) {
 	if err := decodePreflight(raw, &rules); err != nil {
 		return HubPolicy{}, err
 	}
+	return rules.validate()
+}
+
+func (rules hubPolicyWire) validate() (HubPolicy, error) {
 	p := HubPolicy{rules}
 	if (rules.Format != preflightFormat && (rules.Format != 0 || !p.Empty())) ||
 		rules.HubFrom < 0 || rules.ManagerFrom < 0 || rules.Client.MinAppBuild < 0 || rules.Client.MinClientProtocol < 0 {

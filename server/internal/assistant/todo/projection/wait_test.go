@@ -62,25 +62,22 @@ func TestProjectionStructuredWaitKinds(t *testing.T) {
 			if tc.on == assistantwire.WaitDependency {
 				f.Delivery = &Delivery{State: deliveryLive} // A deployed PR does not resolve a separate dependency.
 			}
-			for _, enabled := range []bool{false, true} {
-				f.TodosV2 = enabled
-				views, waits := ViewsAndWaits([]Facts{f}, at)
-				v, w := views[0], waits[0]
-				if v.Phase != assistantwire.TodoPhaseWaiting || v.Section != assistantwire.TodoListSectionWaiting ||
-					v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyParked) || len(v.Asks) != 0 {
-					t.Fatalf("todos_v2=%t has unexpected view: %+v", enabled, v)
-				}
-				if w == nil || w.Kind != tc.kind || w.WaitingOn != tc.label || w.HandoffTodoID.String() != tc.handoff ||
-					w.URL != tc.url || w.Reason != f.WaitState.Reason || !w.Since.Equal(at) || !w.Until.Equal(until) || !w.WakeAt.Equal(tc.wake) {
-					t.Fatalf("todos_v2=%t has unexpected wait: %+v", enabled, w)
-				}
-				raw, err := json.Marshal(w)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if problem := holdsToWait(t, raw); problem != "" {
-					t.Fatalf("structured wait violates wire schema: %s", problem)
-				}
+			views, waits := ViewsAndWaits([]Facts{f}, at)
+			v, w := views[0], waits[0]
+			if v.Phase != assistantwire.TodoPhaseWaiting || v.Section != assistantwire.TodoListSectionWaiting ||
+				v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyParked) || len(v.Asks) != 0 {
+				t.Fatalf("unexpected view: %+v", v)
+			}
+			if w == nil || w.Kind != tc.kind || w.WaitingOn != tc.label || w.HandoffTodoID.String() != tc.handoff ||
+				w.URL != tc.url || w.Reason != f.WaitState.Reason || !w.Since.Equal(at) || !w.Until.Equal(until) || !w.WakeAt.Equal(tc.wake) {
+				t.Fatalf("unexpected wait: %+v", w)
+			}
+			raw, err := json.Marshal(w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if problem := holdsToWait(t, raw); problem != "" {
+				t.Fatalf("structured wait violates wire schema: %s", problem)
 			}
 			f.DoneAt = &at
 			if got := View(f, at); got.Phase != assistantwire.TodoPhaseDone || Wait(f, at) != nil {
@@ -104,10 +101,11 @@ func TestProjectionRuntimeWaitOnActivePrerequisite(t *testing.T) {
 			TargetRef: target, TargetTitle: title, TargetStatus: assistantwire.TodoBlockerTargetStatusOpen,
 		}},
 	}
-	if got := Wait(f, at); got == nil || got.Kind != assistantwire.TodoWaitKindExternalEvent || got.WaitingOn != target || got.Reason != f.WaitState.Reason {
-		t.Fatalf("legacy wait = %+v", got)
+	withoutBlockers := f
+	withoutBlockers.ActiveBlockers = nil
+	if got := Wait(withoutBlockers, at); got == nil || got.Kind != assistantwire.TodoWaitKindExternalEvent || got.WaitingOn != target || got.Reason != f.WaitState.Reason {
+		t.Fatalf("wait without blockers = %+v", got)
 	}
-	f.TodosV2 = true
 	v, w := View(f, at), Wait(f, at)
 	if w == nil || w.Kind != assistantwire.TodoWaitKindTodoHandoff || w.WaitingOn != title || w.Reason != "" ||
 		w.HandoffTodoID != target || !w.Since.Equal(at) || !w.Until.Equal(f.WaitState.Until) ||

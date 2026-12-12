@@ -41,12 +41,14 @@ type handler struct {
 	publish       func(context.Context, assistantwire.UIPlacementInvalidation)
 	initialPublic func() []assistantwire.UIPlacementBucket
 	public        assistantwire.UIPlacementRecommendation
+	presentation  assistantwire.UIPlacementRecommendation
 }
 
 // Routes binds each exact resource to this Manager and its independently stored owner records.
 func Routes(bind func(string, http.HandlerFunc), manager string, store func() Store, publish func(context.Context, assistantwire.UIPlacementInvalidation), initialPublic func() []assistantwire.UIPlacementBucket) {
 	h := handler{manager: assistantwire.UIPlacementManagerID(manager), store: store, publish: publish,
 		initialPublic: initialPublic, public: publicRecommendation()}
+	h.presentation = presentationRecommendation(h.public)
 	bind(assistantwire.RouteUIPlacementsGet, h.serve)
 	bind(assistantwire.RouteUIPlacementsPatch, h.serve)
 	bind(assistantwire.RoutePrivatePlacementsGet, h.serve)
@@ -75,20 +77,35 @@ func (h handler) serve(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
-	rec := h.public
-	if owner.Kind == assistantwire.UIPlacementOwnerKindAssistantPrivate {
+	view := placementView{recommendation: h.public}
+	if values, requested := r.URL.Query()["view"]; requested {
+		if owner.Kind != assistantwire.UIPlacementOwnerKindHubPublic || len(values) != 1 || values[0] != assistantwire.CapabilityUIPlacementsEntryPresentationV1 {
+			reject(w, assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation})
+			return
+		}
+		view = placementView{recommendation: h.presentation, unified: true}
+	} else if owner.Kind == assistantwire.UIPlacementOwnerKindAssistantPrivate {
 		var err error
-		rec, err = privateRecommendation(r.Context(), st)
+		view.recommendation, err = privateRecommendation(r.Context(), st)
 		if err != nil {
 			unavailable(w)
 			return
 		}
 	}
 	if r.Method == http.MethodPatch {
-		h.patch(w, r, st, owner, rec)
+		h.patch(w, r, st, owner, view)
 	} else {
-		h.get(w, r, st, owner, rec)
+		h.get(w, r, st, owner, view)
 	}
+}
+
+type placementView struct {
+	recommendation assistantwire.UIPlacementRecommendation
+	unified        bool
+}
+
+func (view placementView) record(raw json.RawMessage) uiplacementsadapt.Record {
+	return uiplacementsadapt.Record{Stored: raw, EntryPresentation: view.unified}
 }
 
 // A Manager can be rebound to another Hub. A previously accepted layout belongs to its original complete owner.
@@ -96,7 +113,7 @@ func settingKey(owner assistantwire.UIPlacementOwnerRef) string {
 	return strings.Join([]string{"ui_placements", string(owner.Kind), owner.HubScope, owner.ManagerID.String()}, "/")
 }
 
-func (h handler) get(w http.ResponseWriter, r *http.Request, st Store, owner assistantwire.UIPlacementOwnerRef, rec assistantwire.UIPlacementRecommendation) {
+func (h handler) get(w http.ResponseWriter, r *http.Request, st Store, owner assistantwire.UIPlacementOwnerRef, view placementView) {
 	ctx, key := r.Context(), settingKey(owner)
 	var stored json.RawMessage
 	found, err := st.Setting(ctx, key, &stored)
@@ -105,9 +122,12 @@ func (h handler) get(w http.ResponseWriter, r *http.Request, st Store, owner ass
 			if len(current) != 0 {
 				return nil, nil
 			}
-			baseline := rec.Baseline
-			if owner.Kind == assistantwire.UIPlacementOwnerKindHubPublic && h.initialPublic != nil {
-				baseline = h.initialPublic()
+			baseline := view.recommendation.Baseline
+			if owner.Kind == assistantwire.UIPlacementOwnerKindHubPublic {
+				baseline = h.public.Baseline
+				if h.initialPublic != nil {
+					baseline = h.initialPublic()
+				}
 			}
 			row, err := uiplacementsadapt.Initialize(uiplacementsadapt.Record{}, owner, newRevision(), baseline)
 			if len(row.Stored) > maxRecordBytes {
@@ -120,7 +140,7 @@ func (h handler) get(w http.ResponseWriter, r *http.Request, st Store, owner ass
 		unavailable(w)
 		return
 	}
-	state, err := uiplacementsadapt.Read(uiplacementsadapt.Record{Stored: stored}, rec)
+	state, err := uiplacementsadapt.Read(view.record(stored), view.recommendation)
 	if err != nil || state.Layout.Owner != owner {
 		unavailable(w)
 		return
@@ -130,7 +150,7 @@ func (h handler) get(w http.ResponseWriter, r *http.Request, st Store, owner ass
 
 var errRecordTooLarge = errors.New("placement setting exceeds its size limit")
 
-func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner assistantwire.UIPlacementOwnerRef, rec assistantwire.UIPlacementRecommendation) {
+func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner assistantwire.UIPlacementOwnerRef, view placementView) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, assistantwire.UIPlacementBodyMax))
 	if err != nil {
 		reqbody.WriteErr(w, err, err)
@@ -151,7 +171,7 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		case len(current) == 0:
 			result.Rejection = &assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeRevisionConflict, Reread: true}
 		default:
-			update, err := uiplacementsadapt.Patch(uiplacementsadapt.Record{Stored: current}, rec, req, newRevision())
+			update, err := uiplacementsadapt.Patch(view.record(current), view.recommendation, req, newRevision())
 			if err != nil {
 				return nil, err
 			}

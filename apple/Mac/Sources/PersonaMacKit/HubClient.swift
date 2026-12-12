@@ -146,10 +146,12 @@ public final class HubClient {
         return preferences.sidebarOmitted?.map(\.rawValue) ?? []
     }
 
-    public func placements(_ patch: UIPlacementPatch? = nil, privateManager: UIPlacementManagerID? = nil) async throws -> Data {
+    public func placements(_ patch: UIPlacementPatch? = nil, hello: UIPlacementHello? = nil,
+                           privateManager: UIPlacementManagerID? = nil) async throws -> Data {
         do {
             let body = try patch.map { try JSON.encoder.encode($0) }
-            let path = try privateManager.map(UIPlacementHello.privatePath) ?? UIPlacementHello.path
+            let query = hello?.publicView.map { "?view=\($0)" } ?? ""
+            let path = try privateManager.map(UIPlacementHello.privatePath) ?? (UIPlacementHello.path + query)
             return try await call(patch == nil ? .get : .patch, path, body: body)
         } catch let HubError.http(status, code, _) {
             throw UIPlacementReader.HTTPFailure(status: status, code: code)

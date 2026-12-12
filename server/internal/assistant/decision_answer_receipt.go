@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,7 +59,11 @@ type answerRecorded struct{ error }
 func (e answerRecorded) Unwrap() error { return e.error }
 
 func errAnswerRecorded(a *acceptAsk) error {
-	return answerRecorded{i18n.Err("assistant-reports.answer_recorded", i18n.Args{"answer": clip(oneLine(a.Answer.Choice), 80)})}
+	return errRecordedChoice(a.Answer.Choice)
+}
+
+func errRecordedChoice(choice string) error {
+	return answerRecorded{i18n.Err("assistant-reports.answer_recorded", i18n.Args{"answer": clip(oneLine(choice), 80)})}
 }
 
 // blockedDecisionAnswer is round asked of task id when its recorded answer is blocked, else nil.
@@ -103,13 +108,8 @@ func decisionAnswerResult(a *acceptAsk) acceptResult {
 	switch a.Answer.Delivery {
 	case decisionAnswerPending:
 		result.delivery = "pending"
-	case decisionAnswerBlocked:
-		result.delivery = "blocked"
-		if a.Answer.LastError != "" {
-			result.undelivered = errors.New(a.Answer.LastError)
-		}
-	case decisionAnswerNone:
-		result.delivery = "none"
+	case decisionAnswerBlocked, decisionAnswerNone:
+		result.delivery = a.Answer.Delivery
 		if a.Answer.LastError != "" {
 			result.undelivered = errors.New(a.Answer.LastError)
 		}
@@ -124,17 +124,25 @@ func (s *Service) storedDecisionAnswer(ctx context.Context, id, asked string) (*
 	if err != nil {
 		return nil, nil
 	}
-	a, err := s.acceptAskLocked(id)
-	if err != nil || a == nil || a.Answer == nil || !a.AskedAt.Equal(at) {
-		return nil, err
+	a, readable, ok := s.askCopyReadable(id)
+	if !readable {
+		return nil, errAcceptStore
 	}
-	return a, nil
+	if !ok || a.Answer == nil || !a.AskedAt.Equal(at) {
+		return nil, nil
+	}
+	// Older builds could pair the first choice with a second request's payload.
+	// Refuse the pair before either a resend or an echo check can settle it.
+	if a.Answer.Choice != cmp.Or(a.Answer.Answer, strings.TrimSpace(a.Answer.RelayText)) {
+		return &a, errAnswerRecorded(&a)
+	}
+	return &a, nil
 }
 
 func (s *Service) replayDecisionAnswer(ctx context.Context, id, asked, choice string) (acceptResult, bool, error) {
 	a, err := s.storedDecisionAnswer(ctx, id, asked)
 	if err != nil {
-		return acceptResult{}, false, err
+		return acceptResult{}, a != nil, err
 	}
 	if a == nil {
 		return acceptResult{}, false, nil
@@ -177,89 +185,74 @@ func (s *Service) replayDecisionAnswer(ctx context.Context, id, asked, choice st
 	return decisionAnswerResult(a), true, nil
 }
 
-// decisionRowForAsk finds the durable row after a crash between inserting it and saving the answered ask.
-func decisionRowForAsk(ctx context.Context, st todoStore, id, askID string) (db.TodoDecisionRow, bool, error) {
+// Callers that do not write a receipt cannot safely finish an interrupted answer.
+func (s *Service) requireUnrecordedDecision(ctx context.Context, id string, at time.Time) error {
+	st := s.todoDB()
 	if st == nil {
-		return db.TodoDecisionRow{}, false, nil
+		return nil
 	}
 	rows, err := st.ListTodoDecisions(ctx, id, true)
 	if err != nil {
-		return db.TodoDecisionRow{}, false, err
-	}
-	for _, row := range rows {
-		if row.AskID == askID {
-			return row, true, nil
-		}
-	}
-	return db.TodoDecisionRow{}, false, nil
-}
-
-func (s *Service) finishDecisionAnswerRecord(ctx context.Context, id string, a acceptAsk, row db.TodoDecisionRow, at time.Time, first bool) error {
-	// Persist the owner's answer before the supervision transition. If that transition fails, a retry can replay the
-	// receipt and resume here rather than discovering an open round whose decision was already inserted.
-	if err := s.saveAnsweredDecision(ctx, id, a, at); err != nil {
-		return err
-	}
-	if !a.ByDefault {
-		if _, ok := s.todoNow(id); !ok {
-			return db.ErrTodoNotFound
-		}
-		if err := s.userDecided(ctx, id, a.AskedAt); err != nil && !errors.Is(err, db.ErrTodoStateConflict) {
-			return err
-		}
-		if first && row.ID != "" {
-			s.ownerDecided(id, row.ID, a.WhyOwner)
-		}
-		if first {
-			s.decisionsChanged(ctx, id, at)
-		}
-	}
-	return nil
-}
-
-func (s *Service) saveAnsweredDecision(ctx context.Context, id string, a acceptAsk, at time.Time) error {
-	b := &s.accept
-	b.mu.Lock()
-	if !s.loadAcceptLocked(ctx) {
-		b.mu.Unlock()
-		return errAcceptStore
-	}
-	cur := b.asks[id]
-	if cur == nil || !cur.AskedAt.Equal(a.AskedAt) {
-		b.mu.Unlock()
-		return errAskStale
-	}
-	if cur.AcceptedAt.IsZero() {
-		cur.AcceptedAt = at
-	}
-	cur.Chosen = a.Chosen
-	cur.OptionTaken = a.OptionTaken
-	cur.Response = a.Response
-	cur.Answer = a.Answer
-	cur.prepared = nil // the answer is now authoritative; never let the pre-send claim overwrite it on save
-	switch a.Answer.Delivery {
-	case decisionAnswerSent:
-		cur.TextDelivery = decisionTextAgent
-	case decisionAnswerNone, decisionAnswerBlocked:
-		cur.TextDelivery = decisionTextRecorded
-	default:
-		cur.TextDelivery = ""
-	}
-	if err := s.saveAcceptErrLocked(ctx); err != nil {
-		b.mu.Unlock()
 		return fmt.Errorf("%w: %w", errAcceptStore, err)
 	}
-	cp := *cur
-	b.mu.Unlock()
-	s.askChanged(ctx)
-	s.todoPushOver(id)
-	s.updateAskCards(ctx, id, cp)
+	key := decisionReceiptKey(at)
+	for _, row := range rows {
+		if row.AskID == key {
+			return errRecordedChoice(row.Choice)
+		}
+	}
 	return nil
 }
 
-// takeRecordedRecommendation commits the owner's recommendation before waiting for the Agent. The initial send stays
-// synchronous for the usual fast path; any failure leaves the durable receipt for the background retry instead of
-// rolling the owner's answer back. Automatic defaults deliberately retain their separate rollback behavior.
+// Store the pending answer before exposing it to replay or to any recipient.
+func (s *Service) saveAnsweredDecision(ctx context.Context, at time.Time, row db.TodoDecisionRow, receipt *decisionAnswerReceipt) (acceptAsk, db.TodoDecisionRow, bool, error) {
+	b := &s.accept
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.loadAcceptLocked(ctx) {
+		return acceptAsk{}, row, false, errAcceptStore
+	}
+	cur := b.asks[row.TodoID]
+	if cur == nil || !cur.AskedAt.Equal(at) || !cur.AcceptedAt.IsZero() {
+		return acceptAsk{}, row, false, errAskStale
+	}
+	next := *cur
+	next.AcceptedAt, next.Chosen, next.OptionTaken = row.CreatedAt, row.Choice, receipt.Answer != ""
+	next.Response, next.TextDelivery, next.Answer, next.prepared = "", "", receipt, nil
+	st := s.todoDB()
+	first := true
+	var err error
+	if atomic, ok := st.(interface {
+		CommitTodoDecisionAnswer(context.Context, db.TodoDecisionRow, any) (db.TodoDecisionRow, bool, error)
+	}); ok {
+		row, first, err = atomic.CommitTodoDecisionAnswer(ctx, row, &next)
+		if errors.Is(err, db.ErrDecisionRecorded) {
+			return acceptAsk{}, row, false, errRecordedChoice(row.Choice)
+		}
+		if errors.Is(err, db.ErrTodoStateConflict) {
+			return acceptAsk{}, row, false, errAskStale
+		}
+		if errors.Is(err, db.ErrTodoNotFound) {
+			return acceptAsk{}, row, false, err
+		}
+	} else {
+		// In-memory stores lack transactions. Never continue after an unconfirmed insert.
+		if st != nil {
+			if first, err = st.InsertTodoDecision(ctx, row); err != nil || !first {
+				return acceptAsk{}, row, false, cmp.Or(err, errAcceptStore)
+			}
+		}
+		b.asks[row.TodoID] = &next
+		err = s.saveAcceptErrLocked(ctx)
+		b.asks[row.TodoID] = cur
+	}
+	if err != nil {
+		return acceptAsk{}, row, false, fmt.Errorf("%w: %w", errAcceptStore, err)
+	}
+	b.asks[row.TodoID] = &next
+	return next, row, first, nil
+}
+
 type supervisorDecisionSettlementKey struct{}
 
 func withSupervisorDecisionSettlement(ctx context.Context) context.Context {
@@ -294,36 +287,32 @@ func (s *Service) takeRecordedDecisionAnswer(ctx context.Context, id string, t T
 	if row.SourceMessage == "" {
 		row.SourceMessage = askID
 	}
-	inserted := true
-	st := s.todoDB()
-	if st != nil {
-		ok, err := s.insertDecision(ctx, st, row)
-		if err != nil {
-			return acceptResult{}, "", err
-		}
-		inserted = ok
-		if !ok {
-			existing, found, findErr := decisionRowForAsk(ctx, st, id, askID)
-			if findErr != nil {
-				return acceptResult{}, "", findErr
-			}
-			if found {
-				row = existing
-			}
-		}
-	}
 	receipt := &decisionAnswerReceipt{Choice: row.Choice, RelayText: relayText, Answer: answer,
 		SourceReason: row.Reason, SourceMessage: row.SourceMessage, SourceMachine: row.SourceMachine, SourceSession: row.SourceSession,
 		Delivery: decisionAnswerPending, UpdatedAt: at}
-	a.Chosen, a.OptionTaken, a.Answer = row.Choice, answer != "", receipt
-	a.Response = ""
-	if err := s.finishDecisionAnswerRecord(ctx, id, *a, row, at, inserted); err != nil {
+	// Reserve before the receipt becomes visible to a sweep or a retry.
+	key := decisionAnswerSendKey(id, a.AskedAt)
+	if !s.beginDecisionAnswerSend(key) {
+		return acceptResult{}, "", errAskStale
+	}
+	defer s.endDecisionAnswerSend(key)
+	recorded, row, first, err := s.saveAnsweredDecision(ctx, a.AskedAt, row, receipt)
+	if err != nil {
 		return acceptResult{}, "", err
 	}
-	if !s.beginDecisionAnswerSend(decisionAnswerSendKey(id, a.AskedAt)) {
-		return acceptResult{taken: true, delivery: "pending"}, row.ID, nil
+	if first && s.todoDB() != nil {
+		s.decisionInserted(ctx, row)
 	}
-	defer s.endDecisionAnswerSend(decisionAnswerSendKey(id, a.AskedAt))
+	s.askChanged(ctx)
+	s.todoPushOver(id)
+	s.updateAskCards(ctx, id, recorded)
+	if err := s.userDecided(ctx, id, a.AskedAt); err != nil && !errors.Is(err, db.ErrTodoStateConflict) {
+		return acceptResult{}, "", err
+	}
+	if first {
+		s.ownerDecided(id, row.ID, a.WhyOwner)
+		s.decisionsChanged(ctx, id, at)
+	}
 	result, err := s.deliverDecisionAnswerOnce(ctx, id, a.AskedAt)
 	return result, row.ID, err
 }
@@ -343,7 +332,10 @@ func (s *Service) takeRecordedRecommendation(ctx context.Context, id string, t T
 func (s *Service) deliverDecisionAnswerOnce(ctx context.Context, id string, askedAt time.Time) (acceptResult, error) {
 	a, err := s.storedDecisionAnswer(ctx, id, askedAt.Format(timeKeyLayout))
 	if err != nil || a == nil || a.Answer == nil {
-		return acceptResult{}, errAskStale
+		return acceptResult{}, cmp.Or(err, errAskStale)
+	}
+	if a.Answer.Delivery != decisionAnswerPending && !answerBlocked(a) {
+		return decisionAnswerResult(a), nil // another attempt finished before we acquired the send lock
 	}
 	t, ok := s.todoNow(id)
 	if !ok {
@@ -436,13 +428,10 @@ func (s *Service) decisionAnswerEcho(ctx context.Context, id string, a *acceptAs
 	return receipt.State == proto.EchoSeen, false, nil
 }
 
-type decisionAnswerSendBook struct {
-	mu      sync.Mutex
-	running map[string]bool
-}
+type decisionAnswerSendBook struct{ running sync.Map }
 
 func (s *Service) scheduleDecisionAnswer(id string, askedAt time.Time) {
-	key := id + "@" + askedAt.UTC().Format(time.RFC3339Nano)
+	key := decisionAnswerSendKey(id, askedAt)
 	if !s.beginDecisionAnswerSend(key) {
 		return
 	}
@@ -457,22 +446,12 @@ func (s *Service) scheduleDecisionAnswer(id string, askedAt time.Time) {
 }
 
 func (s *Service) beginDecisionAnswerSend(key string) bool {
-	s.decisionSends.mu.Lock()
-	defer s.decisionSends.mu.Unlock()
-	if s.decisionSends.running == nil {
-		s.decisionSends.running = map[string]bool{}
-	}
-	if s.decisionSends.running[key] {
-		return false
-	}
-	s.decisionSends.running[key] = true
-	return true
+	_, busy := s.decisionSends.running.LoadOrStore(key, true)
+	return !busy
 }
 
 func (s *Service) endDecisionAnswerSend(key string) {
-	s.decisionSends.mu.Lock()
-	delete(s.decisionSends.running, key)
-	s.decisionSends.mu.Unlock()
+	s.decisionSends.running.Delete(key)
 }
 
 func decisionAnswerSendKey(id string, askedAt time.Time) string {
@@ -497,14 +476,8 @@ func (s *Service) deliverRecordedDecision(ctx context.Context, id string, askedA
 			return s.updateDecisionAnswerDelivery(ctx, id, askedAt, receipt)
 		}
 	}
-	result, err := s.deliverDecisionAnswerOnce(ctx, id, askedAt)
-	if err != nil {
-		return err
-	}
-	if result.delivery == "pending" || result.delivery == "blocked" {
-		return nil // the receipt holds the outcome; the next sweep or explicit owner retry may resume it
-	}
-	return nil
+	_, err = s.deliverDecisionAnswerOnce(ctx, id, askedAt)
+	return err
 }
 
 func (s *Service) updateDecisionAnswerDelivery(ctx context.Context, id string, askedAt time.Time, receipt decisionAnswerReceipt) error {

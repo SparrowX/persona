@@ -1362,8 +1362,8 @@ below); within one, a gap in `pts_us` (the avatar's encoder sends nothing for si
 
 | Frame | Direction | What |
 | --- | --- | --- |
-| `{"type":"avatar","state":"starting"\|"live"\|"off","reason":"…","poster":"…"}` | ext → app | The avatar's state when it changes after `ready`. `starting`: a session is being set up (at the start and on a wake); `live`: its first video frame came; `off`: the call goes on with voice only. `reason` comes only with `off`, for logs: `create_failed`, `create_timeout`, `join_failed`, `no_video`, `lost`, `paused`. `poster` is the current poster's version, absent when there is none; a change of poster alone sends the frame again with the state unchanged ("Poster" below). Whenever the state is not `live` the app shows the poster, or without one its own avatar (`CallAvatar`). |
-| `{"type":"avatar_view","on":true\|false}` | app → ext | Whether the app shows the video (the call page is visible). After negotiation the extension relays no video until `on: true`, and stops at `on: false`. Audio does not depend on it. Ignored on a call that did not negotiate. |
+| `{"type":"avatar","state":"starting"\|"live"\|"off","reason":"…","poster":"…"}` | ext → app | The avatar's state when it changes after `ready`. `starting`: a session is being set up (at the start and on a wake), or the app does not show the avatar and the call keeps none for it ("Shown or not" below); `live`: its first video frame came; `off`: the call goes on with voice only. `reason` comes only with `off`, for logs: `create_failed`, `create_timeout`, `join_failed`, `no_video`, `lost`, `paused`. `poster` is the current poster's version, absent when there is none; a change of poster alone sends the frame again with the state unchanged ("Poster" below). Whenever the state is not `live` the app shows the poster, or without one its own avatar (`CallAvatar`). |
+| `{"type":"avatar_view","on":true\|false}` | app → ext | Whether the app shows the video (the call page is visible). After negotiation the extension relays no video until `on: true`, and stops at `on: false`. While the app says it does not show it, the replies are voice (PCM) and the call keeps no avatar session ("Shown or not" below). Ignored on a call that did not negotiate. |
 | `{"type":"clear","gen":N}` | ext → app | `clear` gains `gen`: N is the highest reply generation begun so far (0 when none). As before, the app drops all audio it has queued (PCM and Opus); from then on it also drops Opus frames, and hides video frames, whose `gen` is not 0 and is ≤ N. A call that did not negotiate gets `{"type":"clear"}` as before. |
 
 **Reply generations (`gen`).** Each reply the extension pushes to the avatar gets the call's next generation, 1, 2, 3
@@ -1527,6 +1527,24 @@ and nobody uploads a picture. A service without it gives no poster, and every ca
   (`avatar{off, reason: paused}`) and a wake builds a new one, in parallel with the upstream's, unless a session failed
   to start (`create_failed`, `create_timeout`, `join_failed`, `no_video`) in the last 5 minutes: then the avatar stays
   `off` and the wake sends no `avatar{starting}`.
+- **Shown or not** (#30322). The avatar speaks only for an app that shows it, as the app's `avatar_view` says:
+  - **None yet**: as if shown. The apps send their first after `ready`, so nothing at `start` says whether a call will
+    be shown: the session is dialed then, beside the upstream's (above), and a call shown from the start keeps its
+    first reply on the avatar. Both apps say right after `ready`, on or off, so a call that starts hidden drops the
+    dial it began and speaks its replies as voice. The iPhone app's `off` comes up to 1 s after `ready` when only the
+    call page's visibility explains it, so that a shown call never says `off` first. An iPhone app from before #30338
+    says nothing until it shows the video: on its calls that start with Show Avatar off, Reduce Motion or the call page
+    hidden, the avatar speaks as before until the app first shows it.
+  - **`off`** (hidden): every reply that begins from then on is voice (PCM, `0x01`) straight to the app, and the call
+    keeps no session: a dial under way is cancelled, and a session ends once the avatar is quiet. A reply the avatar is
+    speaking then finishes there, and one begun before it is over queues behind it as before (voice sent then would
+    reach the app ahead of the avatar's audio still to come); the first reply that begins once it is quiet is voice.
+    The app is told `starting`, never `off`: both apps ask for the video, and say `on`, only while the avatar is not
+    `off`. A wake while hidden dials nothing and says `starting`.
+  - **`on` after `off`**: a new session is dialed (unless one did not start in the last 5 minutes, as at a wake) and
+    the avatar speaks from the first reply that begins once it is `live`; the replies before that are voice.
+  - An `off` sent while the avatar is `off` (the apps stop showing an avatar that is off, and say again once it starts)
+    says nothing of the owner's choice: it hides no avatar, and one the app had hidden stays hidden.
 - **What the model is told** (#29854; `avatar_instructions.go`, `prompts/voice/avatar.md`). While the avatar is on the
   user's screen, the upstream session's instructions say so, in words that also hold for the still image the app
   shows without video: the screen shows its image, an animated face made from a portrait whose lips move with its
@@ -1543,7 +1561,8 @@ and nobody uploads a picture. A service without it gives no poster, and every ca
     call's first session nearly always starts before), and the app has not said it stopped showing it: no
     `avatar_view` yet (the apps send their first after `ready`, after the first session started), the last one `on`
     (the apps send `off` for Show Avatar off, Reduce Motion, Low Power, and a minimised or hidden call page), or the
-    last `off` sent while the avatar was `off` (the apps say again once it starts, which a wake races). Nothing is sent
+    last `off` sent while the avatar was `off` and the app had not hidden it before (the apps say again once it starts,
+    which a wake races; "Shown or not" above). Nothing is sent
     into a running session when this changes: no injection is sure to stay unspoken (a thinking spoke in 8 of 35
     measured, a typed line always does; docs/lessons/voice.md "Implementation reminders"). So an
     avatar that fails, leaves or is hidden keeps the line until the next session (a reconnect or a wake), which starts
@@ -1555,7 +1574,9 @@ and nobody uploads a picture. A service without it gives no poster, and every ca
   of them (jitter, the encoder's silence) is not a new start, as it is for PCM sent ahead of time.
 - **Log** (numbers only, never text, addresses or keys): per session `avatar: session N joined in …` and `first video …
   after its join`, or why it did not start (`create_failed`, `create_timeout`, `join_failed`, with an HTTP status or
-  `timed out` / `could not connect`); one line per avatar reply, times from its first push:
+  `timed out` / `could not connect`); when the app does not show it
+  `avatar: session N ended: the app does not show the avatar; voice from now on` (`stopped while starting` for a dial
+  under way), and shown again `avatar: the app shows the avatar again: a new session`; one line per avatar reply, times from its first push:
   `avatar turn N: first audio pushed 0, playback_started +Ams, first video +Cms, first audio relayed +Bms, frames F, dropped D audio/V video so far, pushed Xms in Yms, lasted Lms, over|cut|voice instead|…`
   (`-` for what did not happen: a reply started but never heard says `first audio relayed -`),
   where `pushed Xms in Yms` is how long the reply's stream took to write (F1 below), and times are from its push at

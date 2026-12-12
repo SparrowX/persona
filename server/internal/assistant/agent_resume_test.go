@@ -174,7 +174,7 @@ func TestAssistantResumeRefusals(t *testing.T) {
 		want           []string
 	}{
 		{"no reason", "free0001", "", true, false, []string{"resume_why is required"}},
-		{"unsupervised", "free0001", "needs its context", false, false, []string{"on no open task of yours", "Give task"}},
+		{"unsupervised", "free0001", "needs its context", false, false, []string{"on no open task of yours", "Give task", `"task": {"title": "…", "done_when": ["…"]}`}},
 		{"another conversation's task", "peer0001", "needs its context", false, false, []string{"of another conversation", "not yours to resume"}},
 		{"the user's own todo", "user0001", "needs its context", false, false, []string{"user's own todo", "not yours to resume"}},
 		{"offline", "free0001", "needs its context", true, true, []string{"could not resume free0001 on box", "agent_start"}},

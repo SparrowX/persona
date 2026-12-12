@@ -17,7 +17,7 @@ func (s *Service) admitPRWait(ctx context.Context, e *ParkEvidence) (string, err
 	if e == nil {
 		return "", nil
 	}
-	b := prwait.Binding{URL: e.URL, Kind: e.Kind, PREvent: e.PREvent, Watch: e.Watch != nil}
+	b := prwait.NewBinding(e.URL, e.Kind, e.PREvent, e.Watch != nil)
 	d := prwait.Check(ctx, b, func(c context.Context, repo string, n int) (prwait.Status, error) {
 		f, ok := s.forge().(prStatusForge)
 		if !ok {
@@ -28,9 +28,9 @@ func (s *Service) admitPRWait(ctx context.Context, e *ParkEvidence) (string, err
 			s.logf("PR wait admission: %s#%d status unavailable: %v", repo, n, err)
 			return prwait.Status{}, err
 		}
-		return prwait.Status{State: st.State, Draft: st.Draft}, nil
+		return prwait.NewStatus(st.State, st.Draft), nil
 	})
-	return d.Warn, prwait.RefusalError(d)
+	return d.Warn(), prwait.RefusalError(d)
 }
 
 var errPRWaitForgeUnavailable = fmt.Errorf("PR status forge unavailable")

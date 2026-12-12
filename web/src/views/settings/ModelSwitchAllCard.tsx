@@ -8,6 +8,7 @@ import { restoreModelOverrides } from "../../lib/model-config-execution";
 import { modelSwitchSources, switchAllModels } from "../../lib/model-switch-all";
 import type { ModelSwitchAllRequest, ModelSwitchAllResult, ModelSwitchBinding, ModelSwitchSource } from "../../lib/model-switch-all-wire";
 import { Button, toast } from "../../ui/atoms";
+import { DisclosureSection } from "../../ui/DisclosureSection";
 import { pickerInputClass } from "./ModelBindingPickers";
 
 interface Options {
@@ -217,10 +218,8 @@ function PreviewList({ result }: { result: ModelSwitchAllResult }) {
         </p>
       )}
       {result.skipped.length > 0 && (
-        <details className="mt-1">
-          <summary className="cursor-pointer text-submeta text-ink-3">
-            {t("settings-modelconfiguration.switch_all_skipped", { count: formatNumber(result.skipped.length) })}
-          </summary>
+        <DisclosureSection lazy className="mt-1" testId="switch-all-skipped" headerClassName="touch-hit flex w-full min-w-0 items-center gap-2 text-submeta text-ink-3"
+          header={t("settings-modelconfiguration.switch_all_skipped", { count: formatNumber(result.skipped.length) })}>
           <ul>
             {result.skipped.map((s) => (
               <li key={`${s.kind}:${s.id}`} className="py-1 text-submeta text-ink-3">
@@ -228,7 +227,7 @@ function PreviewList({ result }: { result: ModelSwitchAllResult }) {
               </li>
             ))}
           </ul>
-        </details>
+        </DisclosureSection>
       )}
     </div>
   );

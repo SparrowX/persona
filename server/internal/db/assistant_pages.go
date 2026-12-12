@@ -507,7 +507,11 @@ type AssistantPageUpdate struct {
 // write in the page's hour (ErrAssistantPageRate) and in all pages' (ErrAssistantPagesRate). A paused page takes no
 // Agent's writes.
 func (d *DB) UpdateAssistantPage(ctx context.Context, u AssistantPageUpdate) (*AssistantPageRow, error) {
-	if u.ID == "" || u.Expected < 1 || u.Expected >= 9007199254740991 || u.At.IsZero() {
+	return d.updateAssistantPage(ctx, u, nil)
+}
+
+func (d *DB) updateAssistantPage(ctx context.Context, u AssistantPageUpdate, patch *pagePatch) (*AssistantPageRow, error) {
+	if u.ID == "" || u.Expected < 0 || u.Expected == 0 && patch == nil || u.Expected >= 9007199254740991 || u.At.IsZero() {
 		return nil, errors.New("an assistant page update needs the page, a safe positive version and a time")
 	}
 	if !slices.Contains([]string{AssistantPageByAgent, AssistantPageByRoutine, AssistantPageByTodoAgent, AssistantPageByOwner, AssistantPageByRestore}, u.By.Kind) {
@@ -522,7 +526,7 @@ func (d *DB) UpdateAssistantPage(ctx context.Context, u AssistantPageUpdate) (*A
 			return nil, err
 		}
 	}
-	if len(u.View) > 0 || len(u.Watch) == 0 && !u.ClearWatch {
+	if len(u.View) > 0 || len(u.Watch) == 0 && !u.ClearWatch && patch == nil {
 		if err := checkAssistantPageView(u.View); err != nil {
 			return nil, err
 		}
@@ -535,19 +539,35 @@ func (d *DB) UpdateAssistantPage(ctx context.Context, u AssistantPageUpdate) (*A
 	u.At = u.At.UTC().Truncate(time.Microsecond)
 	var out *AssistantPageRow
 	err := d.pagesTx(ctx, false, func(tx pgx.Tx) error {
-		p, err := lockAssistantPage(ctx, tx, u.ID)
+		columns := assistantPageSummary
+		if patch != nil {
+			columns = assistantPageColumns
+		}
+		p, err := scanAssistantPage(tx.QueryRow(ctx, `SELECT `+columns+` FROM assistant_pages WHERE id = $1 FOR UPDATE`, u.ID), patch != nil)
 		if err != nil {
 			return err
+		}
+		if patch != nil {
+			replay, err := patch.check(ctx, tx, p)
+			if err != nil || replay != nil {
+				out = replay
+				return err
+			}
 		}
 		switch {
 		case p.Status == AssistantPageRemoved:
 			return ErrAssistantPageRemoved
-		case p.Version != u.Expected:
+		case u.Expected != 0 && p.Version != u.Expected:
 			return ErrAssistantPageVersion
 		case p.Paused && u.By.Kind != AssistantPageByOwner && u.By.Kind != AssistantPageByRestore:
 			return ErrAssistantPagePaused
 		case p.Status != AssistantPageDraft && (u.Title != "" && u.Title != p.Title || u.Icon != "" && u.Icon != p.Icon):
 			return ErrAssistantPageKept
+		}
+		if patch != nil {
+			if err := patch.prepare(p, &u); err != nil {
+				return err
+			}
 		}
 		nextWatch := p.Watch
 		var alertUpdate bool
@@ -600,6 +620,11 @@ func (d *DB) UpdateAssistantPage(ctx context.Context, u AssistantPageUpdate) (*A
 		}
 		if err := writeAssistantPageVersion(ctx, tx, row, u.By, u.At); err != nil {
 			return err
+		}
+		if patch != nil {
+			if err := patch.finish(ctx, tx, row, u.By); err != nil {
+				return err
+			}
 		}
 		out = row
 		return nil
@@ -872,6 +897,9 @@ func (d *DB) RestoreAssistantPage(ctx context.Context, id string, at time.Time) 
 			owner_machine = CASE WHEN removed_by = 'conversation_deleted' THEN '' ELSE owner_machine END,
 			owner_ref = CASE WHEN removed_by = 'conversation_deleted' THEN '' ELSE owner_ref END
 			WHERE id = $1 RETURNING `+assistantPageSummary, id, at), false)
+		if err == nil {
+			_, err = appendBehavior(ctx, tx, behaviorEvent{Actor: "owner", Entity: "page", Target: id, Version: p.Version, Event: "undo"})
+		}
 		changed = err == nil
 		return err
 	})

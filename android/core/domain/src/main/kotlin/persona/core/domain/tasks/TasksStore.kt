@@ -4,14 +4,18 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -308,44 +312,6 @@ class TasksStore(
         }
     }
 
-    init {
-        require(maxPlans > 0 && maxFeedVersions > 0 && maxFeedItemsPerConversation > 0 && maxFeedTextChars > 0)
-        if (cache != null) scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val cached = try { cache.read() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            if (!cached.isNullOrEmpty()) synchronized(todosLock) {
-                if (answered == null && _todos.value.isEmpty()) { written = cached; _todos.value = cached }
-            }
-        }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            connection.events.collect { e ->
-                when (e) {
-                    is TodosEvent -> requestTodosReload(immediate = false)
-                    is persona.core.contracts.SessionsListEvent -> agentLookup.refresh()
-                    is AssistantFeedEvent -> { api.noteFeedOwner(e.item, e.manager); received(listOf(e.item)) }
-                    is TaskPlanEvent -> putPlans(mapOf(e.plan.id to e.plan))
-                    is AssistantViewEvent -> cards.view(e.conversation, e.view)
-                    is AssistantViewActionEvent -> cards.answer(e.conversation, e.action)
-                    is AssistantViewBlockEvent -> cards.block(e.conversation, e.key)
-                    is AssistantSurfaceStreamEvent -> cards.surfaceStream(e)
-                    else -> Unit
-                }
-            }
-        }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            connection.state.collect {
-                if (it == ConnectionState.Online) {
-                    reloadTodos()
-                    agentLookup.refresh()
-                    loaded.value.forEach(::load)
-                    refreshPushIntercepts()
-                } else {
-                    heldPushesRevision.incrementAndGet()
-                    _heldPushesLoading.value = false
-                }
-            }
-        }
-    }
-
     /** Refresh only while the main Assistant page is visible or a hub reconnects; older responses cannot land late. */
     fun refreshPushIntercepts() {
         scope.launch {
@@ -382,6 +348,50 @@ class TasksStore(
     }
 
     fun reloadTodos() = requestTodosReload(immediate = true)
+
+    fun missingElapsedMs(id: String): Long = clock.millis() - (missingFirstSeen[id] ?: clock.millis())
+
+    /**
+     * A plan/feed named an unknown to-do: skip the push settle and read now. Older hubs have no write sequence, so a
+     * second explicit read after the grace window is what permits the gone state. Coalesced per id.
+     */
+    fun ensureTodo(id: String?, writeSeq: Long? = null) {
+        if (id.isNullOrEmpty() || _todos.value.any { it.id == id } || !missingEnsureJobs.add(id)) return
+        missingFirstSeen.putIfAbsent(id, clock.millis())
+        scope.launch {
+            try {
+                for (attempt in 1..2) {
+                    // Every read started after this point gets a ticket; its completion advances todoReadVersion to it.
+                    val ticket = todoReadGeneration.get() + 1
+                    reloadTodos()
+                    val answered = withTimeoutOrNull(15_000) { todoReadVersion.first { it >= ticket } } != null
+                    if (!answered || _todos.value.any { it.id == id }) return@launch
+                    if (attempt == 1 && writeSeq != null && _todoWriteSeq.value in 1 until writeSeq) continue
+                    break
+                }
+                markLegacyRefetch(id)
+                if (writeSeq != null && _todoWriteSeq.value > 0) return@launch
+                val wait = (HANDOFF_TODO_LEGACY_GRACE_MS - missingElapsedMs(id)).coerceAtLeast(0)
+                delay(wait)
+                if (_todos.value.any { it.id == id }) return@launch
+                val secondTicket = todoReadGeneration.get() + 1
+                reloadTodos()
+                val answeredSecond = withTimeoutOrNull(15_000) { todoReadVersion.first { it >= secondTicket } } != null
+                if (answeredSecond && _todos.value.none { it.id == id }) markLegacyRefetch(id)
+            } finally {
+                missingEnsureJobs.remove(id)
+            }
+        }
+    }
+
+    private fun markLegacyRefetch(id: String) {
+        _todoLegacyConfirmed.update { it + id }
+        _todoLegacyVersion.update { it + 1 }
+    }
+
+    private fun ensurePlanTodos(plan: TaskPlan) {
+        for (task in plan.tasks) ensureTodo(task.todoId, task.todoWriteSeq)
+    }
 
     /**
      * Single-flight to-do refresh with dirty coalescing:
@@ -458,6 +468,8 @@ class TasksStore(
 
     private suspend fun executeTodosReload() {
         refreshingTodos.withLock {
+            val readTicket = todoReadGeneration.incrementAndGet()
+            _todoRefreshing.value = true
             try {
                 val completionsBeforeRead = synchronized(todosLock) { finishedTasks.toMap() }
                 val snapshot = api.todoList()
@@ -497,6 +509,10 @@ class TasksStore(
                 }
                 dropStaleRoutes()
                 remember()
+                _todoWriteSeq.value = snapshot.todoWriteSeq ?: 0L
+                for (row in snapshot.todos) missingFirstSeen.remove(row.id)
+                _todoLegacyConfirmed.update { current -> current - snapshot.todos.map { it.id }.toSet() }
+                todoReadVersion.value = readTicket
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -514,8 +530,11 @@ class TasksStore(
                         todosReady.value = true
                     }
                     remember()
+                    todoReadVersion.value = readTicket
                 }
                 // Failed reads retain the last confirmed binding; a reconnect or open retries the read.
+            } finally {
+                _todoRefreshing.value = false
             }
         }
     }
@@ -894,6 +913,20 @@ class TasksStore(
      * A hub switch builds a new [TasksStore] (`AppServices`), so this starts false again with that hub.
      */
     val todosReady = MutableStateFlow(false)
+
+    /** Write high-water mark of the last complete list answer; 0 from an older hub. */
+    private val _todoWriteSeq = MutableStateFlow(0L)
+    val todoWriteSeq: StateFlow<Long> = _todoWriteSeq.asStateFlow()
+    private val _todoRefreshing = MutableStateFlow(false)
+    val todoRefreshing: StateFlow<Boolean> = _todoRefreshing.asStateFlow()
+    private val _todoLegacyConfirmed = MutableStateFlow<Set<String>>(emptySet())
+    val todoLegacyConfirmed: StateFlow<Set<String>> = _todoLegacyConfirmed.asStateFlow()
+    private val _todoLegacyVersion = MutableStateFlow(0)
+    val todoLegacyVersion: StateFlow<Int> = _todoLegacyVersion.asStateFlow()
+    private val todoReadVersion = MutableStateFlow(0L)
+    private val todoReadGeneration = AtomicLong(0)
+    private val missingFirstSeen = ConcurrentHashMap<String, Long>()
+    private val missingEnsureJobs = ConcurrentHashMap.newKeySet<String>()
 
     /** A read of the to-dos has answered: until then nothing tells whether the hub knows projects. */
     @Volatile private var todosLoaded = false
@@ -1541,6 +1574,52 @@ class TasksStore(
                 if (current == captured) {
                     later.update { it - card.id }
                     received(listOf(restored))
+                }
+            }
+        }
+    }
+
+    init {
+        require(maxPlans > 0 && maxFeedVersions > 0 && maxFeedItemsPerConversation > 0 && maxFeedTextChars > 0)
+        if (cache != null) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val cached = try { cache.read() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            if (!cached.isNullOrEmpty()) synchronized(todosLock) {
+                if (answered == null && _todos.value.isEmpty()) { written = cached; _todos.value = cached }
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.events.collect { e ->
+                when (e) {
+                    is TodosEvent -> requestTodosReload(immediate = false)
+                    is persona.core.contracts.SessionsListEvent -> agentLookup.refresh()
+                    is AssistantFeedEvent -> {
+                        api.noteFeedOwner(e.item, e.manager)
+                        received(listOf(e.item))
+                        if (e.item.kind == "task") ensureTodo(e.item.ref, e.item.todoWriteSeq)
+                        e.item.plan?.let(::ensurePlanTodos)
+                    }
+                    is TaskPlanEvent -> {
+                        putPlans(mapOf(e.plan.id to e.plan))
+                        ensurePlanTodos(e.plan)
+                    }
+                    is AssistantViewEvent -> cards.view(e.conversation, e.view)
+                    is AssistantViewActionEvent -> cards.answer(e.conversation, e.action)
+                    is AssistantViewBlockEvent -> cards.block(e.conversation, e.key)
+                    is AssistantSurfaceStreamEvent -> cards.surfaceStream(e)
+                    else -> Unit
+                }
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.state.collect {
+                if (it == ConnectionState.Online) {
+                    reloadTodos()
+                    agentLookup.refresh()
+                    loaded.value.forEach(::load)
+                    refreshPushIntercepts()
+                } else {
+                    heldPushesRevision.incrementAndGet()
+                    _heldPushesLoading.value = false
                 }
             }
         }

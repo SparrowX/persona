@@ -274,8 +274,7 @@ func TestMessagePreviewConfigDisabledSkipsPreviewWithoutChangingVerdict(t *testi
 	if !larkPreviewVerdictEligible(v) {
 		t.Fatalf("expected eligible verdict: %+v", v)
 	}
-	off := false
-	cfgOff := proto.AssistantLark{ApprovalInlinePreview: &off}
+	cfgOff := proto.AssistantLark{ApprovalInlinePreview: proto.ApprovalInlinePreviewOff}
 	if p := larkMessagePreviewForCalls(cfgOff, v.calls, nil); p != nil {
 		t.Fatalf("disabled preview returned %+v, want nil", p)
 	}
@@ -292,7 +291,7 @@ func TestMessagePreviewConfigMaxCharsAndBackwardCompatibleDefault(t *testing.T) 
 	longBody := strings.Repeat("a", 300)
 	c := larkCall{CLI: true, Path: "/im/+messages-send", Args: []string{"--chat-id", "oc_1", "--text", longBody}}
 
-	// Default (nil ApprovalInlinePreview, 0 ApprovalInlinePreviewMaxChars) enables preview with 8000 rune cap.
+	// Default (unset ApprovalInlinePreview, 0 ApprovalInlinePreviewMaxChars) enables preview with 8000 rune cap.
 	def := larkMessagePreviewForCalls(proto.AssistantLark{}, []larkCall{c}, nil)
 	if def == nil || def.Truncated || len([]rune(def.Body)) != 300 {
 		t.Fatalf("default preview = %+v", def)

@@ -208,7 +208,7 @@ export function runsToFallbackNotifications(runs: readonly Run[]): AssistantNoti
       task_id: r.ref_id,
       task_title: r.title,
       run_id: r.id,
-      run_status: r.status,
+      run_status: r.delivery_unknown || (r.status === "ok" && r.phase !== "succeeded") ? undefined : r.status,
       ack: { state: "unhandled" },
     });
   }

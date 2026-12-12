@@ -84,7 +84,7 @@ func TestBypassStartAcceptsTheConfirmationAndSendsTheFirstMessage(t *testing.T) 
 			n.firstWait.Wait()
 			id := startedID(f)
 			typed := call("pane.send_input", map[string]any{"pane_id": "w1:p2", "keys": []string{"Enter"},
-				"text": startCmd("claude", "--session-id "+id+tc.flags, personaDir(home))})
+				"text": startCmd("claude", "--session-id "+id+tc.flags, personaDir(home)) + " --strict-mcp-config"})
 			prompt := call("agent.prompt", map[string]any{"target": "w1:p2", "text": "fix the build"})
 			assertTrace(t, f.trace("pane.send_input", "pane.send_keys", "agent.prompt"), []string{
 				typed,

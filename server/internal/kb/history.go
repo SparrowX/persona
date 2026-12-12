@@ -55,12 +55,18 @@ type HistoryState struct {
 	Written int `json:"written"`
 	// Deferred counts pages that answered deferred while reading this conversation. DeferredReason is the source's
 	// stable code from the latest one, and DeferredFill the read mode then reported ("" if unknown).
-	Deferred       int       `json:"deferred,omitempty"`
-	DeferredReason string    `json:"deferred_reason,omitempty"`
-	DeferredFill   string    `json:"deferred_fill,omitempty"`
-	State          string    `json:"state"`
-	LastError      string    `json:"last_error,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	Deferred       int    `json:"deferred,omitempty"`
+	DeferredReason string `json:"deferred_reason,omitempty"`
+	DeferredFill   string `json:"deferred_fill,omitempty"`
+	// Retry state belongs to this checkpoint. RetryLast is the previous estimate, Stalls counts
+	// consecutive non-decreases, and Retries bounds oscillation even across process restarts.
+	RetryLast int64     `json:"retry_last,omitempty"`
+	Stalls    int       `json:"stalls,omitempty"`
+	Retries   int       `json:"retries,omitempty"`
+	RetryAt   time.Time `json:"retry_at,omitzero"`
+	State     string    `json:"state"`
+	LastError string    `json:"last_error,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 	// Filter: an anchor import's filter between pages (AnchorFilter.State), so it resumes mid-window.
 	Filter *AnchorFilterState `json:"filter,omitempty"`
 	// Positions: an anchor import that reads windows by position around anchors a source's search found.
@@ -77,6 +83,9 @@ type HistoryState struct {
 // HistoryState.Cursor and Filter).
 type PositionState struct {
 	Anchors []PositionAnchor `json:"anchors,omitempty"`
+	// Dropped: mention-only anchor positions excluded by selection rules (such as bot senders or @all mentions)
+	// after reading their full messages, sorted and deduplicated so incremental anchor syncs never re-insert them.
+	Dropped []int64 `json:"dropped,omitempty"`
 	// Have: the position ranges read so far, merged ([least, most], inclusive).
 	Have [][2]int64 `json:"have,omitempty"`
 	// Edges: the time of the message at a window's edge, by its position.

@@ -20,39 +20,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func TestIdleAutoRotateSettingsAPI(t *testing.T) {
-	s := newTestService(t, newFakeHub().withMachine())
-	request := func(method, body string, want int) map[string]any {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, httptest.NewRequest(method, "/api/v1/assistant", strings.NewReader(body)))
-		var view map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || rec.Code != want {
-			t.Fatalf("%s %s: %d %s, want %d", method, body, rec.Code, rec.Body, want)
-		}
-		return view
-	}
-	check := func(view map[string]any, on bool, mins, turns, days int) {
-		t.Helper()
-		if view["idle_auto_rotate"] != on || view["idle_auto_rotate_minutes"] != float64(mins) ||
-			view["idle_auto_rotate_turns"] != float64(turns) || view["idle_auto_rotate_days"] != float64(days) {
-			t.Fatalf("rotation settings: %v %v %v %v", view["idle_auto_rotate"], view["idle_auto_rotate_minutes"], view["idle_auto_rotate_turns"], view["idle_auto_rotate_days"])
-		}
-	}
-	check(request(http.MethodGet, "", 200), false, 240, 100, 7)
-	for _, body := range []string{
-		`{"idle_auto_rotate":"true"}`, `{"idle_auto_rotate":true,"idle_auto_rotate_minutes":0}`, `{"idle_auto_rotate_minutes":10081}`,
-		`{"idle_auto_rotate_turns":0}`, `{"idle_auto_rotate_turns":10001}`, `{"idle_auto_rotate_turns":1.5}`,
-		`{"idle_auto_rotate_days":0}`, `{"idle_auto_rotate_days":366}`,
-	} {
-		request(http.MethodPut, body, 400)
-	}
-	check(request(http.MethodGet, "", 200), false, 240, 100, 7)
-	check(request(http.MethodPut, `{"idle_auto_rotate":true,"idle_auto_rotate_minutes":1,"idle_auto_rotate_turns":10000,"idle_auto_rotate_days":365}`, 200), true, 1, 10000, 365)
-	check(request(http.MethodPut, `{"idle_auto_rotate":false}`, 200), false, 1, 10000, 365)
-	check(request(http.MethodGet, "", 200), false, 1, 10000, 365)
-}
-
 func TestIdleAutoRotateSettingsTool(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.setLocale("en")
@@ -215,9 +182,13 @@ func TestMainAutoRotateCarriesSummaryTasksAndGrants(t *testing.T) {
 	if err := st.AllowAlways(ctx, row.SessionID, "Read", []string{"tool:Read"}); err != nil {
 		t.Fatal(err)
 	}
+	readBack := probeProfileWrite(t, st)
 	old, err := s.rotateMainIfIdle(ctx, now, &mainRotationHistory{})
 	if err != nil || old != row.SessionID || !s.isArchived(old) || s.settings(ctx).Main != "" {
 		t.Fatalf("rotation: %q, %v, active main = %q", old, err, s.settings(ctx).Main)
+	}
+	if saved := readBack(); saved.Main != "" || saved.MainRotatedFrom == nil || saved.MainRotatedFrom.SessionID != old {
+		t.Fatal("rotation did not persist the former main")
 	}
 	if _, _, err := s.newMain(ctx, true, old); rotationErrorCode(err) != "main_changed" {
 		t.Fatalf("stale manual replacement: %v", err)

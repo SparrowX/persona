@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ type configurableVoiceBackend struct {
 	mu     sync.Mutex
 	mode   string // "" (healthy), "503", "hang", "400"
 	paths  []string
+	calls  map[string]bool // the avatar call tokens whose video socket (/avatar/ws?call=) this voice serves
 }
 
 func startConfigurableVoiceSocket(t *testing.T, sockPath, origin string) *configurableVoiceBackend {
@@ -157,6 +159,34 @@ func startConfigurableVoiceSocket(t *testing.T, sockPath, origin string) *config
 			}
 		})
 	})
+	// GET /avatar/ws?call=<token>: a call's avatar video socket, as the voice extension serves it (avatar_stage.go): a
+	// call this voice does not serve is 404 avatar_not_found; one it serves upgrades and sends a binary frame naming
+	// the origin.
+	mux.HandleFunc("GET /avatar/ws", func(w http.ResponseWriter, r *http.Request) {
+		handle(w, r, func() {
+			fb.mu.Lock()
+			known := fb.calls[r.URL.Query().Get("call")]
+			fb.mu.Unlock()
+			if !known {
+				writeCode(w, http.StatusNotFound, "avatar_not_found", "no call with that avatar token", nil)
+				return
+			}
+			c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				return
+			}
+			defer c.CloseNow()
+			ctx := r.Context()
+			if err := c.Write(ctx, websocket.MessageBinary, []byte("video from "+origin)); err != nil {
+				return
+			}
+			for {
+				if _, _, err := c.Read(ctx); err != nil {
+					return
+				}
+			}
+		})
+	})
 
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -171,6 +201,16 @@ func startConfigurableVoiceSocket(t *testing.T, sockPath, origin string) *config
 func (fb *configurableVoiceBackend) setMode(mode string) {
 	fb.mu.Lock()
 	fb.mode = mode
+	fb.mu.Unlock()
+}
+
+// serveCall makes this voice serve the call whose avatar token is call, as if the call's /ws had started here.
+func (fb *configurableVoiceBackend) serveCall(call string) {
+	fb.mu.Lock()
+	if fb.calls == nil {
+		fb.calls = map[string]bool{}
+	}
+	fb.calls[call] = true
 	fb.mu.Unlock()
 }
 
@@ -943,6 +983,155 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 			t.Fatalf("member loopback master token POST /extensions/-/preview = %d, want 403", resp.StatusCode)
 		}
 	})
+}
+
+func TestIsVoiceExtensionPath(t *testing.T) {
+	for _, tc := range []struct {
+		path, id, leaf string
+		ok             bool
+	}{
+		{"/api/v1/extensions/voice/info", "voice", "info", true},
+		{"/api/v1/extensions/voice/ws", "voice", "ws", true},
+		{"/api/v1/extensions/voice/avatar/ws", "voice", "avatar/ws", true},
+		{"/api/v1/plugins/voice/avatar/ws", "voice", "avatar/ws", true},
+		// The poster, other avatar paths and anything below the video socket are no call's voice route.
+		{"/api/v1/extensions/voice/avatar/poster", "", "", false},
+		{"/api/v1/extensions/voice/avatar", "", "", false},
+		{"/api/v1/extensions/voice/avatar/ws/x", "", "", false},
+		{"/api/v1/extensions/voice/avatar/", "", "", false},
+		{"/api/v1/extensions/-/avatar/ws", "", "", false},
+		{"/api/v1/extensions//avatar/ws", "", "", false},
+		{"/api/v1/sessions/voice/avatar/ws", "", "", false},
+	} {
+		id, leaf, ok := isVoiceExtensionPath(tc.path)
+		if id != tc.id || leaf != tc.leaf || ok != tc.ok {
+			t.Errorf("isVoiceExtensionPath(%q) = %q, %q, %v, want %q, %q, %v", tc.path, id, leaf, ok, tc.id, tc.leaf, tc.ok)
+		}
+	}
+}
+
+// dialAvatarVideo opens the voice extension's avatar video socket of call through baseURL (a member's public
+// address) and returns its first frame, or the status and body the upgrade was refused with.
+func dialAvatarVideo(t *testing.T, h1 *http.Client, baseURL, token, call string) (frame string, status int, body string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	u := "wss" + strings.TrimPrefix(baseURL, "https") + "/api/v1/extensions/voice/avatar/ws?call=" + call
+	conn, res, err := websocket.Dial(ctx, u, &websocket.DialOptions{
+		HTTPClient: h1,
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+	})
+	if err != nil {
+		if res == nil {
+			t.Fatalf("avatar/ws: no answer: %v", err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		return "", res.StatusCode, string(b)
+	}
+	defer conn.CloseNow()
+	typ, b, err := conn.Read(ctx)
+	if err != nil || typ != websocket.MessageBinary {
+		t.Fatalf("avatar/ws first frame: %v %q (err=%v)", typ, b, err)
+	}
+	return string(b), http.StatusSwitchingProtocols, ""
+}
+
+// TestMemberAvatarVideoFollowsTheCallsVoice verifies that a call's avatar video socket (avatar/ws?call=<token>) on a
+// standby member goes where the call's voice is. A call the center's voice serves keeps its video on the center and
+// the member's voice is never asked (as before). A call the member's local voice serves (the center's voice was
+// unavailable when it began) gets its video from the member, both while the center is reachable (its voice answers
+// 404 avatar_not_found for a call it does not know) and while the center is unreachable; before, both forwarded to
+// the center only and the app got 404 or 503 for the video while the call's audio went on. A call neither voice
+// serves keeps the center's answer.
+func TestMemberAvatarVideoFollowsTheCallsVoice(t *testing.T) {
+	const (
+		centerCall = "c3a1f0e2d4b6a8c0e1f2a3b4c5d6e7f8"
+		memberCall = "4d5e6f708192a3b4c5d6e7f8091a2b3c"
+		noCall     = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	)
+	sockDir := shortTempDir(t)
+	centerSock := filepath.Join(sockDir, "center-voice.sock")
+	memberSock := filepath.Join(sockDir, "member-voice.sock")
+	centerVoice := startConfigurableVoiceSocket(t, centerSock, "center")
+	memberVoice := startConfigurableVoiceSocket(t, memberSock, "member")
+	centerVoice.serveCall(centerCall)
+	memberVoice.serveCall(memberCall)
+
+	center := startVoiceMeshHub(t, hubB, "Center", nil, nil, centerSock)
+	member := startVoiceMeshHub(t, hubA, "Member", nil, nil, memberSock)
+	memberPub := startPublicMemberServer(t, member)
+	_, h1 := voiceTestClients(t)
+
+	memberTok, _ := member.deviceToken(t, roleFull)
+	waitLocalVoiceReady(t, member, memberTok)
+	joinHubs(t, member.testHub, center.testHub)
+	member.waitCenter(t, hubB)
+	center.waitCenter(t, hubB)
+	eventually(t, 15*time.Second, "voice reachable on center via member", func() bool {
+		st, b := member.do(t, http.MethodGet, "/api/v1/extensions/voice/info", memberTok, "")
+		return st == http.StatusOK && strings.Contains(string(b), `"origin":"center"`)
+	})
+	if !member.h.isMember() {
+		t.Fatal("member is not a standby member")
+	}
+
+	// The center's call: its video comes from the center, and the member's local voice is never asked.
+	centerVoice.reset()
+	memberVoice.reset()
+	if frame, st, b := dialAvatarVideo(t, h1, memberPub.URL, memberTok, centerCall); frame != "video from center" {
+		t.Fatalf("center's call: frame %q (status %d %s), want the center's video", frame, st, b)
+	}
+	if got := memberVoice.nonHealthPaths(); len(got) != 0 {
+		t.Fatalf("center's call reached the member's local voice: %v", got)
+	}
+	if got := centerVoice.nonHealthPaths(); !slices.Contains(got, "GET /avatar/ws") {
+		t.Fatalf("center's voice saw %v, want its avatar/ws", got)
+	}
+
+	// The member's call, center reachable: the center's voice does not know it (404), the member's local voice
+	// serves its video.
+	centerVoice.reset()
+	memberVoice.reset()
+	if frame, st, b := dialAvatarVideo(t, h1, memberPub.URL, memberTok, memberCall); frame != "video from member" {
+		t.Fatalf("member's call, center reachable: frame %q (status %d %s), want the member's video", frame, st, b)
+	}
+	if got := centerVoice.nonHealthPaths(); !slices.Contains(got, "GET /avatar/ws") {
+		t.Fatalf("center's voice saw %v, want the center asked first", got)
+	}
+	if got := memberVoice.nonHealthPaths(); !slices.Contains(got, "GET /avatar/ws") {
+		t.Fatalf("member's voice saw %v, want its avatar/ws", got)
+	}
+
+	// A call neither voice serves keeps the center's 404.
+	if frame, st, b := dialAvatarVideo(t, h1, memberPub.URL, memberTok, noCall); st != http.StatusNotFound || !strings.Contains(b, "avatar_not_found") {
+		t.Fatalf("unknown call, center reachable: frame %q status %d %s, want the center's 404 avatar_not_found", frame, st, b)
+	}
+
+	// The center goes away; the member stays a standby member and its call's video stays with it.
+	center.stop()
+	eventually(t, 15*time.Second, "member sees center unreachable", func() bool {
+		return !member.h.centerReachable()
+	})
+	if !member.h.isMember() {
+		t.Fatal("member unexpectedly promoted itself to center")
+	}
+	memberVoice.reset()
+	if frame, st, b := dialAvatarVideo(t, h1, memberPub.URL, memberTok, memberCall); frame != "video from member" {
+		t.Fatalf("member's call, center unreachable: frame %q (status %d %s), want the member's video", frame, st, b)
+	}
+	if got := memberVoice.nonHealthPaths(); !slices.Contains(got, "GET /avatar/ws") {
+		t.Fatalf("member's voice saw %v, want its avatar/ws", got)
+	}
+
+	// The center's call cannot be served by the member: the center's outage stays the answer.
+	if frame, st, b := dialAvatarVideo(t, h1, memberPub.URL, memberTok, centerCall); st != http.StatusServiceUnavailable || !strings.Contains(b, "center_unreachable") {
+		t.Fatalf("center's call, center unreachable: frame %q status %d %s, want 503 center_unreachable", frame, st, b)
+	}
+
+	// Non-voice routes still answer the center's outage.
+	if st, b := member.do(t, http.MethodGet, "/api/v1/machines", memberTok, ""); st != http.StatusServiceUnavailable || !strings.Contains(string(b), "center_unreachable") {
+		t.Fatalf("GET /api/v1/machines during center outage = %d %s, want 503 center_unreachable", st, b)
+	}
 }
 
 func TestPeerLocalHeaderMustMatchAuthenticatedPeer(t *testing.T) {
