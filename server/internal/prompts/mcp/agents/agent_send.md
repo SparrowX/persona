@@ -14,7 +14,7 @@
   },
   "additionalProperties": false
 }
-```{{else}}Send the request; busy Agents may queue it. Give task for new work with done_when unless it has your open task; for part_of or after use task_plan. Omit task for replies; same-feature follow-ups use this Agent. Failed sends create no task.
+```{{else}}Send the request; busy Agents may queue it. Give task with done_when for new work, or again to an Agent already on your open task. Your task keeps its title and updates criteria. For part_of or after use task_plan. Omit task for replies; same-feature follow-ups use this Agent. Failed sends create no task. /exit or /quit stops and keeps the tab.
 
 dialog_open: retry with dismiss_notice only when Enter alone closes it; permissions/pickers: tell the user or use interaction_answer.
 
