@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { t } from "../i18n";
 import { codexDefaultModels } from "./launcher-model-binding.fixture";
 import { startPicks, typedModelOffered, type LauncherModels, type PickerTier } from "./launcher-models";
-import { engineChoices, engineSetup, panelSections, shownEffort, type PanelProvider, type SectionsInput } from "./model-panel";
+import { contextSize, engineChoices, engineSetup, panelSections, shownEffort, type PanelProvider, type SectionsInput } from "./model-panel";
 import { choiceCarries, formChoice, newAgentPanel, newAgentPill, type ModelChoice } from "./new-agent-panel";
 import type { ModelList } from "./session-models";
 import type { Launcher } from "./types";
@@ -55,6 +55,23 @@ const panel = (o: Partial<Parameters<typeof newAgentPanel>[0]> = {}) =>
 const provider = (p: ReturnType<typeof panel>, id: string) => p.providers.find((x) => x.id === id)!;
 
 describe("the panel's providers", () => {
+  it("shows an isolated Antigravity model's context and quota without blocking other models or accounts", () => {
+    const models = [
+      { id: "gemini-pro", name: "Gemini Pro", default: true, context_window: 1048576 },
+      { id: "gemini-flash", name: "Gemini Flash", context_window: 524288 },
+    ];
+    const p = panel({
+      launchers: [{ name: "agy@work", agent: "agy" }, { name: "agy@alt", agent: "agy" }],
+      configured: null,
+      listOf: (name) => ({ list: { agent: "agy", models, ...(name === "agy@work" ? { unavailable_models: { "gemini-pro": null } } : {}) } }),
+    });
+    const [fallback, pro, flash] = provider(p, "agy@work").models!;
+    expect(pro).toMatchObject({ context: 1048576, description: t("ui-modelpanel.context", { value: contextSize(1048576) }), unavailable: t("ui-modelpanel.quota_exhausted") });
+    expect(fallback.unavailable).toBe(pro.unavailable);
+    expect(flash.unavailable).toBeUndefined();
+    expect(provider(p, "agy@alt").models?.find((model) => model.id === "gemini-pro")?.unavailable).toBeUndefined();
+  });
+
   it("says which Persona providers pi can use too (#8194)", () => {
     const p = panel({ launchers: [...launchers.slice(0, 4), { name: "p-relay", display_name: "Team relay", source: "persona", pi: true }] });
     expect(provider(p, "p-relay").alsoNote).toBe("pi 也可使用");

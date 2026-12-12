@@ -346,7 +346,7 @@ func LauncherInsteadForFamily(m assistantwire.Device, list []proto.Launcher, pre
 		candidates = append(candidates, proto.Launcher{Name: "claude", Agent: "claude"})
 	}
 	for _, l := range list {
-		if !StartableLauncher(l) || l.RemoteAgent { // agy on remote agents runs only when someone picks it
+		if !StartableLauncher(l) || l.RemoteAgent || l.IsAgyProfile() {
 			continue
 		}
 		if l.Name == "claude" && hasPlainClaude {
@@ -375,7 +375,7 @@ func LauncherInsteadForFamily(m assistantwire.Device, list []proto.Launcher, pre
 func StartableLauncher(l proto.Launcher) bool {
 	src := compat.Source(l.Source)
 	return l.Name != "" && !proto.IsExternalLauncher(l.Name) && l.Source != proto.ExternalLauncherSource &&
-		(l.Source == "" || MachineSource(l.Source) || src == "persona" || src == proto.HostAgy)
+		(l.Source == "" || MachineSource(l.Source) || src == "persona" || src == proto.HostAgy || l.IsAgyProfile())
 }
 
 // LauncherNamesOn are the names a refusal lists: plain claude first when m has Claude Code, then its list's.

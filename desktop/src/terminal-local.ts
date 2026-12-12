@@ -127,6 +127,13 @@ async function ping(connect: TerminalNodeConnect, signal: AbortSignal): Promise<
   });
 }
 
+/** Identity from the installed service only. A standby node cannot vouch for a local file or terminal. */
+export async function localNodeMachineId(connect: TerminalNodeConnect, signal: AbortSignal): Promise<string | undefined> {
+  const pong = await ping(connect, signal);
+  if (!signal.aborted && pong?.ok === true && pong.standby !== true && identifier(pong.machine_id)) return pong.machine_id;
+  return undefined;
+}
+
 /** One renderer reservation. Node owns the renewable lease once admission is confirmed. */
 export class TerminalLocalConnection {
   private readonly abort = new AbortController();
@@ -151,10 +158,9 @@ export class TerminalLocalConnection {
     const { signal } = this.abort;
     this.armDeadline();
     try {
-      const pong = await ping(this.connect, signal);
-      if (signal.aborted) return this.failPrepare();
-      if (pong?.ok !== true || pong.standby === true || !identifier(pong.machine_id)) return this.failPrepare();
-      if (pong.machine_id !== this.target.machineId) return this.failPrepare("not_local");
+      const machineId = await localNodeMachineId(this.connect, signal);
+      if (signal.aborted || !machineId) return this.failPrepare();
+      if (machineId !== this.target.machineId) return this.failPrepare("not_local");
 
       const nonce = randomBytes(32).toString("base64url");
       const socket = await this.connect(signal);
@@ -167,7 +173,7 @@ export class TerminalLocalConnection {
       socket.write(JSON.stringify({ kind: "terminal.output.open", input: { nonce } }) + "\n");
       await this.waitForChange();
       if (this.failure) return this.failPrepare();
-      return { ok: true, handle, nonce, machineId: pong.machine_id };
+      return { ok: true, handle, nonce, machineId };
     } catch (error) {
       if (!this.failure && error instanceof TerminalNodePathError) {
         if (error.reason === "unsafe_socket") return this.failPrepare("denied");

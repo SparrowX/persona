@@ -2337,6 +2337,17 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   `Service`, and `scripts/ci/server.sh`'s `persona_without_lark` step runs the root's tests that match `Bot`; they
   read the suggestions' type and wait through `hooks.go`. The suggestions' merge and the hand-over are the
   component's own tests, on a `platformtest.FakeBase`.
+- **The question rail's read marks** are `assistant/questionreads` (#7891, #13021): `GET` and `POST
+  /api/v1/sessions/{mid}/{sid}/question-reads`, which answer and add the marks of a chat's answers the owner opened
+  (`docs/protocol/protocol.md` "Question reads"). The routes, their checks and the store's marks interface moved with
+  the codemod (`server/scripts/assistant_extract/questionreads.map` has the replay command and the hand edits). It
+  holds no state, so the root makes it at each use through `s.questionReads()` and the `Service` gains no field. The
+  root keeps `question_reads.go` for its side: the question cancel's error, declared there since #29912, which the
+  work card's and the fleet's question paths return; the accessor; the `Host` over `platform.Base` and
+  `platform.Routes` (beyond those, the id of the fleet's machine a path names, read when a route asks); and
+  `questionReadRoutes`, the one-line forwarder `New` calls. The root's `TestQuestionReadsRoutes` runs the routes on a
+  whole `Service` with the fleet's fake store and reads the bounds of one `POST` through `hooks.go`; the routes' own
+  test is the component's, on a `platformtest.FakeBase`.
 
 - **The ratchet**: `TestAssistantRootOnlyShrinks` (`server/internal/archguard/assistant_root_test.go`) counts the root
   package from its source, every file whatever its build constraints, against

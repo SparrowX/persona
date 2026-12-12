@@ -63,7 +63,7 @@ class AssistantConversationShotsTest {
     private val feed = listOf(
         FeedItem("plan-feed", "main", at(8), "plan", "plan"),
         FeedItem("task-feed", "main", at(10), "task", "task"),
-        FeedItem("receipt-feed", "main", at(11), "receipt", "task", buildJsonObject {
+        FeedItem("receipt-feed", "main", at(11), "receipt", "task", body = buildJsonObject {
             put("title", "Assistant layout"); put("summary", "Verification passed. Evidence remains available.")
         }),
     )
@@ -197,17 +197,17 @@ class AssistantConversationShotsTest {
             ),
         )
         val auditFeed = listOf(
-            FeedItem("task-feed", "main", "2026-11-08T09:30:00Z", "task", "task", buildJsonObject {
+            FeedItem("task-feed", "main", "2026-11-08T09:30:00Z", "task", "task", body = buildJsonObject {
                 put("wake", "resumed")
                 put("title", "Sync offline notes")
             }),
-            FeedItem("message-feed", "main", "2026-11-08T09:10:00Z", "message", "msg-1", buildJsonObject {
+            FeedItem("message-feed", "main", "2026-11-08T09:10:00Z", "message", "msg-1", body = buildJsonObject {
                 put("sender", "Alex")
                 put("chat", "Design group")
                 put("sent_at", "2026-11-08T09:11:00Z")
                 put("sent", "Confirmed the updated schedule.")
             }),
-            FeedItem("plan-feed", "main", "2026-11-10T10:05:00Z", "plan", "plan", buildJsonObject {
+            FeedItem("plan-feed", "main", "2026-11-10T10:05:00Z", "plan", "plan", body = buildJsonObject {
                 put("plan", buildJsonObject {
                     put("id", "plan")
                     put("conversation", "main")
@@ -235,7 +235,7 @@ class AssistantConversationShotsTest {
             FeedItem("notice-feed", "main", "2026-11-10T14:15:00Z", "notice", body = buildJsonObject {
                 put("text", "Scheduled background checks resumed.")
             }),
-            FeedItem("receipt-feed", "main", "2026-11-10T15:00:00Z", "receipt", "task", buildJsonObject {
+            FeedItem("receipt-feed", "main", "2026-11-10T15:00:00Z", "receipt", "task", body = buildJsonObject {
                 put("title", "Assistant layout")
                 put("summary", "Verification passed. Evidence remains available.")
             }),

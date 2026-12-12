@@ -5,14 +5,23 @@ import { t } from "../../../i18n";
 import type { UIPlacementVisibility } from "../../../lib/ui-placements-wire";
 import { Icon } from "../../../ui/icons";
 import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-placements";
+import { supportsWorkbenchReorder } from "../interface-layout-model";
 import {
   EntryDestinationPicker,
   EntryVariantPicker,
+  EntryVisibilityPicker,
   hasEntryPresentationChoices,
 } from "./EntryPresentationControls";
 import { reorderableOrderOf } from "./projection";
 import { RegionLimitStepper } from "./RegionEditorBody";
 import { useRegionPopoverPosition } from "./useAnchorPosition";
+import {
+  isOverviewEntryDragSubject,
+  isPlacementDragSubject,
+  readDragSubjectFromTransfer,
+  writeDragSubjectToTransfer,
+  type DragSubject,
+} from "./useCanvasDrag";
 import type { WorkbenchController } from "./useWorkbenchController";
 import { visibilityLabelFor, visibilityModesFor } from "./workbenchFormatters";
 
@@ -26,6 +35,7 @@ export interface RegionQuickPopoverProps {
 export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPopoverProps) {
   const { navigation, layout, sidebar, status, edits } = controller;
   const {
+    selection,
     fullscreen,
     inspectorOpen,
     setInspectorOpen,
@@ -53,7 +63,7 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
     handleResetPrivateSavedPrompts,
   } = edits;
 
-  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragSubject, setDragSubject] = useState<DragSubject | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; pos: "before" | "after" } | null>(null);
 
   const dismiss = useCallback(() => setRegionPopover(null), [setRegionPopover]);
@@ -311,7 +321,9 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
                   (isOverviewCards || (canWritePlacements && (source === "live" || source === "adoptable"))) &&
                   popoverOrder.length > 1 &&
                   orderIdx >= 0;
-                const isDraggingRow = dragId === item.id;
+                const isDraggingRow =
+                  (isPlacementDragSubject(dragSubject) && dragSubject.entryId === item.id) ||
+                  (isOverviewEntryDragSubject(dragSubject) && dragSubject.entryId === item.id);
                 const dropPosRow = dropTarget?.id === item.id ? dropTarget.pos : undefined;
                 const isRichRow =
                   !isOverviewCards &&
@@ -321,6 +333,7 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
                 const hasEntrySlots = (entry.entryChoices?.slots?.length ?? 0) > 0;
                 const hasEntryVariants = (entry.entryChoices?.variants?.length ?? 0) > 1;
                 const entryResettable = isRichRow && canResetEntry(popoverResolved!.region, entry);
+                const isRowFocused = selection.regionId === popoverResolved!.region.id && selection.itemId === item.id;
                 if (isRichRow) {
                   return (
                     <div
@@ -329,6 +342,7 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
                       className="uil-rpop-row uil-rpop-row-rich"
                       data-rpop-row={item.id}
                       data-entry-source={source}
+                      data-focused={isRowFocused ? "true" : undefined}
                     >
                       <div className="uil-rpop-row-head">
                         <div className="uil-rpop-row-main" title={t(item.descKey)}>
@@ -338,24 +352,58 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
                             <span className="uil-modified-dot" title={t("settings-ui-layout.feed_modified_badge")} />
                           )}
                         </div>
-                        {entryResettable && (
-                          <button
-                            type="button"
-                            className="uil-rpop-reset-btn"
-                            data-rpop-reset-entry={item.id}
-                            onClick={() => handleResetEntry(popoverResolved!.region, entry)}
-                          >
-                            {t("settings-ui-layout.reset_entry")}
-                          </button>
-                        )}
+                        <div className="uil-rpop-row-controls">
+                          {supportsWorkbenchReorder(popoverResolved!.region.id) && popoverOrder.length > 1 && orderIdx >= 0 && (
+                            <div className="uil-rpop-move-group">
+                              <button
+                                type="button"
+                                className="uil-rpop-move-btn"
+                                data-rpop-move={`${item.id}:up`}
+                                aria-label={t("settings-ui-layout.move_up")}
+                                disabled={!canEditRow || orderIdx <= 0}
+                                onClick={() => handleReorder(popoverResolved!, item.id, -1)}
+                              >
+                                <Icon name="arrowUp" size={11} stroke={2.1} />
+                              </button>
+                              <button
+                                type="button"
+                                className="uil-rpop-move-btn"
+                                data-rpop-move={`${item.id}:down`}
+                                aria-label={t("settings-ui-layout.move_down")}
+                                disabled={!canEditRow || orderIdx >= popoverOrder.length - 1}
+                                onClick={() => handleReorder(popoverResolved!, item.id, 1)}
+                              >
+                                <Icon name="arrowDown" size={11} stroke={2.1} />
+                              </button>
+                            </div>
+                          )}
+                          {entryResettable && (
+                            <button
+                              type="button"
+                              className="uil-rpop-reset-btn"
+                              data-rpop-reset-entry={item.id}
+                              onClick={() => handleResetEntry(popoverResolved!.region, entry)}
+                            >
+                              {t("settings-ui-layout.reset_entry")}
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="uil-rpop-rich-controls">
-                        {hasEntrySlots && (
+                        {hasEntrySlots ? (
                           <EntryDestinationPicker
                             entry={entry}
                             disabled={!canEditRow}
                             surface="popover"
                             onSelect={(dest) => handleEntryDestinationChange(popoverResolved!.region, entry, dest)}
+                          />
+                        ) : (
+                          <EntryVisibilityPicker
+                            region={popoverResolved!.region}
+                            entry={entry}
+                            disabled={!canEditRow}
+                            surface="popover"
+                            onSelect={(mode) => handleVisibilityChange(popoverResolved!.region, entry, mode)}
                           />
                         )}
                         {hasEntryVariants && (
@@ -370,6 +418,17 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
                     </div>
                   );
                 }
+                const rowSubject: DragSubject = isOverviewCards
+                  ? { kind: "overview-entry", entryId: item.id }
+                  : { kind: "placement", owner: "hub_public", regionId: popoverResolved!.region.id, entryId: item.id };
+                const validDragForRegion = (candidate: DragSubject | null): string | null => {
+                  if (isOverviewCards) {
+                    return isOverviewEntryDragSubject(candidate) ? candidate.entryId : null;
+                  }
+                  return isPlacementDragSubject(candidate) && candidate.regionId === popoverResolved!.region.id
+                    ? candidate.entryId
+                    : null;
+                };
                 return (
                   <div
                     key={item.id}
@@ -378,16 +437,18 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
                     className="uil-rpop-row"
                     data-rpop-row={item.id}
                     data-entry-source={source}
+                    data-focused={isRowFocused ? "true" : undefined}
                     data-dragging={isDraggingRow ? "true" : undefined}
                     data-drop-pos={dropPosRow}
                     onDragStart={(e) => {
                       if (!canReorderRow) return;
-                      setDragId(item.id);
+                      setDragSubject(rowSubject);
                       e.dataTransfer.effectAllowed = "move";
-                      e.dataTransfer.setData("text/plain", item.id);
+                      writeDragSubjectToTransfer(e.dataTransfer, rowSubject);
                     }}
                     onDragOver={(e) => {
-                      if (!canReorderRow || !dragId || dragId === item.id) return;
+                      const sourceId = validDragForRegion(dragSubject);
+                      if (!canReorderRow || !sourceId || sourceId === item.id) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = "move";
                       const rect = e.currentTarget.getBoundingClientRect();
@@ -397,16 +458,17 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
                     onDrop={(e) => {
                       if (!canReorderRow) return;
                       e.preventDefault();
-                      const sourceId = dragId || e.dataTransfer.getData("text/plain");
+                      const incoming = dragSubject ?? readDragSubjectFromTransfer(e.dataTransfer);
+                      const sourceId = validDragForRegion(incoming);
                       if (sourceId && sourceId !== item.id) {
                         if (isOverviewCards) handleOverviewMoveItem(sourceId, item.id, dropPosRow ?? "before");
                         else handleMoveItem(popoverResolved!, sourceId, item.id, dropPosRow ?? "before");
                       }
-                      setDragId(null);
+                      setDragSubject(null);
                       setDropTarget(null);
                     }}
                     onDragEnd={() => {
-                      setDragId(null);
+                      setDragSubject(null);
                       setDropTarget(null);
                     }}
                   >

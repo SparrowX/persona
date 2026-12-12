@@ -101,6 +101,14 @@ A satisfied dependency is another delivery projection, not an immutable fact. If
 leaves the prerequisite open, revalidate it at the readiness boundary and reopen only eligible unfinished, unstarted
 dependents into a new epoch. Completed prerequisites and started or completed dependents keep their old round.
 
+## Write nothing a closure guard reads between verification and the closure (#30444)
+
+An accepted review verifies the delivery first, then closes under a guard that compares what it verified with what is
+persisted (#18538). The stage book is one settings row that each manager writes whole from memory. Any write of it in
+between, even one that only keeps an advisory field such as the task's check, puts this manager's copy over a change
+another writer made meanwhile. The guard then finds nothing changed, and the other change is lost. Keep such evidence
+in the review itself, or keep it before the verification starts.
+
 ## A reported wait needs a durable wake
 
 A blocked report is a message, not a timer. Normalize a timed supervisor handoff into a date wait before testing

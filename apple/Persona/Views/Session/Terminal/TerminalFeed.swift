@@ -184,6 +184,7 @@ final class TerminalFeed {
         viewing = false
         unsupported = false // a retained page registers again when it becomes visible
         waitingSince = nil // back on screen it asks afresh, with a wait of its own
+        nudge() // a polling page registers its viewer on the first tick after it returns
     }
 
     /// Retry: subscribe again now. One still unanswered goes first, at the hub too, so this one has it ask the node

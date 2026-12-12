@@ -765,6 +765,12 @@ private fun WorkStep(step: WorkItem, session: SessionKey, loader: ImageLoader, o
         }
         is WorkItem.Tool -> {
             val call = step.call
+            // A dispatch attempt stays under the work summary as a role disclosure (web #29768); a successful spawn
+            // was already lifted out as a standalone card.
+            if (LocalCollaborationRoles.current != null && CollaborationCalls.role(call) != null) {
+                CollaborationAttemptRow(call, live = running)
+                return
+            }
             // A Workflow call whose run the session lists draws the run's card (#3435); otherwise the row it always was.
             if (call.name == "Workflow") LocalChatWorkflows.current?.let { workflows ->
                 call.use.item.toolUseId?.let(workflows.runs::get)?.let { run ->

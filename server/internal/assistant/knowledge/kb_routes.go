@@ -81,6 +81,13 @@ func (s *Component) routes() {
 			apierr.WriteJSON(w, map[string]any{"items": projectItems(e, list), "tags": kb.KindTags(all, 30)})
 			return
 		}
+		if kind == kb.KindTopic { // each with the topic it sits under (the topic tree, Labs)
+			if r.URL.Query().Get("groups") == "1" { // a client drawing the tree: the groups above the listed topics too
+				list = append(slices.Clone(list), e.TopicGroups(list)...)
+			}
+			apierr.WriteJSON(w, map[string]any{"items": topicItems(e, list), "tags": kb.KindTags(all, 30)})
+			return
+		}
 		apierr.WriteJSON(w, map[string]any{"items": list, "tags": kb.KindTags(all, 30)})
 	})
 	// One archived Moments post (a project's related Moments): what the crawler kept, text and comments as Markdown.
@@ -442,6 +449,22 @@ type kbProjectItem struct {
 	kb.Entry
 	Parent     string         `json:"parent,omitempty"`
 	Milestones []kb.Milestone `json:"milestones,omitempty"`
+}
+
+// kbTopicItem is a topic row of GET /api/v1/kb/topics: the entry and the slug of the topic it sits under (none at
+// the top level). Always a string: older iOS and Android clients decode the row's `parent` as one.
+type kbTopicItem struct {
+	kb.Entry
+	Parent string `json:"parent,omitempty"`
+}
+
+func topicItems(e *kb.Engine, list []kb.Entry) []kbTopicItem {
+	parents := e.TopicParentIndex()
+	out := make([]kbTopicItem, 0, len(list))
+	for _, x := range list {
+		out = append(out, kbTopicItem{Entry: x, Parent: parents[x.ID]})
+	}
+	return out
 }
 
 func projectItems(e *kb.Engine, list []kb.Entry) []kbProjectItem {

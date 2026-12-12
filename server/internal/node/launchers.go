@@ -170,6 +170,11 @@ type launcherFetchObserverKey struct{}
 // A forced refresh requires a discovery newer than the one visible when the request arrived, and reports
 // a failed scan even when an older list exists.
 func (n *Node) launchers(ctx context.Context, refresh ...bool) ([]proto.Launcher, error) {
+	list, err := n.shellLaunchers(ctx, refresh...)
+	return n.withAgyProfileLaunchers(list), err
+}
+
+func (n *Node) shellLaunchers(ctx context.Context, refresh ...bool) ([]proto.Launcher, error) {
 	forced := len(refresh) > 0 && refresh[0]
 	launcherCache.Lock()
 	observed := launcherCache.generation
@@ -540,7 +545,7 @@ func codexAliasNames(out string) map[string]bool {
 // one) and starts a refresh in the background when the list is missing or old.
 func (n *Node) cachedLaunchers() []proto.Launcher {
 	list, _ := n.cachedLaunchersWithSettings()
-	return list
+	return n.withAgyProfileLaunchers(list)
 }
 
 func (n *Node) cachedLaunchersWithSettings() ([]proto.Launcher, map[string]string) {

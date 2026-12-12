@@ -1,3 +1,4 @@
+import { collaborationRoleLabel } from '../core/CollaborationRoles';
 import {
   parseSupervisionPrompt, supervisionBody, supervisionConversationAddress, supervisionLinkAddress,
   supervisionSessionAddress, supervisionSignalKey, supervisionTaskAddress
@@ -49,7 +50,12 @@ export struct SupervisionRoleActivity {
     this.readFailed = false;
   }
 
-  aboutToAppear(): void { this.resetOriginal(); }
+  aboutToAppear(): void {
+    this.resetOriginal();
+    if (this.model.chatCollaborationRolesEnabled() && !this.model.collaborationRoleCatalog) {
+      void this.model.loadCollaborationRoles();
+    }
+  }
   aboutToDisappear(): void { this.readTicket++; }
 
   @Computed get tasks(): SupervisionTask[] {
@@ -74,7 +80,9 @@ export struct SupervisionRoleActivity {
 
   private statusLine(): string {
     const state = tr('supervision_activity_' + this.activity.status);
-    const name = '@' + tr('supervision_activity_role');
+    const label = collaborationRoleLabel('supervise', '', this.model.collaborationRoleCatalog,
+      tr('supervision_activity_role'));
+    const name = label.startsWith('@') ? label : '@' + label;
     return [name, replyModelName(this.activity.model), state].filter((value: string): boolean => !!value).join(' · ');
   }
 

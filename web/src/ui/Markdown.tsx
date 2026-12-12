@@ -358,8 +358,21 @@ export function markdownUrl(url: string): string {
   return kind === "session" || kind === "app" ? url : defaultUrlTransform(url);
 }
 
-function machineMarkdownUrl(url: string): string {
-  return windowsFilePath(url) ? url : markdownUrl(url);
+function machineMarkdownUrl(url: string, key: string): string {
+  if (windowsFilePath(url)) return url;
+  // Only authored links may open a POSIX file on the session computer. Keep the
+  // path encoded until resolveRef splits off line numbers and decodes it once.
+  const local = key === "href" && /^file:\/\/(?:localhost)?(\/(?!\/)[^?#]+)(.*)$/i.exec(url);
+  if (local) {
+    try {
+      const path = decodeURIComponent(local[1]);
+      if (!isMachineRef(path) || /[\\\x00-\x1f\x7f]/.test(path) || /%2f/i.test(local[1])) return "";
+      return local[1] + local[2];
+    } catch {
+      return "";
+    }
+  }
+  return markdownUrl(url);
 }
 
 // Share preview links are strictly http/https only (no persona://, mailto:, javascript:, data:, file:, or relative paths).

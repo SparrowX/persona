@@ -26,9 +26,11 @@ func TestDeliveryGateContractPrecedence(t *testing.T) {
 		name, completion, global, title, refusal string
 		merged, live                             bool
 	}{
-		{name: "draft scope is explicit despite merge wording", completion: "draft", global: deliveryGateMerged, title: "Merge this PR and close its issue"},
-		{name: "draft skips live", completion: "draft", global: deliveryGateLive},
-		{name: "ready skips live", completion: "ready", global: deliveryGateLive},
+		{name: "legacy draft respects merged", completion: "draft", global: deliveryGateMerged, refusal: "not merged"},
+		{name: "legacy ready respects merged", completion: "ready", global: deliveryGateMerged, refusal: "not merged"},
+		{name: "legacy draft respects live", completion: "draft", global: deliveryGateLive, merged: true, refusal: "not live"},
+		{name: "legacy ready respects live", completion: "ready", global: deliveryGateLive, merged: true, refusal: "not live"},
+		{name: "legacy landed respects live", completion: "landed", global: deliveryGateLive, merged: true, refusal: "not live"},
 		{name: "landed requires merge even with global off", completion: "landed", global: deliveryGateOff, title: "Do not stop at PR", refusal: "not merged"},
 		{name: "verified requires a live build", completion: "verified", global: deliveryGateOff, merged: true, refusal: "not live"},
 		{name: "verified accepts a live build", completion: "verified", global: deliveryGateOff, merged: true, live: true},
@@ -49,7 +51,7 @@ func TestDeliveryGateContractPrecedence(t *testing.T) {
 			s.deploy.hubBuild = (&runningHub{commit: oldHub}).build
 			s.deploy.listPaths = []string{}
 			s.setTaskStage(ctx, todo.ID, "review", "https://github.com/o/r/pull/9")
-			setDeliveryGate(t, s, tc.global)
+			setDeliveryGate(t, s, deliveryGateOff)
 			if tc.completion != "" {
 				if _, err := runJSON(t, s, "conv1", "task_scope", map[string]any{
 					"todo_id": todo.ID, "change": "Set the delivery milestone", "why": "Updated task scope",
@@ -58,6 +60,7 @@ func TestDeliveryGateContractPrecedence(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			setDeliveryGate(t, s, tc.global)
 			_, _, err := s.acceptedDeliveryError(ctx, todoNow(s, todo.ID), "", "", false)
 			if tc.refusal == "" && err != nil {
 				t.Fatalf("delivery was refused: %v", err)
@@ -102,6 +105,7 @@ func TestDeliveryGateRetriesWhenCompletionModeChangesDuringVerification(t *testi
 	ctx := t.Context()
 	forge := &fakeForge{merged: true, sha: mergeSHA}
 	s, todo := deliveryReviewService(t, forge, nil, false)
+	setDeliveryGate(t, s, deliveryGateMerged)
 	setMode := func(mode string) {
 		if _, err := runJSON(t, s, "conv1", "task_scope", map[string]any{
 			"todo_id": todo.ID, "change": "Update the delivery milestone", "why": "The scope changed",
@@ -557,11 +561,8 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 		}
 		if _, err := runJSON(t, s2, "conv1", "task_scope", map[string]any{
 			"todo_id": prOnlyTodo.ID, "change": "Deliver a draft PR", "why": "The scope is a draft", "completion_mode": "draft",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := acceptReview(s2, prOnlyTodo.ID, map[string]any{"checks": checks}); err != nil {
-			t.Fatalf("explicit PR-only task was blocked under merged gate: %v", err)
+		}); err == nil || !strings.Contains(err.Error(), "inherit") {
+			t.Fatalf("draft scope under merged: %v", err)
 		}
 	})
 
@@ -642,25 +643,17 @@ func TestDeliveryGateSettingsAndBackwardCompat(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
 
-	// Default: delivery_gate=merged, done_needs_delivery=false.
-	if v := s.view(ctx, false); v.DeliveryGate != deliveryGateMerged || v.DoneNeedsDelivery {
-		t.Fatalf("default view = %q / %v, want merged / false", v.DeliveryGate, v.DoneNeedsDelivery)
+	checkGate := func(want string) {
+		t.Helper()
+		if view := s.view(ctx, false); view.DeliveryGate != want || view.DoneNeedsDelivery != (want == deliveryGateLive) {
+			t.Fatalf("view = %q / %v, want %q", view.DeliveryGate, view.DoneNeedsDelivery, want)
+		}
 	}
-
-	// Legacy boolean true -> live; explicit false -> off.
-	on, off := true, false
-	if _, err := s.updateSettings(ctx, func(v *Settings) error { v.DoneNeedsDelivery = &on; v.DeliveryGate = nil; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if v := s.view(ctx, false); v.DeliveryGate != deliveryGateLive || !v.DoneNeedsDelivery {
-		t.Fatalf("legacy true view = %q / %v, want live / true", v.DeliveryGate, v.DoneNeedsDelivery)
-	}
-	if _, err := s.updateSettings(ctx, func(v *Settings) error { v.DoneNeedsDelivery = &off; v.DeliveryGate = nil; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if v := s.view(ctx, false); v.DeliveryGate != deliveryGateOff || v.DoneNeedsDelivery {
-		t.Fatalf("legacy false view = %q / %v, want off / false", v.DeliveryGate, v.DoneNeedsDelivery)
-	}
+	checkGate(deliveryGateMerged)
+	setSettings(t, s, func(v *Settings) { v.DoneNeedsDelivery = new(true) })
+	checkGate(deliveryGateLive)
+	setSettings(t, s, func(v *Settings) { v.DoneNeedsDelivery = new(false) })
+	checkGate(deliveryGateOff)
 
 	// persona_settings get/set for assistant.delivery_gate.
 	tool := func(args string) (string, bool) {
@@ -677,19 +670,19 @@ func TestDeliveryGateSettingsAndBackwardCompat(t *testing.T) {
 		"before": i18n.T(i18n.Default, "assistant-settings_tool.delivery_gate_off"),
 		"after":  i18n.T(i18n.Default, "assistant-settings_tool.delivery_gate_merged"),
 	})
-	go func() {
-		q, ok := awaitCard(s)
+	approveNext := func(wantSummary string) {
+		card, ok := awaitCard(s)
 		if !ok {
 			t.Error("no approval card")
 			return
 		}
-		if cardChange(q.Summary) != wantCard {
-			t.Errorf("card %q, want %q", q.Summary, wantCard)
+		if wantSummary != "" && cardChange(card.Summary) != wantSummary {
+			t.Errorf("card %q, want %q", card.Summary, wantSummary)
 		}
-		allow := true
-		raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-		_, _ = s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw})
-	}()
+		raw, _ := json.Marshal(proto.Resolution{Allow: new(true)})
+		_, _ = s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: raw})
+	}
+	go approveNext(wantCard)
 	if out, isErr := tool(`{"action":"set","key":"assistant.delivery_gate","value":"merged"}`); isErr || !strings.Contains(out, "assistant.delivery_gate is merged") {
 		t.Fatalf("set delivery_gate merged failed: %v %s", isErr, out)
 	}
@@ -705,50 +698,29 @@ func TestDeliveryGateSettingsAndBackwardCompat(t *testing.T) {
 	if len(s.pendingQuestions()) != 0 {
 		t.Fatalf("legacy done_needs_delivery=null created approval card(s): %d", len(s.pendingQuestions()))
 	}
-	if v := s.view(ctx, false); v.DeliveryGate != deliveryGateMerged || v.DoneNeedsDelivery {
-		t.Fatalf("after legacy null, view = %q / %v, want merged / false", v.DeliveryGate, v.DoneNeedsDelivery)
-	}
+	checkGate(deliveryGateMerged)
 
 	// Regression: setting legacy assistant.done_needs_delivery=false from default merged must disable the gate (off),
 	// not return "unchanged", and clearing DeliveryGate persists the off tier.
-	approveNext := func(wantSummary string) {
-		go func() {
-			q, ok := awaitCard(s)
-			if !ok {
-				t.Error("no approval card")
-				return
-			}
-			if wantSummary != "" && cardChange(q.Summary) != wantSummary {
-				t.Errorf("card %q, want %q", q.Summary, wantSummary)
-			}
-			allow := true
-			raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-			_, _ = s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw})
-		}()
-	}
 	wantMergedToOff := i18n.T(i18n.Default, "assistant-settings_tool.change_delivery_gate", i18n.Args{
 		"before": i18n.T(i18n.Default, "assistant-settings_tool.delivery_gate_merged"),
 		"after":  i18n.T(i18n.Default, "assistant-settings_tool.delivery_gate_off"),
 	})
-	approveNext(wantMergedToOff)
+	go approveNext(wantMergedToOff)
 	if out, isErr := tool(`{"action":"set","key":"assistant.done_needs_delivery","value":false}`); isErr || !strings.Contains(out, "assistant.done_needs_delivery is false") {
 		t.Fatalf("legacy done_needs_delivery=false from merged failed: %v %s", isErr, out)
 	}
-	if v := s.view(ctx, false); v.DeliveryGate != deliveryGateOff || v.DoneNeedsDelivery {
-		t.Fatalf("after legacy false, view = %q / %v, want off / false", v.DeliveryGate, v.DoneNeedsDelivery)
-	}
+	checkGate(deliveryGateOff)
 	// Repeating false when already off reports unchanged without asking again.
 	if out, isErr := tool(`{"action":"set","key":"assistant.done_needs_delivery","value":false}`); isErr || !strings.Contains(out, "没有变化") {
 		t.Fatalf("repeat legacy false = %v %q, want unchanged", isErr, out)
 	}
 	// Legacy true transitions off -> live.
-	approveNext("")
+	go approveNext("")
 	if out, isErr := tool(`{"action":"set","key":"assistant.done_needs_delivery","value":true}`); isErr || !strings.Contains(out, "assistant.done_needs_delivery is true") {
 		t.Fatalf("legacy done_needs_delivery=true failed: %v %s", isErr, out)
 	}
-	if v := s.view(ctx, false); v.DeliveryGate != deliveryGateLive || !v.DoneNeedsDelivery {
-		t.Fatalf("after legacy true, view = %q / %v, want live / true", v.DeliveryGate, v.DoneNeedsDelivery)
-	}
+	checkGate(deliveryGateLive)
 
 	// Repository provider non-GitHub issue check does not block when host is unknown.
 	if _, ok := repository.RemoteHost("https://github.com/o/r/issues/1"); !ok {

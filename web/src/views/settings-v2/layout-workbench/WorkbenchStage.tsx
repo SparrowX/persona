@@ -1,11 +1,21 @@
-// Proportionally scaled 1:1 preview stage container with unified pan-zoom for embedded & fullscreen modes (#28869).
+// Proportionally scaled 1:1 preview stage container with unified pan-zoom and CanvasDragContext (#28869 Phase 12-2).
+// Wraps InterfaceLayoutPreview in CanvasDragContext.Provider without modifying InterfaceLayoutPreview.tsx.
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { t } from "../../../i18n";
 import type { UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
+import { Icon } from "../../../ui/icons";
 import type { PageArrangement } from "../../SidebarPageList";
 import { InterfaceLayoutPreview } from "../InterfaceLayoutPreview";
 import type { WorkbenchScene } from "../interface-layout-catalog";
 import type { ResolvedWorkbenchRegion } from "../interface-layout-model";
+import { destinationLabelFor } from "./EntryPresentationControls";
+import {
+  CanvasDragContext,
+  useCanvasDrag,
+  type CanvasComposerDropRequest,
+  type ComposerDropZone,
+} from "./useCanvasDrag";
 import {
   clampScale,
   DRAG_THRESHOLD_PX,
@@ -67,6 +77,10 @@ export interface WorkbenchStageProps {
   focusedItemId: string | null;
   showHidden: boolean;
   pinnedSavedPrompts: readonly { id: string; name: string }[];
+  canWritePlacements?: boolean;
+  onComposerDrop?: (request: CanvasComposerDropRequest) => void;
+  onComposerStepOrder?: (entryId: string, direction: -1 | 1) => void;
+  onComposerSwitchSlot?: (entryId: string, destination: ComposerDropZone) => void;
   onPanChange: (pan: StagePan) => void;
   onZoomByFactor: (factor: number, anchorDx: number, anchorDy: number) => void;
   onPinchTransform: (nextScale: number, nextPan: StagePan) => void;
@@ -92,6 +106,10 @@ export function WorkbenchStage({
   focusedItemId,
   showHidden,
   pinnedSavedPrompts,
+  canWritePlacements = false,
+  onComposerDrop,
+  onComposerStepOrder,
+  onComposerSwitchSlot,
   onPanChange,
   onZoomByFactor,
   onPinchTransform,
@@ -101,6 +119,16 @@ export function WorkbenchStage({
 }: WorkbenchStageProps) {
   const [isPanning, setIsPanning] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
+
+  const canvasDrag = useCanvasDrag({
+    stageRef: stageViewportRef,
+    enabled: Boolean(canWritePlacements && onComposerDrop),
+    onDragStart: onInteractStart,
+    onDrop: onComposerDrop,
+    onStepOrder: onComposerStepOrder,
+    onSwitchSlot: onComposerSwitchSlot,
+    onMoveToDestination: onComposerSwitchSlot,
+  });
 
   const spaceHeldRef = useRef(false);
   const pointerHoveredRef = useRef(false);
@@ -119,6 +147,8 @@ export function WorkbenchStage({
     onZoomByFactor,
     onPinchTransform,
     onInteractStart,
+    canvasDragEnabled: canvasDrag.enabled,
+    cancelCanvasDrag: canvasDrag.cancelDrag,
   });
   latestRef.current = {
     effectiveScale,
@@ -127,6 +157,8 @@ export function WorkbenchStage({
     onZoomByFactor,
     onPinchTransform,
     onInteractStart,
+    canvasDragEnabled: canvasDrag.enabled,
+    cancelCanvasDrag: canvasDrag.cancelDrag,
   };
 
   const clearSuppressClick = useCallback(() => {
@@ -366,6 +398,7 @@ export function WorkbenchStage({
       if (e.pointerType === "touch") {
         activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (activeTouchesRef.current.size === 2) {
+          latestRef.current.cancelCanvasDrag();
           dragRef.current = null;
           pinchResidualTouchRef.current = false;
           const [p1, p2] = Array.from(activeTouchesRef.current.values());
@@ -390,6 +423,16 @@ export function WorkbenchStage({
       }
 
       const immediate = e.button === 1 || spaceHeldRef.current;
+      // Coexist cleanly with canvas control drag: pressing a draggable control without Space/middle-click
+      // yields to useCanvasDrag instead of starting a canvas pan.
+      if (!immediate && latestRef.current.canvasDragEnabled) {
+        const targetEl = e.target instanceof HTMLElement ? e.target : null;
+        if (targetEl?.closest('[data-canvas-draggable="true"]')) {
+          if (e.pointerType === "touch") attachWindowListeners();
+          return;
+        }
+      }
+
       dragRef.current = {
         pointerId: e.pointerId,
         button: e.button,
@@ -416,13 +459,18 @@ export function WorkbenchStage({
 
   const handleClickCapture = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
+      if (canvasDrag.wasRecentlyDragging()) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (suppressClickRef.current) {
         e.preventDefault();
         e.stopPropagation();
         clearSuppressClick();
       }
     },
-    [clearSuppressClick],
+    [canvasDrag, clearSuppressClick],
   );
 
   const handleAuxClick = useCallback((e: MouseEvent<HTMLDivElement>) => {
@@ -430,6 +478,9 @@ export function WorkbenchStage({
       e.preventDefault();
     }
   }, []);
+
+  const activeDrag = canvasDrag.activeDrag;
+  const hoverZone = canvasDrag.hoverTarget?.zone;
 
   return (
     <div
@@ -442,6 +493,7 @@ export function WorkbenchStage({
       data-pan-y={String(Math.round(pan.y))}
       data-panning={isPanning ? "true" : undefined}
       data-space-pan={spaceHeld ? "true" : undefined}
+      data-canvas-dragging={activeDrag ? "true" : undefined}
       aria-label={t("settings-ui-layout.canvas_stage_aria")}
       style={{ backgroundPosition: `${Math.round(pan.x)}px ${Math.round(pan.y)}px` }}
       onPointerEnter={() => {
@@ -471,21 +523,51 @@ export function WorkbenchStage({
             height: baseH,
           }}
         >
-          <InterfaceLayoutPreview
-            assistantName={assistantName}
-            formFactor={formFactor}
-            scene={scene}
-            regionsById={regionsById}
-            navArrangement={navArrangement}
-            activeRegionId={activeRegionId}
-            focusedItemId={focusedItemId}
-            showHidden={showHidden}
-            pinnedSavedPrompts={pinnedSavedPrompts}
-            onSelectZone={onSelectZone}
-            onSelectItem={onSelectItem}
-          />
+          <CanvasDragContext.Provider value={canvasDrag}>
+            <InterfaceLayoutPreview
+              assistantName={assistantName}
+              formFactor={formFactor}
+              scene={scene}
+              regionsById={regionsById}
+              navArrangement={navArrangement}
+              activeRegionId={activeRegionId}
+              focusedItemId={focusedItemId}
+              showHidden={showHidden}
+              pinnedSavedPrompts={pinnedSavedPrompts}
+              onSelectZone={onSelectZone}
+              onSelectItem={onSelectItem}
+            />
+          </CanvasDragContext.Provider>
         </div>
       </div>
+
+      <span className="sr-only" role="status" aria-live="polite" data-testid="uil-canvas-drag-live">
+        {canvasDrag.announcement}
+      </span>
+
+      {activeDrag &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="uil-canvas-drag-ghost"
+            data-testid="uil-canvas-drag-ghost"
+            data-drop-zone={hoverZone}
+            style={{
+              left: activeDrag.pointerX + 12,
+              top: activeDrag.pointerY + 12,
+            }}
+            aria-hidden="true"
+          >
+            <Icon name={activeDrag.icon} size={12} stroke={2} className="shrink-0" />
+            <span className="uil-canvas-drag-ghost-label">{activeDrag.label}</span>
+            {hoverZone && (
+              <span className="uil-canvas-drag-ghost-dest">
+                → {destinationLabelFor(hoverZone)}
+              </span>
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

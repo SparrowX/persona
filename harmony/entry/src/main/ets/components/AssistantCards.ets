@@ -1560,7 +1560,7 @@ export struct AssistantCards {
     const todo = this.dispatchTodo(Wire.text(task, 'todo_id'));
     const link = receiptDispatchLink(todo, at);
     return dispatchBindingLabel(decodePlanDispatchBinding(task), this.model.collaborationRolesEnabled,
-      link, this.dispatchSession(link)?.readData());
+      link, this.dispatchSession(link)?.readData(), this.model.collaborationRoleCatalog);
   }
   private planDispatchLines(item: Record<string, Object>): string[] {
     if (this.planState(item) !== 'started') return [];
@@ -4767,7 +4767,8 @@ export struct AssistantCards {
     const todo = this.dispatchTodo(todoId);
     const link = receiptDispatchLink(todo, Wire.text(item, 'at'));
     const session = this.dispatchSession(link);
-    const binding = dispatchBindingLabel(receipt.binding, this.model.collaborationRolesEnabled, link, session?.readData());
+    const binding = dispatchBindingLabel(receipt.binding, this.model.collaborationRolesEnabled, link, session?.readData(),
+      this.model.collaborationRoleCatalog);
     const card = this.feed.taskCards.find((row: Record<string, Object>): boolean => Wire.text(row, 'todo_id') === todoId);
     const state = card ? Wire.text(card, 'state') : '';
     const status = state && state !== 'not_started' && state !== 'unknown' ? this.stateLabel(state)

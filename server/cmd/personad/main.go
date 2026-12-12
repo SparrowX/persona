@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/chatexport"
 	"github.com/nwverse/persona/server/internal/extmgr"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/kbcli"
 	"github.com/nwverse/persona/server/internal/modelhttp"
@@ -57,7 +58,8 @@ func buildInfo() update.Build {
 	return b
 }
 
-var usage = `usage:
+func usageText() string {
+	return `usage:
 ` + nodecmd.LaunchUsage + `
 ` + hubcli.Usage + `
   personad hub tailcat-key  print the built-in manager's tailcat key (created the first time), for "node tailcat init --hub"
@@ -84,7 +86,7 @@ var usage = `usage:
   personad supervise [--manager-only [--hub <hub address>]]
                            the hub and the built-in manager side by side in one container, each started again when it
                            stops (the hub image runs it; docs/operations/docker.md)
-  personad extension …      extensions on the hub's machine: list, install, upgrade, rollback, enable, disable, config,
+` + builtinext.ProgramUsage("personad") + `  personad extension …      extensions on the hub's machine: list, install, upgrade, rollback, enable, disable, config,
                            secret, uninstall, markets (docs/extensions/extensions.md "Command line"; personad extension for the details;
                            also personad ext …, and personad plugin … as before)
 ` + nodecmd.SysmonUsage + `
@@ -98,19 +100,14 @@ var usage = `usage:
   personad settings fonts …  inspect, preview or apply shared Web font choices (personad settings fonts -h)
   personad backup create|inspect|verify|restore …
                            verified whole-install backup and staged recovery (personad backup <command> -h)
+  personad profile export …
+                           ` + i18n.T(i18n.Terminal(), "profile-cli.short") + ` (personad profile help)
   personad release manifest|verify|check-next …
                            the publisher's release manifest and checks (scripts/release/publish.sh, docs/operations/hub-update.md "Public publishing")
   personad update-watch <pending>
                            the watchdog the hub starts over its own update (docs/operations/hub-update.md "Updating")
   personad upgrade check   check this build against the local Hub databases (read only)
   personad version [-v]     the version; -v adds the channel and build number`
-
-// usageText is usage with the lines of the built-in modules' programs this build has (internal/builtinext), before
-// the extension commands.
-func usageText() string {
-	const at = "  personad extension …"
-	head, tail, _ := strings.Cut(usage, at)
-	return head + builtinext.ProgramUsage("personad") + at + tail
 }
 
 func isHelpArg(a string) bool {
@@ -143,8 +140,12 @@ func main() {
 		stop()
 		os.Exit(sandbox.Run(os.Args[2:], os.Stderr))
 	}
-	if os.Args[1] == "upgrade" { // a read-only command must also stay clear of the profile writer
+	switch os.Args[1] { // a read-only command must also stay clear of the profile writer
+	case "upgrade":
 		finish(hubcli.Upgrade(ctx, os.Args[2:], os.Stdout))
+		return
+	case "profile":
+		finish(runProfile(ctx, os.Args[2:], os.Stdout))
 		return
 	}
 	selfprofile.Start(os.Args[1]) // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)

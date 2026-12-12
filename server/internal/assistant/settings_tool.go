@@ -430,10 +430,10 @@ func (s *Service) allOwnSettings() []ownSetting {
 			set: s.setMeetingAttendanceDefault},
 		{Setting: settings.ManagerEntry("assistant.meeting_transcription_default", getSet),
 			get: s.getMeetingTranscriptionDefault, set: s.setMeetingTranscriptionDefault},
-		{Setting: settings.ManagerEntry("assistant.delivery_gate", getSet),
+		{Setting: settings.ManagerEntry(settings.DeliveryGateKey, getSet),
 			get: func(ctx context.Context) (string, error) { return s.deliveryGate(ctx), nil },
 			set: s.setDeliveryGate},
-		{Setting: settings.ManagerEntry("assistant.done_needs_delivery", getSet),
+		{Setting: settings.ManagerEntry(settings.DoneNeedsDeliveryKey, getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.doneNeedsDelivery(ctx)), nil },
 			set: s.setDoneNeedsDelivery},
 		{Setting: settings.ManagerEntry("assistant.review_sample_percent", getSet),
@@ -1827,7 +1827,7 @@ func (s *Service) setDoneNeedsDelivery(ctx context.Context, v json.RawMessage) (
 		func(v *Settings) error { v.DoneNeedsDelivery = &on; v.DeliveryGate = nil; return nil },
 		fmt.Sprintf("assistant.done_needs_delivery is %v from the next judgment and task on.", on), nil)
 	if beforeGate == deliveryGateMerged {
-		rev.restoreArgs = reversibleSettingJSON(map[string]any{"action": "set", "key": "assistant.delivery_gate", "value": beforeGate})
+		rev.restoreArgs = reversibleSettingJSON(map[string]any{"action": "set", "key": settings.DeliveryGateKey, "value": beforeGate})
 	}
 	return &ownChange{cardText: func(l i18n.Lang) string {
 		if beforeGate == deliveryGateMerged && !on {

@@ -9,6 +9,7 @@ package identity
 // differ.
 
 import (
+	"path"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -64,3 +65,17 @@ func DataSecretName(name string) bool {
 // own processes use these.
 var DataSecretDirs = []string{"launcher-settings", "tls", "link-tls", "docker", "extensions/data", "extensions/staging",
 	"plugins", "node-plugins"}
+
+// AgyManagedProfileDir is the home-relative folder holding the node's managed Antigravity profiles. Each profile
+// gets a private HOME whose Antigravity data directory keeps its OAuth token file; the folder always stays at
+// ~/.persona/agy-profiles even when PERSONA_HOME points the state directory elsewhere, and a profile that is
+// disabled or deregistered without a purge leaves its credential files on disk. The path guard and the Inbox rules
+// close the whole folder by this fixed path instead of enumerating the profiles still registered.
+const AgyManagedProfileDir = ".persona/agy-profiles"
+
+// AgyManagedProfilePath says whether rel, a slash-normalized path relative to the home directory (case folded by
+// the caller), is the managed Antigravity profiles folder itself or anything inside it.
+func AgyManagedProfilePath(rel string) bool {
+	rel = path.Clean(strings.ToLower(strings.TrimSpace(rel)))
+	return rel == AgyManagedProfileDir || strings.HasPrefix(rel, AgyManagedProfileDir+"/")
+}

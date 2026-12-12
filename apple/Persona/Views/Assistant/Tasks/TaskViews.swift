@@ -681,9 +681,10 @@ struct FeedLine: View {
             if let tasks = DispatchedTasks.entries(for: item, plans: store.plans,
                                                   titleOf: { store.todos[$0]?.title }, fallback: String(localized: "Tasks")) {
                 let model = AppModel.shared
-                let showsRoles = tasks.contains { $0.role != nil } && model.collaborationRolesEnabled
+                let rolesHere = model.collaborationRolesEnabled
                     && model.collaborationRolesEnabled(in: group, manager: model.feedManager(of: item.conversation, group: group))
-                DispatchHandoffCards(tasks: tasks, showsRoles: showsRoles)
+                DispatchHandoffCards(tasks: tasks, showsRoles: rolesHere && tasks.contains { $0.role != nil },
+                                     excludesSpawned: rolesHere)
             } else if let id = item.ref, let plan = store.plans[id] ?? item.plan {
                 PlanCard(plan: plan)
             }

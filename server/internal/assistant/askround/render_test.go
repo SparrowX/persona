@@ -33,7 +33,9 @@ func TestRenderAnswerGoldens(t *testing.T) {
 		TodoID: "todo_ask_0a1b2c", Title: "Merge the release PR now?",
 	}))
 	answerGolden(t, "assistant_snapshot.asked", prompts.RenderSnapshot(prompts.Snapshot{Now: at, Zone: "UTC",
-		Asked: []prompts.SnapshotAsked{{TodoID: "todo_ask_0a1b2c", Question: "Merge the release PR now?", At: at.Add(-3 * time.Hour)}}}))
+		Asked: []prompts.SnapshotAsked{{TodoID: "todo_ask_0a1b2c", Question: "Merge the release PR now?", At: at.Add(-3 * time.Hour)},
+			{TodoID: "todo_ask_3d4e5f", Question: "Delete the old bucket?", At: at.Add(-2 * time.Hour), Mine: true, UserSince: true, Irreversible: true},
+			{TodoID: "todo_ask_6a7b8c", Question: "Rename the project?", At: at.Add(-time.Hour), UserSince: true}}}))
 	answerGolden(t, "ask_todo.tool_result_default_later", prompts.RenderQuestionMovedToTodo(prompts.QuestionMovedToTodo{
 		TodoID: "todo_ask_0a1b2c", Title: "Merge the release PR now?", DefaultAt: "11-08 21:04",
 	}))

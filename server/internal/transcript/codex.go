@@ -363,9 +363,7 @@ func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
 		if p.ThreadSettings == nil {
 			return nil
 		}
-		previous := meta.Model
-		meta.observeCodexSettings(*p.ThreadSettings, l.Timestamp)
-		if previous != "" && p.ThreadSettings.Model != "" && previous != meta.Model {
+		if previous := meta.applyCodexSettings(*p.ThreadSettings, l.Timestamp); previous != "" {
 			it := mk(0, "", "system", "model_change")
 			it.Text, it.Model = previous, meta.Model
 			return []proto.Item{it}

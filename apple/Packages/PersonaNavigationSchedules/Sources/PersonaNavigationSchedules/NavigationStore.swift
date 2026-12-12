@@ -88,10 +88,7 @@ public actor NavigationStore {
         guard access == .editable, !writesUnsupported, !isSaving, !edits.isEmpty else { return }
         let count = edits.count
         let sent = state.arrangement
-        readSequence += 1
-        refreshAfterSave = isRefreshing
-        isRefreshing = false
-        isSaving = true
+        beginWrite()
         saveFailure = nil
         do {
             // Older hubs can acknowledge just the pages field. Keep independent preferences on a partial reply.
@@ -109,6 +106,32 @@ public actor NavigationStore {
         } catch {
             if error != .cancelled { saveFailure = error }
         }
+        await finishWrite()
+    }
+
+    /// Serialize with arrangement writes and fence older reads. A PATCH never consumes a pending reorder.
+    public func updateSidebar(_ edit: NavigationClient.SidebarUpdate) async -> NavigationFailure? {
+        guard !isSaving, access == .editable || access == .visibilityOnly else { return .invalidResponse }
+        beginWrite()
+        let failure: NavigationFailure?
+        do {
+            sidebarOmitted = try await client.writeSidebar(edit)
+            failure = nil
+        } catch {
+            failure = error
+        }
+        await finishWrite()
+        return failure
+    }
+
+    private func beginWrite() {
+        readSequence += 1
+        refreshAfterSave = isRefreshing
+        isRefreshing = false
+        isSaving = true
+    }
+
+    private func finishWrite() async {
         isSaving = false
         if refreshAfterSave {
             refreshAfterSave = false

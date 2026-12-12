@@ -24,6 +24,7 @@ private actor NavigationHub {
         switch request.method {
         case .get:
             #expect(request.body == nil)
+        case .patch: Issue.record("An arrangement save must not edit sidebar omissions")
         case .put:
             let data = try JSONEncoder().encode(#require(request.body))
             let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -100,7 +101,7 @@ func oldRoutesFallBackOnReadAndPreserveDraftOnWrite(status: Int) async {
     let readOnly = NavigationStore(client: NavigationClient { request in
         switch request.method {
         case .get: reply(#"{"pages":{"order":["todos","inbox"],"shown":[],"hidden":[]}}"#)
-        case .put: .init(status: status)
+        case .put, .patch: .init(status: status)
         }
     })
     await readOnly.refresh()
@@ -354,4 +355,57 @@ private actor ControlledNavigationHub {
     #expect(await store.state.sidebarOmitted.isEmpty)
     #expect(await store.state.access == .visibilityOnly)
     #expect(await store.state.confirmedArrangement.hidden == [todos])
+}
+
+@Test func sidebarPatchesChangeOnlyOmissionsAndKeepDraftAndAccess() async throws {
+    let hub = ControlledNavigationHub()
+    let store = NavigationStore(client: NavigationClient { await hub.respond(to: $0) })
+    await refresh(store, from: hub, with: reply(#"{"pages":{"order":["inbox","todos"],"hidden":["todos"]}}"#))
+    await store.apply(.reorder([todos, inbox]))
+    let before = await store.state
+    for op in [NavigationClient.SidebarUpdate.Operation.omit, .restore] {
+        let edit = try #require(NavigationClient.SidebarUpdate(op, page: extensionPage))
+        let patch = Task { await store.updateSidebar(edit) }
+        let write = await hub.next()
+        #expect(write.request.method.rawValue == "PATCH")
+        #expect(write.request.path == "/api/v1/navigation")
+        #expect(write.request.body == nil && write.request.tabs == nil)
+        let data = try JSONEncoder().encode(#require(write.request.sidebar))
+        let fields = try JSONDecoder().decode([String: String].self, from: data)
+        #expect(fields == ["op": op == .omit ? "omit_page" : "restore_page", "page": extensionPage.rawValue])
+        #expect(await store.state.isSaving)
+        await store.save()
+        write.finish(reply(op == .omit ? #"{"sidebar_omitted":["inbox","p:future-extension/board"]}"# : #"{"sidebar_omitted":[]}"#))
+        #expect(await patch.value == nil)
+        let after = await store.state
+        #expect(after.sidebarOmitted == (op == .omit ? [inbox, extensionPage] : []))
+        #expect(after.confirmedArrangement == before.confirmedArrangement)
+        #expect(after.hasDraft && after.arrangement == before.arrangement && !after.isSaving)
+    }
+    #expect(NavigationClient.SidebarUpdate(.omit, page: .init(rawValue: "settings")) == nil)
+    #expect(NavigationClient.SidebarUpdate(.restore, page: .init(rawValue: " settings ")) == nil)
+}
+
+@Test func sidebarFailureKeepsTheLastReceiptAndAConcurrentEventRefreshesAfterRetry() async throws {
+    let hub = ControlledNavigationHub()
+    let store = NavigationStore(client: NavigationClient { await hub.respond(to: $0) })
+    await refresh(store, from: hub, with: reply(#"{"pages":{"hidden":["todos"]},"sidebar_omitted":["inbox"]}"#))
+    let edit = try #require(NavigationClient.SidebarUpdate(.restore, page: inbox))
+    for response in [reply("{}", status: 405), reply("{}"), reply(#"{"sidebar_omitted":["inbox"]}"#)] {
+        let patch = Task { await store.updateSidebar(edit) }
+        await hub.next().finish(response)
+        #expect(await patch.value == (response.status == 405 ? .httpStatus(405) : .invalidResponse))
+        #expect(await store.state.sidebarOmitted == [inbox])
+        #expect(await !store.state.isSaving)
+    }
+    let retry = Task { await store.updateSidebar(edit) }
+    let write = await hub.next()
+    await store.receive(try event(#"{"type":"navigation","sidebar_omitted":["routines"]}"#))
+    write.finish(reply(#"{"sidebar_omitted":[]}"#))
+    let refresh = await hub.next()
+    #expect(refresh.request.method == .get)
+    refresh.finish(reply(#"{"pages":{"hidden":["todos"]},"sidebar_omitted":["routines"]}"#))
+    #expect(await retry.value == nil)
+    #expect(await store.state.sidebarOmitted == [routines])
+    #expect(await store.state.access == .visibilityOnly)
 }

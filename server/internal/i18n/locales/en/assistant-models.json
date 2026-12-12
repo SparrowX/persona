@@ -230,5 +230,6 @@
   "switch_skip_inheritor": "Skipped so that {use}, which follows this default, keeps working.",
   "err_direction_pin_lead": "Only a direction lead conversation can pin a model.",
   "err_direction_pin_provider": "Pick an Agent launcher this server knows, with a model and thinking level it can run.",
-  "switch_skip_pinned_direction": "This direction lead has its own pinned model."
+  "switch_skip_pinned_direction": "This direction lead has its own pinned model.",
+  "switch_skip_pinned_conversation": "This conversation's own model is pinned."
 }

@@ -50,6 +50,9 @@ struct ModelConfigurationView: View {
     @State private var advancedExpanded = false
     @State private var editing: ModelPurposeRoute?
     @State private var editingCollaborationRole: CollaborationRoleEditSession?
+    #if DEBUG
+    @State private var debugRoleOpened = false
+    #endif
     @State private var selectedProfile: ModelProfileSheetRoute?
     @State private var creatingProfile = false
 
@@ -61,6 +64,23 @@ struct ModelConfigurationView: View {
         guard showsCollaborationRoles else { return nil }
         return AssistantSettingsRequestScope(group: app.hub?.group ?? "", manager: app.assistantManagerID ?? app.assistantConfig?.manager)
     }
+
+    #if DEBUG
+    /// `-openCollaborationRole <handle>`: opens that role's editor for screenshots once the catalog is loaded.
+    private func openCollaborationRoleIfAsked() {
+        guard !debugRoleOpened, showsCollaborationRoles,
+              let id = UserDefaults.standard.string(forKey: "openCollaborationRole"),
+              let catalog = app.modelRoles.catalog, let role = catalog.roles[id] else { return }
+        debugRoleOpened = true
+        editingCollaborationRole = CollaborationRoleEditSession(
+            originalID: id,
+            role: role,
+            revision: catalog.revision,
+            configuredDefault: catalog.supportsRoleDispatch ? id == catalog.defaultRole : nil,
+            reservedHandles: Set(catalog.roles.keys).union(catalog.roles.values.flatMap(\.aliases))
+        )
+    }
+    #endif
 
     var body: some View {
         SettingsForm {
@@ -160,6 +180,9 @@ struct ModelConfigurationView: View {
             if collaborationRoleScope != nil { await app.modelRoles.load() }
         }
         .onChange(of: collaborationRoleScope) { _, _ in editingCollaborationRole = nil }
+        #if DEBUG
+        .onChange(of: app.modelRoles.catalog, initial: true) { _, _ in openCollaborationRoleIfAsked() }
+        #endif
         .sheet(item: $editingCollaborationRole) { session in
             CollaborationRoleEditor(
                 session: session, roles: app.modelRoles, providers: page.providers, api: collaborationRoleScope?.api(app),

@@ -13,6 +13,7 @@ import {
   MAX_PANEL_HISTORY,
   openPanel,
   popPanel,
+  takeVideoPlayback,
   togglePanel,
   usePanelCanGoBack,
   type Panel,
@@ -68,6 +69,20 @@ describe("side panel navigation stack", () => {
     closePanel();
     aside.remove();
     outsideBtn.remove();
+  });
+
+  it("keeps playback tied to a single file click and discards it when navigating away", () => {
+    const movie = { kind: "file", mid: "m", path: "/w/movie.mp4" } as const;
+    openPanel(movie, { playVideo: true });
+    expect(takeVideoPlayback(movie, "other", movie.path)).toBe(false);
+    expect(takeVideoPlayback(movie, movie.mid, "/w/other.mp4")).toBe(false);
+    expect(takeVideoPlayback({ ...movie }, movie.mid, movie.path)).toBe(false);
+    openPanel(taskA, { push: true });
+    expect(popPanel()).toBe(true);
+    expect(takeVideoPlayback(movie, movie.mid, movie.path)).toBe(false);
+    openPanel(movie, { playVideo: true });
+    expect(takeVideoPlayback(movie, movie.mid, movie.path)).toBe(true);
+    expect(takeVideoPlayback(movie, movie.mid, movie.path)).toBe(false);
   });
 
   it("pushes previous panel when opened by a click inside [data-side-panel], even without moving focus", () => {

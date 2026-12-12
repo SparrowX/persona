@@ -9295,6 +9295,13 @@ if MOCK_TASKS:
     # plan_mock_1 also starts the release notes.
     if os.environ.get("MOCK_TASK_BATCH") == "1":
         TASK_PLANS["plan_mock_1"]["tasks"].append(_ptask("整理发布说明", True, "只读：只看这周合并的 PR。", "todo_task_release"))
+    # MOCK_MODEL_ROLES=1 (#30331): the first task of the two-task plan came from the ordered review role, so its hand-off
+    # card shows the recorded role name and the resolved Agent beside the reply.
+    if MODEL_ROLES_FIXTURE:
+        TASK_PLANS["plan_mock_1"]["tasks"][0]["resolved"] = {
+            "preset": "review", "preset_display_name": "Deep review", "agent": "codex",
+            "launcher": "codex", "model": "gpt-5.5",
+        }
 
     def _feed(fid, minutes, kind, ref, body=None):
         return {"id": fid, "conversation": ASK1, "at": ago(minutes=minutes), "kind": kind, "ref": ref, "body": body or {}}
@@ -9726,6 +9733,26 @@ if MOCK_TASKS:
         + tool("mcp__persona__task_plan", {"tasks": []}, "Plan plan_mock_3 is on the user's screen as a card.", 2)
         + [it("assistant", "text", 1.9, text="这个要改代码，计划在下面，你点开始就开。")]
     )
+    # MOCK_MODEL_ROLES=1 (#30331): a successful task_spawn on the review role, so the chat draws the unified role card
+    # with its recorded display name; the failed agent_start stays in the work fold as a quiet attempt.
+    if MODEL_ROLES_FIXTURE:
+        ITEMS[ASK1] += (
+            [it("user", "text", 1.7, text="让 Deep review 看一下迁移的改动")]
+            + tool("mcp__persona__task_spawn", {"tier": "review", "title": "检查迁移改动"},
+                   json.dumps({"session_id": REVIEW, "machine_id": "macbook",
+                               "launch": {"preset": "review", "preset_display_name": "Deep review",
+                                          "agent": "codex", "launcher": "codex", "actual_model": "gpt-5.5"}},
+                              ensure_ascii=False), 1.6)
+            + tool("mcp__persona__agent_start", {"tier": "review"},
+                   "launcher unavailable", 1.5, err=True)
+            + [it("assistant", "text", 1.4, text="已经交给 Deep review，结果在下面。")]
+        )
+        # The session list names its newest line, as the hub does when a turn ends: the chat opens on these items.
+        for _session in SESSIONS:
+            if _session.get("session_id") == ASK1:
+                _session["last_text"] = "已经交给 Deep review，结果在下面。"
+                _session["updated_at"] = ago(minutes=1)
+                _session["rev"] = _session.get("rev", 0) + 1
     # MOCK_INJECTED=1: what the hub typed in for the model (docs/protocol/protocol.md "Messages injected by Persona"): the release-notes
     # task's notice after its receipt (unmarked, as an older hub sends it: the apps read the text) and the assistant's
     # answer, then a daily task's run marked by the hub (injected); the apps draw each as one centered line.
@@ -31546,7 +31573,7 @@ def features():
             + (["inbox_sources", "inbox_sources_graph"] if SUBSCRIPTION_INBOX and SUBSCRIPTION_INBOX != "old" else []))
 
 
-MOCK_HELP.append("MOCK_MODEL_ROLES=1  Settings › Models › By purpose shows collaboration roles: a read-only, always-delegating Development role; an ordered Deep review role; a Writing role; and the built-in supervisor (#30331)")
+MOCK_HELP.append("MOCK_MODEL_ROLES=1  Settings › Models › By purpose shows collaboration roles: a read-only, always-delegating Development role; an ordered Deep review role; a Writing role; and the built-in supervisor; the assistant chat adds a successful review spawn and a failed attempt, for the role card and work-fold screenshots (#30331)")
 MOCK_HELP.append("MOCK_TASKS_CONTINUED=1|starting  (with MOCK_TASKS=1) One to-do two later plans continued: two released Agents and a running one, each plan's hand-off card its own Agent (#11854); starting: the newest Agent not linked yet")
 MOCK_HELP.append("MOCK_BG_MONITOR=1 The widget chat's Background tasks also list a running Monitor whose output file is not known yet (#10852); GET /mock/monitor_event names it, as its first event would; a watch command beside them has printed nothing yet (an empty output file, #28980)")
 MOCK_HELP.append("MOCK_SIDEBAR_GROUPS=1  (with MOCK_EXTENSIONS=1 MOCK_EXTENSION_COLUMNS=1) Today, Lark and Calendar name the sidebar group 工作台, Assets 资产 and Home devices 家里 (#9071)")

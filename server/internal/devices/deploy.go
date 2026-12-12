@@ -678,7 +678,7 @@ func (m *Machine) deployGated(ctx context.Context, bin, target string, beforeRes
 	}
 	// The guard keeps persona-node off a file that is not the device's own (a personad installed since the node said
 	// what it runs); the device's file takes either program.
-	if err := sshInstall(ctx, host, remote, bin, isPersonaNodeBuild(bin) && !update.IsDeviceFile(remote)); err != nil {
+	if err := m.sshInstall(ctx, host, remote, bin, isPersonaNodeBuild(bin) && !update.IsDeviceFile(remote)); err != nil {
 		return err
 	}
 	if beforeRestart != nil {
@@ -709,13 +709,14 @@ func sshArgs(host, command string) []string {
 		"-o", "ClearAllForwardings=yes", "--", host, command}
 }
 
-// sshInstall installs bin at remote on host with deployScript (guard: see deployScript's personaNode). The transfer is
-// bounded by inactivity (deployTransferIdle) rather than a short total deadline, so a slow link that keeps moving
-// bytes is not cut off.
-func sshInstall(ctx context.Context, host, remote, bin string, guard bool) error {
+// sshInstallOnce is one try of sshInstall: it installs bin at remote on host with deployScript (guard: see
+// deployScript's personaNode). The transfer is bounded by inactivity (deployTransferIdle) rather than a short total
+// deadline, so a slow link that keeps moving bytes is not cut off. beforeSession: ssh gave up before its session opened
+// (sshBeforeSession), so nothing ran on the machine.
+func sshInstallOnce(ctx context.Context, host, remote, bin string, guard bool) (beforeSession bool, err error) {
 	f, err := os.Open(bin)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer f.Close()
 	uploadCtx, touch, stopUpload := newIdleContext(ctx, deployTransferIdle)
@@ -727,9 +728,10 @@ func sshInstall(ctx context.Context, host, remote, bin string, guard bool) error
 	if out, err := cmd.CombinedOutput(); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == deployExitWrapper {
-			return i18n.Err("devices-deploy.wrapper", i18n.Args{"path": remote})
+			return false, i18n.Err("devices-deploy.wrapper", i18n.Args{"path": remote})
 		}
 		timedOut := errors.Is(uploadCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		beforeSession = !timedOut && ctx.Err() == nil && sshBeforeSession(err, string(out))
 		if timedOut {
 			err = context.DeadlineExceeded
 		}
@@ -740,9 +742,9 @@ func sshInstall(ctx context.Context, host, remote, bin string, guard bool) error
 		case timedOut && !strings.Contains(msg, err.Error()):
 			msg = msg + ": " + err.Error()
 		}
-		return explain(i18n.Err("devices-deploy.install_failed", i18n.Args{"err": msg}), err)
+		return beforeSession, explain(i18n.Err("devices-deploy.install_failed", i18n.Args{"err": msg}), err)
 	}
-	return nil
+	return false, nil
 }
 
 // deployWait bounds how long waitDeployed waits for the machine to come back (variables for tests): the new node

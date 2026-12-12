@@ -233,7 +233,7 @@ class ChatLanguageShotsTest {
         PlanTask("Write release notes", machine = "mac", cwd = "/w/shop", permission = "acceptEdits", why = "The release goes out today"),
         PlanTask("Check the crash report", machine = "mac", cwd = "/w/app", readonly = true),
     ), state = "open")
-    private fun feed(id: String, kind: String, ref: String? = null, body: JsonObject? = null) = FeedItem(id, "main", now.toString(), kind, ref, body)
+    private fun feed(id: String, kind: String, ref: String? = null, body: JsonObject? = null) = FeedItem(id, "main", now.toString(), kind, ref, body = body)
     private val feedItems = listOf(
         feed("f1", "plan", "plan1"),
         feed("f2", "task", "t1"),

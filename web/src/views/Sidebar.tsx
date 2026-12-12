@@ -2723,7 +2723,13 @@ const MachineTabs = memo(function MachineTabs({ machines, all, selection, onChoo
  *  design system's track and sliding thumb; the owner, 2026-12-02: chips read as loose and the chosen one did not stand
  *  out); the pinned Agents are a button on the title row (PinnedAgentsButton), not a filter. */
 const FilterBar = memo(function FilterBar({ selection, counts, pending, onChoose }: { selection: AgentFilter; counts: FilterCounts; pending?: boolean; onChoose: (f: AgentFilter) => void }) {
-  const keys = shownFilters(selection, counts);
+  const live = shownFilters(selection, counts);
+  // Hold the buttons through the current choice. New states appear to its right
+  // and empty states to its left keep their slot until the user switches.
+  const [held, setHeld] = useState<AgentFilter[]>([]);
+  const prefix = held.at(-1) === selection ? held : live.slice(0, live.indexOf(selection) + 1);
+  if (prefix !== held && !pending && counts !== NO_COUNTS && prefix.length) setHeld(prefix);
+  const keys = [...prefix.filter((k) => k !== "feishu" || counts.feishu > 0), ...live.filter((k) => !prefix.includes(k))];
   const row = useSidewaysRow({ chosen: selection });
   if (keys.length < 2) return null;
   return (
@@ -2733,6 +2739,7 @@ const FilterBar = memo(function FilterBar({ selection, counts, pending, onChoose
       {keys.map((k) => {
         const f = AGENT_FILTERS.find((x) => x.key === k)!;
         const on = k === selection;
+        const empty = !live.includes(k);
         const n = k === "all" || (pending && !counts[k]) ? undefined : counts[k];
         return (
           // ui-placement-ok: selects a status within the Agents filter
@@ -2740,12 +2747,13 @@ const FilterBar = memo(function FilterBar({ selection, counts, pending, onChoose
             key={k}
             type="button"
             role="radio"
+            disabled={empty}
             aria-checked={on}
             data-selected={on}
             aria-label={n === undefined ? f.label : `${f.label} ${n}`}
             title={f.label}
             onClick={() => onChoose(k)}
-            className={cx(SEGMENT, on ? "font-medium text-ink" : "text-ink-2 hover:text-ink")}
+            className={cx(SEGMENT, on ? "font-medium text-ink" : "text-ink-2 hover:text-ink", empty && "opacity-50 [&_.busy-motion]:[animation-play-state:paused]")}
           >
             {f.state && <StatusMark state={f.state} size="sm" waiting={k === "bg_waiting"} />}
             {/* a state's chip is its mark and count until chosen, so every chip fits the line; its name is the tooltip */}

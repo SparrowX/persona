@@ -118,6 +118,10 @@ nonisolated struct ModelProfileTierDraft: Identifiable, Equatable, Sendable {
     var speed = ""
     var description = ""
     var orchestrator: OrchestratorConfig? = nil
+    /// Role policy carried through an edit of the saved profile, canonical on save.
+    var candidatePolicy: ModelRolePolicy.FallbackPolicy = .pace
+    var delegationMode: ModelRolePolicy.DelegationMode = .prefer
+    var readonly = false
 }
 
 nonisolated struct ModelProfileDraft: Equatable, Sendable {
@@ -212,7 +216,10 @@ nonisolated enum ModelProfilesLogic {
                 permissionMode: tier.permissionMode ?? "",
                 speed: tier.speed == "standard" ? "" : (tier.speed ?? ""),
                 description: tier.description ?? "",
-                orchestrator: tier.orchestrator?.normalized()
+                orchestrator: tier.orchestrator?.normalized(),
+                candidatePolicy: ModelRolePolicy.fallbackPolicy(tier.candidatePolicy),
+                delegationMode: ModelRolePolicy.delegationMode(tier.delegationMode),
+                readonly: tier.readonly
             )
         }
         return ModelProfileDraft(
@@ -349,6 +356,9 @@ nonisolated enum ModelProfilesLogic {
             if !mode.isEmpty && (!ModelProfileRules.isValidValue(mode) || !ModelProfileRules.validPermissionModes.contains(mode)) {
                 problems.append(String(localized: "\(label) permission mode is invalid."))
             }
+            if tier.readonly, !ModelRolePolicy.isReadonlyPermission(mode) {
+                problems.append(String(localized: "Preset “\(label)” is read-only, so its permission must be Plan or read-only."))
+            }
             let speed = tier.speed.trimmingCharacters(in: .whitespacesAndNewlines)
             if !ModelProfileRules.validSpeeds.contains(speed) {
                 problems.append(String(localized: "Preset “\(label)” has an unsupported speed “\(speed)”."))
@@ -392,7 +402,10 @@ nonisolated enum ModelProfilesLogic {
                 speed: speed == "standard" ? nil : speed,
                 permissionMode: trim(entry.permissionMode),
                 description: trim(entry.description),
-                orchestrator: tierIsOrch || tierModelID == nil ? entry.orchestrator?.normalized() : nil
+                orchestrator: tierIsOrch || tierModelID == nil ? entry.orchestrator?.normalized() : nil,
+                candidatePolicy: entry.candidatePolicy == .ordered ? ModelRolePolicy.FallbackPolicy.ordered.rawValue : nil,
+                delegationMode: entry.delegationMode == .always ? ModelRolePolicy.DelegationMode.always.rawValue : nil,
+                readonly: entry.readonly
             )
         }
         return ModelProfileSaveInput(

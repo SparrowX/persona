@@ -294,6 +294,7 @@ Lives at the root of the extension package. Example (a connector for a fictional
 | `node` | No | A program that runs on computers you pick (#1830, `docs/plans/plan-extensions.md` ("Running an extension on selected computers")). `command`: per platform only, `{"darwin-<arch>" \| "linux-<arch>": path}`, same path rules as `runtime`, cannot be `personad`; the platforms listed are the computers it can run on, and every platform's program must be in the package and executable (the hub does not check its own platform). `machines`: the name of the config field that picks computers; this field must be an array of `format: machine`, its `items` must set `x-os`, and only to systems that `command` has a program for (to limit it to one computer, set `maxItems`). `args`, `env`, `rpc`, `http` as in `runtime`; `keep_running`: `lease` (default, stops if the hub hasn't renewed for half an hour) / `always`; `secrets`: names of secrets sent to the computer (must be in `secrets`), the rest stay on the hub only; `permissions`: `network` (host names), `files`, `macos_privacy`, see "Permissions". You can have `node` without `runtime` (if the extension points you contribute don't need a program on the hub). How it runs: see "Programs that run on computers" |
 | `activation_events` | No | `on_startup` / `on_call` / `on_http`, see "When it runs"; with `runtime` the default is `on_call`; `rpc: none` allows only `on_startup` |
 | `contributes` | Yes (except packs) | See "Extension points", at least one item; contributions to an extension point exported by another extension are written `"<extension id>.<extension point id>"`, see "Dependencies, exports and packs" |
+| `conversation_scopes` | No | Object types a page can ask to discuss. Each names this installation's UI contributions, optional quick prompts and allowed operations. Not a permission; requires a hub that understands [scoped workspace collaboration](../../schema/extension/README.md#scoped-workspace-collaboration). |
 | `off_by_default` | No | Contributions that start off when installed (`["ui/github"]`, #2829), see "Turning contributions on and off". Cannot list connectors or channels bound to connectors. Hubs from before this field read manifests strictly, so extensions with it can't be installed there and their marketplace entries are skipped (with a warning): extensions using it need a new hub anyway |
 | `depends`, `exports`, `extension_pack` | No | Extensions depended on, extension points opened to other extensions, members of a pack; see "Dependencies, exports and packs" |
 | `configuration` | No | JSON Schema for the config, limited to the subset below |
@@ -2435,6 +2436,15 @@ assistant's refusals and unavailable responses.
   cold switch is pending. A compiled module that is off keeps its canonical address and can be enabled through
   the existing Modules settings API. An approved package retains the extension's identity and domain settings
   permissions. A dormant address shows its module switch while its extension settings are held.
+- `effective` answers whether the selected assistant can use the capability now. A ready item has `usable: true`,
+  `state: ready` and `next_action: none`. Other items include one `reason_code`, a localized `reason` and a suggested
+  `next_action`. Reading the catalog never enables anything, grants access or changes settings. Older assistants omit
+  `effective`; the hub's `hello.features` cannot establish an individual assistant's permissions or device status.
+  A saved cold switch that has not loaded yet needs a restart. A still-running capability remains usable until a
+  pending disable takes effect. An approved extension can supply a missing or rejected built-in module, but its own
+  permissions, setup and runtime still apply. Read-only settings alone do not prevent use. A sole registered connection
+  can block its provider; an optional connection or subscription does not disable unrelated functions. Only a reported
+  offline dependency or an all-offline set of required computers calls for connecting a device.
 - `contributions` describes declarations and reports names only in detail. The detail's section references
   identify the settings that own connection, routing and configuration. All writes go through those settings.
 - A collection read that cannot produce complete catalog counts answers 503. A detail can still open when an

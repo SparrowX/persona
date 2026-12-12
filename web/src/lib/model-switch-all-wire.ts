@@ -168,8 +168,8 @@ export interface ModelSwitchChange {
   after: ModelSwitchBinding;
 }
 
-export type ModelSwitchSkipCode = "already_matches" | "incompatible" | "read_only" | "triage_in_use" | "launcher_required" | "invalid_model" | "no_active_profile" | "balanced_kept" | "keeps_its_agent" | "pinned_direction";
-export const MODEL_SWITCH_SKIP_CODES: readonly ModelSwitchSkipCode[] = ["already_matches", "incompatible", "read_only", "triage_in_use", "launcher_required", "invalid_model", "no_active_profile", "balanced_kept", "keeps_its_agent", "pinned_direction"];
+export type ModelSwitchSkipCode = "already_matches" | "incompatible" | "read_only" | "triage_in_use" | "launcher_required" | "invalid_model" | "no_active_profile" | "balanced_kept" | "keeps_its_agent" | "pinned_direction" | "pinned_conversation";
+export const MODEL_SWITCH_SKIP_CODES: readonly ModelSwitchSkipCode[] = ["already_matches", "incompatible", "read_only", "triage_in_use", "launcher_required", "invalid_model", "no_active_profile", "balanced_kept", "keeps_its_agent", "pinned_direction", "pinned_conversation"];
 
 /** A ModelSwitchSkipCode this app does not know, kept as it came. */
 export interface UnknownModelSwitchSkipCode {
@@ -232,6 +232,11 @@ export interface ModelConversationPick {
    * turned on.
    */
   other_engine?: boolean;
+  /**
+   * Its own model is pinned: following the defaults skips it (pinned_conversation, or pinned_direction for a
+   * direction lead).
+   */
+  pinned?: boolean;
 }
 
 export interface ModelRoutinePick {
@@ -279,6 +284,20 @@ export interface ModelDirectionPin {
 
 export interface ModelDirectionPins {
   pins: ModelDirectionPin[];
+  /** Every direction lead, pinned or not, so a client can offer to pin one. Absent from an older server. */
+  leads?: ModelDirectionLead[];
+}
+
+/**
+ * A direction lead the pins can name.
+ */
+export interface ModelDirectionLead {
+  /** The direction lead's conversation. */
+  direction_id: SessionID;
+  /** The conversation's title, else its short id. */
+  title: string;
+  /** It has a pin (listed in pins). */
+  pinned?: boolean;
 }
 
 /**

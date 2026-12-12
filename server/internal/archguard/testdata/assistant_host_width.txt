@@ -76,5 +76,6 @@ agentdays             1    # embeds platform.Base
 livecalls             1    # embeds platform.Base, platform.Routes
 platform.Routes       1    # the assistant's HTTP mux, as a component serves its own routes on it
 platform.Request      1    # what the request in front of the assistant says (its language)
+questionreads         1    # embeds platform.Base, platform.Routes
 savedplaces           0    # embeds platform.Base, platform.Routes
 settings              0    # embeds labsHost, tierHost, toolHost, approvalHost

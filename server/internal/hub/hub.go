@@ -503,7 +503,7 @@ func (h *Hub) closeDatabaseAfterWorkers(cancel context.CancelFunc, closeDatabase
 	}
 	// Every stop, planned or not: the next process may be a build from before hub_push_sent (push_grading.go mirrorSent).
 	push := h.shutdown.step(h, "delivered pushes for an older build", func(ctx context.Context) error {
-		if h.upd != nil && h.upd.cutoverShutdown.Load() != nil {
+		if h.quiesce.switching.Load() {
 			ctx = withQuiesceHeld(ctx)
 		}
 		return h.push.mirrorSent(ctx)

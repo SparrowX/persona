@@ -38,22 +38,22 @@ class AssistantBackgroundRecordsTest {
 
     @Test fun rendersRoutedMessageStatesAndUnknownFallbackWithoutRawJson() {
         val feed = listOf(
-            FeedItem("msg-archived", "main", "2026-11-10T11:30:00Z", "message", "m1", buildJsonObject {
+            FeedItem("msg-archived", "main", "2026-11-10T11:30:00Z", "message", "m1", body = buildJsonObject {
                 put("sender", "Taylor")
                 put("chat", "Project channel")
                 put("filed_at", "2026-11-10T11:31:00Z")
                 put("draft", "Handled directly in chat.")
             }),
-            FeedItem("msg-dismissed", "main", "2026-11-10T11:20:00Z", "message", "m2", buildJsonObject {
+            FeedItem("msg-dismissed", "main", "2026-11-10T11:20:00Z", "message", "m2", body = buildJsonObject {
                 put("dismissed_at", "2026-11-10T11:21:00Z")
                 put("draft", "Skip sending this draft.")
             }),
-            FeedItem("routed-1", "main", "2026-11-10T11:10:00Z", "routed", "todo-1", buildJsonObject {
+            FeedItem("routed-1", "main", "2026-11-10T11:10:00Z", "routed", "todo-1", body = buildJsonObject {
                 put("from", "assistant")
                 put("title", "Prepare release notes")
                 put("text", "Include the accessibility verification summary.")
             }),
-            FeedItem("custom-1", "main", "2026-11-10T11:00:00Z", "future_audit", "ref-1", buildJsonObject {
+            FeedItem("custom-1", "main", "2026-11-10T11:00:00Z", "future_audit", "ref-1", body = buildJsonObject {
                 put("summary", "Background policy refreshed.")
                 put("placement", buildJsonObject { put("secret_detail", "NEVER_SHOW_JSON") })
                 put("prompt", "NEVER_SHOW_PROMPT")

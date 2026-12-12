@@ -2,8 +2,10 @@
 import { t } from "../../../i18n";
 import { Icon } from "../../../ui/icons";
 import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-placements";
+import { getWorkbenchItem } from "../interface-layout-catalog";
 import { PrivateSavedPromptsEditor } from "./PrivateSavedPromptsEditor";
 import { RegionEditorBody } from "./RegionEditorBody";
+import { isRegionSelected } from "./selection";
 import type { WorkbenchController } from "./useWorkbenchController";
 import { formatClients } from "./workbenchFormatters";
 
@@ -13,12 +15,22 @@ export interface WorkbenchInspectorProps {
 
 export function WorkbenchInspector({ controller }: WorkbenchInspectorProps) {
   const { navigation, layout, status, edits } = controller;
-  const { deckTab, setDeckTab, openInfoRegionId, setOpenInfoRegionId, activeRegionId, focusRegion } = navigation;
+  const {
+    selection,
+    deckTab,
+    setDeckTab,
+    openInfoRegionId,
+    setOpenInfoRegionId,
+    activeRegionId,
+    focusRegion,
+    selectControl,
+  } = navigation;
   const { assistantName, visibleRegions, activeResolved, activeRegion } = layout;
   const { canResetRegion, canResetPrivate } = status;
   const { handleResetRegion, handleResetPrivateSavedPrompts } = edits;
 
-  const isPrivateActive = activeRegionId === COMPOSER_SAVED_PROMPTS_REGION;
+  const isPrivateActive = isRegionSelected(selection, COMPOSER_SAVED_PROMPTS_REGION);
+  const selectedItemDef = selection.itemId ? getWorkbenchItem(selection.itemId) : undefined;
   const activePlatformHint = isPrivateActive
     ? t("settings-ui-layout.slot_composer_saved_prompts_hint", { assistant: assistantName })
     : t("settings-ui-layout.platforms_hint", {
@@ -83,7 +95,36 @@ export function WorkbenchInspector({ controller }: WorkbenchInspectorProps) {
         </div>
       </div>
 
-      <div className="uil-inspector-body">
+      <div
+        className="uil-inspector-body"
+        data-selected-region={selection.regionId}
+        data-selected-item={selection.itemId ?? undefined}
+        onClick={(e) => {
+          const row = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-deck-row]");
+          const rowId = row?.getAttribute("data-deck-row");
+          if (rowId && selection.itemId !== rowId) {
+            selectControl(activeRegionId, rowId, { surface: "inspector" });
+          }
+        }}
+      >
+        {deckTab === "current" && selection.itemId && selectedItemDef && (
+          <div
+            className="uil-inspector-selected-bar"
+            data-testid="uil-inspector-selected-item"
+            data-selected-item={selection.itemId}
+          >
+            <Icon name={selectedItemDef.item.icon} size={12} stroke={1.9} className="shrink-0 text-accent-ink" />
+            <span className="uil-inspector-selected-name">{t(selectedItemDef.item.titleKey)}</span>
+            <button
+              type="button"
+              className="uil-float-close"
+              aria-label={t("settings-ui-layout.selection_clear_item")}
+              onClick={() => selectControl(activeRegionId, null, { surface: "inspector" })}
+            >
+              <Icon name="x" size={11} stroke={2.1} />
+            </button>
+          </div>
+        )}
         {deckTab === "current" ? (
           isPrivateActive ? (
             <PrivateSavedPromptsEditor compact controller={controller} />

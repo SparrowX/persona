@@ -79,7 +79,8 @@ func TestSettingDecisionClass(t *testing.T) {
 		{"agents.blocked_claude_dirs", "add", false, DecisionOwnerKnows},
 		{"agents.blocked_codex_dirs", "add", false, DecisionOwnerKnows},
 		{"extension.demo", "set", false, DecisionOwnerKnows},
-		{"assistant.delivery_gate", "set", false, DecisionDirection},
+		{"assistant.delivery_gate", "set", false, DecisionInPerson},
+		{"assistant.done_needs_delivery", "set", false, DecisionInPerson},
 		{"direction.d1.prompt", "set", false, DecisionDirection},
 		{"tasks.trust", "add", false, DecisionDirection},
 	}

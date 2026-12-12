@@ -82,7 +82,7 @@ func (m *Machine) refreshRelay(ctx context.Context) {
 		bin, err = m.d.fetchPackage(ctx, pkg)
 	}
 	if err == nil {
-		err = sshInstall(ctx, host, remote, bin, false)
+		err = m.sshInstall(ctx, host, remote, bin, false)
 	}
 	if err != nil {
 		m.d.logf("[%s] relay %s left at %s: %v", m.cfg.ID, remote, have, err)

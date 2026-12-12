@@ -1443,6 +1443,15 @@ export interface Launcher {
   /** Where it starts the session when not in a terminal: "claude_desktop" (the launcher `claude-desktop`, Claude's desktop
    *  app, #5480) or "codex_app" (`codex-app`, the Codex App, #5726); lib/desktop-start.ts. Absent for every other one. */
   source?: string;
+  /** `agy-profile:<id>` when this launcher represents an Antigravity account profile (proto.Launcher.QuotaScope);
+   *  empty for all other launchers or older hubs that do not advertise the scope. */
+  quota_scope?: string;
+  /** The AGY profile id when this launcher is an Antigravity profile launcher (proto.Launcher.ProfileID).
+   *  Empty for the default agy launcher (no profile) or every non-AGY launcher. */
+  profile_id?: string;
+  /** Per-profile isolation: "file" for each AGY profile, "keychain" when the default AGY account uses the macOS keychain
+   *  (proto.Launcher.IsolationMode). Absent for non-AGY launchers. */
+  isolation_mode?: string;
   /** How its last check or start went on the computer the list is for (GET /machines/{mid}/launchers,
    *  docs/server/launcher-health.md); absent: never checked, a failure too old to count, or an older hub. */
   health?: LauncherHealth;

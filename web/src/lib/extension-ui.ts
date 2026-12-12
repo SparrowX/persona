@@ -30,10 +30,10 @@ export * from "./extension-ui-slots";
 export * from "./extension-ui-presentation";
 
 /**
- * The UI version the web advertises for HTTP extension views, including v16 header thumbnails,
- * v15 visibility, graph annotations and steps, and sortable tables with cell styles.
+ * The UI version the web advertises for HTTP extension views, including v17 chart annotations, dual axes and missing
+ * points, v16 header thumbnails, v15 visibility, graph annotations and steps, and sortable tables with cell styles.
  */
-export const UI_VERSION = 16;
+export const UI_VERSION = 17;
 
 export interface UIAction {
   id: string;
@@ -89,9 +89,12 @@ export interface UIItem {
   kind?: "text" | "secret" | "number" | "toggle" | "choice" | "bar" | "line" | string;
   choices?: UIChoice[];
   placeholder?: string;
-  /** chart: its series (the same labels, in the same order), the unit of the values, bars stacked */
+  /** chart: its series (the same labels, in the same order), the units of its left and right value axes, bars stacked */
   series?: ChartSeries[];
   unit?: string;
+  right_unit?: string;
+  reference_lines?: ChartReferenceLine[];
+  reference_bands?: ChartReferenceBand[];
   stacked?: boolean;
   /** stat_grid */
   stats?: UIStat[];
@@ -234,7 +237,25 @@ export interface ChartSeries {
   tone?: UITone;
   /** UI version 6: a named color in place of the series palette */
   color?: UIColor;
+  /** UI version 17: this series' own kind and value axis; omitted inherits the chart's kind and uses the left axis. */
+  kind?: "bar" | "line" | "area";
+  axis?: "left" | "right";
   points: ChartPoint[];
+}
+
+export interface ChartReferenceLine {
+  value: number;
+  label?: string;
+  tone?: UITone;
+  axis?: "left" | "right";
+}
+
+export interface ChartReferenceBand {
+  from: number;
+  to: number;
+  label?: string;
+  tone?: UITone;
+  axis?: "left" | "right";
 }
 
 /** A value at a label; `display` is how to write it ("¥1.20"), else the web writes the value with the chart's unit. */
@@ -242,6 +263,8 @@ export interface ChartPoint {
   label: string;
   value: number;
   display?: string;
+  /** UI version 17: no reading here; value is ignored and the chart leaves a gap. */
+  missing?: boolean;
   /** UI version 6, candlestick: the day's open, high, low, close (value is the close) and volume */
   open?: number;
   high?: number;
@@ -753,7 +776,14 @@ function drawable(it: unknown): it is UIItem {
   switch (it.type) {
     case "chart": {
       const series = it.series;
-      return Array.isArray(series) && series.length > 0 && series.every((s) => isObject(s) && Array.isArray(s.points) && s.points.length > 0 && s.points.every((p) => isObject(p) && typeof p.value === "number" && Number.isFinite(p.value)));
+      const cartesian = it.kind === "bar" || it.kind === "line" || it.kind === "area";
+      const pointReadable = (p: unknown) => {
+        if (!isObject(p)) return false;
+        if (typeof p.value === "number" && Number.isFinite(p.value)) return true;
+        // UI v17 permits a missing reading to omit value; readChart17 fills its compatibility zero after this gate.
+        return cartesian && p.missing === true && p.value === undefined;
+      };
+      return Array.isArray(series) && series.length > 0 && series.every((s) => isObject(s) && Array.isArray(s.points) && s.points.length > 0 && s.points.every(pointReadable));
     }
     case "stat_grid":
       return Array.isArray(it.stats) && it.stats.length > 0 && it.stats.every(isObject);
@@ -1121,6 +1151,59 @@ function readThumbnail(raw: unknown): UIItem["thumbnail"] {
   return { ...(url ? { url } : {}), ...(ref ? { ref } : {}), ...(path ? { path } : {}), ...(aspect ? { aspect } : {}) };
 }
 
+/** Defensive v17 reading for both extension Views and fenced persona-view cards. Unknown optional fields degrade away. */
+function readChart17(out: UIItem, raw: Record<string, unknown>): void {
+  const supported = out.kind === "bar" || out.kind === "line" || out.kind === "area";
+  out.series = (out.series ?? []).map((series) => {
+    const copy = { ...series, points: series.points.map((point) => ({ ...point })) };
+    if (supported && (series.kind === "bar" || series.kind === "line" || series.kind === "area")) copy.kind = series.kind;
+    else delete copy.kind;
+    if (supported && (series.axis === "left" || series.axis === "right")) copy.axis = series.axis;
+    else delete copy.axis;
+    copy.points = copy.points.map((point) => {
+      if (supported && point.missing === true && point.value === undefined) point.value = 0;
+      if (supported && typeof point.missing === "boolean") return point;
+      delete point.missing;
+      return point;
+    });
+    return copy;
+  });
+  if (!supported) {
+    delete out.reference_lines;
+    delete out.reference_bands;
+    delete out.right_unit;
+    return;
+  }
+  if (typeof raw.right_unit === "string") out.right_unit = raw.right_unit;
+  else delete out.right_unit;
+  const axis = (value: unknown): "left" | "right" | undefined => value === "left" || value === "right" ? value : undefined;
+  if (Array.isArray(raw.reference_lines)) {
+    out.reference_lines = raw.reference_lines.slice(0, 8).flatMap((line) => {
+      if (!isObject(line) || typeof line.value !== "number" || !Number.isFinite(line.value)) return [];
+      const a = axis(line.axis);
+      return [{
+        value: line.value,
+        ...(typeof line.label === "string" ? { label: line.label } : {}),
+        ...(typeof line.tone === "string" ? { tone: toneOf(line.tone) } : {}),
+        ...(a ? { axis: a } : {}),
+      }];
+    });
+  } else delete out.reference_lines;
+  if (Array.isArray(raw.reference_bands)) {
+    out.reference_bands = raw.reference_bands.slice(0, 6).flatMap((band) => {
+      if (!isObject(band) || typeof band.from !== "number" || !Number.isFinite(band.from) || typeof band.to !== "number" || !Number.isFinite(band.to) || band.from >= band.to) return [];
+      const a = axis(band.axis);
+      return [{
+        from: band.from,
+        to: band.to,
+        ...(typeof band.label === "string" ? { label: band.label } : {}),
+        ...(typeof band.tone === "string" ? { tone: toneOf(band.tone) } : {}),
+        ...(a ? { axis: a } : {}),
+      }];
+    });
+  } else delete out.reference_bands;
+}
+
 /** An item with its actions read; an empty's button (`action: {title, action}`) under `button`. */
 function readItem(it: UIItem): UIItem {
   const raw = it as unknown as Record<string, unknown>;
@@ -1131,6 +1214,7 @@ function readItem(it: UIItem): UIItem {
     return out;
   }
   const out: UIItem = { ...it };
+  if (it.type === "chart") readChart17(out, raw);
   if (it.type === "header") {
     // UI version 16: header.thumbnail is mutually exclusive with header.avatar.
     if (isObject(raw.avatar)) {

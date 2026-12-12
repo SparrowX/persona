@@ -1619,6 +1619,16 @@ struct LauncherPicker: View {
                     }
                 }
             }
+            if LauncherChoices.shown(launchers, query: query).contains(where: { $0.runtimeAgent == "agy" || $0.name == "agy" || $0.name.hasPrefix("agy@") }) && query.isEmpty {
+                Section {
+                    LabeledContent(String(localized: "Antigravity profile")) {
+                        Text(String(localized: "Each Antigravity launcher is bound to one profile. Antigravity's pool mode decides how it schedules sessions across profiles (explicit one-profile-per-session, auto fallback when the chosen profile hits a model usage limit, or pooled distributes fresh starts across one shared pool). Changing the pool mode never moves or shares the files already stored under a profile — it only changes which runtime pool the next session lands in."))
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
         }
         .pageSearchable(text: $query, prompt: String(localized: "Function name or model"))
         .themedPage()
@@ -1671,10 +1681,29 @@ struct LauncherPicker: View {
         HStack(spacing: Theme.Space.sm) {
             if allowDefault, l.name == selection { Chip(text: String(localized: "Just Once"), look: .tint(Theme.accent)) }
             if l.isCodex { Chip(text: "Codex", look: look) }
+            if l.runtimeAgent == "agy" || l.name == "agy" || l.name.hasPrefix("agy@") {
+                if let pid = l.profileID, !pid.isEmpty {
+                    Chip(text: String(localized: "Profile: \(pid)"), look: look)
+                    if let mode = l.isolationMode, !mode.isEmpty {
+                        Chip(text: mode.isolationModeLabel, look: .neutral)
+                    }
+                }
+            }
             if let m = l.model, !m.isEmpty { Chip(text: m, look: look) }
             if let host = l.baseURL.flatMap({ URL(string: $0)?.host() }) {
                 Text(host).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1)
             }
+        }
+    }
+}
+
+extension String {
+    /// Agy `isolation_mode` on a launcher: where its OAuth credentials live. Unknown values pass through verbatim.
+    nonisolated var isolationModeLabel: String {
+        switch lowercased() {
+        case "file": return String(localized: "File-isolated")
+        case "keychain": return String(localized: "Keychain-isolated")
+        default: return self
         }
     }
 }

@@ -4,6 +4,8 @@
   "result_id_required": "Choose a current result to send.",
   "result_changed": "This result is no longer available.",
   "result_retryable": "Couldn’t send the result. Try again.",
+  "delivery_floor": "completion_mode={mode} is below the delivery requirement ({gate}). Use inherit or omit completion_mode.",
+  "delivery_commitment": "This task already requires {mode}. Omit completion_mode to keep that commitment.",
   "delivery_pr_unlinked": "Delivery PR not linked",
   "delivery_pr_missing": "This task is in review or deployment but has no delivery PR. Link its delivery PR or confirm that no PR is required.",
   "quota_preview": "Current route estimate. {route}",

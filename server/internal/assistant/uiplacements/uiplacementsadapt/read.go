@@ -33,8 +33,8 @@ func Read(current Record, recommendation assistantwire.UIPlacementRecommendation
 func (row storedLayout) receipt(unified bool) assistantwire.UIPlacementLayout {
 	layout := row.layout(unified)
 	if !unified {
-		legacyComposer(layout.Baseline)
-		legacyComposer(layout.Overrides)
+		legacyPresentation(layout.Baseline)
+		legacyPresentation(layout.Overrides)
 	}
 	return layout
 }

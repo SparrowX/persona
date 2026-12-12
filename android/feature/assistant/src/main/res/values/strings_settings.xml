@@ -233,7 +233,7 @@
     <string name="assistant_settings_orchestration_policy_autonomous">Autonomous</string>
     <string name="assistant_settings_orchestration_policy_desc_guided">Default. Keeps step-by-step workflow guidance and standard approval prompts.</string>
     <string name="assistant_settings_orchestration_policy_desc_model_led_legacy">This hub still uses Balanced, which newer versions retire. Choose Conservative or Autonomous.</string>
-    <string name="assistant_settings_orchestration_policy_desc_autonomous">Full autonomy (opt-in). Runs automatically except physical passwords, credential forms, and sign-in confirmations. Also turns on the three prompt options below. Step down anytime with one tap.</string>
+    <string name="assistant_settings_orchestration_policy_desc_autonomous">Full autonomy (opt-in). Runs automatically except physical passwords, credential forms, and sign-in confirmations. Also turns on the three prompt options below and the direct prompt for the main chat and direction leads (ask Persona to turn it off). Step down anytime with one tap.</string>
     <string name="assistant_settings_orchestration_policy_unconfirmed">The assistant did not confirm the task orchestration policy. Reload before trying again.</string>
     <string name="assistant_settings_orchestration_policy_model_led_retired">Balanced was retired, and what it did is now part of Autonomous. This hub was on Balanced, so it now uses Conservative. Turn on Autonomous if you want Persona to handle more on its own.</string>
     <string name="assistant_settings_orchestration_policy_notice_dismiss">Got it</string>
