@@ -858,7 +858,7 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", askround.AskerCloseUnreadable, err)
 		}
-		askerDecide = decide
+		askerClose, askerDecide = askerClose || decide != nil, decide // a decision waiting goes instead (FinishAskerClose relays it)
 		needsConfirm = needsConfirm || questionCard
 	}
 	if needsConfirm {

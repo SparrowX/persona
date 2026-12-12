@@ -6,10 +6,10 @@ package dispatchguard
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -81,7 +81,7 @@ func Executing(s proto.Session) bool {
 	return false
 }
 
-var todoIDPattern = regexp.MustCompile(`\btodo_[A-Za-z0-9]{6,64}\b`)
+var todoIDPattern = lazyre.New(`\btodo_[A-Za-z0-9]{6,64}\b`)
 
 // PromptTodoIDs returns unique syntactically valid to-do IDs in first-seen order. Callers must still resolve every ID
 // against the accessible store; a prompt can mention a dependency or another task as context.

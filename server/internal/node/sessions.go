@@ -898,6 +898,9 @@ func (n *Node) decorateState(s *proto.Session, managesModel bool) (sessionState,
 	st, ok := n.state.personaStart(s.SessionID)
 	if ok {
 		s.Launcher = st.Launcher
+		if s.Agent == agyAgent && strings.HasPrefix(st.Launcher, agyProfilePrefix) {
+			s.SetQuotaScope(proto.AgyAccountScope(st.Launcher, ""))
+		}
 		if st.InheritedTitle != "" && !s.TitleManual && s.TitleSource != proto.TitleSourceManual {
 			s.Title, s.TitleManual, s.TitleSource = st.InheritedTitle, true, proto.TitleSourceManual
 		}

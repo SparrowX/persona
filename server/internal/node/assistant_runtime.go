@@ -57,6 +57,13 @@ var gateToolTimeout = 6 * time.Minute
 // the login shell has a launcher of that name (except discovered agy account wrappers routed through isolated ACP channel
 // pools when an assistant-capable agy runtime is connected).
 func (n *Node) assistantRuntime(launcher string) *runtimeConn {
+	if strings.HasPrefix(launcher, agyProfilePrefix) {
+		h := n.runtimeOf(launcher)
+		if h != nil && h.assistant() {
+			return h
+		}
+		return nil
+	}
 	if launcher == "" {
 		return nil
 	}

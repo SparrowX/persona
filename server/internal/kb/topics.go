@@ -2,8 +2,9 @@ package kb
 
 // Topics: the knowledge points curation (docs/assistant/knowledge.md "Topics"). Durable knowledge (concepts, decisions,
 // practices, pitfalls, facts, open questions) is pulled out of the projects' timelines and the chats' summaries
-// (topic_distill.go) and filed by subject: a topic (a system, a product, an area) holds points under up to two levels
-// of subtopics, merged into it by the model one edit at a time (topic_merge.go).
+// (topic_distill.go) and filed by subject: a topic (a system, a product, an area) holds points under subtopics, at any
+// depth, merged into it by the model one edit at a time (topic_merge.go). A topic may sit under another topic, its
+// parent, which only the user sets (topic_tree.go).
 //
 // On disk, topics/<slug>/:
 //   - meta.json: the Topic (name, one line, aliases, counts, the entries its points came from, tagging);
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -42,6 +44,9 @@ const (
 	maxTopicLinks  = 30
 	topicTextRunes = 200
 	topicPathRunes = 40
+	// topicPathTotalRunes: a point's whole subtopic path stays under this many runes. Depth itself is not limited
+	// (past SuggestedTreeDepth the apps only show a hint); this guards against a model writing a runaway path.
+	topicPathTotalRunes = 400
 )
 
 // Topic is a subject knowledge points are filed under.
@@ -51,7 +56,9 @@ type Topic struct {
 	// Note: one line on what the topic is (the merge writes it; a hand edit locks it).
 	Note    string   `json:"note,omitempty"`
 	Aliases []string `json:"aliases,omitempty"`
-	Points  int      `json:"points"` // how many points points.json holds
+	// Parent: the slug of the topic this one sits under ("" at the top level); only the user sets it (topic_tree.go).
+	Parent string `json:"parent,omitempty"`
+	Points int    `json:"points"` // how many points points.json holds
 	// Projects and Chats: the entries the points came from (most points first), shown as the topic's links.
 	Projects []string  `json:"projects,omitempty"`
 	Chats    []string  `json:"chats,omitempty"`
@@ -182,37 +189,44 @@ func topicLinks(points []TopicPoint) (projects, chats []string) {
 }
 
 // topicSummary is a topic's summary.md: its one line, then its points, those without a subtopic first, then each
-// subtopic (in the order it first comes) with its own points before those of its sub-subtopics.
+// subtopic (in the order it first comes) with its own points before its own subtopics', at any depth. A first-level
+// subtopic is "## a", a second-level one "### a / b", deeper ones "#### a / b / c…" with the whole path, so the
+// headings stop at four marks however deep the path goes.
 func topicSummary(t *Topic, points []TopicPoint) string {
-	var loose []TopicPoint
-	var subs []string // first-level subtopics in order
-	byPath := map[string][]TopicPoint{}
-	var paths = map[string][]string{} // a subtopic's second-level paths in order
+	type node struct {
+		path   []string
+		points []TopicPoint
+		kids   []*node
+		at     map[string]*node
+	}
+	root := &node{at: map[string]*node{}}
 	for _, p := range points {
-		if len(p.Path) == 0 {
-			loose = append(loose, p)
-			continue
+		n := root
+		for i, name := range p.Path {
+			next, ok := n.at[name]
+			if !ok {
+				next = &node{path: p.Path[:i+1], at: map[string]*node{}}
+				n.at[name] = next
+				n.kids = append(n.kids, next)
+			}
+			n = next
 		}
-		top := p.Path[0]
-		if _, ok := paths[top]; !ok {
-			subs = append(subs, top)
-			paths[top] = nil
-		}
-		key := strings.Join(p.Path, " / ")
-		if len(p.Path) > 1 && byPath[key] == nil {
-			paths[top] = append(paths[top], key)
-		}
-		byPath[key] = append(byPath[key], p)
+		n.points = append(n.points, p)
 	}
 	var groups []prompts.KBTopicGroup
-	if len(loose) > 0 {
-		groups = append(groups, prompts.KBTopicGroup{Points: loose})
+	if len(root.points) > 0 {
+		groups = append(groups, prompts.KBTopicGroup{Points: root.points})
 	}
-	for _, top := range subs {
-		groups = append(groups, prompts.KBTopicGroup{Heading: "## " + top, Points: byPath[top]})
-		for _, key := range paths[top] {
-			groups = append(groups, prompts.KBTopicGroup{Heading: "### " + key, Points: byPath[key]})
+	var walk func(n *node)
+	walk = func(n *node) {
+		marks := strings.Repeat("#", min(len(n.path)+1, 4))
+		groups = append(groups, prompts.KBTopicGroup{Heading: marks + " " + strings.Join(n.path, " / "), Points: n.points})
+		for _, k := range n.kids {
+			walk(k)
 		}
+	}
+	for _, k := range root.kids {
+		walk(k)
 	}
 	return prompts.RenderKBTopicSummary(prompts.KBTopicSummary{Name: t.Name, Note: t.Note, Groups: groups})
 }
@@ -288,10 +302,16 @@ func cleanTopicPoint(p TopicPoint) (TopicPoint, bool) {
 	return p, true
 }
 
+// cleanTopicPath keeps a point's subtopic path at any depth, each level clipped to topicPathRunes and blank levels
+// dropped; levels past topicPathTotalRunes in all are dropped, the point staying at the deepest level that fits.
 func cleanTopicPath(path []string) []string {
 	var out []string
+	total := 0
 	for _, x := range path {
-		if x = clipRunes(x, topicPathRunes); x != "" && len(out) < 2 {
+		if x = clipRunes(x, topicPathRunes); x != "" {
+			if total += utf8.RuneCountInString(x); total > topicPathTotalRunes {
+				break
+			}
 			out = append(out, x)
 		}
 	}

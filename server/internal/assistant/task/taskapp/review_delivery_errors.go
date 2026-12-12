@@ -5,20 +5,6 @@ import (
 	"strings"
 )
 
-// DeliveryGateForMode maps a task completion mode to its delivery gate policy, falling back to defaultGate.
-func DeliveryGateForMode(mode, defaultGate, off, merged, live string) string {
-	switch mode {
-	case "draft", "ready":
-		return off
-	case "landed":
-		return merged
-	case "verified":
-		return live
-	default:
-		return defaultGate
-	}
-}
-
 // CollectDeliveryPRs deduplicates candidate PR URLs in order using keyFn (empty keys fall back to the trimmed URL).
 func CollectDeliveryPRs(candidates []string, keyFn func(string) string) []string {
 	prs := make([]string, 0, len(candidates))

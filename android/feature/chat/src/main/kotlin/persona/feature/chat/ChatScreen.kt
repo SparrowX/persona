@@ -1091,6 +1091,7 @@ private fun ChatPageBodyHost(ctx: ChatPageContext) {
         LocalBranchHistory provides rewindEdit.branchHistory,
         LocalBranchView provides rewindEdit.branchView,
         LocalSubagentHarness provides ctx.session?.let { subagentHarness(it, ctx.res) },
+        LocalCollaborationRoles provides rememberCollaborationRoles(chrome.assistantManagement, chrome.collaborationRolesEnabled),
     ) {
         val list = ctx.pageReader.list
         val isListScrolling = remember(list) { { list.isScrollInProgress } }

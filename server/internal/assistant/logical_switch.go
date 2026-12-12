@@ -187,6 +187,9 @@ func (s *Service) logicalSwitchRoutes() {
 			"supervision_required": role, "blocked_input": s.logicalBlockedInput(ctx, st, c),
 			"direction_clear": enabled && s.directionClearEligible(ctx, id) && s.supportsDirectionClear(physicalMachine)}
 		if enabled && c != nil {
+			if r.URL.Query().Get("agy_fallback_status") == "1" && s.convswitch().AgyFallbackHandoffPending(ctx, machine, id, epoch) {
+				view["agy_fallback_handoff_pending"] = true
+			}
 			if segment, ok := s.autoFresh().LastSegment(ctx, c); ok {
 				view["last_auto_fresh_segment"] = segment.Ordinal
 				view["last_auto_fresh_segment_after_seq"] = segment.Offset

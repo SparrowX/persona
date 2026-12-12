@@ -84,3 +84,17 @@ test('the first Agent linked for this dispatch wins and a later continuation can
   assert.equal(dispatchBindingLabel(binding, true, linked, { agent: 'custom-runner', agent_label: 'Fixture Agent' }),
     '@Review · Fixture Agent');
 });
+
+test('a dispatch label prefers the recorded name, then the Assistant catalog, then the handle', () => {
+  const binding = { preset: 'review', presetDisplayName: '', agent: 'codex', launcher: 'codex-fixture' };
+  const catalog = { revision: 1, roles: [
+    { id: 'review', displayName: 'Reviewer', kind: 'worker', builtIn: false, inherited: false, prompt: '',
+      launcher: 'codex', resolvedProviderId: '', resolvedProvider: '', resolvedModel: '', resolvedEffort: '' }
+  ] };
+  assert.equal(dispatchBindingLabel({ ...binding, presetDisplayName: 'Recorded' }, true, undefined, undefined, catalog),
+    '@Recorded · Codex');
+  assert.equal(dispatchBindingLabel(binding, true, undefined, undefined, catalog), '@Reviewer · Codex');
+  assert.equal(dispatchBindingLabel({ ...binding, preset: 'unknown' }, true, undefined, undefined, catalog),
+    '@unknown · Codex');
+  assert.equal(dispatchBindingLabel({ ...binding, preset: '' }, true, undefined, undefined, catalog), 'Codex');
+});

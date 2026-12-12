@@ -18,9 +18,7 @@ import (
 	"time"
 )
 
-// A supervisor's accepted closes a task. Draft and ready completion use the task's acceptance criteria.
-// Landed and verified completion select the merged and live gates respectively. An inherited or omitted
-// completion mode uses assistant.delivery_gate (defaults to merged).
+// The task contract can strengthen but never waive the owner's delivery gate.
 //
 //   - off: close strictly on done_when with no delivery gate.
 //   - merged (default): tasks with linked PR(s) (t.PRURL, review link, or repository pull_request links) or linked
@@ -37,10 +35,7 @@ import (
 var ciIssueURL = lazyre.New(`https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)\b`)
 
 func (s *Service) deliveryGateForMode(ctx context.Context, mode assistantwire.CompletionMode) string {
-	if gate := taskapp.DeliveryGateForMode(string(mode), "", deliveryGateOff, deliveryGateMerged, deliveryGateLive); gate != "" {
-		return gate
-	}
-	return s.deliveryGate(ctx)
+	return taskapp.EffectiveDeliveryGate(s.deliveryGate(ctx), mode)
 }
 
 // reviewDelivery identifies the delivery inputs used outside the closure transaction.

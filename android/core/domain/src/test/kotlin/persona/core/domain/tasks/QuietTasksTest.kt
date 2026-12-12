@@ -42,10 +42,10 @@ class QuietTasksTest {
     @Test fun aReceiptStillSaysWhatAFinishedTaskDid() {
         val todo = Todo("t", "Rename", origin = "main", doneReason = "Closed",
             supervision = Supervision(reviews = listOf(TaskReview(note = "Kept the wording", verdict = "accepted"))))
-        val failed = FeedItem("bad", "main", now.toString(), "receipt", "t", buildJsonObject {
+        val failed = FeedItem("bad", "main", now.toString(), "receipt", "t", body = buildJsonObject {
             put("state", "failed"); put("summary", "The start failed")
         })
-        val receipt = FeedItem("ok", "main", now.toString(), "receipt", "t", buildJsonObject { put("summary", "Renamed the button") })
+        val receipt = FeedItem("ok", "main", now.toString(), "receipt", "t", body = buildJsonObject { put("summary", "Renamed the button") })
         val lead = Session("desk", "a", lastText = "Last words")
         assertEquals("Kept the wording", finishedSummary(todo, listOf(receipt), lead))
         assertEquals("Closed", finishedSummary(todo.copy(supervision = null), listOf(receipt), lead))

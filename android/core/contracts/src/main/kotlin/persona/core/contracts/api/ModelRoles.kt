@@ -68,7 +68,7 @@ data class ModelRoleSaveInput(
     val default: Boolean? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
-        tier.toJson().forEach { (name, value) -> put(name, value) }
+        tier.toJson(roleContract = true).forEach { (name, value) -> put(name, value) }
         put("revision", revision)
         previousId?.takeIf(String::isNotBlank)?.let { put("previous_id", it) }
         if (inherit) put("inherit", true)

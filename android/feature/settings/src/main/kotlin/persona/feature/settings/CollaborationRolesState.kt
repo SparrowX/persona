@@ -49,6 +49,24 @@ internal fun ModelRolesView.openEditor(id: String? = null): RoleEditorSession = 
 internal fun ModelRolesView.canAddRole(): Boolean =
     roles.count { (id, role) -> !role.isSystem(id) } < MODEL_ROLE_LIMIT
 
+/** Whether a fallback chain shares one point of failure: every candidate on one source, or one model. Advisory only. */
+internal enum class FallbackDiversity { Source, Model }
+
+internal fun fallbackDiversity(candidates: List<ModelProfileTierCandidate>): FallbackDiversity? {
+    val filled = candidates.filter { it.launcher.isNotBlank() || !it.model.isNullOrBlank() }
+    if (filled.size < 2) return null
+    val launchers = filled.map { it.launcher }.filter(String::isNotBlank).toSet()
+    if (launchers.size == 1) return FallbackDiversity.Source
+    val models = filled.mapNotNull { it.model?.trim()?.takeIf(String::isNotEmpty) }
+    return FallbackDiversity.Model.takeIf { models.size == filled.size && models.toSet().size == 1 }
+}
+
+/** The role's delegation behavior; an absent or unknown stored value is the default "prefer". */
+internal fun roleDelegationMode(tier: ModelProfileTier?): String = if (tier?.delegationMode == "always") "always" else "prefer"
+
+/** The fallback policy; an absent value is the default quota-aware "pace". */
+internal fun roleFallbackPolicy(tier: ModelProfileTier?): String = if (tier?.candidatePolicy == "ordered") "ordered" else "pace"
+
 internal data class RoleDraft(
     val handle: String,
     val name: String,
@@ -57,6 +75,9 @@ internal data class RoleDraft(
     val inherit: Boolean,
     val candidates: List<ModelProfileTierCandidate>,
     val makeDefault: Boolean,
+    val candidatePolicy: String = "pace",
+    val delegationMode: String = "prefer",
+    val readonly: Boolean = false,
 ) {
     val id: String get() = handle.trim().removePrefix("@")
 
@@ -84,8 +105,16 @@ internal data class RoleDraft(
 
     fun input(editor: RoleEditorSession): ModelRoleSaveInput {
         val bindings = if (inherit) emptyList() else candidates.mapIndexed { index, candidate ->
-            if (candidate.model == editor.savedCandidates.getOrNull(index)?.model) candidate
+            val trimmed = if (candidate.model == editor.savedCandidates.getOrNull(index)?.model) candidate
             else candidate.copy(model = candidate.model?.trim()?.takeIf(String::isNotBlank))
+            // A read-only role may only carry a read-only permission; a hidden write fallback would widen it.
+            if (readonly) trimmed.copy(permissionMode = trimmed.permissionMode?.takeIf { it == "plan" || it == "readonly" })
+            else trimmed
+        }.let { adjusted ->
+            if (!readonly || adjusted.isEmpty()) adjusted
+            else adjusted.toMutableList().also { list ->
+                list[0] = list[0].copy(permissionMode = list[0].permissionMode?.takeIf { it == "readonly" } ?: "plan")
+            }
         }
         val first = bindings.firstOrNull() ?: ModelProfileTierCandidate()
         val previous = editor.role?.tier ?: ModelProfileTier()
@@ -104,6 +133,9 @@ internal data class RoleDraft(
                 description = description.trim(),
                 prompt = prompt.trim(),
                 candidates = bindings.takeIf { it.size > 1 }.orEmpty(),
+                candidatePolicy = if (bindings.size > 1) candidatePolicy else previous.candidatePolicy,
+                delegationMode = delegationMode,
+                readonly = readonly,
             ),
             previousId = editor.id?.takeIf { it != id },
             inherit = inherit,
@@ -122,6 +154,9 @@ internal data class RoleDraft(
                 inherit = editor.role?.inherit == true,
                 makeDefault = editor.configuredDefault == true,
                 candidates = editor.savedCandidates.ifEmpty { listOf(tier.firstCandidate()) },
+                candidatePolicy = roleFallbackPolicy(tier),
+                delegationMode = roleDelegationMode(tier),
+                readonly = tier.readonly == true,
             )
         }
     }

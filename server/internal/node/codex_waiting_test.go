@@ -92,6 +92,23 @@ func startWaiting(t *testing.T, n *Node) proto.Session {
 	return decodeSessions(t, []any{res["session"]})[0]
 }
 
+func TestCodexBlankStartWithMachineRules(t *testing.T) {
+	withCodexLaunchers(t, map[string][]string{"cx": {"codex"}})
+	n, f, _, _ := codexStartHerdr(t, 0)
+	f.setScreen("w1:p2", cxReady)
+	if err := os.WriteFile(filepath.Join(n.dir, agentRulesFile), []byte("Use concise replies."), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := request(t, n, "session.start", map[string]any{"cwd": "~/proj", "launcher": "cx", "prompt": "  "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := decodeSessions(t, []any{res["session"]})[0]
+	if !s.AwaitingFirstMessage || !isCodexWaitID(s.SessionID) {
+		t.Fatalf("expected a waiting session, got id=%q status=%q", s.SessionID, s.Status)
+	}
+}
+
 func TestCodexStartWithoutAMessage(t *testing.T) {
 	n, f, cwd, cmds := codexWaitHerdr(t)
 	s := startWaiting(t, n)

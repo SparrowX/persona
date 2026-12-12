@@ -43,6 +43,61 @@ nonisolated struct ModelExecutionCandidate: Codable, Hashable, Sendable {
     }
 }
 
+/// The role-level policy shared with Web (`candidate_policy`, `delegation_mode`, `readonly`). Stored values are
+/// canonical: the default pace policy and the default prefer delegation mode are both `""`, while ordered and always
+/// keep their words.
+nonisolated enum ModelRolePolicy {
+    enum FallbackPolicy: String, CaseIterable, Sendable {
+        case pace, ordered
+    }
+
+    enum DelegationMode: String, CaseIterable, Sendable {
+        case prefer, always
+    }
+
+    enum DiversityIssue: Equatable, Sendable {
+        case source, model
+    }
+
+    static func fallbackPolicy(_ raw: String?) -> FallbackPolicy {
+        raw?.trimmingCharacters(in: .whitespacesAndNewlines) == FallbackPolicy.ordered.rawValue ? .ordered : .pace
+    }
+
+    static func delegationMode(_ raw: String?) -> DelegationMode {
+        raw?.trimmingCharacters(in: .whitespacesAndNewlines) == DelegationMode.always.rawValue ? .always : .prefer
+    }
+
+    /// What the editor sends: the server stores prefer as `""`.
+    static func canonicalDelegation(_ mode: DelegationMode) -> String {
+        mode == .always ? DelegationMode.always.rawValue : ""
+    }
+
+    /// The editor states its fallback choice explicitly: pace is sent as `"pace"` and stored as `""` by the server.
+    static func canonicalCandidatePolicy(_ policy: FallbackPolicy) -> String {
+        policy.rawValue
+    }
+
+    /// A read-only role may carry only Plan/read-only candidate permissions, or none.
+    static func isReadonlyPermission(_ mode: String?) -> Bool {
+        let trimmed = mode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty || trimmed == "plan" || trimmed == "readonly"
+    }
+
+    /// Whether every fallback shares one point of failure. Advisory only; a shared-source chain can still be saved.
+    static func fallbackDiversity(_ candidates: [ModelExecutionCandidate]) -> DiversityIssue? {
+        let filled = candidates.filter {
+            !$0.launcher.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !$0.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard filled.count >= 2 else { return nil }
+        let launchers = Set(filled.map { $0.launcher.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        if launchers.count == 1 { return .source }
+        let models = filled.map { $0.model.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if models.allSatisfy({ !$0.isEmpty }), Set(models).count == 1 { return .model }
+        return nil
+    }
+}
+
 nonisolated struct ModelRole: Decodable, Hashable, Sendable {
     enum Kind: String, Hashable, Sendable {
         case worker, system, unknown
@@ -61,18 +116,26 @@ nonisolated struct ModelRole: Decodable, Hashable, Sendable {
     var roleKind: Kind?
     var inherited: Bool
     var effectiveResolved: ResolvedBinding?
+    /// Role-level policy from the live `@roles` catalog. Older hubs leave all three at their defaults.
+    var candidatePolicy: String?
+    var delegationMode: String?
+    var readonly: Bool
 
     var launcher: String { primary.launcher }
     var model: String { primary.model }
     var effort: String { primary.effort }
     var speed: String { primary.speed }
+    var fallbackPolicy: ModelRolePolicy.FallbackPolicy { ModelRolePolicy.fallbackPolicy(candidatePolicy) }
+    var delegation: ModelRolePolicy.DelegationMode { ModelRolePolicy.delegationMode(delegationMode) }
 
     enum CodingKeys: String, CodingKey {
-        case description, prompt, candidates, aliases, inherited
+        case description, prompt, candidates, aliases, inherited, readonly
         case displayName = "display_name"
         case builtIn = "built_in"
         case roleKind = "role_kind"
         case effectiveResolved = "effective_resolved"
+        case candidatePolicy = "candidate_policy"
+        case delegationMode = "delegation_mode"
     }
 
     init(from decoder: any Decoder) throws {
@@ -88,6 +151,9 @@ nonisolated struct ModelRole: Decodable, Hashable, Sendable {
         roleKind = try c.decodeIfPresent(String.self, forKey: .roleKind).map { Kind(rawValue: $0) ?? .unknown }
         inherited = try c.decodeIfPresent(Bool.self, forKey: .inherited) ?? false
         effectiveResolved = try c.decodeIfPresent(ResolvedBinding.self, forKey: .effectiveResolved)
+        candidatePolicy = try c.decodeIfPresent(String.self, forKey: .candidatePolicy)
+        delegationMode = try c.decodeIfPresent(String.self, forKey: .delegationMode)
+        readonly = try c.decodeIfPresent(Bool.self, forKey: .readonly) ?? false
     }
 
     func isBuiltIn(id: String) -> Bool { builtIn || id == Self.supervise }
@@ -132,12 +198,18 @@ nonisolated struct ModelRoleUpdate: Encodable, Sendable {
     var primary: ModelExecutionCandidate
     var fallbacks: [ModelExecutionCandidate]
     var makeDefault: Bool? = nil
+    /// Role policy. Nil omits the field so an older client keeps the stored value.
+    var candidatePolicy: String? = nil
+    var delegationMode: String? = nil
+    var readonly: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
-        case revision, inherit, description, prompt, candidates
+        case revision, inherit, description, prompt, candidates, readonly
         case makeDefault = "default"
         case previousID = "previous_id"
         case displayName = "display_name"
+        case candidatePolicy = "candidate_policy"
+        case delegationMode = "delegation_mode"
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -150,6 +222,9 @@ nonisolated struct ModelRoleUpdate: Encodable, Sendable {
         try c.encode(displayName, forKey: .displayName)
         try c.encode(description, forKey: .description)
         try c.encode(prompt, forKey: .prompt)
+        try c.encodeIfPresent(candidatePolicy, forKey: .candidatePolicy)
+        try c.encodeIfPresent(delegationMode, forKey: .delegationMode)
+        try c.encodeIfPresent(readonly, forKey: .readonly)
         if !inherit, !fallbacks.isEmpty { try c.encode([primary] + fallbacks, forKey: .candidates) }
     }
 }

@@ -1402,7 +1402,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 		if bytes.Contains(params, []byte(`"fork"`)) {
 			forkDenied = runtimeForkDenied(params)
 		}
-		list := normalizeRuntimeSessionsWithForkDenied(h, p.Sessions, forkDenied)
+		list := n.normalizeRuntimeSessionsWithForkDenied(h, p.Sessions, forkDenied)
 		if cap(list) > 2*len(list)+8 { // the list shrank: keep no array of the old size
 			list = append(make([]proto.Session, 0, len(list)), list...)
 		}

@@ -320,11 +320,12 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 		if strings.EqualFold(key, settings.CrossSpaceBorrowKey) {
 			return "", "cross_space_borrow_owner_approval_required"
 		}
-		if strings.EqualFold(key, settings.ParkWatchAutoApproveKey) {
-			switch strings.ToLower(strings.TrimSpace(it.Action)) {
-			case "get", "list":
-				// Reading the current value stays cardless like every other settings read.
-			default:
+		action := strings.ToLower(strings.TrimSpace(it.Action))
+		if action != "get" && action != "list" {
+			switch settings.BatchConflictGroup(strings.ToLower(key)) {
+			case settings.DeliveryGateKey:
+				return "", "delivery_gate_owner_approval_required"
+			case settings.ParkWatchAutoApproveKey:
 				return "", "park_watch_auto_approve_owner_approval_required"
 			}
 		}
@@ -347,8 +348,7 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 					return "", "orchestration_policy_escalation_forbidden"
 				}
 			}
-			act := strings.ToLower(strings.TrimSpace(it.Action))
-			if act != "get" && act != "reset" && (len(val) == 0 || bytes.Equal(val, []byte("null"))) && after == "" {
+			if action != "get" && action != "reset" && (len(val) == 0 || bytes.Equal(val, []byte("null"))) && after == "" {
 				return "", "orchestration_policy_target_missing"
 			}
 		}

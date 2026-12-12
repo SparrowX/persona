@@ -10,6 +10,7 @@ import { Wire } from '../models/Wire';
 import type { JsonObject } from '../core/Domain';
 import type { EngineSwitchContext } from '../core/EngineSwitch';
 import { otherEngineName } from '../core/AssistantModelSwitchLogic';
+import { collaborationRoleLabel } from '../core/CollaborationRoles';
 import type { CollaborationRole } from '../core/CollaborationRoles';
 import type { HandoffAction, HandoffSourceRange, TodoHandoff, TodoHandoffBudget } from '../core/TodoHandoff';
 import {
@@ -348,7 +349,8 @@ export struct CompactHandoffPanel {
   }
 
   private endpoint(engine: string, tier: string, model: string): string {
-    const name = tier ? '@' + tier.replace(/^@/, '') : otherEngineName(engine) || engine;
+    const label = tier ? collaborationRoleLabel(tier, '', this.model.collaborationRoleCatalog) : '';
+    const name = label ? (label.startsWith('@') ? label : '@' + label) : otherEngineName(engine) || engine;
     return model ? name + ' · ' + model : name;
   }
 

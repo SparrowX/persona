@@ -23,3 +23,17 @@ describe("模型选择项的显示名称", () => {
     expect(render("")).toContain("默认");
   });
 });
+
+it("shows the context window and a cooldown badge for only the affected Antigravity model", () => {
+  const markup = renderToStaticMarkup(<ModelPicker
+    models={{ status: "ready", list: { agent: "agy", models: [
+      { id: "gemini-pro", name: "Gemini Pro", context_window: 1_000_000 },
+      { id: "gemini-flash", name: "Gemini Flash", context_window: 200_000 },
+    ], unavailable_models: { "gemini-pro": null } } }}
+    model="" open query="" search={{ current: null }}
+    onToggle={() => {}} onQuery={() => {}} onPick={() => {}} onReload={() => {}} failedNote=""
+  />);
+  expect(markup).toContain("1M");
+  expect(markup).toContain("200K");
+  expect(markup.match(/data-model-cooldown=/g)).toHaveLength(1);
+});

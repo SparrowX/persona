@@ -6,6 +6,7 @@ import { supportsWorkbenchReorder, type ResolvedWorkbenchItem, type ResolvedWork
 import {
   EntryDestinationPicker,
   EntryVariantPicker,
+  EntryVisibilityPicker,
   hasEntryPresentationChoices,
 } from "./EntryPresentationControls";
 import { SidebarPagesEditor } from "./SidebarPagesEditor";
@@ -262,7 +263,7 @@ export function RegionEditorBody({
           </div>
 
           <div className="uil-entry-pres-bar">
-            {hasEntrySlots && (
+            {hasEntrySlots ? (
               <div className="uil-entry-pres-group">
                 <span className="uil-entry-pres-label">{t("settings-ui-layout.entry_dest_label")}</span>
                 <EntryDestinationPicker
@@ -272,6 +273,20 @@ export function RegionEditorBody({
                   onSelect={(dest) => {
                     syncCanvasToRegion(region.id);
                     handleEntryDestinationChange(region, entry, dest);
+                  }}
+                />
+              </div>
+            ) : (
+              <div className="uil-entry-pres-group">
+                <span className="uil-entry-pres-label">{t("settings-ui-layout.inspector_placement")}</span>
+                <EntryVisibilityPicker
+                  region={region}
+                  entry={entry}
+                  disabled={!canEditRow}
+                  surface="editor"
+                  onSelect={(mode) => {
+                    syncCanvasToRegion(region.id);
+                    handleVisibilityChange(region, entry, mode);
                   }}
                 />
               </div>

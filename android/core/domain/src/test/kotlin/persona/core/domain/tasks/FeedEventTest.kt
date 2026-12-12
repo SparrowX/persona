@@ -23,7 +23,7 @@ import persona.core.contracts.api.TasksApi
 
 /** A live assistant_feed item for a conversation not loaded yet must not stand in for its history (#4689). */
 class FeedEventTest {
-    private fun item(id: String, at: String) = FeedItem(id, "c1", at, "note", "example:1", buildJsonObject {})
+    private fun item(id: String, at: String) = FeedItem(id, "c1", at, "note", "example:1", body = buildJsonObject {})
 
     private class Api(val items: List<FeedItem>) : TasksApi {
         val asked = mutableListOf<String?>()

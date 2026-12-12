@@ -108,6 +108,19 @@ func (h *askerHub) Snapshot(_ context.Context, snap assistant.Snapshot) (assista
 	return assistant.SnapshotResult{}, nil
 }
 
+// dropSession removes conversation id from the machine's sessions, as a conversation that ended.
+func (h *askerHub) dropSession(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var kept []proto.Session
+	for _, s := range h.sessions["server"] {
+		if s.SessionID != id {
+			kept = append(kept, s)
+		}
+	}
+	h.sessions["server"] = kept
+}
+
 // told are the texts sent into conversation id, in order.
 func (h *askerHub) told(id string) []string {
 	h.mu.Lock()

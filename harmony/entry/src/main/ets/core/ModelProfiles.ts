@@ -38,6 +38,8 @@ export const EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh
 const CODEX_EFFORT_LEVELS: readonly string[] = ['minimal'].concat(EFFORT_LEVELS.slice()).concat('ultra');
 export const TIER_SPEEDS: readonly string[] = ['', 'fast', 'ultrafast'];
 export const VALID_SPEEDS: readonly string[] = ['', 'standard', 'fast', 'ultrafast'];
+export const CANDIDATE_POLICIES: readonly string[] = ['pace', 'ordered'];
+export const DELEGATION_MODES: readonly string[] = ['prefer', 'always'];
 export const PERMISSION_MODES: readonly string[] = [
   'default',
   'acceptEdits',
@@ -116,6 +118,10 @@ export interface ModelProfileTier {
   readonly speed?: string;
   readonly permission_mode?: string;
   readonly candidate_policy?: string;
+  // "always" means the assistant hands this role's work to an Agent on it; absent means the default "prefer".
+  readonly delegation_mode?: string;
+  // A hard role constraint: every dispatch on this role runs read-only; a write request is refused.
+  readonly readonly?: boolean;
   readonly host?: string;
   readonly description?: string;
   readonly candidates?: readonly ModelProfileTierCandidate[];
@@ -761,6 +767,8 @@ export function parseTier(raw: Object | undefined): ModelProfileTier {
     speed: optStr(rec, 'speed'),
     permission_mode: optStr(rec, 'permission_mode'),
     candidate_policy: optStr(rec, 'candidate_policy'),
+    delegation_mode: optStr(rec, 'delegation_mode'),
+    readonly: rec['readonly'] === true ? true : undefined,
     host: optStr(rec, 'host'),
     description: optStr(rec, 'description'),
     candidates: candidates.length > 0 ? candidates : undefined,
@@ -1350,6 +1358,15 @@ export function tierRunsSummary(
     trimOrUndefined(tier.permission_mode),
     speedLabel
   ].filter((v: string | undefined): boolean => !!v).join(' · ');
+}
+
+/** Non-default role policies a settings row marks, using stable tokens the UI localizes. */
+export function tierPolicyTags(tier: ModelProfileTier): string[] {
+  const tags: string[] = [];
+  if (tier.readonly === true) tags.push('readonly');
+  if (tier.delegation_mode === 'always') tags.push('always');
+  if (tier.candidate_policy === 'ordered' && (tier.candidates?.length ?? 0) > 1) tags.push('ordered');
+  return tags;
 }
 
 export function describeProfileChange(

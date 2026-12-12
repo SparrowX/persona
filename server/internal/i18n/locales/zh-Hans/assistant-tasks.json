@@ -4,6 +4,8 @@
   "result_id_required": "请选择当前可发送的结果。",
   "result_changed": "这份结果已不可用。",
   "result_retryable": "结果发送失败，请重试。",
+  "delivery_floor": "completion_mode={mode} 低于交付底线（{gate}）。请改用 inherit 或省略 completion_mode。",
+  "delivery_commitment": "此任务已承诺交付到 {mode}。请省略 completion_mode，保留原有要求。",
   "delivery_pr_unlinked": "交付 PR 未关联",
   "delivery_pr_missing": "任务已进入评审或部署阶段，但没有交付 PR。请关联交付 PR，或确认本任务不需要 PR。",
   "quota_preview": "按当前额度预计。{route}",

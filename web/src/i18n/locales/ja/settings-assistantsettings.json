@@ -256,7 +256,7 @@
   "auto_supervision_mode_off": "オフ",
   "auto_supervision_mode_unconfirmed": "自動の進捗確認メッセージの設定を確認できませんでした。再読み込みして再試行してください。",
   "delivery_gate": "コード作業を完了にできる条件",
-  "delivery_gate_hint": "GitHub のプルリクエストや Issue にリンクしたタスクに適用されます。既定では、関連する PR がマージされ、Issue が閉じられてからタスクを完了にできます。本番での確認を待つ場合は、デプロイ後の確認を選びます。",
+  "delivery_gate_hint": "プルリクエストを出しただけではタスクは完了しません。既定では、関連する PR のマージと Issue のクローズを待ちます。コードの納品が不要なタスクには影響しません。",
   "delivery_gate_off": "オフ（完了条件のみ）",
   "delivery_gate_merged": "PR マージ＋Issue クローズ（既定）",
   "delivery_gate_live": "デプロイと動作確認が完了",

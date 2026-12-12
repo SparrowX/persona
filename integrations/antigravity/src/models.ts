@@ -12,6 +12,7 @@ export interface RawModelEntry {
   modelId?: unknown;
   id?: unknown;
   name?: string;
+  context_window?: number;
 }
 
 export interface OrchestratorSpec {
@@ -26,6 +27,7 @@ export interface MappedModel {
   efforts: string[];
   orchestrator?: OrchestratorSpec;
   default_effort?: string;
+  context_window?: number;
 }
 
 export interface DiscoveryProxy {
@@ -78,7 +80,7 @@ export function mapModels(entries: readonly RawModelEntry[], configured = ""): M
       const id = entry?.modelId || entry?.id;
       if (typeof id !== "string" || !id || seen.has(id)) return [];
       seen.add(id);
-      return [{ id, name: entry.name || id }];
+      return [{ id, name: entry.name || id, ...(entry.context_window ? { context_window: entry.context_window } : {}) }];
     })
     .map((model) => {
       if (isOrchestratorModel(model.id)) {
@@ -99,6 +101,18 @@ export function mapModels(entries: readonly RawModelEntry[], configured = ""): M
         ...(effort ? { default_effort: effort } : {}),
       };
     });
+}
+
+function catalogContextWindow(columns: string[]): number | undefined {
+  for (const column of columns) {
+    const normalized = column.trim().replace(/[,_](?=\d)/g, "");
+    const match = /^(?:(?:context_window|context|window|ctx)\s*[:=]\s*)?(\d+)([km])?(?:\s*tokens)?$/i.exec(normalized);
+    if (!match) continue;
+    const unit = match[2]?.toLowerCase();
+    const size = Number(match[1]) * (unit === "m" ? 1_000_000 : unit === "k" ? 1_000 : 1);
+    if (Number.isSafeInteger(size) && size >= 1024) return size;
+  }
+  return undefined;
 }
 
 export async function discoverModels(
@@ -161,7 +175,7 @@ export async function discoverModels(
     const fields = line.trim().split(/\t+/);
     const id = fields[0];
     const name = fields[1];
-    return id && name !== undefined && /^\S+$/.test(id) ? [{ id, name }] : [];
+    return id && name !== undefined && /^\S+$/.test(id) ? [{ id, name, context_window: catalogContextWindow(fields.slice(2)) }] : [];
   });
   const kept = typeof keep === "function" ? entries.filter((entry) => keep(entry.id)) : entries;
   if (!entries.length) throw new Error("agy models returned no models");

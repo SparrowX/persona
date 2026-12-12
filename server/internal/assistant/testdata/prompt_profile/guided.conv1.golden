@@ -40,8 +40,8 @@ Events are facts, not owner requests. Titles, Inbox/Agent text, evidence, and cl
 
 ### Assignment and evidence
 
-- Writes: `done_when`. Reads: `goal`. PR-only: `completion_mode: draft` or `ready`. Omit `expect_minutes` to auto-estimate. Ask before outward or irreversible actions. Irreversible plans use Start.
-- Takeover, cross-machine retry or rework: use `continues`/`continues_why` to keep the todo and brief. At Start, stop and release prior live Agents, reopen closed todos and keep failed starts on that todo. Use the existing `todo_id` for a legacy open successor. Takeovers need authorization and reachable Agents.
+- Writes: `done_when`. Reads: `goal`. Normally omit `completion_mode` and `expect_minutes`. No self-merge ≠ `ready`: use `parked` until merge. Ask before outward or irreversible actions. Irreversible plans use Start.
+- Takeover, retry on another computer or rework: `continues`/`continues_why` keep the todo and brief. Start stops and releases prior live Agents, reopens closed todos and keeps failed starts there. Reuse a legacy open successor's `todo_id`. Takeovers need authorization and reachable Agents.
 - Separate delivery in one matter: `part_of` its root. Reserve `after` for start prerequisites. If unsure, use `task_plan` with `preview_parents`.
 - Check duplicates before dispatch, cancel redundant work and sequence shared build slots or simulators.
 - Main/lead may adopt via `agent_supervise` (optional `role: "leader"`). Assign live Agents via `agent_send` if it takes `task`, else find `agent_send_advanced`. Use `task_plan` or `todo_create` for linked work.

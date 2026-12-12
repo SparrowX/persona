@@ -3,13 +3,18 @@
 // with zero network, storage, or timer side effects.
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { t } from "../../../../../i18n";
-import type { TurnCost, UsageSummary } from "../../../../../lib/turn-cost";
+import { formatCost, type TurnCost, type UsageSummary } from "../../../../../lib/turn-cost";
 import { IconButton, Menu, Pill, cx, useMenu, type MenuItem } from "../../../../../ui/atoms";
 import { Icon } from "../../../../../ui/icons";
 import { ChatHeaderActions } from "../../../../chat/ChatHeaderActions";
 import { isMenuAction, isStatusControl, meterVariant, type ComposerEntry } from "../../../../chat/composer-layout/resolve";
 import { ContextMeter } from "../../../../chat/ContextMeter";
-import { isHeaderPlacementID, resolveConversationHeaderPlacements } from "../../../../chat/conversation-header-placements";
+import {
+  isHeaderPlacementID,
+  normalizeConversationHeaderVariant,
+  resolveConversationHeaderPlacements,
+} from "../../../../chat/conversation-header-placements";
+import { normalizeTurnUsageVariant } from "../../../../chat/message-footer-placements";
 import { ModelPill } from "../../../../chat/ModelPill";
 import { TurnUsageDetails } from "../../../../chat/TurnUsageDetails";
 import { useCanvasDragContext } from "../../useCanvasDrag";
@@ -299,7 +304,7 @@ export function ChatScene({
       >
         <div
           className={cx(
-            "flex shrink-0 items-center justify-between gap-2 border-b border-line bg-page px-4",
+            "@container flex shrink-0 items-center justify-between gap-2 border-b border-line bg-page px-4",
             headerCompactStyle ? "h-10" : "h-12",
           )}
           data-testid="uil-preview-chat-header"
@@ -329,23 +334,42 @@ export function ChatScene({
               <div
                 key={action.key}
                 data-ui-placement={action.key}
+                data-ui-variant={action.variant === "icon-label" ? "icon-label" : "icon"}
                 data-ui-focused={focusedItemId === action.key ? "true" : undefined}
                 onClick={pickItem("core/conversation.header", action.key)}
               >
                 <ChatHeaderActions action={action} />
               </div>
             ))}
-            {showHidden && Array.from(header.hiddenIds, headerItem).map((entry) => (
-              <div
-                key={entry.item.id}
-                data-ui-placement={entry.item.id}
-                data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
-                data-ui-ghost="true"
-                onClick={pickItem("core/conversation.header", entry.item.id)}
-              >
-                <IconButton icon={entry.item.icon} label={t(entry.item.titleKey)} onClick={() => {}} />
-              </div>
-            ))}
+            {showHidden && Array.from(header.hiddenIds, headerItem).map((entry) => {
+              const ghostVariant = isHeaderPlacementID(entry.item.id)
+                ? normalizeConversationHeaderVariant(entry.item.id, entry.variant)
+                : "icon";
+              return (
+                <div
+                  key={entry.item.id}
+                  data-ui-placement={entry.item.id}
+                  data-ui-variant={ghostVariant}
+                  data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
+                  data-ui-ghost="true"
+                  onClick={pickItem("core/conversation.header", entry.item.id)}
+                >
+                  {isHeaderPlacementID(entry.item.id) && ghostVariant === "icon-label" ? (
+                    <ChatHeaderActions
+                      action={{
+                        key: entry.item.id,
+                        label: t(entry.item.titleKey),
+                        icon: entry.item.icon,
+                        variant: "icon-label",
+                        onSelect: () => {},
+                      }}
+                    />
+                  ) : (
+                    <IconButton icon={entry.item.icon} label={t(entry.item.titleKey)} onClick={() => {}} />
+                  )}
+                </div>
+              );
+            })}
             <div
               data-ui-placement="protected/header.more"
               data-ui-protected="true"
@@ -604,21 +628,52 @@ export function ChatScene({
               onSelectZone={onSelectZone}
               className="flex flex-wrap items-center gap-1 py-0.5"
             >
-              {replySplit.exposed.map((entry) => (
-                <button
-                  key={entry.item.id}
-                  type="button"
-                  className="uil-preview-action-btn"
-                  data-ui-placement={entry.item.id}
-                  data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
-                  data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
-                  aria-label={t(entry.item.titleKey)}
-                  onClick={pickItem("core/message.footer", entry.item.id)}
-                >
-                  <Icon name={entry.item.icon} size={13} />
-                  {replyLabeled && <span>{t(entry.item.titleKey)}</span>}
-                </button>
-              ))}
+              {replySplit.exposed.map((entry) => {
+                if (entry.item.id === "core/message.turn-usage") {
+                  const turnUsageVariant = normalizeTurnUsageVariant(entry.variant);
+                  const costText = formatCost(SAMPLE_TURN_COST.total);
+                  const fullLabel = t("chat-replybar.worth", { cost: costText });
+                  const compact = turnUsageVariant === "compact";
+                  return (
+                    <button
+                      key={entry.item.id}
+                      type="button"
+                      className={cx(
+                        "inline-flex items-center whitespace-nowrap transition-colors",
+                        compact
+                          ? "h-5 rounded-chip bg-field/70 px-1.5 text-submeta font-medium tabular-nums text-ink-2 hover:bg-hover hover:text-ink"
+                          : "h-6 rounded-control px-1.5 text-xs text-ink-3 hover:bg-hover hover:text-ink",
+                      )}
+                      data-ui-placement={entry.item.id}
+                      data-turn-usage="cost"
+                      data-turn-usage-variant={turnUsageVariant}
+                      data-ui-variant={turnUsageVariant}
+                      data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
+                      data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
+                      aria-label={fullLabel}
+                      title={fullLabel}
+                      onClick={pickItem("core/message.footer", entry.item.id)}
+                    >
+                      {compact ? costText : fullLabel}
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    key={entry.item.id}
+                    type="button"
+                    className="uil-preview-action-btn"
+                    data-ui-placement={entry.item.id}
+                    data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
+                    data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
+                    aria-label={t(entry.item.titleKey)}
+                    onClick={pickItem("core/message.footer", entry.item.id)}
+                  >
+                    <Icon name={entry.item.icon} size={13} />
+                    {replyLabeled && <span>{t(entry.item.titleKey)}</span>}
+                  </button>
+                );
+              })}
               {replyMoreItems.length > 0 && (
                 <>
                   <IconButton

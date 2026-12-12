@@ -1,6 +1,11 @@
 package convswitch
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+)
 
 // What the conversation switch book keeps of the automatic batches the fallbacks open: the mark each batch carries
 // (the usage-limit fallback's, limit_fallback.go; the cross-machine failover's, machine_fallback.go; the idle
@@ -10,6 +15,43 @@ import "time"
 // LimitFallbackRecheck: how long a restore waits again while its original launcher still shows a failure with no later
 // reset known, or its plan could not be read.
 const LimitFallbackRecheck = 15 * time.Minute
+
+func (c *Component) AgyFallbackHandoffPending(ctx context.Context, machine, sid string, epoch int64) bool {
+	state, _, err := c.Load(ctx)
+	if err != nil {
+		return false
+	}
+	for _, batch := range state.Batches {
+		if batch.Fallback == nil || batch.Fallback.Done || batch.Fallback.Continued || len(batch.Items) != 1 {
+			continue
+		}
+		item := batch.Items[0]
+		if item.Machine == machine && item.ConversationID == sid && proto.IsAgyAccountLauncher(item.Before.Launcher) &&
+			((item.Outcome == Queued || item.Outcome == Switching) && item.ExpectedEpoch == epoch ||
+				(item.Outcome == Switching || item.Outcome == Switched) && item.EpochAfter() == epoch) {
+			return true
+		}
+	}
+	return false
+}
+
+func (state ConversationSwitchState) LimitFallbackBlocked(machine, sid string, now, failedAt time.Time) string {
+	for _, batch := range state.Batches {
+		if batch.Fallback == nil || len(batch.Items) != 1 || batch.Items[0].Machine != machine || batch.Items[0].ConversationID != sid {
+			continue
+		}
+		refused := batch.Items[0].Outcome == Refused
+		switch {
+		case !batch.Fallback.Done && !refused:
+			return "already on a backup launcher, or about to be"
+		case refused && !failedAt.IsZero() && batch.Fallback.FailedTurnAt.Equal(failedAt):
+			return "a backup launcher could not take this failed turn"
+		case refused && now.Before(batch.Fallback.ResetsAt):
+			return "a backup launcher could not take it for this limit: it waits for the reset"
+		}
+	}
+	return ""
+}
 
 // ConversationSwitchFallback marks a backup launcher batch with one stopped conversation.
 type ConversationSwitchFallback struct {

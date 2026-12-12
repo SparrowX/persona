@@ -79,6 +79,17 @@ Use `graph` for relationships and topology. Give nodes unique IDs, make `edges` 
 the graph acyclic. Use `layout: "layered"` when a node has several parents. Use a `diagram` when positions carry
 meaning, or Mermaid in the reply for a simple static flow.
 
+Write a flow or a layered graph top to bottom: set `direction: "down"` on flows, and on layered graphs whose parents
+have several children. Most people read the reply on a phone, where a left-to-right graph runs off the side and has
+to be pinched to be read, while a top-to-bottom one can be read as it opens. Leave `direction` out only when the
+shape itself wants width, such as a two- or three-step pipeline in a single row.
+
+Keep a top-to-bottom graph thin and its nodes short. The title of a node stays on one line in the card on a phone,
+so keep it to about 12 characters and put the detail in `subtitle` or in the node's `detail`. A node with more than
+six children of its own reads as a wall on a phone: group its children by `group`, or split the graph into one for
+the outline and one for the crowded part. A step of the walkthrough points at one to three nodes, so each step is
+one thing to look at rather than the whole graph again.
+
 In UI v15, a graph edge can have a `label` up to 40 characters and a semantic `tone`. Use up to 20 `steps` to
 walk through the same graph. Each step has a `title` (1–120 characters), optional `detail` (up to 500 characters),
 up to 60 distinct node IDs, and up to 120 distinct directed `{from, to}` edges. Each listed node and edge must

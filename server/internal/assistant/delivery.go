@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -155,9 +156,9 @@ func (s *Service) writeTaskDelivery(ctx context.Context, id string, d TodoDelive
 // closes it. "merged" is the default; "live" matches legacy assistant.done_needs_delivery=true; "off" disables the
 // gate (legacy assistant.done_needs_delivery=false).
 const (
-	deliveryGateOff    = "off"
-	deliveryGateMerged = "merged"
-	deliveryGateLive   = "live"
+	deliveryGateOff    = taskapp.DeliveryGateOff
+	deliveryGateMerged = taskapp.DeliveryGateMerged
+	deliveryGateLive   = taskapp.DeliveryGateLive
 )
 
 var deliveryGates = []string{deliveryGateOff, deliveryGateMerged, deliveryGateLive}
@@ -165,16 +166,7 @@ var deliveryGates = []string{deliveryGateOff, deliveryGateMerged, deliveryGateLi
 // deliveryGateOf resolves the effective delivery closeout tier from v, preserving backward compatibility with the
 // legacy boolean done_needs_delivery setting (true -> live, explicit false -> off, both unset -> merged).
 func deliveryGateOf(v Settings) string {
-	if v.DeliveryGate != nil && slices.Contains(deliveryGates, *v.DeliveryGate) {
-		return *v.DeliveryGate
-	}
-	if v.DoneNeedsDelivery != nil {
-		if *v.DoneNeedsDelivery {
-			return deliveryGateLive
-		}
-		return deliveryGateOff
-	}
-	return deliveryGateMerged
+	return taskapp.DeliveryFloor(v.DeliveryGate, v.DoneNeedsDelivery)
 }
 
 // deliveryGate is the effective delivery closeout gate (off, merged or live; merged by default).

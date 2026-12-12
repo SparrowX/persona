@@ -4,6 +4,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../i18n";
 import { Icon } from "../../../ui/icons";
+import { entryVariantLabelFor } from "./EntryPresentationControls";
 import { MAX_ATOMIC_PATCH_OPS, type CopyDiffItem, type CopyScopeDiffPlan } from "./scope-diff";
 import { scopeLabelFor } from "./useWorkbenchNavigation";
 
@@ -15,33 +16,7 @@ export interface CopyDiffDialogProps {
 }
 
 function formatEntryVariantLabel(entryId: string | undefined, value: string): string {
-  if (entryId === "core/composer.context-meter") {
-    if (value === "bar") return t("settings-ui-layout.entry_var_context_bar");
-    if (value === "ring") return t("settings-ui-layout.entry_var_context_ring");
-    if (value === "percent") return t("settings-ui-layout.entry_var_context_percent");
-  }
-  if (entryId === "core/composer.model") {
-    if (value === "full") return t("settings-ui-layout.entry_var_model_full");
-    if (value === "compact") return t("settings-ui-layout.entry_var_model_compact");
-  }
-  if (entryId === "core/composer.permission-mode") {
-    if (value === "label") return t("settings-ui-layout.entry_var_permission_label");
-    if (value === "compact") return t("settings-ui-layout.entry_var_permission_compact");
-  }
-  if (entryId === "core/composer.status-quota") {
-    if (value === "summary") return t("settings-ui-layout.entry_var_quota_summary");
-    if (value === "percent") return t("settings-ui-layout.entry_var_quota_percent");
-  }
-  if (entryId === "core/composer.status-source") {
-    if (value === "label") return t("settings-ui-layout.entry_var_source_label");
-    if (value === "icon") return t("settings-ui-layout.entry_var_source_icon");
-  }
-  if (entryId === "core/composer.status-workspace") {
-    if (value === "workspace-branch") return t("settings-ui-layout.entry_var_workspace_full");
-    if (value === "branch") return t("settings-ui-layout.entry_var_workspace_branch");
-    if (value === "compact") return t("settings-ui-layout.entry_var_workspace_compact");
-  }
-  return value;
+  return entryId ? entryVariantLabelFor(entryId, value) : value;
 }
 
 function formatLeafValue(leaf: CopyDiffItem["leaf"], value: string | undefined, entryId?: string): string {

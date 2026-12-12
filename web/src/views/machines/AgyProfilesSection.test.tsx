@@ -1,0 +1,294 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.hoisted(() => {
+  const kept = new Map<string, string>();
+  const g = globalThis as unknown as { localStorage: Pick<Storage, "getItem" | "setItem" | "removeItem"> };
+  g.localStorage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) };
+});
+
+import { AgyProfilesSection } from "./AgyProfilesSection";
+import type { AgyProfilesResponse } from "../../lib/agy-profiles";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const poolBtn = (h: HTMLElement, m: string) => h.querySelector<HTMLButtonElement>(`button[data-pool-mode="${m}"]`);
+const addBtn = (h: HTMLElement) => h.querySelector<HTMLButtonElement>("button[data-add]");
+const removeBtn = (h: HTMLElement) => h.querySelector<HTMLButtonElement>("button[data-remove]");
+const dialogEl = () => document.body.querySelector<HTMLDivElement>('[role="dialog"]');
+const confirmInDialog = (selector: string) => document.body.querySelector<HTMLButtonElement>(`[role="dialog"] button${selector}`);
+
+let capturedPostBody: unknown;
+let capturedPatchBody: unknown;
+let capturedDeleteId: string | null = null;
+let defaultProfiles: AgyProfilesResponse = {
+  profiles: [
+    { launcher: "agy", enabled: true, signed_in: true, isolation_mode: "keychain" },
+    {
+      id: "work",
+      display_name: "Work account",
+      launcher: "agy@work",
+      enabled: true,
+      signed_in: true,
+      isolation_mode: "file",
+      active_sessions: 2,
+      gemini_5h: 72,
+      claude_gpt_5h: 15,
+      headless_login_command: "personad node agy-profile login work --no-browser",
+      login_command: "personad node agy-profile login work",
+    },
+  ],
+  pool_mode: "explicit",
+};
+
+const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
+
+/** Parse a querystring from a request path that may be absolute or relative. */
+function readQuery(path: string): URLSearchParams {
+  try { return new URL(path).searchParams; } catch { return new URLSearchParams(path.split("?", 2)[1] ?? ""); }
+}
+
+function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const path = String(input);
+  const verb = init?.method ?? "GET";
+  if (verb === "GET") return Promise.resolve(json(defaultProfiles));
+  const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+  if (verb === "POST" && path.includes("/agy-profiles")) {
+    capturedPostBody = body;
+    const input_ = body as { id: string; display_name?: string };
+    return Promise.resolve(json({
+      ...defaultProfiles,
+      profiles: [
+        ...defaultProfiles.profiles,
+        {
+          id: input_.id,
+          display_name: input_.display_name,
+          launcher: `agy@${input_.id}`,
+          enabled: true,
+          signed_in: false,
+          isolation_mode: "file",
+          headless_login_command: `personad node agy-profile login ${input_.id} --no-browser`,
+          login_command: `personad node agy-profile login ${input_.id}`,
+        },
+      ],
+    }));
+  }
+  if (verb === "PATCH") {
+    capturedPatchBody = body;
+    const change = body as { id?: string; enabled?: boolean; pool_mode?: string; confirm_non_isolated?: boolean };
+    const next = JSON.parse(JSON.stringify(defaultProfiles)) as typeof defaultProfiles;
+    if (change.pool_mode) next.pool_mode = change.pool_mode as "explicit" | "auto_fallback" | "pooled";
+    if (change.id && typeof change.enabled === "boolean") {
+      const target = next.profiles.find((p) => p.id === change.id);
+      if (target) target.enabled = change.enabled;
+    }
+    return Promise.resolve(json(next));
+  }
+  if (verb === "DELETE") {
+    const q = readQuery(path);
+    capturedDeleteId = q.get("id");
+    const id = capturedDeleteId;
+    const next = { ...defaultProfiles, profiles: defaultProfiles.profiles.filter((p) => p.id !== id) };
+    return Promise.resolve(json(next));
+  }
+  return Promise.resolve(json({ error: "unexpected" }, 500));
+}
+
+let host: HTMLDivElement;
+let root: Root;
+const flush = async () => {
+  for (let i = 0; i < 8; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+};
+
+beforeEach(() => {
+  defaultProfiles = {
+    profiles: [
+      { launcher: "agy", enabled: true, signed_in: true, isolation_mode: "keychain" },
+      {
+        id: "work",
+        display_name: "Work account",
+        launcher: "agy@work",
+        enabled: true,
+        signed_in: true,
+        isolation_mode: "file",
+        active_sessions: 2,
+        gemini_5h: 72,
+        claude_gpt_5h: 15,
+        headless_login_command: "personad node agy-profile login work --no-browser",
+        login_command: "personad node agy-profile login work",
+      },
+    ],
+    pool_mode: "explicit",
+  };
+  capturedPostBody = undefined;
+  capturedPatchBody = undefined;
+  capturedDeleteId = null;
+  vi.stubGlobal("fetch", vi.fn(async (input, init) => { return hub(input, init); }));
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  document.querySelectorAll("[role='dialog']").forEach((el) => el.remove());
+  vi.unstubAllGlobals();
+});
+
+describe("AgyProfilesSection", () => {
+  it("renders row metadata for the default and managed profile", async () => {
+    act(() => root.render(<AgyProfilesSection mid="m1" heading={<h3>Agy</h3>} />));
+    await flush();
+    expect(host.textContent).toMatch(/Work account/);
+    expect(host.textContent).toMatch(/72%/);
+    expect(host.textContent).toMatch(/15%/);
+    expect(host.textContent).toMatch(/agy@work/);
+  });
+
+  it("shows scheduling modes plus add button", async () => {
+    act(() => root.render(<AgyProfilesSection mid="m1" heading={<h3>Agy</h3>} />));
+    await flush();
+    expect(poolBtn(host, "explicit")).not.toBeNull();
+    expect(poolBtn(host, "auto_fallback")).not.toBeNull();
+    expect(poolBtn(host, "pooled")).not.toBeNull();
+    expect(addBtn(host)).not.toBeNull();
+  });
+
+  it("shows only the add button when no managed profile exists and mode is explicit", async () => {
+    defaultProfiles = {
+      profiles: [{ launcher: "agy", enabled: true, signed_in: true, isolation_mode: "keychain" }],
+      pool_mode: "explicit",
+    };
+    act(() => root.render(<AgyProfilesSection mid="m1" heading={<h3>Agy</h3>} />));
+    await flush();
+    expect(host.querySelector("ul.divide-y")).toBeNull();
+    expect(host.querySelector('[data-pool-mode]')).toBeNull();
+    expect(addBtn(host)).not.toBeNull();
+  });
+
+  it("opens the cross-account confirm dialog then PATCHes with confirm_non_isolated=true", async () => {
+    act(() => root.render(<AgyProfilesSection mid="m1" heading={<h3>Agy</h3>} />));
+    await flush();
+    const btn = poolBtn(host, "pooled");
+    expect(btn).not.toBeNull();
+    act(() => btn!.click());
+    await flush();
+    expect(dialogEl()).not.toBeNull();
+    const confirmBtn = confirmInDialog("[data-cross-confirm]");
+    expect(confirmBtn).not.toBeNull();
+    capturedPatchBody = undefined;
+    act(() => confirmBtn!.click());
+    await flush();
+    expect(capturedPatchBody).toMatchObject({ pool_mode: "pooled", confirm_non_isolated: true });
+  });
+
+  it("skips confirmation when switching back to explicit", async () => {
+    defaultProfiles = { ...defaultProfiles, pool_mode: "pooled" };
+    act(() => root.render(<AgyProfilesSection mid="m1" heading={<h3>Agy</h3>} />));
+    await flush();
+    const btn = poolBtn(host, "explicit");
+    expect(btn).not.toBeNull();
+    capturedPatchBody = undefined;
+    act(() => btn!.click());
+    await flush();
+    expect(capturedPatchBody).toMatchObject({ pool_mode: "explicit" });
+    expect(capturedPatchBody).not.toMatchObject({ confirm_non_isolated: true });
+    expect(dialogEl()).toBeNull();
+  });
+
+  it("renders an orange duplicate binding warning when a profile has duplicate_of", async () => {
+    defaultProfiles = {
+      profiles: [
+        { launcher: "agy", enabled: true, signed_in: true, isolation_mode: "keychain" },
+        {
+          id: "work",
+          display_name: "Work account",
+          launcher: "agy@work",
+          enabled: true,
+          signed_in: true,
+          isolation_mode: "file",
+          duplicate_of: "agy@shared",
+        },
+      ],
+      pool_mode: "explicit",
+    };
+    act(() => root.render(<AgyProfilesSection mid="m1" heading={<h3>Agy</h3>} />));
+    await flush();
+    const el = host.querySelector<HTMLElement>("[data-duplicate-binding]");
+    expect(el).not.toBeNull();
+    expect(el!.textContent).toMatch(/shared/);
+    // orange via text-orange / bg-orange-tint 之类的 utility：存在即可
+    expect(el!.classList.toString()).toMatch(/orange/);
+  });
+
+  it("cross-account risk card and confirm dialog both surface the ToS abuse warning", async () => {
+    act(() => root.render(<AgyProfilesSection mid="m1" heading={<h3>Agy</h3>} />));
+    await flush();
+    const card = host.querySelector<HTMLElement>("[data-agy-cross-account-risk]");
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toMatch(/terms|abuse|quota|订阅|违规|滥用|限额/i);
+    const btn = poolBtn(host, "pooled");
+    expect(btn).not.toBeNull();
+    act(() => btn!.click());
+    await flush();
+    const dialog = dialogEl();
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toMatch(/terms|abuse|quota|订阅|违规|滥用|限额/i);
+  });
+
+  it("add button opens the wizard dialog", async () => {
+    act(() => root.render(<AgyProfilesSection mid="m1" heading={<h3>Agy</h3>} />));
+    await flush();
+    act(() => addBtn(host)!.click());
+    await flush();
+    expect(dialogEl()).not.toBeNull();
+    expect(document.body.querySelector('input[data-add-id]')).not.toBeNull();
+    expect(document.body.querySelector('input[data-add-name]')).not.toBeNull();
+  });
+
+  it("wizard submit issues a POST to create the profile", async () => {
+    act(() => root.render(<AgyProfilesSection mid="m1" heading={<h3>Agy</h3>} />));
+    await flush();
+    act(() => addBtn(host)!.click());
+    await flush();
+    const idInput = document.body.querySelector<HTMLInputElement>("input[data-add-id]");
+    const nameInput = document.body.querySelector<HTMLInputElement>("input[data-add-name]");
+    expect(idInput).not.toBeNull();
+    expect(nameInput).not.toBeNull();
+    const setField = (el: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    act(() => {
+      setField(idInput!, "new");
+      setField(nameInput!, "New account");
+    });
+    await flush();
+    const form = document.body.querySelector<HTMLFormElement>("form");
+    expect(form).not.toBeNull();
+    const submit = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.type === "submit");
+    expect(submit).not.toBeNull();
+    capturedPostBody = undefined;
+    // force disabled off — jsdom sometimes 不把 React valid 变更同步到 DOM disabled 属性
+    (submit as unknown as HTMLButtonElement).disabled = false;
+    act(() => submit!.click());
+    expect(capturedPostBody).toMatchObject({ id: "new", display_name: "New account" });
+  });
+
+  it("deletes a managed profile after the confirm dialog", async () => {
+    act(() => root.render(<AgyProfilesSection mid="m1" heading={<h3>Agy</h3>} />));
+    await flush();
+    act(() => removeBtn(host)!.click());
+    await flush();
+    expect(dialogEl()).not.toBeNull();
+    const confirmBtn = confirmInDialog("[data-remove-confirm]");
+    expect(confirmBtn).not.toBeNull();
+    capturedDeleteId = null;
+    act(() => confirmBtn!.click());
+    await flush();
+    expect(capturedDeleteId).toBe("work");
+  });
+});

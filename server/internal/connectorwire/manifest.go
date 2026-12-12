@@ -45,9 +45,10 @@ const (
 	// authorize remain refused.
 	CapInboxVisibility Capability = "inbox_visibility" // (none)
 	// History import (docs/protocol/connector-protocol.md "History"): CapHistory needs CapArchive, CapHistoryAnchors
-	// needs CapHistory.
-	CapHistory        Capability = "history"         // History
-	CapHistoryAnchors Capability = "history_anchors" // HistoryAnchorsReader
+	// needs CapHistory, and CapHistoryLocalAnchors needs CapHistoryAnchors.
+	CapHistory             Capability = "history"               // History
+	CapHistoryAnchors      Capability = "history_anchors"       // HistoryAnchorsReader
+	CapHistoryLocalAnchors Capability = "history_local_anchors" // (none: promises fill="local" local-only anchor seed over history.anchors)
 	// CapOutboundSend declares that a connector participates in owner-approved outbound sends
 	// (connector.outbound.prepare + connector.outbound.send).
 	CapOutboundSend Capability = "outbound_send" // OutboundSender

@@ -5,8 +5,9 @@ import Testing
 
 /// The same whole-round renderer is compiled into iOS, iPadOS and macOS.
 @MainActor struct ChatSupervisionLinesTests {
-    private func item(_ seq: Int, role: String = "assistant", kind: ItemKind = .text, text: String = "Synthetic answer") -> Item {
-        Item(id: "synthetic-\(seq)#0", seq: seq, role: role, kind: kind, text: text)
+    private func item(_ seq: Int, role: String = "assistant", kind: ItemKind = .text, text: String = "Synthetic answer",
+                      error: Bool? = nil) -> Item {
+        Item(id: "synthetic-\(seq)#0", seq: seq, role: role, kind: kind, text: text, isError: error)
     }
     private func input(_ seq: Int = 1, level: String? = "triage") -> Item {
         var value = item(seq, role: "user", text: "Complete synthetic supervision input")
@@ -437,7 +438,7 @@ import Testing
         #expect(baseline.count == 2)
     }
 
-    @Test func enabledRoleCallsAreSiblingsOfSupervisionAndCollapsedOrdinaryWork() {
+    @Test func aSpawnedChildIsItsOwnCardWhileDispatchAttemptsStayInTheWorkFold() {
         let role = tool(4, "mcp__persona__task_spawn", ["tier": .string("@review")])
         let ordinary = tool(5, "Read")
         let otherRole = tool(6, "agent_start", ["tier": .string("audit")])
@@ -451,20 +452,25 @@ import Testing
         #expect(enabled.compactMap { line -> String? in
             if case .collaboration(let activity) = line.content { return activity.handle }
             return nil
-        } == ["review", "audit"])
+        } == ["review"], "only the successful spawn is a card; the Agent start stays in the fold")
         guard let workIndex = enabled.firstIndex(where: { if case .work = $0.content { return true } else { return false } }),
               case .work(let workID, let steps, _, _, _) = enabled[workIndex].content else {
             Issue.record("Expected collapsed ordinary work")
             return
         }
-        #expect(steps.map(\.id) == [ToolStep.call(ToolCall(use: ordinary)).id])
+        #expect(steps.map(\.id).contains(ToolStep.call(ToolCall(use: otherRole)).id))
         #expect(enabled[workIndex - 1].holds(role.id))
         #expect(enabled[workIndex - 1].holds(result.id))
-        #expect(enabled[workIndex + 1].holds(otherRole.id))
 
         let opened = ChatLines(openWork: [workID], collaborationRoles: true, foldSupervision: true).build(blocks, live: nil)
         #expect(opened.filter { $0.holds(role.id) }.count == 1)
-        #expect(opened.contains { if case .workStep = $0.content { return true } else { return false } })
+        // The attempt inside the open fold is drawn as the role's quiet row, not an ordinary tool row.
+        let traces = opened.compactMap(\.collaborationTrace)
+        #expect(traces.map(\.handle) == ["audit"])
+        #expect(opened.contains { line in
+            if case .workStep = line.content { return line.collaborationTrace == nil }
+            return false
+        })
 
         let disabled = ChatLines(openWork: [], foldSupervision: true).build(blocks, live: nil)
         #expect(disabled.allSatisfy { if case .collaboration = $0.content { return false } else { return true } })
@@ -474,6 +480,41 @@ import Testing
             }
             return false
         })
+    }
+
+    @Test func failedSpawnsAndPlansStayInTheWorkFold() {
+        let spawn = tool(1, "mcp__persona__task_spawn", ["tier": .string("review")])
+        var failed = item(2, role: "user", kind: .toolResult, text: "launcher unavailable", error: true)
+        failed.toolUseID = spawn.toolUseID
+        let plan = tool(3, "task_plan", ["tasks": .array([.object(["tier": .string("review"), "title": .string("Check")])])])
+        var planned = item(4, role: "user", kind: .toolResult, text: #"{"plan":{"tasks":[{"resolved":{"preset":"review"}}]}}"#)
+        planned.toolUseID = plan.toolUseID
+        let blocks = ChatStore.rebuild([item(0, role: "user"), spawn, failed, plan, planned], settled: nil).blocks
+        let lines = ChatLines(openWork: [], collaborationRoles: true, foldSupervision: true).build(blocks, live: nil)
+        #expect(lines.allSatisfy { if case .collaboration = $0.content { return false } else { return true } })
+        guard let work = lines.first(where: { if case .work = $0.content { return true } else { return false } }),
+              case .work(let id, let steps, _, _, _) = work.content else {
+            Issue.record("Expected the attempts in the work line")
+            return
+        }
+        #expect(steps.count == 2)
+        let opened = ChatLines(openWork: [id], collaborationRoles: true, foldSupervision: true).build(blocks, live: nil)
+        #expect(Set(opened.compactMap { $0.collaborationTrace?.handle }.compactMap { $0 }) == ["review"])
+    }
+
+    @Test func roleLabelsPreferTheRecordedNameThenTheCatalogThenTheHandle() throws {
+        let call = ToolCall(use: tool(1, "mcp__persona__task_spawn", ["tier": .string("@review")]))
+        let recorded = CollaborationCall(call, handle: "review")
+        #expect(recorded.displayName(catalog: nil) == "@review")
+        let catalog = try JSON.decoder.decode(ModelRoles.self, from: Data(#"""
+        {"revision":1,"roles":{"review":{"display_name":"Code Reviewer"}}}
+        """#.utf8))
+        #expect(recorded.displayName(catalog: catalog) == "Code Reviewer")
+        let receipt = #"{"session_id":"s1","launch":{"preset":"review","preset_display_name":"Night Reviewer"}}"#
+        var spawned = call
+        spawned.result = item(2, role: "user", kind: .toolResult, text: receipt)
+        #expect(CollaborationCall(spawned, handle: "review").displayName(catalog: catalog) == "Night Reviewer")
+        #expect(CollaborationCall(spawned, handle: "").receipt?.launch?.presetDisplayName == "Night Reviewer")
     }
 
     @Test func onlyPersonaDispatchCallsWithRoleArgumentsBecomeCollaborationRows() {

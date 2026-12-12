@@ -29,7 +29,7 @@ func (c *Component) CandidateLauncherHealth(ctx context.Context, machine, launch
 	if bad && health.Kind != ErrKindUsageLimit {
 		return health, true
 	}
-	if launcher == "agy" || health.Agent == "agy" {
+	if proto.IsAgyAccountLauncher(launcher) || health.Agent == "agy" {
 		return health, false
 	}
 	now := time.Now()
@@ -78,7 +78,7 @@ type AccountQuotaLimit struct {
 }
 
 func accountQuotaEvidence(s *proto.Session, now time.Time) bool {
-	return s.Agent != "agy" && s.Launcher != "agy" && s.QuotaScope() != "" && s.TurnErrorKind == proto.TurnErrorUsageLimit && s.TurnError != "" &&
+	return s.Agent != "agy" && !proto.IsAgyAccountLauncher(s.Launcher) && s.QuotaScope() != "" && s.TurnErrorKind == proto.TurnErrorUsageLimit && s.TurnError != "" &&
 		s.TurnErrorResetsAt != nil && s.TurnErrorResetsAt.After(now) && s.TurnErrorResetsAt.Sub(now) <= HealthLimitMax
 }
 

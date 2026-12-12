@@ -26,9 +26,11 @@ import (
 //   - careful (the remote default): 2–6 s skewed to the short end with an occasional 10–20 s, batches of 40–120 calls,
 //     3–15 minute rests, a 30–90 minute rest every 2–4 hours, one or two quiet periods of 1–3 hours a day drawn
 //     afresh each day, and 6–15 s between images.
-//   - local: a faster bounded read for local-only history pages that do not hit a remote rate-limited API: 0.1–0.3 s
-//     skewed to the short end, batches of 300–600 calls, 6–18 s rests, no long rest or quiet period, and a default
-//     page limit of 100. STOP, source pace hints, slow-response backoff and the disk gate still apply unchanged.
+//   - local: a faster bounded read for local-only history pages that do not hit a remote rate-limited API: 0.08–0.22 s
+//     skewed to the short end, batches of 500–1000 calls, 3–9 s rests, no long rest or quiet period, default page
+//     limit of 200 (connectorwire.HistoryMost), and bounded local slow-response backoff (3 s slow floor, 15 s
+//     very-slow threshold, 5 s interval cap, 10–30 s repeated-slow rest, 30 s very-slow rest, and no very_slow_twice
+//     STOP). STOP, source pace hints, and the disk gate still apply unchanged.
 //
 // All three move to another chat every 20–200 pages. Only one request is ever in flight.
 
@@ -37,20 +39,25 @@ const (
 	historyProfileCareful  = "careful"
 	historyProfileLocal    = "local"
 
-	historySlowFloor = 2 * time.Second // a call is slow above max(3 × its baseline, this)
-	// VerySlow: a call is very slow above this, whatever its baseline (kept well under the 8 s a
+	historySlowFloor = 2 * time.Second // remote default: a call is slow above max(3 × its baseline, this)
+	// VerySlow: remote default: a call is very slow above this, whatever its baseline (kept well under the 8 s a
 	// source's own main-queue timeout trips at); an image download above max(3 × its baseline, this), since an image's
 	// baseline is higher by nature.
 	VerySlow             = 5 * time.Second
-	historyIntervalCap   = time.Minute      // slowing down never waits longer than this between calls
+	historyIntervalCap   = time.Minute      // remote default: slowing down never waits longer than this between calls
 	historyBaselineCalls = 20               // the baseline is the median of a day's first 20 calls of a method
 	historySlowWindow    = 20               // three slow calls among the last 20: a rest, then the slowest pace
 	historySlowRest      = 3                // (that three)
 	historyNormalRun     = 50               // then every 50 normal calls in a row: back towards the default
-	historyVerySlowRest  = 30 * time.Minute // a very slow call: a rest this long
-	historyVerySlowWatch = 30 * time.Minute // and a second one this soon after the rest: stop
+	historyVerySlowRest  = 30 * time.Minute // remote default: a very slow call rests this long
+	historyVerySlowWatch = 30 * time.Minute // remote default: a second very slow call this soon after the rest stops
 	historySlowStart     = 2 * time.Hour    // kb_history_resume with slow: the slowest pace this long, from its first call
 	historyImageMethod   = "archive_media"
+
+	historyLocalSlowFloor    = 3 * time.Second  // local default: slow above max(3 × baseline, this)
+	historyLocalVerySlow     = 15 * time.Second // local default: very slow above this
+	historyLocalIntervalCap  = 5 * time.Second  // local default: slowing down never waits longer than this between calls
+	historyLocalVerySlowRest = 30 * time.Second // local default: a very slow call rests this long (no very_slow_twice STOP)
 )
 
 // historyPace is a profile with a source's overrides.
@@ -69,30 +76,79 @@ type historyPace struct {
 	SwitchPages   assistantwire.KBRange // pages in a chat before another
 	ImageInterval assistantwire.KBRange // seconds
 	PageLimit     int
+	IntervalCap   time.Duration         // slowest interval cap when slowing down (unless the drawn base interval is larger)
+	SlowFloor     time.Duration         // a call is slow above max(3 × baseline, SlowFloor)
+	VerySlow      time.Duration         // a non-image call is very slow above this; images above max(3 × baseline, VerySlow)
+	SlowRest      assistantwire.KBRange // seconds; rest after repeated slow calls
+	VerySlowRest  time.Duration         // rest after one very slow call
+	VerySlowWatch time.Duration         // watch window after VerySlowRest before a second very slow call stops (0: disabled)
 }
 
 // historyPageLimit is the page size asked for on remote reads unless a source's settings say (a hint: sources cap it,
 // one at 5). historyLocalPageLimit is the default for local-only archive.history reads (bounded by connectorwire.HistoryMost).
 const (
 	historyPageLimit      = 50
-	historyLocalPageLimit = 100
+	historyLocalPageLimit = connectorwire.HistoryMost
 )
 
 func historyProfile(name string) historyPace {
 	if name == historyProfileStandard {
 		return historyPace{Profile: name, Interval: historyRange(3, 8), Skew: 1, Batch: historyRange(50, 150), Rest: historyRange(2, 10),
-			SwitchPages: historyRange(20, 200), ImageInterval: historyRange(3, 8), PageLimit: historyPageLimit}
+			SwitchPages: historyRange(20, 200), ImageInterval: historyRange(3, 8), PageLimit: historyPageLimit,
+			IntervalCap: historyIntervalCap, SlowFloor: historySlowFloor, VerySlow: VerySlow,
+			SlowRest: historyRange(600, 1200), VerySlowRest: historyVerySlowRest, VerySlowWatch: historyVerySlowWatch}
 	}
 	if name == historyProfileLocal {
-		return historyPace{Profile: name, Interval: historyRange(0.1, 0.3), Skew: 1.5, Batch: historyRange(300, 600), Rest: historyRange(0.1, 0.3),
-			SwitchPages: historyRange(20, 200), ImageInterval: historyRange(1, 3), PageLimit: historyLocalPageLimit}
+		return historyPace{Profile: name, Interval: historyRange(0.08, 0.22), Skew: 1.5, Batch: historyRange(500, 1000), Rest: historyRange(0.05, 0.15),
+			SwitchPages: historyRange(20, 200), ImageInterval: historyRange(1, 3), PageLimit: historyLocalPageLimit,
+			IntervalCap: historyLocalIntervalCap, SlowFloor: historyLocalSlowFloor, VerySlow: historyLocalVerySlow,
+			SlowRest: historyRange(10, 30), VerySlowRest: historyLocalVerySlowRest, VerySlowWatch: 0}
 	}
 	return historyPace{Profile: historyProfileCareful, Interval: historyRange(2, 6), Skew: 2, LongInterval: historyRange(10, 20), LongChance: 0.05,
 		Batch: historyRange(40, 120), Rest: historyRange(3, 15), LongRestEvery: historyRange(2, 4), LongRest: historyRange(30, 90), QuietPerDay: historyRange(1, 2), QuietHours: historyRange(1, 3),
-		SwitchPages: historyRange(20, 200), ImageInterval: historyRange(6, 15), PageLimit: historyPageLimit}
+		SwitchPages: historyRange(20, 200), ImageInterval: historyRange(6, 15), PageLimit: historyPageLimit,
+		IntervalCap: historyIntervalCap, SlowFloor: historySlowFloor, VerySlow: VerySlow,
+		SlowRest: historyRange(600, 1200), VerySlowRest: historyVerySlowRest, VerySlowWatch: historyVerySlowWatch}
 }
 
 func historyRange(a, b float64) assistantwire.KBRange { return assistantwire.KBRange{a, b} }
+
+// normalizeHistoryPace fills unset slow-backoff fields on hand-constructed historyPace literals with the legacy remote
+// defaults. Once any slow-backoff field is populated, VerySlowWatch == 0 explicitly disables very_slow_twice stops.
+func normalizeHistoryPace(p historyPace) historyPace {
+	legacyDefaults := p.IntervalCap == 0 && p.SlowFloor == 0 && p.VerySlow == 0 &&
+		p.SlowRest == (assistantwire.KBRange{}) && p.VerySlowRest == 0 && p.VerySlowWatch == 0
+	if p.IntervalCap <= 0 {
+		p.IntervalCap = historyIntervalCap
+	}
+	if p.SlowFloor <= 0 {
+		p.SlowFloor = historySlowFloor
+	}
+	if p.VerySlow <= 0 {
+		p.VerySlow = VerySlow
+	}
+	if p.SlowRest[1] <= 0 {
+		p.SlowRest = historyRange(600, 1200)
+	}
+	if p.VerySlowRest <= 0 {
+		p.VerySlowRest = historyVerySlowRest
+	}
+	if legacyDefaults {
+		p.VerySlowWatch = historyVerySlowWatch
+	} else if p.VerySlowWatch < 0 {
+		p.VerySlowWatch = 0
+	}
+	return p
+}
+
+// historyRestArg formats a rest or watch duration for historyReason args: minutes when at least one minute, or
+// whole seconds (at least 1) for sub-minute rests so logs never report "0" minutes.
+func historyRestArg(d time.Duration) (string, string) {
+	if d >= time.Minute {
+		return "minutes", strconv.Itoa(int(d.Minutes()))
+	}
+	return "seconds", strconv.Itoa(max(1, int(math.Round(d.Seconds()))))
+}
 
 // localPaceFor builds the local-track pace for archive.history calls when fill is "local". When the source configures
 // a remote profile (empty, careful or standard), remote interval/rest/quiet overrides stay on the remote track while
@@ -185,6 +241,7 @@ func newHistoryPacer(p historyPace, rng *rand.Rand, zone *time.Location, now, sl
 	if zone == nil {
 		zone = time.UTC
 	}
+	p = normalizeHistoryPace(p)
 	pc := &historyPacer{pace: p, rng: rng, zone: zone, mult: 1, samples: map[string][]time.Duration{}, baseline: map[string]time.Duration{}}
 	pc.batchLeft = pc.drawInt(p.Batch)
 	pc.scheduleLongRest(now)
@@ -212,7 +269,7 @@ func historySeconds(f float64) time.Duration { return time.Duration(f * float64(
 // maxMult is the multiplier that makes the longest interval the cap: the slowest pace.
 func (pc *historyPacer) maxMult() float64 {
 	if most := pc.pace.Interval[1]; most > 0 {
-		return max(1, historyIntervalCap.Seconds()/most)
+		return max(1, pc.pace.IntervalCap.Seconds()/most)
 	}
 	return 1
 }
@@ -243,7 +300,7 @@ func (pc *historyPacer) interval(image bool, now time.Time) time.Duration {
 		base = p.Interval[0] + (p.Interval[1]-p.Interval[0])*u
 	}
 	m := max(pc.mult, pc.floor(now))
-	limit := max(historyIntervalCap, historySeconds(base))
+	limit := max(pc.pace.IntervalCap, historySeconds(base))
 	return min(historySeconds(base*m), limit)
 }
 
@@ -320,10 +377,10 @@ func (pc *historyPacer) observe(method string, d time.Duration, now time.Time) h
 		}
 	}
 	base := pc.baseline[method]
-	slowAt := max(3*base, historySlowFloor)
-	verySlowAt := VerySlow
+	slowAt := max(3*base, pc.pace.SlowFloor)
+	verySlowAt := pc.pace.VerySlow
 	if method == historyImageMethod {
-		verySlowAt = max(3*base, VerySlow)
+		verySlowAt = max(3*base, pc.pace.VerySlow)
 	}
 	ms := func(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 	var v historyVerdict
@@ -337,23 +394,30 @@ func (pc *historyPacer) observe(method string, d time.Duration, now time.Time) h
 	switch {
 	case v.verySlow:
 		pc.normal = 0
-		if now.Before(pc.watchUntil) {
-			v.stop = NewReason("very_slow_twice", "minutes", strconv.Itoa(int(historyVerySlowWatch.Minutes())), "method", method, "ms", ms(d))
+		if pc.pace.VerySlowWatch > 0 && now.Before(pc.watchUntil) {
+			unit, val := historyRestArg(pc.pace.VerySlowWatch)
+			v.stop = NewReason("very_slow_twice", unit, val, "method", method, "ms", ms(d))
 			return v
 		}
-		v.rest = historyVerySlowRest
-		pc.watchUntil = now.Add(historyVerySlowRest + historyVerySlowWatch)
+		v.rest = pc.pace.VerySlowRest
+		if pc.pace.VerySlowWatch > 0 {
+			pc.watchUntil = now.Add(pc.pace.VerySlowRest + pc.pace.VerySlowWatch)
+		} else {
+			pc.watchUntil = time.Time{}
+		}
 		pc.mult = max(pc.mult*2, floor)
 		pc.mult = min(pc.mult, pc.maxMult())
-		v.note = NewReason("very_slow", "method", method, "ms", ms(d), "limit", ms(verySlowAt), "minutes", strconv.Itoa(int(v.rest.Minutes())))
+		unit, val := historyRestArg(v.rest)
+		v.note = NewReason("very_slow", "method", method, "ms", ms(d), "limit", ms(verySlowAt), unit, val)
 	case v.slow:
 		pc.normal = 0
 		if countTrue(pc.recent) >= historySlowRest {
-			v.rest = time.Duration((10 + 10*pc.rng.Float64()) * float64(time.Minute))
+			v.rest = historySeconds(pc.draw(pc.pace.SlowRest))
 			pc.mult = pc.maxMult()
 			pc.recent = nil
+			unit, val := historyRestArg(v.rest)
 			v.note = NewReason("slow_repeated", "count", strconv.Itoa(historySlowRest), "of", strconv.Itoa(historySlowWindow), "method", method,
-				"ms", ms(d), "minutes", strconv.Itoa(int(v.rest.Minutes())))
+				"ms", ms(d), unit, val)
 		} else {
 			pc.mult = min(max(pc.mult*2, floor), pc.maxMult())
 			v.note = NewReason("slow", "method", method, "ms", ms(d), "limit", ms(slowAt), "mult", strconv.FormatFloat(pc.mult, 'f', 1, 64))
@@ -410,7 +474,12 @@ func (pc *historyPacer) restore(ps historyPaceState, now time.Time) {
 	if ps.Mult > 0 {
 		pc.mult = min(max(ps.Mult, pc.mult), pc.maxMult())
 	}
-	pc.recent, pc.normal, pc.watchUntil = slices.Clone(ps.Recent), ps.Normal, ps.WatchUntil
+	pc.recent, pc.normal = slices.Clone(ps.Recent), ps.Normal
+	if pc.pace.VerySlowWatch > 0 {
+		pc.watchUntil = ps.WatchUntil
+	} else {
+		pc.watchUntil = time.Time{}
+	}
 	pc.batchLeft = ps.BatchLeft
 	if ps.NextLongRest.After(now) {
 		pc.nextLongRest = ps.NextLongRest

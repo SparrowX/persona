@@ -232,13 +232,16 @@ func (s *Service) planBriefsFromOrigin(ctx context.Context, machine, conversatio
 			origin = &o
 		}
 		rec := *origin
-		if current, ok := s.briefOfTodo(t.ReuseTodo); ok {
+		if current, ok := s.committedBriefOfTodo(t.ReuseTodo); ok {
 			if contract.changesFrom(current) != (taskContract{}) {
 				return fmt.Errorf("task %d: this to-do already has a task contract. Use task_scope to change work_mode or completion_mode", i+1)
 			}
 			rec.taskContract = taskContract{WorkMode: current.WorkModeNow, CompletionMode: current.CompletionModeNow,
 				WorkModeDeclared: current.workModeDeclared()}
 		} else {
+			if err := taskapp.ValidateDeliveryMode(s.deliveryGate(ctx), "", contract.CompletionMode); err != nil {
+				return fmt.Errorf("task %d: %w", i+1, err)
+			}
 			rec.taskContract = contract.withDefaultWorkMode(t.Readonly)
 		}
 		if t.EstimateCalibration {

@@ -8,6 +8,7 @@ import { getWorkbenchItem, SIDEBAR_PAGE_MANAGEMENT } from "../interface-layout-c
 import {
   EntryDestinationPicker,
   EntryVariantPicker,
+  EntryVisibilityPicker,
   hasEntryPresentationChoices,
 } from "./EntryPresentationControls";
 import { parseNavPagePlacementId } from "./preview/previewShared";
@@ -91,17 +92,20 @@ export function ControlFloatBar({ controller, effectiveScale }: ControlFloatBarP
   );
 
   if (isRichEntry && floatResolvedItem && floatResolvedRegion) {
+    const hasEntrySlots = (floatResolvedItem.entryChoices?.slots?.length ?? 0) > 0;
     const hasVariants = (floatResolvedItem.entryChoices?.variants?.length ?? 0) > 1;
-    const slotPeers = floatResolvedRegion.items.filter(
-      (row) =>
-        !row.item.hostProtected &&
-        (row.source === "live" || row.source === "adoptable") &&
-        row.item.id !== "core/composer.open-attachments" &&
-        row.visibility === floatResolvedItem.visibility &&
-        (row.visibility !== "pinned" || row.slot === floatResolvedItem.slot),
-    );
+    const slotPeers = hasEntrySlots
+      ? floatResolvedRegion.items.filter(
+          (row) =>
+            !row.item.hostProtected &&
+            (row.source === "live" || row.source === "adoptable") &&
+            row.item.id !== "core/composer.open-attachments" &&
+            row.visibility === floatResolvedItem.visibility &&
+            (row.visibility !== "pinned" || row.slot === floatResolvedItem.slot),
+        )
+      : [];
     const peerIdx = slotPeers.findIndex((row) => row.item.id === floatResolvedItem.item.id);
-    const showSlotStep = floatResolvedItem.visibility === "pinned" && slotPeers.length > 1 && peerIdx >= 0;
+    const showSlotStep = hasEntrySlots && floatResolvedItem.visibility === "pinned" && slotPeers.length > 1 && peerIdx >= 0;
     return createPortal(
       <div
         ref={floatBarRef}
@@ -183,7 +187,7 @@ export function ControlFloatBar({ controller, effectiveScale }: ControlFloatBarP
           </div>
         </div>
 
-        {(floatResolvedItem.entryChoices?.slots?.length ?? 0) > 0 && (
+        {hasEntrySlots ? (
           <div className="uil-float-rich-row">
             <span className="uil-float-rich-label">{t("settings-ui-layout.entry_dest_label")}</span>
             <EntryDestinationPicker
@@ -191,6 +195,17 @@ export function ControlFloatBar({ controller, effectiveScale }: ControlFloatBarP
               disabled={!entryWritable}
               surface="float"
               onSelect={(dest) => handleEntryDestinationChange(floatResolvedRegion.region, floatResolvedItem, dest)}
+            />
+          </div>
+        ) : (
+          <div className="uil-float-rich-row">
+            <span className="uil-float-rich-label">{t("settings-ui-layout.inspector_placement")}</span>
+            <EntryVisibilityPicker
+              region={floatResolvedRegion.region}
+              entry={floatResolvedItem}
+              disabled={!entryWritable}
+              surface="float"
+              onSelect={(mode) => handleVisibilityChange(floatResolvedRegion.region, floatResolvedItem, mode)}
             />
           </div>
         )}

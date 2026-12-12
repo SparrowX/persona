@@ -49,7 +49,8 @@ const NodeUsage = `  personad node --stdio     run the node protocol on stdin/st
                            --fix rewrites Persona's own generated files, and on a Mac writes ProcessType=Interactive
                            into the LaunchAgent and reloads it (docs/integrations/claude-integration.md "Self-check")
   personad node reset-uid   give this computer a new machine uid (~/.persona/machine-uid): for a virtual machine cloned
-                           with another's home directory, which hubs would take for that one (docs/server/mesh.md)`
+                           with another's home directory, which hubs would take for that one (docs/server/mesh.md)
+` + agyProfileUsage
 
 // checkNodeStdioArgs accepts what runs the node protocol on stdin/stdout: no argument (as before) or --stdio. Anything
 // else is a mistyped subcommand, which would otherwise wait on stdin without a word.

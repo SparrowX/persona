@@ -80,6 +80,99 @@ func TestAGYSessionQuotaKeepsModelAndDoesNotPoisonAccount(t *testing.T) {
 	}
 }
 
+func TestAgyProfileQuotaSurvivesMixedScopeProbeAndReplay(t *testing.T) {
+	component, _ := launcherHealthHub(t)
+	ctx := t.Context()
+	const launcher, scope = "agy@work", "agy-profile:work"
+	legacy := proto.RuntimeQuotaScope("agy", "agy")
+	now := time.Now().UTC()
+	reset := now.Add(time.Hour)
+	limited := proto.Session{Agent: "agy", Launcher: launcher, Model: "carbon", UpdatedAt: now.Add(-time.Minute),
+		TurnErrorKind: proto.TurnErrorUsageLimit, TurnError: "Individual quota reached.", TurnErrorResetsAt: &reset}
+	limited.SetQuotaScope(legacy)
+	component.RecordLauncherSessionLimit(ctx, "l4", limited)
+	limited.Model = "neon"
+	limited.SetQuotaScope(scope)
+	component.RecordLauncherSessionLimit(ctx, "l4", limited)
+	component.RecordHealth(ctx, "l4", launcher, HealthResult{Agent: "agy", Model: "carbon", Scope: scope, Ok: true, Source: HealthSourceCheck})
+	component.health.Mu.Lock()
+	component.health.Loaded = false
+	component.health.Mu.Unlock()
+	limited.SetQuotaScope(legacy)
+	component.RecordLauncherSessionLimit(ctx, "l4", limited)
+	limited.Model = "carbon"
+	component.RecordLauncherSessionLimit(ctx, "l4", limited)
+	health := healthState(component, "l4", launcher)
+	if _, blocked := health.AgyModelQuota("carbon"); blocked {
+		t.Fatal("probe did not recover carbon")
+	}
+	if _, blocked := health.AgyModelQuota("neon"); !blocked || health.QuotaScope != scope || len(health.ModelCooldowns) != 1 {
+		t.Fatalf("lost independent cooldown: %+v", health)
+	}
+	for _, model := range []string{"carbon", "neon"} {
+		component.RecordModelCapacityCooldown(ctx, "l4", launcher, legacy, model, model, "no capacity", now)
+	}
+	component.ClearModelCapacityCooldown(ctx, "l4", launcher, scope, "carbon", now)
+	if _, cooling := component.ModelCapacityCooldown(ctx, "l4", launcher, scope, "neon", now); !cooling {
+		t.Fatal("probe cleared another model's capacity cooldown")
+	}
+	if _, cooling := component.ModelCapacityCooldown(ctx, "l4", launcher, legacy, "carbon", now); cooling {
+		t.Fatal("probe did not clear the legacy capacity cooldown")
+	}
+}
+
+func TestAgyProfileReplayUsesEachModelsLastSuccess(t *testing.T) {
+	component, _ := launcherHealthHub(t)
+	ctx := t.Context()
+	const launcher = "agy@work"
+	now := time.Now().UTC()
+	limited := proto.Session{Agent: "agy", Launcher: launcher, Model: "carbon", UpdatedAt: now.Add(-4 * time.Minute),
+		TurnErrorKind: proto.TurnErrorUsageLimit, TurnError: "Individual quota reached."}
+	component.RecordLauncherSessionLimit(ctx, "l4", limited)
+	component.RecordHealth(ctx, "l4", launcher, HealthResult{Agent: "agy", Model: "CARBON", Ok: true,
+		Source: HealthSourceCheck, At: now.Add(-3 * time.Minute)})
+	sibling := limited
+	sibling.Model, sibling.UpdatedAt = "neon", now.Add(-time.Minute)
+	component.RecordLauncherSessionLimit(ctx, "l4", sibling)
+	component.health.Mu.Lock()
+	component.health.Loaded = false
+	component.health.Mu.Unlock()
+	component.RecordLauncherSessionLimit(ctx, "l4", limited)
+	if _, blocked := healthState(component, "l4", launcher).AgyModelQuota(limited.Model); blocked {
+		t.Fatal("pre-recovery replay revived the cleared limit")
+	}
+	limited.UpdatedAt = now.Add(-2 * time.Minute)
+	component.RecordLauncherSessionLimit(ctx, "l4", limited)
+	health := healthState(component, "l4", launcher)
+	for _, session := range []proto.Session{limited, sibling} {
+		if _, blocked := health.AgyModelQuota(session.Model); !blocked ||
+			!health.ModelCooldowns["model:"+session.Model].CheckedAt.Equal(session.UpdatedAt) {
+			t.Errorf("lost %s quota from %v: %+v", session.Model, session.UpdatedAt, health)
+		}
+	}
+}
+
+func TestAgyProfileCatalogReadsPendingSessionQuota(t *testing.T) {
+	s, fixture := launcherHealthHub(t)
+	devices := newFleetDevsT5()
+	devices.add("l4", "l4")
+	fixture.setDevsT5(devices)
+	failed := proto.Session{
+		SessionID: "limited", Launcher: "agy@work", Model: "gemini-4-carbon", UpdatedAt: time.Now(),
+		TurnErrorKind: proto.TurnErrorUsageLimit, TurnError: "Individual quota reached. Resets in 1h.",
+	}
+	failed.SetQuotaScope(proto.AgyProfileUsageSource("work"))
+	devices.setSessions("l4", []proto.Session{failed})
+	catalog := proto.LauncherModels{Agent: "agy", Models: []proto.AgentModel{{ID: failed.Model}, {ID: "gemini-4-neon-high"}}}
+	work := s.LauncherModelQuotaView(t.Context(), "l4", "agy@work", catalog)
+	if _, blocked := work[failed.Model]; len(work) != 1 || !blocked {
+		t.Fatalf("work model limits = %v, want only %s", work, failed.Model)
+	}
+	if alt := s.LauncherModelQuotaView(t.Context(), "l4", "agy@alt", catalog); len(alt) != 0 {
+		t.Fatalf("work session affected alt model limits: %v", alt)
+	}
+}
+
 func TestAGYModelQuotaAdmissionAndSettledReply(t *testing.T) {
 	s, f := launcherHealthHub(t)
 	f.launcherList = append(f.launcherList, agyRuntimeLauncher)

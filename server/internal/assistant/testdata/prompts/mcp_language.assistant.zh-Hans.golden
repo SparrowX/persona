@@ -1274,11 +1274,11 @@
       "properties": {
         "machine": {
           "type": "string",
-          "description": "agents_list machine id or name"
+          "description": "Machine ID or name"
         },
         "session_id": {
           "type": "string",
-          "description": "Agent session id or first 8 characters"
+          "description": "Session ID or first 8 chars"
         },
         "title": {
           "type": "string",
@@ -1307,7 +1307,8 @@
             "ready",
             "landed",
             "verified"
-          ]
+          ],
+          "description": "Omit unless stricter"
         },
         "done_when": {
           "type": "array",
@@ -1315,11 +1316,11 @@
           "items": {
             "type": "string"
           },
-          "description": "checkable completion criteria"
+          "description": "Checkable criteria"
         },
         "expect_minutes": {
           "type": "integer",
-          "description": "estimated minutes from now"
+          "description": "Minutes from now"
         }
       }
     },
@@ -3326,7 +3327,7 @@
   },
   {
     "name": "task_plan",
-    "description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out (no wrong reply).",
+    "description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out (no wrong reply).",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3662,7 +3663,7 @@
                   "landed",
                   "verified"
                 ],
-                "description": "inherit: settings"
+                "description": "Omit unless stricter"
               },
               "user_requested": {
                 "type": "boolean",
@@ -4513,7 +4514,7 @@
             "landed",
             "verified"
           ],
-          "description": "Omit to keep; inherit uses the delivery gate."
+          "description": "Omit to keep; never lower, even via inherit."
         },
         "done_when": {
           "type": "array",
@@ -5335,7 +5336,7 @@
   },
   {
     "name": "todo_complete",
-    "description": "Mark a Persona to-do done when the user says so or asks you to close it. Their own closes at once; a task's, or one agents work on, is confirmed on the phone first (its idle agents stop too; declined: no change). A concern: use concern_report. Your own question's to-do (todo_ask_…): close it once the user answered it in chat or later work overtook it, saying why in your reply.",
+    "description": "Close a Persona to-do when the user says it's done or asks. Personal items close at once; tasks or items with Agents need phone confirmation (idle Agents stop; denial changes nothing). Concerns: use concern_report. Close your own question (todo_ask_…) when answered in chat or superseded by later work. Say why in your reply.",
     "input_schema": {
       "type": "object",
       "required": [

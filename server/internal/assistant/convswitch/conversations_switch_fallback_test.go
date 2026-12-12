@@ -1,9 +1,50 @@
 package convswitch
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+type fallbackModelsHost struct {
+	models.Host
+	settings models.SettingsView
+}
+
+func (host *fallbackModelsHost) Settings(context.Context) models.SettingsView { return host.settings }
+
+type fallbackSwitchHost struct {
+	fakeHost
+	models *models.Component
+}
+
+func (host fallbackSwitchHost) Models() *models.Component { return host.models }
+
+func TestLimitFallbackRechecksQueuedAgyToClaude(t *testing.T) {
+	host := &fallbackModelsHost{}
+	component := New(fallbackSwitchHost{models: models.New(host)})
+	row := proto.Session{Launcher: "agy", TurnErrorKind: proto.TurnErrorUsageLimit}
+	target := models.ConversationExecution{Machine: "server", Launcher: "claude"}
+	for _, test := range []struct {
+		saved     []string
+		automatic bool
+		want      bool
+	}{
+		{[]string{" claude "}, false, true},
+		{[]string{"codex"}, false, false},
+		{nil, false, false},
+		{nil, true, true},
+	} {
+		host.settings = models.NewSettingsView("server", "", "", "agy", "", test.saved, false).WithAutomaticLimitFallbacks(test.automatic)
+		allowed, known := component.agyFallbackStillAllowed(t.Context(), "server", target, row)
+		if !known || allowed != test.want {
+			t.Errorf("saved=%v automatic=%t: allowed=%t known=%t", test.saved, test.automatic, allowed, known)
+		}
+	}
+}
 
 // A usage-limit fallback's batch is due at its restore, or at its deadline while its forward switch waits in the busy
 // queue; it is pending while its continuation is still to hand over, which no item state shows.

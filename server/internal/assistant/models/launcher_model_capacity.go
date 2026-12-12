@@ -113,7 +113,7 @@ func (c *Component) RecordModelCapacityCooldown(ctx context.Context, machine, la
 func (c *Component) RecordModelCapacityCooldownAt(_ context.Context, machine, launcher, scope, model, sessionID, errText string, turnAt, now time.Time) (time.Time, bool) {
 	machine = strings.TrimSpace(machine)
 	launcher = strings.TrimSpace(launcher)
-	scope = strings.TrimSpace(scope)
+	scope = proto.AgyAccountScope(launcher, strings.TrimSpace(scope))
 	normModel := strings.ToLower(strings.TrimSpace(model))
 	if machine == "" || launcher == "" || normModel == "" {
 		return time.Time{}, false
@@ -203,7 +203,7 @@ func (c *Component) RecordModelCapacityCooldownAt(_ context.Context, machine, la
 func (c *Component) ClearModelCapacityCooldown(ctx context.Context, machine, launcher, scope, model string, at time.Time) {
 	machine = strings.TrimSpace(machine)
 	launcher = strings.TrimSpace(launcher)
-	scope = strings.TrimSpace(scope)
+	scope = proto.AgyAccountScope(launcher, strings.TrimSpace(scope))
 	aliases := c.capacityModelAliases(ctx, machine, launcher, model)
 	if machine == "" || launcher == "" || len(aliases) == 0 {
 		return
@@ -248,7 +248,7 @@ func (c *Component) ClearModelCapacityCooldown(ctx context.Context, machine, lau
 func (c *Component) ModelCapacityCooldown(ctx context.Context, machine, launcher, scope, model string, now time.Time) (time.Time, bool) {
 	machine = strings.TrimSpace(machine)
 	launcher = strings.TrimSpace(launcher)
-	scope = strings.TrimSpace(scope)
+	scope = proto.AgyAccountScope(launcher, strings.TrimSpace(scope))
 	aliases := c.capacityModelAliases(ctx, machine, launcher, model)
 	if machine == "" || launcher == "" || len(aliases) == 0 {
 		return time.Time{}, false

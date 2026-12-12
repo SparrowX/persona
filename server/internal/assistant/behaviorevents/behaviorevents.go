@@ -1,4 +1,10 @@
-package assistant
+// Package behaviorevents is the owner's behavior event stream (#30416), moved out of the assistant's root package as it
+// was: who answered a question card, recorded through the store, and GET /api/v1/assistant/entries?behavior_after=…,
+// which reads the store's redacted events back. Service holds what the two methods read from the assistant's Service:
+// its store and its log.
+//
+//persona:layer application
+package behaviorevents
 
 import (
 	"context"
@@ -10,10 +16,25 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func (service *Service) recordAskBehavior(ctx context.Context, card proto.Interaction, by string) {
+// RoleHeader is the assistant's (assistantwire.RoleHeader).
+const RoleHeader = assistantwire.RoleHeader
+
+// Service is the assistant's store and log, as the methods below read them from the assistant's Service.
+type Service struct {
+	store func() any
+	logf  func(format string, args ...any)
+}
+
+// New is a Service over the assistant's store and log.
+func New(store func() any, logf func(format string, args ...any)) *Service {
+	return &Service{store: store, logf: logf}
+}
+
+func (service *Service) RecordAskBehavior(ctx context.Context, card proto.Interaction, by string) {
 	store, ok := service.store().(interface {
 		RecordAskBehavior(context.Context, string, string, string, string) error
 	})
@@ -34,7 +55,7 @@ func (service *Service) recordAskBehavior(ctx context.Context, card proto.Intera
 	}
 }
 
-func (service *Service) behaviorEvents(response http.ResponseWriter, request *http.Request) {
+func (service *Service) BehaviorEvents(response http.ResponseWriter, request *http.Request) {
 	if !requestrole.OwnFullDevice(request) || request.Header.Get(RoleHeader) == "" {
 		apierr.Write(response, http.StatusForbidden, requestrole.ErrAnswerOnly)
 		return

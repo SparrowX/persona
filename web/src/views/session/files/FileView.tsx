@@ -54,6 +54,7 @@ import { formatNumber, t } from "../../../i18n";
 import { snapshotRevision } from "../../../lib/text-digest";
 import { findMarkdownRange, revealMarkdownRange } from "./markdown-anchor";
 import { keepSource, keepSpot, keptSource, keptSpot, type Spot } from "../../../lib/panel-memory";
+import { takeVideoPlayback, usePanel } from "../../../lib/panel";
 import { lazyOverlay } from "../../LazyOverlay";
 import { defaultReviewTitle } from "../../../sharing/review-assets";
 import { matchReviewSnapshotForFile, useReviewSnapshots } from "../../../sharing/review-unread";
@@ -1352,6 +1353,13 @@ export function viewerImage(file: FileContent, src: string, fallback: boolean): 
 
 /** A video or an audio file, playing from file/download by Range (or the old base64 when it is all there). */
 function MediaView({ mid, cwd, file, kind }: { mid: string; cwd?: string; file: FileContent; kind: "video" | "audio" }) {
+  const panel = usePanel();
+  const playLinkedVideo = useCallback((video: HTMLVideoElement | null) => {
+    if (video && takeVideoPlayback(panel, mid, file.path)) {
+      // A browser may refuse audible playback. Leave the native controls available.
+      void video.play().catch(() => {});
+    }
+  }, [panel, mid, file.path]);
   if (!file.stream && file.truncated)
     return <Empty icon="info" title={t("session-files-fileview.hub_too_old_media")} detail={t("session-files-fileview.hub_too_old_media_detail", { size: bytes(file.size) })} />;
   return (
@@ -1362,7 +1370,7 @@ function MediaView({ mid, cwd, file, kind }: { mid: string; cwd?: string; file: 
         <span>{file.mime}</span>
       </div>
       <div className={cx("flex min-h-0 flex-1 items-center justify-center overflow-auto p-6", kind === "video" ? "selection-inverted bg-black/90" : "bg-inset")}>
-        {kind === "video" ? <MediaPlayer mid={mid} path={file.path} cwd={cwd} kind="video" className="max-h-full max-w-full" /> : (
+        {kind === "video" ? <MediaPlayer mid={mid} path={file.path} cwd={cwd} kind="video" videoRef={playLinkedVideo} className="max-h-full max-w-full" /> : (
           <div className="flex w-full max-w-[560px] flex-col items-center gap-4 rounded-[16px] bg-surface p-6 shadow-hairline">
             <span className="flex size-16 items-center justify-center rounded-full bg-accent-tint text-accent-ink">
               <Icon name="play" size={26} />
