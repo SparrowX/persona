@@ -89,7 +89,7 @@ export function pinTableScrollbar(table: HTMLTableElement): TableScrollbarPin | 
     line.className = "sticky bottom-0 h-0";
     bar = document.createElement("div");
     bar.dataset.tableScrollbar = "";
-    bar.className = "absolute bottom-0 h-3 overflow-x-auto overflow-y-hidden";
+    bar.className = "absolute bottom-0 h-3 overflow-x-auto";
     bar.setAttribute("aria-hidden", "true");
     bar.tabIndex = -1;
     const run = document.createElement("div");
