@@ -226,7 +226,7 @@ func NewBusHub(o BusOptions) *BusHub {
 					}
 					return // the computers' (devices.go), in the order they came
 				}
-				if o.Extensions != nil && o.Extensions.Event(event, params) {
+				if ext := b.opts.Extensions; ext != nil && ext.Event(event, params) {
 					return // the extensions' (extensions.go)
 				}
 				b.queueEventFrom(conn, event, params)
@@ -773,6 +773,10 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		return nil
 	}
 	switch method {
+	case assistantwire.MethodAppointmentsAvailability, assistantwire.MethodAppointmentsBook,
+		assistantwire.MethodAppointmentsCancel, assistantwire.MethodAppointmentsFinish,
+		assistantwire.MethodAppointmentsRing, assistantwire.MethodAppointmentsStatus:
+		return appointmentHost{s}.request(ctx, method, params)
 	case assistantwire.MethodChangelogSummary:
 		return handleBusRequest(ctx, assistantwire.ChangelogSummaryMethod, decode, s.summarizeChangelog)
 	case assistantwire.MethodSettingsCopyTarget:

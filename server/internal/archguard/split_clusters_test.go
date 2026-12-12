@@ -326,9 +326,9 @@ var movedClusters = []struct {
 	{"assistant", "assistant/ownconfig", []string{"ownconfig"}, nil},
 	// The transcription for extensions (#7891, #8485): an extension's own audio on the chosen contribution's replay,
 	// its jobs, and the job dial the meetings and dictation use too. exttranscribe_wire.go (the Host, the aliases of the
-	// Service's two fields' types, and the forwarders bus.go, dictation_socket.go and recording_host.go call) matches no
-	// prefix; the root's integration tests keep their file's name. The prefixes are the moved files' whole names rather
-	// than "meeting_transcribe", which names no cluster of its own.
+	// Service's two fields' types, and the forwarders bus.go, sockets.go and recording_host.go call) matches no prefix;
+	// the root's integration tests keep their file's name. The prefixes are the moved files' whole names rather than
+	// "meeting_transcribe", which names no cluster of its own.
 	{"assistant", "assistant/exttranscribe", []string{"extension_transcribe", "meeting_transcribe_ext",
 		"meeting_transcribe_job"}, nil},
 	// The workout uploads (#7891): the phone's report of a finished workout, its checks, the report task in the Health
@@ -419,6 +419,45 @@ var movedClusters = []struct {
 	// does not read.
 	{"assistant", "assistant/questionreads", nil, []string{"questionReadsPerPost", "questionReadMaxLen",
 		"questionReadStore", "errNoQuestionReads", "validQuestionReads"}},
+	// The missing reply recovery (#7891): an Assistant conversation whose turn settled with no written answer is asked
+	// once to answer again, or gets a notice; a component on platform.Base. The root keeps the file's name,
+	// missing_reply.go, for its side (the ledger key of a first message, the accessor, the Host adapter and the
+	// forwarders under the old names), so the row has no prefix. It lists the set's own top-level names that left;
+	// the rest were Service methods, which the check does not read.
+	{"assistant", "assistant/missingreply", nil, []string{"replyInputPrefix", "replyInput", "replyInputStore",
+		"missingReplyExchange", "missingFinalReply", "missingReplyStopped"}},
+	// The dictation socket (#7891): GET /api/v1/assistant/dictation, the WebSocket an app dictates over, with its frames,
+	// limits, stop's wait and two sessions at a time, a component whose accessor and Host adapter are in sockets.go,
+	// beside the route table that serves it. The root's dictation_socket_test.go keeps its name (the check does not
+	// read tests), and dictation_settings.go matches no prefix. The row lists the set's own top-level names, which the
+	// package keeps unexported; the handler was a Service method, which the check does not read.
+	{"assistant", "assistant/dictationsocket", []string{"dictation_socket"}, []string{"dictationFrameLimit",
+		"dictationAudioLimit", "dictationStopWait", "dictationMessage", "dictationCode", "dictationWrite"}},
+	// The MCP wait reporter (#7891): the per-call reporter of an mcp.call that asked for wait updates and the registry
+	// of the live calls, a library with no Host. The root keeps the file's name, mcp_wait.go, for its side (the
+	// devices' Notify, the Service's methods mcpWaitContext, mcpWaitElicitContext and endMCPWait, and the forwarders
+	// under the old names), so the row has no prefix. It lists the set's own top-level names that left, which the
+	// package keeps unexported; the rest were Service methods, which the check does not read, or names the root keeps
+	// as forwarders.
+	{"assistant", "assistant/mcpwaitreport", nil, []string{"mcpWaitEntry", "mcpWaitReporter", "mcpWaitContextKey",
+		"mcpWaitFrom", "withMCPWaitReporter", "pushMCPWait"}},
+	// The side chats (#7891): POST .../conversations/{id}/aside and .../aside/promote, the opening, its refusals and
+	// the side's title, a component whose accessor and Host adapter are in aside_policy.go, beside the side chats'
+	// authority, which stays (so the prefixes are aside.go itself and aside_promote, neither of which aside_policy.go
+	// matches; the root's tests keep their names, which the check does not read). The row lists the set's own top-level
+	// names that left (of them the package exports only DeviceAssistantAsideLink); the root keeps DeviceAssistantAside
+	// as a forwarder, and the rest were Service methods, which the check does not read.
+	{"assistant", "assistant/aside", []string{"aside.go", "aside_promote"}, []string{"DeviceAssistantAsideLink",
+		"asideTextCap", "asideTitleCap", "asideRequest", "asideResult", "asideNodeResult", "asideError", "asideRefused",
+		"asideTitle"}},
+	// The auth relay (#7891): the extensions are asked to complete an authorization link an Agent stopped at, once the
+	// link's source checks out; a component on platform.Base whose accessor and Host adapter are in agents_work.go,
+	// beside the triage's texts and turn rule. The root's agents_auth_relay_test.go keeps its name (the check does not
+	// read tests). The row lists the set's own top-level names, which the package keeps unexported but the extensions'
+	// interface (its Relayer); the rest were Service methods, which the check does not read.
+	{"assistant", "assistant/authrelay", []string{"agents_auth_relay"}, []string{"authRelayer", "authRelayWait",
+		"relayNotOwnMachine", "relayUnknownSession", "relayNotInSession", "memberKind", "commandPrinted", "commandTool",
+		"containsWhole", "relayWhy"}},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"

@@ -56,7 +56,7 @@ but can enter the computer's network through a proxy), or you don't want the com
 
 ## Install the node service
 
-Where to get a pairing link: preferably from **Machines › Add Computer** on the signed-in web app (iOS and Android entry points are in progress). It provides a full copyable command or link for the selected OS;
+Where to get a pairing link: from **Machines › Add Computer** in the signed-in web app or the iPhone and Android apps. It provides a full copyable command or link for the selected OS;
 after the computer connects, confirm **This is my computer** on the same screen ("[Connecting a computer](#connecting-a-computer-mac-example)" below). The admin interface and command-line steps on the hub machine are in that section's "Advanced" subsection.
 
 **Linux** (one command, the "node" role in `scripts/deploy/install.sh`):
@@ -102,7 +102,7 @@ A device runs persona-node (`server/cmd/persona-node`), the node and the command
 - The node writes the hook and MCP configs of the sessions it starts with its own path at every connection, so after a switch they run persona-node, and after a rollback personad again.
 - `node.info` says which program runs the node and from which file (`program`, `executable`, [protocol.md](../protocol/protocol.md) "Node handshake"); Redeploy sends the device's file persona-node of the build it should run (the hub's own, or the release's, [node-update.md](node-update.md) "Node packages"), else personad to that same file, which persona-node replaces again later. `node-update-check` prints `program` too, which is how scripts tell the two apart. `persona-link node install --node-bin <persona-node>` (and `persona-link install --node-bin`) puts the device's program in beside a personad the computer may have (unless it runs a hub or a manager, where it is refused).
 - The office skill the node gives its sessions runs `office` with whichever program is there (personad, else persona-node).
-- Windows has no persona-node build yet: its node runs personad.
+- Windows builds and publishes persona-node too, but its node service still runs `personad.exe`.
 
 **On the hub side**: active-mode computers are kind `link` in hub.json; passive-mode ones are kind `service` (the hub side implemented in #435; paste the link in admin **Computers › Add Computer › Hub connects**).
 
@@ -661,7 +661,7 @@ for Windows see [windows.md](windows.md). Instructions for people who don't use 
 
 1. Install Persona Link on the Mac: `./scripts/app/mac-link.sh install` ([persona-link-install.md](persona-link-install.md)). It builds persona-node and Persona Screen, copies the helpers to `/Applications`, and registers both launchd services. Existing node installations are left untouched.
 2. In the signed-in web app, open **Machines › Add Computer**, select Mac and enter a name (Chinese is allowed; the hub generates the id from the name). The hub adds `kind: link`, **pending confirmation**, and provides its pairing link
-   (`POST /api/v1/auth/pair-codes` with `add`, [protocol.md](../protocol/protocol.md), "Computer pairing codes"). iOS and Android entry points are in progress.
+   (`POST /api/v1/auth/pair-codes` with `add`, [protocol.md](../protocol/protocol.md), "Computer pairing codes").
 3. Send the link to this Mac (**Copy pairing link** or **Share…**) and open it there: it opens the menu bar App's pairing window with the link filled in. Or paste it into **Pair / Change connection…**, or use `~/.persona/bin/persona-link pair -` with the link on stdin.
 4. Once it connects, the same web screen asks "A computer wants to join: <name>. Is it yours?"; tap **This is my computer** (`POST /api/v1/machines/{id}/confirm`).
    Before confirmation it receives no Persona-managed keys, isn't considered for assistant-machine selection, and doesn't appear in the computer list for creating Agents; unconfirmed computers are removed after 24 hours ([protocol.md](../protocol/protocol.md), "Computer trust").
@@ -955,7 +955,8 @@ Two things to know about a node without systemd:
     staged and swapped there, next to a backup of the old one.
 
   As on any other computer, only personad is updated: persona-link, herdr and the Agents' CLIs keep their versions. herdr's server runs in a
-  session of its own and keeps its panes when the node restarts. Windows nodes still can't be updated by the hub ([windows.md](windows.md)).
+  session of its own and keeps its panes when the node restarts. Windows nodes are updated through the hub too: the node swaps its file
+  and exits with the restart code, and the scheduled-task supervisor starts the new program at once ([windows.md](windows.md), "Updates through the hub").
 - A container on the hub's own machine may not reach the hub at the hub's LAN address or public name (a NAS's policy routing sends the
   replies elsewhere; a default bridge network has no IPv6). Its bridge's gateway does reach it: pair with the link's `url` host replaced by the
   gateway address, and add `https://<gateway>:<TLS port>` with `persona-link address add` so it stays first ([lessons/server.md](../lessons/server.md)

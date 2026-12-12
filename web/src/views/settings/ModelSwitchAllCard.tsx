@@ -5,9 +5,24 @@ import { useEffect, useMemo, useState } from "react";
 import { formatNumber, t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import { restoreModelOverrides } from "../../lib/model-config-execution";
-import { modelSwitchSources, switchAllModels } from "../../lib/model-switch-all";
-import type { ModelSwitchAllRequest, ModelSwitchAllResult, ModelSwitchBinding, ModelSwitchSource } from "../../lib/model-switch-all-wire";
-import { Button, toast } from "../../ui/atoms";
+import {
+  conversationPicks, deleteDirectionPin, directionPins, followAcrossAgents, modelSwitchSources, pinnedCounts, putDirectionPin, setFollowAcrossAgents,
+  switchAllModels, type FollowAcrossAgents,
+} from "../../lib/model-switch-all";
+import { exactTime, relativeTime } from "../../lib/relative-time";
+import type {
+  ModelConversationPick,
+  ModelConversationPicks,
+  ModelDirectionLead,
+  ModelDirectionPin,
+  ModelDirectionPins,
+  ModelSwitchAllRequest,
+  ModelSwitchAllResult,
+  ModelSwitchBinding,
+  ModelSwitchSkipped,
+  ModelSwitchSource,
+} from "../../lib/model-switch-all-wire";
+import { Button, Switch, toast } from "../../ui/atoms";
 import { DisclosureSection } from "../../ui/DisclosureSection";
 import { pickerInputClass } from "./ModelBindingPickers";
 
@@ -19,6 +34,26 @@ interface Options {
 }
 
 const NO_OPTIONS: Options = { includeOverrides: false, includeTiers: false, clearRoutines: false, followDefaults: false };
+
+/** A pinned skip: a direction lead's own pin, or a conversation whose own model is pinned. */
+const isPinnedSkip = (s: ModelSwitchSkipped) => s.code === "pinned_direction" || s.code === "pinned_conversation";
+
+interface PinDraft {
+  direction: string;
+  name: string;
+  provider: string;
+  model: string;
+}
+
+/** What the list says about a source besides its name: its health when not ok, and the quota it has left. */
+export function sourceStatus(s: Pick<ModelSwitchSource, "health" | "health_note" | "quota_left_percent">): string {
+  const parts: string[] = [];
+  if (s.health !== "ok") parts.push(s.health_note || t(`settings-modelconfiguration.switch_all_health_${s.health}`));
+  if (typeof s.quota_left_percent === "number") {
+    parts.push(t("settings-modelconfiguration.switch_all_quota_left", { percent: formatNumber(Math.round(s.quota_left_percent)) }));
+  }
+  return parts.join(" · ");
+}
 
 function bindingText(b: ModelSwitchBinding): string {
   const parts = [b.provider_name || b.provider || "", b.model || t("settings-modelconfiguration.switch_all_source_default")];
@@ -42,6 +77,46 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   const [busy, setBusy] = useState<"" | "preview" | "apply" | "undo">("");
   const [error, setError] = useState("");
   const [undoError, setUndoError] = useState("");
+  // Direction pins and the conversations pinned to their own model (docs/assistant/model-config.md "Direction pins",
+  // "Pinning a conversation's model"): read once the card shows, so the entry can say how many a switch leaves alone.
+  const [pins, setPins] = useState<ModelDirectionPins | null>(null);
+  const [picks, setPicks] = useState<ModelConversationPicks | null>(null);
+  const [pinDraft, setPinDraft] = useState<PinDraft | null>(null);
+  const [pinBusy, setPinBusy] = useState("");
+  const [pinsRead, setPinsRead] = useState(0);
+  // assistant.follow_defaults_across_agents: a setting of its own, saved at once, not part of the switch's request.
+  const [across, setAcross] = useState<FollowAcrossAgents | null>(null);
+  const [acrossBusy, setAcrossBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    // An older server answers 404 for either: the card then says nothing about pins.
+    directionPins(manager).then((body) => live && setPins(body), () => live && setPins(null));
+    conversationPicks(manager).then((body) => live && setPicks(body), () => live && setPicks(null));
+    return () => { live = false; };
+  }, [manager, pinsRead]);
+  const counts = pinnedCounts(pins, picks);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    followAcrossAgents(manager).then((v) => live && setAcross(v), () => live && setAcross(null));
+    return () => { live = false; };
+  }, [open, manager]);
+
+  async function saveAcross(on: boolean) {
+    if (!across || acrossBusy) return;
+    const before = across;
+    setAcrossBusy(true); setAcross({ ...across, on });
+    try {
+      setAcross(await setFollowAcrossAgents(on, manager));
+      // The hub's preview depends on it: conversations on another kind of agent follow or keep their agent.
+      setPreview(null);
+    } catch (e) {
+      setAcross(before);
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally { setAcrossBusy(false); }
+  }
 
   useEffect(() => {
     if (!open || sources) return;
@@ -111,11 +186,42 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
     } finally { setBusy(""); }
   }
 
+  const sourceName = (provider: string) => sources?.find((s) => s.provider === provider)?.name || provider.replace(/^launcher\./, "");
+  const pinText = (pin: Pick<ModelDirectionPin, "provider" | "model" | "effort">) =>
+    [sourceName(pin.provider), pin.model || t("settings-modelconfiguration.switch_all_source_default"), pin.effort].filter(Boolean).join(" · ");
+  // Only a launcher can be a direction's pin (the server refuses the rest).
+  const pinSources = (sources ?? []).filter((s) => s.provider.startsWith("launcher.") && s.health !== "down");
+
+  async function savePin(draft: PinDraft) {
+    setPinBusy(draft.direction);
+    try {
+      const pin = await putDirectionPin(draft.direction, { provider: draft.provider, model: draft.model || undefined }, manager);
+      toast(t("settings-modelconfiguration.switch_all_direction_pin_saved", { name: draft.name, target: pinText(pin) }), "ok");
+      setPinDraft(null); setPreview(null); setPinsRead((n) => n + 1);
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally { setPinBusy(""); }
+  }
+
+  async function clearPin(lead: ModelDirectionLead) {
+    setPinBusy(lead.direction_id);
+    try {
+      await deleteDirectionPin(lead.direction_id, manager);
+      toast(t("settings-modelconfiguration.switch_all_direction_pin_cleared", { name: lead.title }), "ok");
+      setPinDraft((d) => (d?.direction === lead.direction_id ? null : d)); setPreview(null); setPinsRead((n) => n + 1);
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally { setPinBusy(""); }
+  }
+
   if (!open) {
     return (
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-line pt-2">
         {applied ? <AppliedBanner result={applied} error={undoError} busy={busy === "undo"} onUndo={() => void runUndo()} /> : (
-          <span className="min-w-0 text-submeta text-ink-3">{t("settings-modelconfiguration.switch_all_hint")}</span>
+          <span className="min-w-0 text-submeta text-ink-3">
+            {t("settings-modelconfiguration.switch_all_hint")}
+            <PinnedCount directions={counts.directions} conversations={counts.conversations} />
+          </span>
         )}
         <Button tone="quiet" size="sm" testId="switch-all-open" onClick={() => setOpen(true)}>
           {t("settings-modelconfiguration.switch_all_open")}
@@ -156,7 +262,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
                 <optgroup key={group} label={t(`settings-modelconfiguration.switch_all_group_${group}`)}>
                   {list.map((s) => (
                     <option key={s.provider} value={s.provider} disabled={s.health === "down"}>
-                      {s.health === "ok" ? s.name : `${s.name} (${s.health_note || t(`settings-modelconfiguration.switch_all_health_${s.health}`)})`}
+                      {sourceStatus(s) ? `${s.name} (${sourceStatus(s)})` : s.name}
                     </option>
                   ))}
                 </optgroup>
@@ -175,14 +281,25 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
           </select>
         </div>
       )}
+      {source && sourceStatus(source) && (
+        <p data-testid="switch-all-source-status" className={`mt-1 text-submeta ${source.health === "ok" ? "text-ink-3" : "text-orange"}`}>
+          {source.name}: {sourceStatus(source)}
+        </p>
+      )}
       <div className="mt-2">
         {check("includeOverrides", t("settings-modelconfiguration.switch_all_include_overrides"))}
         {check("includeTiers", t("settings-modelconfiguration.switch_all_include_tiers"))}
         {check("clearRoutines", t("settings-modelconfiguration.switch_all_clear_routines"))}
         {check("followDefaults", t("settings-modelconfiguration.switch_all_follow"), t("settings-modelconfiguration.switch_all_follow_hint"))}
       </div>
+      {across && <AcrossAgents value={across} busy={acrossBusy} onChange={(on) => void saveAcross(on)} />}
+      {pins?.leads && (
+        <DirectionPins leads={pins.leads} pins={pins.pins} draft={pinDraft} busy={pinBusy} sources={pinSources} pinText={pinText}
+          onDraft={setPinDraft} onSave={(d) => void savePin(d)} onClear={(lead) => void clearPin(lead)} />
+      )}
       {error && <p role="alert" className="mt-2 text-meta text-red">{error}</p>}
       {preview && <PreviewList result={preview} />}
+      <WillSkip directions={counts.directions} conversations={options.followDefaults ? counts.conversations : 0} />
       <div className="mt-3 flex flex-wrap justify-end gap-2">
         <Button tone="secondary" size="sm" testId="switch-all-preview" disabled={!provider || busy !== ""} busy={busy === "preview"} onClick={() => void runPreview()}>
           {t("settings-modelconfiguration.switch_all_preview")}
@@ -197,6 +314,8 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
 }
 
 function PreviewList({ result }: { result: ModelSwitchAllResult }) {
+  const pinned = result.skipped.filter(isPinnedSkip);
+  const rest = result.skipped.filter((s) => !isPinnedSkip(s));
   return (
     <div data-testid="switch-all-preview-list" className="mt-3 rounded-control bg-inset px-3 py-2">
       <p className="mb-1 text-submeta font-medium text-ink-2">
@@ -213,15 +332,31 @@ function PreviewList({ result }: { result: ModelSwitchAllResult }) {
         ))}
       </ul>
       {result.conversations.length > 0 && (
-        <p className="mt-1 text-submeta text-ink-2">
-          {t("settings-modelconfiguration.switch_all_conversations", { count: formatNumber(result.conversations.length) })}
-        </p>
+        <DisclosureSection lazy className="mt-1" testId="switch-all-conversations" headerTestId="switch-all-conversations-toggle" headerClassName="touch-hit flex w-full min-w-0 items-center gap-2 text-submeta text-ink-2"
+          header={t("settings-modelconfiguration.switch_all_conversations_detail", { count: formatNumber(result.conversations.length) })}>
+          <ul className="divide-y divide-line">
+            {result.conversations.map((c) => <ConversationRow key={`${c.machine_id}:${c.session_id}`} pick={c} />)}
+          </ul>
+        </DisclosureSection>
       )}
-      {result.skipped.length > 0 && (
-        <DisclosureSection lazy className="mt-1" testId="switch-all-skipped" headerClassName="touch-hit flex w-full min-w-0 items-center gap-2 text-submeta text-ink-3"
-          header={t("settings-modelconfiguration.switch_all_skipped", { count: formatNumber(result.skipped.length) })}>
+      {pinned.length > 0 && (
+        <div data-testid="switch-all-pinned-skipped" className="mt-1">
+          <p className="text-submeta text-ink-2">{t("settings-modelconfiguration.switch_all_pinned_skipped", { count: formatNumber(pinned.length) })}</p>
           <ul>
-            {result.skipped.map((s) => (
+            {pinned.map((s) => (
+              <li key={`${s.kind}:${s.id}`} data-testid={`switch-all-pinned-skip-${s.id}`} className="flex min-w-0 items-baseline gap-2 py-0.5 text-submeta">
+                <span className="min-w-0 truncate text-ink">{s.name}</span>
+                <span className="shrink-0 text-ink-3">{t("settings-modelconfiguration.switch_all_pinned_badge")}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {rest.length > 0 && (
+        <DisclosureSection lazy className="mt-1" testId="switch-all-skipped" headerClassName="touch-hit flex w-full min-w-0 items-center gap-2 text-submeta text-ink-3"
+          header={t("settings-modelconfiguration.switch_all_skipped", { count: formatNumber(rest.length) })}>
+          <ul>
+            {rest.map((s) => (
               <li key={`${s.kind}:${s.id}`} className="py-1 text-submeta text-ink-3">
                 <span className="text-ink-2">{s.name}</span>: {s.reason}
               </li>
@@ -229,6 +364,53 @@ function PreviewList({ result }: { result: ModelSwitchAllResult }) {
           </ul>
         </DisclosureSection>
       )}
+    </div>
+  );
+}
+
+/** One conversation that will follow the defaults: its role, the model it has now and when it was set, and what its
+ *  next turn does (another launcher of the same agent, or a handoff to another kind of agent). */
+function ConversationRow({ pick }: { pick: ModelConversationPick }) {
+  const role = pick.role === "main" || pick.role === "supervisor" ? t(`settings-modelconfiguration.switch_all_role_${pick.role}`) : "";
+  const when = relativeTime(pick.picked_at);
+  const badges = [
+    pick.other_engine && t("settings-modelconfiguration.switch_all_other_engine"),
+    !pick.other_engine && pick.launcher_change && t("settings-modelconfiguration.switch_all_launcher_change"),
+  ].filter(Boolean) as string[];
+  return (
+    <li data-testid={`switch-all-conversation-${pick.session_id}`} className="py-1.5 text-submeta">
+      <div className="flex min-w-0 items-baseline gap-2">
+        <span className="min-w-0 truncate text-ink">{pick.title}</span>
+        {role && <span className="shrink-0 text-ink-3">{role}</span>}
+      </div>
+      <span className="block break-words text-ink-3">
+        {bindingText(pick.current)}
+        {when && <> · <time dateTime={pick.picked_at} title={exactTime(pick.picked_at)}>{t("settings-modelconfiguration.switch_all_picked_at", { time: when })}</time></>}
+      </span>
+      {badges.length > 0 && (
+        <span className="mt-0.5 flex flex-wrap gap-1">
+          {badges.map((b) => <span key={b} className="rounded-control bg-surface px-1.5 text-ink-2">{b}</span>)}
+        </span>
+      )}
+    </li>
+  );
+}
+
+/** assistant.follow_defaults_across_agents, saved at once; when conversation segments are off it cannot take effect. */
+function AcrossAgents({ value, busy, onChange }: { value: FollowAcrossAgents; busy: boolean; onChange: (on: boolean) => void }) {
+  const label = t("settings-modelconfiguration.switch_all_across_title");
+  return (
+    <div data-testid="switch-all-across" className="mt-1 flex items-start gap-3 border-t border-line pt-2">
+      <span className="min-w-0 flex-1 text-meta text-ink">
+        {label}
+        <span className="block text-submeta text-ink-3">{t("settings-modelconfiguration.switch_all_across_hint")}</span>
+        {value.on && !value.segments && (
+          <span data-testid="switch-all-across-needs-segments" className="block text-submeta text-orange">
+            {t("settings-modelconfiguration.switch_all_across_needs_segments")}
+          </span>
+        )}
+      </span>
+      <Switch on={value.on} disabled={busy} onChange={onChange} label={label} className="shrink-0" />
     </div>
   );
 }
@@ -244,5 +426,114 @@ function AppliedBanner({ result, error, busy, onUndo }: { result: ModelSwitchAll
       )}
       {error && <span role="alert" data-testid="switch-all-undo-error" className="basis-full text-red">{error}</span>}
     </span>
+  );
+}
+
+/** "Pinned directions: 2 · Pinned conversations: 1" after the entry's hint, when anything is pinned. */
+function PinnedCount({ directions, conversations }: { directions: number; conversations: number }) {
+  const parts = [
+    directions > 0 && t("settings-modelconfiguration.switch_all_pinned_directions", { count: formatNumber(directions) }),
+    conversations > 0 && t("settings-modelconfiguration.switch_all_pinned_conversations", { count: formatNumber(conversations) }),
+  ].filter(Boolean);
+  if (parts.length === 0) return null;
+  return <span data-testid="switch-all-pinned-count" className="block text-ink-2">{parts.join(" · ")}</span>;
+}
+
+/** Said before a preview: the pinned directions (and, when conversations are to follow, the pinned ones) a switch skips. */
+function WillSkip({ directions, conversations }: { directions: number; conversations: number }) {
+  // Both: one sentence, not the verb twice.
+  const text = directions > 0 && conversations > 0
+    ? t("settings-modelconfiguration.switch_all_will_skip_both", { directions: formatNumber(directions), conversations: formatNumber(conversations) })
+    : directions > 0
+      ? t("settings-modelconfiguration.switch_all_will_skip_directions", { count: formatNumber(directions) })
+      : conversations > 0
+        ? t("settings-modelconfiguration.switch_all_will_skip_conversations", { count: formatNumber(conversations) })
+        : "";
+  if (!text) return null;
+  return <p data-testid="switch-all-will-skip" className="mt-2 text-right text-submeta text-ink-3">{text}</p>;
+}
+
+interface DirectionPinsProps {
+  leads: ModelDirectionLead[];
+  pins: ModelDirectionPin[];
+  draft: PinDraft | null;
+  busy: string;
+  sources: ModelSwitchSource[];
+  pinText: (pin: ModelDirectionPin) => string;
+  onDraft: (draft: PinDraft | null) => void;
+  onSave: (draft: PinDraft) => void;
+  onClear: (lead: ModelDirectionLead) => void;
+}
+
+/** Every direction lead, with its pin or "follows the defaults", and the way to pin, change or clear it. */
+function DirectionPins({ leads, pins, draft, busy, sources, pinText, onDraft, onSave, onClear }: DirectionPinsProps) {
+  const pinOf = (id: string) => pins.find((p) => p.direction_id === id);
+  return (
+    <div data-testid="direction-pins-section" className="mt-2 border-t border-line pt-2">
+      <h5 className="text-meta font-medium text-ink">{t("settings-modelconfiguration.switch_all_directions_title")}</h5>
+      <p className="text-submeta text-ink-3">
+        {leads.length === 0 ? t("settings-modelconfiguration.switch_all_directions_empty") : t("settings-modelconfiguration.switch_all_directions_desc")}
+      </p>
+      <ul className="divide-y divide-line">
+        {leads.map((lead) => {
+          const pin = pinOf(lead.direction_id);
+          const editing = draft?.direction === lead.direction_id;
+          return (
+            <li key={lead.direction_id} data-testid={`direction-pin-row-${lead.direction_id}`} className="py-1.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-meta text-ink">{lead.title}</div>
+                  <div className="truncate text-submeta text-ink-3" data-testid={`direction-pin-status-${lead.direction_id}`}>
+                    {pin ? pinText(pin) : t("settings-modelconfiguration.switch_all_direction_follows")}
+                  </div>
+                </div>
+                {!editing && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    {pin && (
+                      <Button tone="quiet" size="sm" testId={`direction-unpin-${lead.direction_id}`} busy={busy === lead.direction_id} disabled={busy !== ""}
+                        onClick={() => onClear(lead)}>
+                        {t("settings-modelconfiguration.switch_all_direction_unpin")}
+                      </Button>
+                    )}
+                    <Button tone="quiet" size="sm" testId={`direction-pin-${lead.direction_id}`} disabled={busy !== ""}
+                      onClick={() => onDraft({ direction: lead.direction_id, name: lead.title, provider: pin?.provider ?? sources[0]?.provider ?? "", model: pin?.model ?? "" })}>
+                      {t(pin ? "settings-modelconfiguration.switch_all_direction_edit" : "settings-modelconfiguration.switch_all_direction_pin")}
+                    </Button>
+                  </div>
+                )}
+              </div>
+              {editing && draft && <PinEditor draft={draft} busy={busy === draft.direction} sources={sources} onDraft={onDraft} onSave={onSave} />}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function PinEditor({ draft, busy, sources, onDraft, onSave }: { draft: PinDraft; busy: boolean; sources: ModelSwitchSource[]; onDraft: (d: PinDraft | null) => void; onSave: (d: PinDraft) => void }) {
+  const source = sources.find((s) => s.provider === draft.provider);
+  return (
+    <div data-testid="direction-pin-editor" className="mt-1.5 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+      <select aria-label={t("settings-modelconfiguration.switch_all_direction_source")} data-testid="direction-pin-source" className={pickerInputClass}
+        value={draft.provider} onChange={(e) => onDraft({ ...draft, provider: e.target.value, model: "" })}>
+        {sources.map((s) => <option key={s.provider} value={s.provider}>{s.name}</option>)}
+      </select>
+      <select aria-label={t("settings-modelconfiguration.switch_all_model")} data-testid="direction-pin-model" className={pickerInputClass}
+        value={draft.model} disabled={!source} onChange={(e) => onDraft({ ...draft, model: e.target.value })}>
+        <option value="">{t("settings-modelconfiguration.switch_all_source_default")}</option>
+        {source?.models.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+        {draft.model && !source?.models.some((m) => m.id === draft.model) && <option value={draft.model}>{draft.model}</option>}
+      </select>
+      <span className="flex justify-end gap-1">
+        <Button tone="quiet" size="sm" testId="direction-pin-cancel" disabled={busy} onClick={() => onDraft(null)}>
+          {t("settings-modelconfiguration.switch_all_direction_cancel")}
+        </Button>
+        <Button tone="primary" size="sm" testId="direction-pin-save" busy={busy} disabled={busy || !draft.provider} onClick={() => onSave(draft)}>
+          {t("settings-modelconfiguration.switch_all_direction_save")}
+        </Button>
+      </span>
+      <p className="text-submeta text-ink-3 sm:col-span-3">{t("settings-modelconfiguration.switch_all_direction_launchers_only")}</p>
+    </div>
   );
 }
