@@ -280,6 +280,12 @@ type SnapshotAsked struct {
 	TodoID   string
 	Question string
 	At       time.Time
+	// AskerMachine/Asker are the asking conversation (not shown); Mine: the snapshot is that conversation's, the one that
+	// judges whether the question was answered or overtaken (#18759). UserSince: the owner wrote in the asking
+	// conversation after it was asked; Irreversible: asked as a decision that cannot be undone, so closing it takes the
+	// owner's confirmation.
+	AskerMachine, Asker           string
+	Mine, UserSince, Irreversible bool
 }
 
 // SnapshotRoutine is a daily scheduled task (morning brief, evening brief…): its rule, and how its last run went (LastAt zero: it never

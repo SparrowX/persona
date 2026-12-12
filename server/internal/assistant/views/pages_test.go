@@ -59,7 +59,8 @@ func TestPagesPlacesIndexAndPage(t *testing.T) {
 
 	res = mustPage(t, s, run.ID, wire.UIRequest{})
 	v = res.View
-	if v.Title != "Morning run" || v.State != pageState2("", run.Version) || v.Fallback != "" || len(v.Pages) != 0 {
+	exposure := readPageState(v.State).Exposure
+	if v.Title != "Morning run" || exposure <= 0 || v.State != (PageState{V: run.Version, Exposure: exposure}).Encode() || v.Fallback != "" || len(v.Pages) != 0 {
 		t.Fatalf("the page's title and state: %q %q", v.Title, v.State)
 	}
 	for _, key := range []string{"done", "skip", "guide"} {
@@ -86,7 +87,8 @@ func TestPagesPlacesIndexAndPage(t *testing.T) {
 	}
 	// the detail page
 	detail := mustPage(t, s, run.ID, wire.UIRequest{State: pageState2("history", run.Version)}).View
-	if pageItem(detail, "h1").Text != "Last week" || detail.Title != "Morning run" || detail.State != pageState2("history", run.Version) {
+	next := readPageState(detail.State).Exposure
+	if pageItem(detail, "h1").Text != "Last week" || detail.Title != "Morning run" || next <= exposure || detail.State != (PageState{P: "history", V: run.Version, Exposure: next}).Encode() {
 		t.Fatalf("the detail page: %+v", detail)
 	}
 	if res := mustPage(t, s, run.ID, wire.UIRequest{Action: "back", State: pageState2("history", run.Version)}); !res.Pop {

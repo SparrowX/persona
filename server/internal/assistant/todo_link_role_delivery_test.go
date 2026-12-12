@@ -99,6 +99,13 @@ func TestAcceptanceRejectsPersistedDeliveryChangesDuringVerification(t *testing.
 			if _, err := acceptReview(s, todo.ID, nil); !changed || !errors.Is(err, db.ErrTodoDeliveryChanged) {
 				t.Fatalf("review used stale %s: changed=%t, error=%v", change, changed, err)
 			}
+			if change == "legacy stage" {
+				// The review's delivery evidence is not kept over the stage book the closure checks (#18538).
+				var stages map[string]todoStage
+				if _, err := st.Setting(ctx, reportStagesKey, &stages); err != nil || stages[todo.ID].PR != foreignPR {
+					t.Fatalf("the review wrote over the changed legacy stage: %+v, %v", stages[todo.ID], err)
+				}
+			}
 			if row, err := st.GetTodo(ctx, todo.ID); err != nil || row.DoneAt != nil {
 				t.Fatalf("stale verification closed the task: %+v, %v", row, err)
 			}

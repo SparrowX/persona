@@ -1,13 +1,21 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { resolveComposerLayout, type ComposerEntry } from "../views/chat/composer-layout/resolve";
+import {
+  CONVERSATION_HEADER_REGION, isHeaderPlacementID, projectConversationHeaderPlacements, resolveConversationHeaderPlacements,
+} from "../views/chat/conversation-header-placements";
+import { MESSAGE_FOOTER_REGION, resolveMessageFooterPlacements } from "../views/chat/message-footer-placements";
+import {
+  NAV_FULLSCREEN, NAV_SIDEBAR_SPACES, NAV_SIDEBAR_USAGE, NAV_THEME, projectSidebarFooter, projectSidebarHeader,
+  SIDEBAR_FOOTER_REGION, SIDEBAR_HEADER_REGION,
+} from "../views/sidebar-placements";
 import { arrangeSections, readPrefs, readSidebarOmitted, type SidebarPrefs } from "./sidebar-pages";
 import type { PublicPlacements } from "./ui-placements-client";
 import { effectiveUIPlacements } from "./ui-placements-effective";
 import { projectUIPlacements, type UIPlacementFormFactor } from "./ui-placements-projection";
 import {
   uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope,
-  type UIPlacementBucket, type UIPlacementEntry, type UIPlacementEntryVariantID, type UIPlacementID,
+  type UIPlacementBucket, type UIPlacementEntry, type UIPlacementEntryChoices, type UIPlacementEntryVariantID, type UIPlacementID,
   type UIPlacementScope, type UIPlacementSlotID, type UIPlacementVisibility,
 } from "./ui-placements-wire";
 
@@ -16,6 +24,7 @@ const fixture: {
     scopes: UIPlacementScope[];
     slots: UIPlacementSlotID[];
     choices: { id: UIPlacementID; variants: UIPlacementEntryVariantID[] }[];
+    entry_choices: Required<Pick<UIPlacementEntryChoices, "region_id" | "id" | "variants" | "visibilities">>[];
     overflow: string[];
   };
   model: UIPlacementEntry;
@@ -47,14 +56,59 @@ function snapshot(baseline: UIPlacementBucket[], overrides: UIPlacementBucket[] 
   };
 }
 
-function negotiated(source: PublicPlacements, scope: UIPlacementScope, expected: UIPlacementEntry[]) {
-  const effective = expected.length ? [{ scope, region_id: actions, entries: expected }] : [];
+function negotiated(source: PublicPlacements, scope: UIPlacementScope, expected: UIPlacementEntry[], region_id = actions) {
+  const effective = expected.length ? [{ scope, region_id, entries: expected }] : [];
   expect(projectUIPlacements(source.layout, source.recommendation, scope)).toEqual(effective);
   const inherited = projectUIPlacements(source.layout, source.recommendation, globalScope);
   const saved = { ...source, effective: [...inherited, ...effective] };
   expect(effectiveUIPlacements(saved, scope)).toEqual(effective);
   return saved;
 }
+
+describe.each(fixture.web.scopes)("%s Web entry presentation", (scope) => {
+  const factor = scope.split(":")[1] as UIPlacementFormFactor;
+
+  it.each(fixture.web.entry_choices)("projects every advertised presentation and the cleared default for $id", (choice) => {
+    const { id, region_id, variants, visibilities } = choice;
+    const baseline = [{ scope: globalScope, region_id, entries: [webEntry(id)] }];
+    for (const visibility of visibilities) {
+      for (const variant of [...variants, undefined]) {
+        const edit = variant === undefined ? { id, visibility } : { id, visibility, variant };
+        const source = snapshot(baseline, [{ scope, region_id, entries: [edit] }]);
+        source.recommendation.baseline = [...baseline, { scope, region_id, entries: [{ id, variant: variants[0] }] }];
+        source.recommendation.entry_choices = [{ ...choice, scope }];
+        const saved = negotiated(source, scope, [{ ...webEntry(id), ...edit }], region_id);
+        const expected = variant ?? variants[0];
+        if (region_id === MESSAGE_FOOTER_REGION) {
+          const footer = resolveMessageFooterPlacements(saved, factor);
+          expect(footer.turnUsageVariant).toBe(expected);
+          expect(footer.pinned.some((key) => key === id)).toBe(visibility === "pinned");
+          expect(footer.more.some((key) => key === id)).toBe(visibility === "more");
+        } else if (region_id === CONVERSATION_HEADER_REGION && isHeaderPlacementID(id)) {
+          const projected = projectConversationHeaderPlacements(saved.layout, saved.recommendation, saved.effective);
+          const header = resolveConversationHeaderPlacements(factor === "compact" ? 480 : 960,
+            [{ id, label: id, onSelect: () => {} }], projected);
+          expect(header.toolbar.map((action) => action.variant ?? "icon")).toEqual(visibility === "pinned" ? [expected] : []);
+          expect(header.overflowIds.has(id)).toBe(visibility === "more");
+          expect(header.hiddenIds.has(id)).toBe(visibility === "hidden");
+        } else if (region_id === SIDEBAR_HEADER_REGION) {
+          const header = projectSidebarHeader(saved, factor);
+          expect(header.variants).toMatchObject({ [id]: expected });
+          const inBar = visibility === "pinned" && (id !== NAV_THEME || expected === "icon-label");
+          expect(header.barOrder).toEqual(inBar ? [id] : []);
+          expect(header.showThemeInMenu).toBe(id === NAV_THEME && visibility !== "hidden");
+          expect(header.showFullscreenInMenu).toBe(id === NAV_FULLSCREEN && visibility !== "hidden");
+        } else if (region_id === SIDEBAR_FOOTER_REGION && id === NAV_SIDEBAR_SPACES) {
+          expect(projectSidebarFooter(saved, factor)).toMatchObject({ spacesVariant: expected, showSpaces: visibility === "pinned" });
+        } else if (region_id === SIDEBAR_FOOTER_REGION && id === NAV_SIDEBAR_USAGE) {
+          expect(projectSidebarFooter(saved, factor)).toMatchObject({ usageVariant: expected, showUsage: visibility === "pinned" });
+        } else {
+          throw new Error(`No Web projection for ${region_id}: ${id}`);
+        }
+      }
+    }
+  });
+});
 
 describe.each(fixture.web.scopes)("%s Composer behavior", (scope) => {
   const factor = scope.split(":")[1] as UIPlacementFormFactor;

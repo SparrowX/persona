@@ -18,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
-	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
 func newUUID() string {
@@ -786,7 +785,7 @@ func (n *Node) checkStart(cwd, launcher, resume, mode, effort, agentType string)
 	if launcher == "" {
 		launcher = "claude"
 	}
-	if !shellcmd.NameRe.MatchString(launcher) {
+	if !validNodeLauncherName(launcher) {
 		return "", "", fmt.Errorf("invalid launcher %q", launcher)
 	}
 	if resume != "" && !validID(resume) {
@@ -795,6 +794,9 @@ func (n *Node) checkStart(cwd, launcher, resume, mode, effort, agentType string)
 	kind := agentType
 	if kind == "" {
 		kind = launcherAgentType(launcher)
+		if strings.HasPrefix(launcher, agyProfilePrefix) {
+			kind = agyAgent
+		}
 	}
 	if err := validModesFor(kind, mode, effort); err != nil {
 		return "", "", err

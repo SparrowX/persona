@@ -10,11 +10,11 @@
   "properties": {
     "machine": {
       "type": "string",
-      "description": "agents_list machine id or name"
+      "description": "Machine ID or name"
     },
     "session_id": {
       "type": "string",
-      "description": "Agent session id or first 8 characters"
+      "description": "Session ID or first 8 chars"
     },
     "title": {
       "type": "string",
@@ -31,7 +31,8 @@
     },
     "completion_mode": {
       "type": "string",
-      "enum": ["inherit", "draft", "ready", "landed", "verified"]
+      "enum": ["inherit", "draft", "ready", "landed", "verified"],
+      "description": "Omit unless stricter"
     },
     "done_when": {
       "type": "array",
@@ -39,11 +40,11 @@
       "items": {
         "type": "string"
       },
-      "description": "checkable completion criteria"
+      "description": "Checkable criteria"
     },
     "expect_minutes": {
       "type": "integer",
-      "description": "estimated minutes from now"
+      "description": "Minutes from now"
     }
   }
 }

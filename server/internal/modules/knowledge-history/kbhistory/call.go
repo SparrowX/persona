@@ -116,7 +116,8 @@ func (d *historyDriver) preparePacer(pc *historyPacer, now time.Time) (time.Time
 	if rest, why := pc.rest(now); rest > 0 {
 		end := now.Add(rest)
 		pc.notBefore, pc.waiting, pc.notBeforeLogged, pc.nextCall = end, "resting", true, time.Time{}
-		d.log(LogLine{Event: "rest", historyReason: NewReason(why, "minutes", strconv.Itoa(int(rest.Minutes())))})
+		unit, val := historyRestArg(rest)
+		d.log(LogLine{Event: "rest", historyReason: NewReason(why, unit, val)})
 		d.persistPaceStates()
 		return end, "resting"
 	}
@@ -227,7 +228,8 @@ func (d *historyDriver) paced(ctx context.Context, pc *historyPacer, image bool)
 		}
 	}
 	if rest, why := pc.rest(d.now()); rest > 0 {
-		d.log(LogLine{Event: "rest", historyReason: NewReason(why, "minutes", strconv.Itoa(int(rest.Minutes())))})
+		unit, val := historyRestArg(rest)
+		d.log(LogLine{Event: "rest", historyReason: NewReason(why, unit, val)})
 		if err := d.wait(ctx, pc, rest, "resting", historyReason{}); err != nil {
 			return err
 		}
@@ -325,10 +327,13 @@ func (d *historyDriver) call(ctx context.Context, pc *historyPacer, method, fili
 	if d.lastOK {
 		d.pausedSince = time.Time{}
 	}
-	// If a local-mode history page came back reporting a non-local mode, charge its duration observation and any
-	// slowness backoff to the remote track instead of localPacer.
-	if method == "history" && pc == d.localPacer && !d.useLocalHistoryPace() && d.remotePacer != nil {
+	// If a local-mode history page came back reporting a non-local mode, or a local anchor seed response violated
+	// fill="local", charge its duration observation and any slowness backoff to the remote track instead of localPacer.
+	if pc == d.localPacer && d.remotePacer != nil &&
+		((method == "history" && !d.useLocalHistoryPace()) ||
+			(method == "history_anchors" && d.localAnchorSeedDisabled)) {
 		pc = d.remotePacer
+		pc.nextCall = time.Time{}
 		out.pacer = pc
 	}
 	v := pc.observe(method, took, d.now())
@@ -360,7 +365,8 @@ func (d *historyDriver) after(ctx context.Context, c Call) error {
 		if pc == nil {
 			pc = d.remotePacer
 		}
-		d.log(LogLine{Event: "rest", historyReason: NewReason("slow_rest", "minutes", strconv.Itoa(int(c.rest.Minutes())))})
+		unit, val := historyRestArg(c.rest)
+		d.log(LogLine{Event: "rest", historyReason: NewReason("slow_rest", unit, val)})
 		if d.dualTrack && pc != nil {
 			// Record the rest on this pacer so workLoop can continue serving the other track while it rests.
 			d.lastOK = false

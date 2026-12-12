@@ -73,6 +73,11 @@ func TestAgyModelWindowParsingAndDiscovery(t *testing.T) {
 	if !reflect.DeepEqual(windows, wantWindows) {
 		t.Fatalf("windows = %v, want %v", windows, wantWindows)
 	}
+	for _, model := range models {
+		if model.ContextWindow != wantWindows[model.ID] {
+			t.Errorf("%s catalog window = %d, want %d", model.ID, model.ContextWindow, wantWindows[model.ID])
+		}
+	}
 }
 
 func TestAgyContextWindowResolution(t *testing.T) {

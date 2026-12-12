@@ -28,6 +28,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -759,6 +760,10 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 		return nil, errReservedTerminalOutput
 	}
 	if reservedOwnerControl(p.Method) {
+		return nil, errReservedOwnerControl
+	}
+	switch p.Method {
+	case assistantwire.AgyProfilesAddRPC, assistantwire.AgyProfilesPatchRPC, assistantwire.AgyProfilesDeleteRPC:
 		return nil, errReservedOwnerControl
 	}
 	if p.Method == proto.MethodSessionSendUnseen {

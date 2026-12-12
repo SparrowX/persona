@@ -127,8 +127,20 @@ import UIKit
         view.layoutIfNeeded()
     }
 
-    private func pixels(_ image: UIImage, in rect: CGRect) throws -> Data {
-        let crop = try #require(image.cgImage?.cropping(to: rect))
-        return try #require(UIImage(cgImage: crop).pngData())
+    // Blank images can use grayscale, so identical pixels can have different PNG bytes.
+    private func pixels(_ image: UIImage, in rect: CGRect) throws -> [UInt8] {
+        let source = try #require(image.cgImage)
+        let crop = try #require(source.cropping(to: rect))
+        let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let bytesPerRow = crop.width * 4
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        var bytes = [UInt8](repeating: 0, count: bytesPerRow * crop.height)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try #require(CGContext(data: buffer.baseAddress, width: crop.width, height: crop.height,
+                                                 bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace,
+                                                 bitmapInfo: bitmapInfo))
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+        }
+        return bytes
     }
 }

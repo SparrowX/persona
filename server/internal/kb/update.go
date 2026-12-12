@@ -542,6 +542,8 @@ func (e *Engine) applyUserFields(kind, id string, uu UserUpdate) (string, error)
 			}
 		}
 		u = e.projectUpdate(u, uu.OpID != "")
+	} else if kind == KindTopic {
+		uu.Milestones, uu.Milestone = nil, nil // a topic's parent is checked and written with the topic (topic_tree.go)
 	} else {
 		uu.Parent, uu.Milestones, uu.Milestone = nil, nil, nil
 	}
@@ -1029,6 +1031,15 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 				return "", ErrNotFound
 			}
 			t = &Topic{Slug: id, Name: id, Created: now, Updated: now}
+		}
+		if uu.Parent != nil { // the user's word: checked against the topics as they are now, then locked
+			parent, err := e.Store.topicParent(t.Slug, *uu.Parent)
+			if err != nil {
+				return "", err
+			}
+			t.Parent = parent
+			t.LockedFields = addUnique(t.LockedFields, "parent")
+			slices.Sort(t.LockedFields)
 		}
 		tagUpdate(u, &t.Tagging)
 		protectUpdate(u, &t.Tagging, le)

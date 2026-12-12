@@ -64,10 +64,19 @@ data class ModelProfileTier(
     @SerialName("aliases") val aliases: List<String> = emptyList(),
     @SerialName("host") val host: String? = null,
     @SerialName("candidate_policy") val candidatePolicy: String? = null,
+    /** "always" when the assistant must hand this role's work to an Agent; the default "prefer" is stored as "". */
+    @SerialName("delegation_mode") val delegationMode: String? = null,
+    /** A hard role constraint: every dispatch on this role runs read-only (absent or false: unchanged). */
+    @SerialName("readonly") val readonly: Boolean? = null,
 ) {
     fun firstCandidate() = ModelProfileTierCandidate(launcher, model, effort, runtime, channel, speed, permissionMode, orchestrator)
 
-    fun toJson(): JsonObject = buildJsonObject {
+    /**
+     * [roleContract]: a role save always names `candidate_policy`, `delegation_mode` and `readonly`, including their
+     * default spellings ("" / "" / false), so clearing an opt-in on the hub is possible. A profile save only names the
+     * values it sets, leaving an omitted field as the hub stored it (docs/assistant/model-profiles.md).
+     */
+    fun toJson(roleContract: Boolean = false): JsonObject = buildJsonObject {
         firstCandidate().toJson().forEach { (name, value) -> put(name, value) }
         description?.let { put("description", it) }
         displayName?.let { put("display_name", it) }
@@ -75,7 +84,15 @@ data class ModelProfileTier(
         if (candidates.isNotEmpty()) put("candidates", JsonArray(candidates.map { it.toJson() }))
         if (aliases.isNotEmpty()) put("aliases", JsonArray(aliases.map(::JsonPrimitive)))
         host?.let { put("host", it) }
-        candidatePolicy?.takeIf(String::isNotBlank)?.let { put("candidate_policy", it) }
+        if (roleContract) {
+            put("candidate_policy", if (candidatePolicy == "ordered") "ordered" else "")
+            put("delegation_mode", if (delegationMode == "always") "always" else "")
+            put("readonly", readonly == true)
+        } else {
+            candidatePolicy?.takeIf(String::isNotBlank)?.let { put("candidate_policy", it) }
+            delegationMode?.takeIf(String::isNotBlank)?.let { put("delegation_mode", it) }
+            if (readonly == true) put("readonly", true)
+        }
     }
 }
 

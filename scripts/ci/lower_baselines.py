@@ -15,7 +15,7 @@ command only lowered: every number in each of its baseline files at or under wha
 file (a removed entry or file is a count gone to zero). A result that raises or adds anything is put back and the
 ratchet reported as left alone, as is one whose update fails: a count above its baseline, a file the web font ratchet
 would let take sizes that moved to it, or a prompt-size move between pieces is a change's business, not tidying. The
-assistant root ratchet is the exception to the second: its update lowers each count on its own before it fails on one
+root package ratchets are the exception to the second: each update lowers each count on its own before it fails on one
 above its baseline, so a failed update that only lowered is kept and reported as partly lowered, with the failure, and
 the run still exits 1; one key over its line no longer keeps the room under the others. A ratchet whose tools are
 missing here (go, or web/node_modules) is skipped and says so.
@@ -97,7 +97,7 @@ def domain_counts(data):
 
 def key_counts(data):
     """A baseline of "<key> <count>" lines as counts, {"<key>": count}: one line per key, each key once, comments and
-    blank lines left out. The two archguard ratchets below read their baselines this way."""
+    blank lines left out. The archguard root and Host width ratchets read their baselines this way."""
     counts = {}
     for line in data.decode("utf-8").splitlines():
         fields = line.split("#", 1)[0].split()
@@ -193,6 +193,11 @@ RATCHETS = (
             ["server/internal/archguard/testdata/assistant_root.txt"],
             ["go", "test", "-count=1", "-run", "^TestAssistantRootOnlyShrinks$", "./internal/archguard/"], cwd="server",
             env={"ASSISTANT_ROOT_UPDATE": "1"}, needs=("go",), parse=assistant_root_counts, partial=True),
+    *(Ratchet(f"{pkg}-root", f"source and test files and lines of the {pkg} root package",
+              [f"server/internal/archguard/testdata/{pkg}_root.txt"],
+              ["go", "test", "-count=1", "-run", f"^TestRootPackageSizeOnlyShrinks$/^{pkg}$", "./internal/archguard/"],
+              cwd="server", env={"ROOT_SIZE_UPDATE": "1"}, needs=("go",), parse=key_counts, partial=True)
+      for pkg in ("hub", "node")),
     Ratchet("assistant-host-width", "methods each assistant component's Host interface declares, and the platform's "
             "own interfaces", ["server/internal/archguard/testdata/assistant_host_width.txt"],
             ["go", "test", "-count=1", "-run", "^TestAssistantHostWidthOnlyShrinks$", "./internal/archguard/"],

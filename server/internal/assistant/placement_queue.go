@@ -604,23 +604,13 @@ func (s *Service) sweepPendingPlacement(ctx context.Context) time.Duration {
 	return nextWake
 }
 
-// fallbackTaskLauncher is the launcher a deferred task would start on machine: the task's own launcher when it names
-// one, else the candidate its tier picks on that machine (the same per-machine pick applyStartTier runs at dispatch),
-// else the configured default (model settings' agent.new, then claude). The fallback's candidate filter must judge
-// this launcher so a task without an explicit launcher never gets recommended a computer whose resolved launcher is
-// missing or unhealthy, which would reject the assignment every 30s until the 30m queue deadline.
+// fallbackTaskLauncher is the launcher a deferred task would start on machine, judged by the selection ResolveLaunch
+// starts it with (models.TaskStartLauncher): its own launcher, else its tier's pick on that machine, else its direction
+// lead's pin or its space's default, else the profile's balanced pool, else agent.new. The fallback's candidate filter
+// must judge this launcher so a task without an explicit launcher never gets recommended a computer whose resolved
+// launcher is missing or unhealthy, which would reject the assignment every 30s until the 30m queue deadline.
 func (s *Service) fallbackTaskLauncher(ctx context.Context, pt PlanTask, machine string) (string, error) {
-	if pt.Launcher != "" {
-		return s.models().StartLauncher(ctx, pt.Launcher), nil
-	}
-	if pt.Tier != "" {
-		pick, err := s.models().PickTierCandidate(ctx, pt.Tier, models.TierFacts{Machine: machine})
-		if err != nil {
-			return "", err
-		}
-		return s.models().StartLauncher(ctx, pick.Tier.Launcher), nil
-	}
-	return s.models().StartLauncher(ctx, ""), nil
+	return s.models().TaskStartLauncher(ctx, s.planTaskLaunchReq(ctx, &pt), machine)
 }
 
 func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int, pt PlanTask, version int, now time.Time) {

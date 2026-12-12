@@ -9,11 +9,15 @@ import PersonaWire
 struct DispatchHandoffCards: View {
     var tasks: [DispatchedTasks.Entry]
     var showsRoles: Bool
+    /// Collaboration roles on: the child a successful `task_spawn` card already represents is not drawn again as a
+    /// task handoff row (the Web's `excludeSpawned`).
+    var excludesSpawned = false
     private var store: TasksStore { .shared }
 
     private var cards: [DispatchedTasks.Entry] {
         tasks.flatMap { entry in
-            DispatchedTasks.cards(of: entry, todo: entry.todoID.flatMap { store.todos[$0] })
+            DispatchedTasks.cards(of: entry, todo: entry.todoID.flatMap { store.todos[$0] },
+                                  excludeSpawned: excludesSpawned)
         }
     }
 
@@ -75,17 +79,38 @@ struct DispatchHandoffCard: View {
         let superseded = todo.flatMap { store.supersededInfo(for: $0) }
         let shown = enriched(session: session, superseded: superseded)
         let meta = meta(entry: shown, todo: todo, session: session, superseded: superseded)
-        let binding = Self.bindingLine(entry: shown, session: session, showsRoles: showsRoles)
+        let binding = Self.bindingLine(entry: shown, session: session, showsRoles: showsRoles,
+                                       roleName: resolvedRoleName(shown))
         let missingTodoID = todo == nil ? entry.todoID : nil
         DispatchHandoffCardBody(entry: shown, meta: meta, binding: binding, disambiguate: disambiguate).equatable()
             .task(id: missingTodoID) {
                 if let missingTodoID { todoStore.ensureTodo(missingTodoID, writeSeq: entry.todoWriteSeq) }
             }
+            .task(id: showsRoles) {
+                // The owning Assistant's catalog names a role the dispatch recorded only by its handle.
+                if showsRoles, AppModel.shared.modelRoles.catalog == nil { await AppModel.shared.modelRoles.load() }
+            }
     }
 
-    nonisolated static func bindingLine(entry: DispatchedTasks.Entry, session: Session?, showsRoles: Bool) -> String? {
+    /// The role's label in the fallback order Web uses: the name recorded on the dispatch, then the Assistant's
+    /// catalog, then the handle. `entry.role` already carries the recorded display name when the hub had one.
+    private func resolvedRoleName(_ entry: DispatchedTasks.Entry) -> String? {
+        guard showsRoles, let recorded = entry.role else { return nil }
+        return Self.roleLabel(recorded)
+    }
+
+    @MainActor private static func roleLabel(_ recorded: String) -> String {
+        if let role = AppModel.shared.modelRoles.catalog?.roles[recorded] {
+            let name = role.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return "@" + name }
+        }
+        return "@" + recorded
+    }
+
+    nonisolated static func bindingLine(entry: DispatchedTasks.Entry, session: Session?, showsRoles: Bool,
+                                        roleName: String? = nil) -> String? {
         guard !entry.covered else { return nil }
-        let role = showsRoles ? entry.role.map { "@\($0)" } : nil
+        let role = showsRoles ? (roleName ?? entry.role.map { "@\($0)" }) : nil
         let agent = executionAgentName(entry: entry, session: session)
         if let role, let agent { return String(localized: "\(role) · \(agent)") }
         return role ?? agent

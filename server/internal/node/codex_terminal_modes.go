@@ -226,6 +226,11 @@ func (n *Node) applyCodexTerminalSettings(ctx context.Context, id string, t code
 		var starting codexStarting
 		if !errors.As(err, &starting) {
 			if err == nil {
+				// The picker reads requested_model. Publish the pick only after Codex has
+				// confirmed it, before the session notification can expose the old launch ID.
+				if target.model != "" {
+					n.noteModel(id, target.model, "")
+				}
 				n.forgetMeta(n.transcriptPath(id)) // the row shows what Codex just recorded, not a read from before it
 				n.notifySessions()
 				return true, nil

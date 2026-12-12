@@ -3,6 +3,13 @@
 import { formatDate, t } from "../i18n";
 import { formatTokens } from "./tokens";
 
+export function modelQuotaReason(limits: Record<string, string | null> | undefined, id: string): string | undefined {
+  if (!limits || !Object.prototype.hasOwnProperty.call(limits, id)) return undefined;
+  const reset = limits[id];
+  const exhausted = t("ui-modelpanel.quota_exhausted");
+  return reset ? `${exhausted} · ${t("ui-modelpanel.quota_reset_estimate", { reset: quotaReset(reset) })}` : exhausted;
+}
+
 export interface QuotaWindow {
   label: string;
   used_ratio?: number;

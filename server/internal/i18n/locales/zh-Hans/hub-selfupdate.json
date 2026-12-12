@@ -1,4 +1,6 @@
 {
+  "app_too_old": "请更新 Persona 应用后再连接此服务器。",
+  "hub_too_old": "请更新 Persona 服务器后再使用此应用连接。",
   "broadcast_busy": "正在进行的工作",
   "broadcast_error": "Persona 服务器未能完成更新。请打开更新设置查看详情。",
   "broadcast_held": "Persona 服务器在更新前等待人工确认。",

@@ -22,6 +22,15 @@ import { IconButton, SidebarFoldChevron, cx, toast } from "../../../../ui/atoms"
 import { Icon } from "../../../../ui/icons";
 import type { PageArrangement } from "../../../SidebarPageList";
 import { pageIconStyle, type NavPage } from "../../../SidebarParts";
+import {
+  NAV_FULLSCREEN,
+  NAV_OPEN_SPLIT,
+  NAV_SEARCH_CHATS,
+  NAV_THEME,
+  normalizeSidebarHeaderVariant,
+  normalizeSidebarSpacesVariant,
+  normalizeSidebarUsageVariant,
+} from "../../../sidebar-placements";
 import type { ResolvedWorkbenchRegion } from "../../interface-layout-model";
 import { useAllSidebarPages, type SidebarMaskSource } from "../useWorkbenchSidebar";
 import {
@@ -46,6 +55,21 @@ export interface PreviewSidebarProps {
 interface PreviewHiddenNavEntry {
   page: NavPage;
   source: SidebarMaskSource;
+}
+
+function sidebarHeaderActionLabel(id: string, fallbackKey: string): string {
+  switch (id) {
+    case NAV_SEARCH_CHATS:
+      return t("sidebar.search_sessions");
+    case NAV_OPEN_SPLIT:
+      return t("sidebar.open_split");
+    case NAV_THEME:
+      return t("sidebar.appearance");
+    case NAV_FULLSCREEN:
+      return t("sidebar.enter_fullscreen");
+    default:
+      return t(fallbackKey);
+  }
 }
 
 export function PreviewSidebar({
@@ -179,11 +203,29 @@ export function PreviewSidebar({
       (localRowDisplay.timestamp ? 0 : 1) +
       (localRowDisplay.secondaryHints ? 0 : 1);
 
-  const sidebarHeaderButtons = sidebarHeaderRegion.items.filter(
-    (entry) =>
-      entry.item.id !== "core/navigation.switch-assistant" &&
-      entry.item.id !== "protected/sidebar.collapse" &&
-      (entry.visibility !== "hidden" || showHidden),
+  const rawHeaderBarEntries = sidebarHeaderRegion.items.filter((entry) => {
+    const id = entry.item.id;
+    if (id === "core/navigation.switch-assistant" || id === "protected/sidebar.collapse") return false;
+    if (entry.visibility === "hidden") return showHidden;
+    if (entry.visibility === "more") return false;
+    if (id === NAV_THEME) {
+      return normalizeSidebarHeaderVariant(entry.variant) === "icon-label";
+    }
+    return entry.visibility === "pinned";
+  });
+  const headerBarCap =
+    sidebarHeaderRegion.limit !== undefined && sidebarHeaderRegion.limit >= 0
+      ? sidebarHeaderRegion.limit
+      : undefined;
+  let headerPinnedSeen = 0;
+  const sidebarHeaderButtons = rawHeaderBarEntries.filter((entry) => {
+    if (entry.visibility === "hidden") return true;
+    if (headerBarCap !== undefined && headerPinnedSeen >= headerBarCap) return false;
+    headerPinnedSeen += 1;
+    return true;
+  });
+  const hasLabeledHeaderBtn = sidebarHeaderButtons.some(
+    (entry) => normalizeSidebarHeaderVariant(entry.variant) === "icon-label",
   );
   const sidebarCollapseEntry = sidebarHeaderRegion.items.find((entry) => entry.item.id === "protected/sidebar.collapse");
 
@@ -265,6 +307,7 @@ export function PreviewSidebar({
             <div
               key={entry.item.id}
               data-ui-placement={entry.item.id}
+              data-ui-variant="icon"
               data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
               data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
               onClick={pickItem("core/navigation.sidebar-header", entry.item.id)}
@@ -329,7 +372,10 @@ export function PreviewSidebar({
           activeRegionId={activeRegionId}
           focusedItemId={focusedItemId}
           onSelectZone={onSelectZone}
-          className="mb-1.5 flex shrink-0 items-center justify-between gap-1 px-1 py-0.5"
+          className={cx(
+            "mb-1.5 flex shrink-0 items-center justify-between gap-1 px-1 py-0.5",
+            hasLabeledHeaderBtn && "flex-wrap",
+          )}
         >
           <button
             type="button"
@@ -343,18 +389,42 @@ export function PreviewSidebar({
             <span className="truncate text-meta font-semibold text-ink">{assistantName}</span>
             <Icon name="chevron" size={12} className="shrink-0 text-ink-3" />
           </button>
-          <div className="flex shrink-0 items-center gap-0.5">
-            {sidebarHeaderButtons.map((entry) => (
-              <div
-                key={entry.item.id}
-                data-ui-placement={entry.item.id}
-                data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
-                data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
-                onClick={pickItem("core/navigation.sidebar-header", entry.item.id)}
-              >
-                <IconButton icon={entry.item.icon} label={t(entry.item.titleKey)} size={26} iconSize={14} onClick={() => {}} />
-              </div>
-            ))}
+          <div className={cx("flex items-center gap-0.5", hasLabeledHeaderBtn ? "flex-wrap" : "shrink-0")}>
+            {sidebarHeaderButtons.map((entry) => {
+              const headerVariant = normalizeSidebarHeaderVariant(entry.variant);
+              const label = sidebarHeaderActionLabel(entry.item.id, entry.item.titleKey);
+              if (headerVariant === "icon-label") {
+                return (
+                  <button
+                    key={entry.item.id}
+                    type="button"
+                    className="uil-preview-sidebar-header-btn"
+                    data-ui-placement={entry.item.id}
+                    data-ui-variant="icon-label"
+                    data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
+                    data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
+                    aria-label={label}
+                    title={label}
+                    onClick={pickItem("core/navigation.sidebar-header", entry.item.id)}
+                  >
+                    <Icon name={entry.item.icon} size={14} stroke={1.8} className="shrink-0" />
+                    <span data-sidebar-header-label className="max-w-16 truncate">{label}</span>
+                  </button>
+                );
+              }
+              return (
+                <div
+                  key={entry.item.id}
+                  data-ui-placement={entry.item.id}
+                  data-ui-variant="icon"
+                  data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
+                  data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
+                  onClick={pickItem("core/navigation.sidebar-header", entry.item.id)}
+                >
+                  <IconButton icon={entry.item.icon} label={label} size={26} iconSize={14} onClick={() => {}} />
+                </div>
+              );
+            })}
             {sidebarCollapseEntry && (
               <div
                 data-ui-placement="protected/sidebar.collapse"
@@ -1052,61 +1122,142 @@ export function PreviewSidebar({
           onSelectZone={onSelectZone}
           className="mt-1.5 flex shrink-0 flex-col gap-1 border-t border-line pt-1.5"
         >
-          {shown(sidebarSpacesEntry) && (
-            <button
-              type="button"
-              className="uil-preview-nav-row"
-              data-ui-placement="core/navigation.sidebar-spaces"
-              data-ui-focused={focusedItemId === "core/navigation.sidebar-spaces" ? "true" : undefined}
-              data-ui-ghost={showHidden && sidebarSpacesEntry?.visibility === "hidden" ? "true" : undefined}
-              onClick={pickItem("core/navigation.sidebar-footer", "core/navigation.sidebar-spaces")}
-            >
-              <Icon name="layers" size={14} className="shrink-0 text-ink-3" />
-              <span className="min-w-0 flex-1 truncate">{t("sidebar.spaces")}</span>
-              <span className="shrink-0 text-submeta text-ink-3 tabular-nums">2</span>
-            </button>
-          )}
-          {shown(sidebarUsageEntry) && (
-            <div className="flex items-center gap-1">
+          {shown(sidebarSpacesEntry) && (() => {
+            const spacesVariant = normalizeSidebarSpacesVariant(sidebarSpacesEntry?.variant);
+            const spacesLabel = t("sidebar.spaces");
+            const isGhost = showHidden && sidebarSpacesEntry?.visibility === "hidden";
+            if (spacesVariant === "icon" || spacesVariant === "icon-badge") {
+              const withBadge = spacesVariant === "icon-badge";
+              const ariaLabel = withBadge ? `${spacesLabel} (2)` : spacesLabel;
+              return (
+                <div className="flex items-center">
+                  <button
+                    type="button"
+                    className={cx(
+                      "inline-flex items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-hover hover:text-ink",
+                      withBadge ? "h-7 gap-1 px-1.5" : "size-7",
+                    )}
+                    data-ui-placement="core/navigation.sidebar-spaces"
+                    data-ui-variant={spacesVariant}
+                    data-sidebar-spaces-trigger
+                    data-ui-focused={focusedItemId === "core/navigation.sidebar-spaces" ? "true" : undefined}
+                    data-ui-ghost={isGhost ? "true" : undefined}
+                    aria-label={ariaLabel}
+                    title={ariaLabel}
+                    onClick={pickItem("core/navigation.sidebar-footer", "core/navigation.sidebar-spaces")}
+                  >
+                    <Icon name="layers" size={withBadge ? 14 : 15} stroke={1.8} className="shrink-0" />
+                    {withBadge && (
+                      <span
+                        data-spaces-badge
+                        className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-field px-1 text-submeta leading-none font-semibold text-ink-2 tabular-nums"
+                      >
+                        2
+                      </span>
+                    )}
+                  </button>
+                </div>
+              );
+            }
+            return (
               <button
                 type="button"
-                className="uil-preview-usage-strip min-w-0 flex-1"
-                data-ui-placement="core/navigation.sidebar-usage"
-                data-ui-focused={focusedItemId === "core/navigation.sidebar-usage" ? "true" : undefined}
-                data-ui-ghost={showHidden && sidebarUsageEntry?.visibility === "hidden" ? "true" : undefined}
-                aria-label={t("settings-ui-layout.item_sidebar_usage")}
-                onClick={pickItem("core/navigation.sidebar-footer", "core/navigation.sidebar-usage")}
+                className="uil-preview-nav-row"
+                data-ui-placement="core/navigation.sidebar-spaces"
+                data-ui-variant="icon-label"
+                data-ui-focused={focusedItemId === "core/navigation.sidebar-spaces" ? "true" : undefined}
+                data-ui-ghost={isGhost ? "true" : undefined}
+                onClick={pickItem("core/navigation.sidebar-footer", "core/navigation.sidebar-spaces")}
               >
-                <span className="uil-preview-usage-item">
-                  <span className="uil-preview-usage-ring uil-preview-usage-ring-green" aria-hidden="true" />
-                  <span className="uil-preview-usage-name">Codex</span>
-                  <span className="uil-preview-usage-win">7d</span>
-                  <span className="uil-preview-usage-pct uil-preview-usage-pct-green">50%</span>
-                </span>
-                <span className="uil-preview-usage-sep" aria-hidden="true" />
-                <span className="uil-preview-usage-item">
-                  <span className="uil-preview-usage-ring uil-preview-usage-ring-orange" aria-hidden="true" />
-                  <span className="uil-preview-usage-name">Antigravity</span>
-                  <span className="uil-preview-usage-win">7d</span>
-                  <span className="uil-preview-usage-pct uil-preview-usage-pct-orange">47%</span>
-                </span>
+                <Icon name="layers" size={14} className="shrink-0 text-ink-3" />
+                <span className="min-w-0 flex-1 truncate">{spacesLabel}</span>
+                <span className="shrink-0 text-submeta text-ink-3 tabular-nums">2</span>
               </button>
-              <button
-                type="button"
-                className="uil-preview-row-more shrink-0"
-                data-testid="uil-preview-usage-popover-trigger"
-                data-active={activeRegionId === "core/usage.popover" ? "true" : undefined}
-                aria-label={t("settings-ui-layout.slot_usage_popover")}
-                title={t("settings-ui-layout.slot_usage_popover")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectZone("core/usage.popover", e.currentTarget);
-                }}
-              >
-                <Icon name="sliders" size={11} />
-              </button>
-            </div>
-          )}
+            );
+          })()}
+          {shown(sidebarUsageEntry) && (() => {
+            const usageVariant = normalizeSidebarUsageVariant(sidebarUsageEntry?.variant);
+            const isGhost = showHidden && sidebarUsageEntry?.visibility === "hidden";
+            return (
+              <div className="flex items-center gap-1">
+                {usageVariant === "icon" ? (
+                  <button
+                    type="button"
+                    className="uil-preview-usage-icon-btn"
+                    data-ui-placement="core/navigation.sidebar-usage"
+                    data-usage-variant="icon"
+                    data-ui-variant="icon"
+                    data-ui-focused={focusedItemId === "core/navigation.sidebar-usage" ? "true" : undefined}
+                    data-ui-ghost={isGhost ? "true" : undefined}
+                    aria-label={t("settings-ui-layout.item_sidebar_usage")}
+                    title={t("settings-ui-layout.item_sidebar_usage")}
+                    onClick={pickItem("core/navigation.sidebar-footer", "core/navigation.sidebar-usage")}
+                  >
+                    <span className="uil-preview-usage-ring uil-preview-usage-ring-green" aria-hidden="true" />
+                  </button>
+                ) : usageVariant === "compact" ? (
+                  <button
+                    type="button"
+                    className="uil-preview-usage-strip uil-preview-usage-strip-compact min-w-0 flex-1"
+                    data-ui-placement="core/navigation.sidebar-usage"
+                    data-usage-variant="compact"
+                    data-ui-variant="compact"
+                    data-ui-focused={focusedItemId === "core/navigation.sidebar-usage" ? "true" : undefined}
+                    data-ui-ghost={isGhost ? "true" : undefined}
+                    aria-label={t("settings-ui-layout.item_sidebar_usage")}
+                    onClick={pickItem("core/navigation.sidebar-footer", "core/navigation.sidebar-usage")}
+                  >
+                    <span className="uil-preview-usage-item">
+                      <span className="uil-preview-usage-ring uil-preview-usage-ring-green" aria-hidden="true" />
+                      <span className="uil-preview-usage-win">7d</span>
+                      <span className="uil-preview-usage-pct uil-preview-usage-pct-green">50%</span>
+                    </span>
+                    <span className="ml-auto shrink-0 text-submeta text-ink-3 tabular-nums">+1</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="uil-preview-usage-strip min-w-0 flex-1"
+                    data-ui-placement="core/navigation.sidebar-usage"
+                    data-usage-variant="summary"
+                    data-ui-variant="summary"
+                    data-ui-focused={focusedItemId === "core/navigation.sidebar-usage" ? "true" : undefined}
+                    data-ui-ghost={isGhost ? "true" : undefined}
+                    aria-label={t("settings-ui-layout.item_sidebar_usage")}
+                    onClick={pickItem("core/navigation.sidebar-footer", "core/navigation.sidebar-usage")}
+                  >
+                    <span className="uil-preview-usage-item">
+                      <span className="uil-preview-usage-ring uil-preview-usage-ring-green" aria-hidden="true" />
+                      <span className="uil-preview-usage-name">Codex</span>
+                      <span className="uil-preview-usage-win">7d</span>
+                      <span className="uil-preview-usage-pct uil-preview-usage-pct-green">50%</span>
+                    </span>
+                    <span className="uil-preview-usage-sep" aria-hidden="true" />
+                    <span className="uil-preview-usage-item">
+                      <span className="uil-preview-usage-ring uil-preview-usage-ring-orange" aria-hidden="true" />
+                      <span className="uil-preview-usage-name">Antigravity</span>
+                      <span className="uil-preview-usage-win">7d</span>
+                      <span className="uil-preview-usage-pct uil-preview-usage-pct-orange">47%</span>
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="uil-preview-row-more shrink-0"
+                  data-testid="uil-preview-usage-popover-trigger"
+                  data-active={activeRegionId === "core/usage.popover" ? "true" : undefined}
+                  aria-label={t("settings-ui-layout.slot_usage_popover")}
+                  title={t("settings-ui-layout.slot_usage_popover")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectZone("core/usage.popover", e.currentTarget);
+                  }}
+                >
+                  <Icon name="sliders" size={11} />
+                </button>
+              </div>
+            );
+          })()}
         </PreviewZone>
       </div>
     </div>

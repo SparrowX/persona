@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -23,10 +24,11 @@ import (
 
 // writeQuiescer counts request and background writes and stops them.
 type writeQuiescer struct {
-	mu       sync.Mutex
-	paused   bool
-	inflight int
-	idle     chan struct{} // closed and cleared when inflight reaches 0
+	switching atomic.Bool
+	mu        sync.Mutex
+	paused    bool
+	inflight  int
+	idle      chan struct{} // closed and cleared when inflight reaches 0
 	// testOnPauseDefer, when non-nil in tests, runs inside beginOrDefer after
 	// observing paused==true and before onPaused while holding mu.
 	testOnPauseDefer func()
@@ -93,6 +95,13 @@ func (q *writeQuiescer) end() {
 	q.mu.Unlock()
 }
 
+func (h *Hub) pauseForSwitch(ctx context.Context) error {
+	h.mu.Lock()
+	h.quiesce.switching.Store(true)
+	h.mu.Unlock()
+	return h.quiesce.pause(ctx)
+}
+
 // pause stops admitting writes and waits for the ones under way. A write that
 // began before keeps its turn; nothing new starts.
 func (q *writeQuiescer) pause(ctx context.Context) error {
@@ -116,6 +125,7 @@ func (q *writeQuiescer) pause(ctx context.Context) error {
 func (q *writeQuiescer) resume() {
 	q.mu.Lock()
 	q.paused = false
+	q.switching.Store(false)
 	q.mu.Unlock()
 }
 

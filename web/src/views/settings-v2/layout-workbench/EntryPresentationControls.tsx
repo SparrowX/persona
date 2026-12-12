@@ -1,8 +1,15 @@
-// Shared destination (4-way dock/overflow/hide) and entry-variant quick controls
+// Shared destination (4-way dock/overflow/hide), visibility, and entry-variant quick controls
 // reused across ControlFloatBar, RegionEditorBody (Feed & Fullscreen Inspector), and RegionQuickPopover.
 import { t } from "../../../i18n";
-import { uIPlacementSlotID } from "../../../lib/ui-placements-wire";
+import { uIPlacementSlotID, type UIPlacementVisibility } from "../../../lib/ui-placements-wire";
+import type { WorkbenchRegionDef } from "../interface-layout-catalog";
 import type { ComposerDestination, ResolvedWorkbenchItem } from "../interface-layout-model";
+import { visibilityLabelFor, visibilityModesFor } from "./workbenchFormatters";
+
+const ACTION_ICON_LABEL_VARIANTS: Readonly<Record<string, string>> = {
+  icon: "settings-ui-layout.entry_var_action_icon",
+  "icon-label": "settings-ui-layout.entry_var_action_icon_label",
+};
 
 const ENTRY_VARIANT_KEYS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "core/composer.context-meter": {
@@ -31,11 +38,44 @@ const ENTRY_VARIANT_KEYS: Readonly<Record<string, Readonly<Record<string, string
     label: "settings-ui-layout.entry_var_permission_label",
     compact: "settings-ui-layout.entry_var_permission_compact",
   },
+  "core/message.turn-usage": {
+    summary: "settings-ui-layout.entry_var_turn_usage_summary",
+    compact: "settings-ui-layout.entry_var_turn_usage_compact",
+  },
+  "core/conversation.tasks": ACTION_ICON_LABEL_VARIANTS,
+  "core/conversation.locate-in-sidebar": ACTION_ICON_LABEL_VARIANTS,
+  "core/conversation.session-overview": ACTION_ICON_LABEL_VARIANTS,
+  "core/conversation.files": ACTION_ICON_LABEL_VARIANTS,
+  "core/conversation.new-chat": ACTION_ICON_LABEL_VARIANTS,
+  "core/conversation.terminal": ACTION_ICON_LABEL_VARIANTS,
+  "core/navigation.search-chats": ACTION_ICON_LABEL_VARIANTS,
+  "core/navigation.open-split": ACTION_ICON_LABEL_VARIANTS,
+  "core/navigation.theme": ACTION_ICON_LABEL_VARIANTS,
+  "core/navigation.fullscreen": ACTION_ICON_LABEL_VARIANTS,
+  "core/navigation.sidebar-spaces": {
+    "icon-label": "settings-ui-layout.entry_var_spaces_icon_label",
+    icon: "settings-ui-layout.entry_var_spaces_icon",
+    "icon-badge": "settings-ui-layout.entry_var_spaces_icon_badge",
+  },
+  "core/navigation.sidebar-usage": {
+    summary: "settings-ui-layout.entry_var_usage_summary",
+    compact: "settings-ui-layout.entry_var_usage_compact",
+    icon: "settings-ui-layout.entry_var_usage_icon",
+  },
 };
 
 export function hasEntryPresentationChoices(entry: ResolvedWorkbenchItem | undefined): boolean {
   if (!entry?.entryChoices) return false;
   return (entry.entryChoices.slots?.length ?? 0) > 0 || (entry.entryChoices.variants?.length ?? 0) > 1;
+}
+
+export function entryVisibilityModesFor(
+  region: WorkbenchRegionDef,
+  entry: ResolvedWorkbenchItem,
+): readonly UIPlacementVisibility[] {
+  const choices = entry.entryChoices?.visibilities;
+  if (choices?.length) return choices;
+  return visibilityModesFor(region);
 }
 
 export function entryDestinationsFor(entry: ResolvedWorkbenchItem): ComposerDestination[] {
@@ -156,6 +196,50 @@ export function EntryDestinationPicker({
           onClick={() => onSelect(dest)}
         >
           {destinationLabelFor(dest)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function EntryVisibilityPicker({
+  region,
+  entry,
+  disabled,
+  surface,
+  onSelect,
+}: {
+  region: WorkbenchRegionDef;
+  entry: ResolvedWorkbenchItem;
+  disabled: boolean;
+  surface: "float" | "editor" | "popover";
+  onSelect: (mode: UIPlacementVisibility) => void;
+}) {
+  const modes = entryVisibilityModesFor(region, entry);
+  if (!modes.length) return null;
+  const segClass = surface === "float" ? "uil-float-seg uil-float-seg-wrap" : "uil-seg uil-seg-compact uil-seg-wrap";
+  const btnClass = surface === "float" ? "uil-float-seg-btn" : "uil-seg-btn";
+
+  return (
+    <div
+      className={segClass}
+      data-disabled={disabled ? "true" : undefined}
+      role="group"
+      aria-label={`${t(entry.item.titleKey)} · ${t("settings-ui-layout.inspector_placement")}`}
+    >
+      {modes.map((mode) => (
+        <button
+          key={mode}
+          type="button"
+          className={btnClass}
+          disabled={disabled}
+          data-popover-vis={surface === "float" ? mode : undefined}
+          data-vis-btn={surface === "editor" ? `${entry.item.id}:${mode}` : undefined}
+          data-rpop-vis={surface === "popover" ? `${entry.item.id}:${mode}` : undefined}
+          aria-pressed={entry.visibility === mode}
+          onClick={() => onSelect(mode)}
+        >
+          {visibilityLabelFor(region, mode)}
         </button>
       ))}
     </div>

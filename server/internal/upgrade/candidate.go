@@ -134,6 +134,9 @@ func serveHubPreflight(in io.Reader, out io.Writer, binaryBuild int64, source []
 	if err := decodePreflight(payload, &request); err != nil || request.Format != preflightFormat || request.Snapshot.Build != binaryBuild {
 		return errors.New("invalid candidate Hub preflight request")
 	}
+	if request.Snapshot.Protocol == 0 {
+		request.Snapshot.Protocol = proto.Protocol
+	}
 	if request.Snapshot.Protocol != proto.Protocol {
 		return errors.New("candidate Hub protocol does not match this build")
 	}

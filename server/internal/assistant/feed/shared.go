@@ -22,12 +22,15 @@ const (
 	feedRouted          = "routed"           // ref: the todo id
 	feedReport          = "report"           // ref: the todo id
 	feedMessage         = "message"          // ref: the inbox item id; body: MessageCard
-	feedNotice          = "notice"           // schedule_ready.go: a line the hub writes; ref: the to-do id of a task notice
 	feedReview          = "review"           // supervise_review.go: ref: the todo id
 	feedStartRemedy     = "start_remedy"     // start_remedy.go: ref: the todo
 	feedToday           = "today"            // today.go: ref: the user's date; body: the today digest
 	feedInboxSuggestion = "inbox_suggestion" // inbox_handoff_card.go: ref: the inbox item id
 )
+
+// feedNotice is the feed's kind for a line the hub writes (ref: the to-do id of a task notice). It is
+// assistantwire.FeedNotice, which the root's schedule_ready.go forwards too.
+const feedNotice = assistantwire.FeedNotice
 
 // feedPage is the most cards a page of the feed holds (the root's tasks.go).
 const feedPage = 500

@@ -55,6 +55,9 @@ Session metadata has two encoders: adding a field to `proto.Session` also requir
 - An Agent's pill read `Session.model` first, the transcript's model, which a gateway reports under its deployment's
   name; Persona chats already read the pick. `requested_model` comes first now, and the node reports a pick made in the
   app as one (`pickedModel`), or the pill would fall back to the start's model after a live switch.
+- On the Codex terminal route, a successful `/model` changed the running model while the picker kept the launch
+  choice (#30397). Record the pick when Codex confirms it. After a node restart, recover a change from
+  `thread_settings_applied` in the current launch. A turn alone or a change of effort does not establish a new pick.
 - Claude Code describes a tier alias by its tier ("Custom Opus model"), whatever model the launcher sets it to. Folding
   aliases into the model's row carried that text onto a model that is not Opus. Describe an alias by what it runs
   before folding (`tierDescriptions`).

@@ -113,6 +113,9 @@ func (d ExecDecl) ClassifySwitch(before, after ConversationExecution) proto.Swit
 // managed private profile to a non-managed launcher or switching across profile-bound OAuth managed profiles requires
 // a handoff rather than failing later on send with assistant_launcher_profile_switch.
 func (d ExecDecl) canResumeAcrossChannels(runtime, fromChannel, toChannel string) bool {
+	if runtime == "agy" {
+		return false
+	}
 	if runtime != "claude" {
 		return true
 	}

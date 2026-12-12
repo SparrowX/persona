@@ -906,6 +906,33 @@ later titled, for example one the user went on with in agy's terminal UI, is lis
 records no mode (an agy from before the field) is listed as before. The summary is read once per conversation and again
 only after agy updates it (`integrations/antigravity/src/summary-db.ts`, `printMode`).
 
+#### Multiple Antigravity CLI accounts
+
+Under Settings → Model providers → Antigravity, add an isolated account on the computer that runs it. A profile
+with ID `work` appears as `agy@work`. Complete sign-in on that computer with `personad node agy-profile login work`
+or add `--no-browser` for a headless computer. The Hub shows sign-in and duplicate-binding status. OAuth credentials
+stay on the node.
+
+- **Explicit isolation** is the default. Select the account for each conversation. A per-model limit leaves the
+  account selection in place and offers a manual switch. An owner can also configure `assistant.limit_fallbacks`.
+- **Automatic fallback** allows an eligible Assistant conversation to continue on another account after a limit.
+- **Pooled scheduling** also distributes eligible fresh starts across accounts on the selected computer.
+
+Both cross-account modes require owner confirmation. Use them for legitimate paid subscriptions or enterprise seats.
+Cycling free or personal accounts to bypass an individual's quota may trigger the upstream service's terms-of-service
+and abuse controls. Each managed profile still uses its own credential file and conversation index.
+
+The scheduler ranks eligible accounts by headroom for the selected model family, then by fewest active sessions and
+configured priority. Duplicate bindings are excluded from the automatic candidate pool. Changing the account for
+an existing Assistant conversation creates a new segment with a summary handoff.
+
+Removal first disables the profile and tries to stop its active workers currently connected to the node.
+If the node cannot confirm they stopped, the profile stays disabled and keeps its local credential files so you can retry.
+Removing a profile in the Hub clears its local sign-in and private conversation index. On the node,
+`personad node agy-profile remove <id>` only unregisters the profile and leaves its files on disk.
+Use `personad node agy-profile remove <id> --purge` to delete the entire private profile directory.
+All three operations preserve shared MCP configuration, skills, rules, and `brain/` artifacts.
+
 #### agy in your own terminal
 
 A message from the phone reaches an agy you run yourself, in Warp, Terminal or any terminal no engine runs, when that agy

@@ -240,7 +240,7 @@ func (n *Node) runtimeHistory(ctx context.Context, h *runtimeConn, q sessionhist
 		}
 		// This snapshot can predate the live list, so only its own text belongs in the page.
 		preview := func(_ string, text string) string { return transcript.WithoutBotmuxSentinel(text) }
-		for _, s := range normalizeRuntimeRows(h, sessions, preview) {
+		for _, s := range n.normalizeRuntimeRowsWithForkDenied(h, sessions, preview, nil) {
 			r := rows[s.SessionID]
 			key := sessionhistory.KeyOf(r.At(), r.NodeKey())
 			if page.Reached == nil || page.Reached.Before(key) {

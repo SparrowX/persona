@@ -278,7 +278,8 @@ func askDeadlineOf(ix proto.Interaction) (askDeadline, bool) {
 // askTodoDeadlineDue: question a's to-do is past its deadline, unanswered and not handled yet, or its default was
 // being sent when the assistant stopped (ByDefault, not answered, no claim held any more).
 func askTodoDeadlineDue(a askTodo, now time.Time) bool {
-	if a.Deadline.IsZero() || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.Held(now) || now.Before(a.Deadline) {
+	if a.Deadline.IsZero() || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || !a.AskerClosedAt.IsZero() ||
+		a.Held(now) || now.Before(a.Deadline) {
 		return false
 	}
 	return a.DueAt.IsZero() || a.ByDefault
@@ -406,7 +407,7 @@ func (s *Service) askTodoDue(ctx context.Context, id string, inline bool, now ti
 	}
 	go func() { // the send may wait on the node
 		send, cancel := context.WithTimeout(context.Background(), askDefaultSendWait)
-		err := s.tellAsker(send, a, cmp.Or(t.Title, id), renderAskDefault(a, s.location(send), choices))
+		err := s.tellAsker(send, a, cmp.Or(t.Title, id), askround.AnswerTo(a, s.location(send), choices, false, false, true))
 		cancel()
 		// Recording the outcome gets a context of its own: a send that ran out of time has spent its context, and the
 		// saved claim and the owner's reminder must not be lost with it (#22438).

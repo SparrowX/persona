@@ -1,4 +1,4 @@
-// node scripts/typecheck.mjs [tsc options...]: the web type check (npm run typecheck, and the first step of the builds),
+// node scripts/typecheck.mjs [--src-only] [tsc options...]: the web type check (also the first step of the builds),
 // one process per project of tsconfig.json (#24682; docs/web/web.md "Type-check and build memory"). The source project
 // is built first (`tsc -b`, which writes the declarations the test groups read), then each test group is checked on its
 // own (`tsc -p`, so an error in the source is reported once, not once per group). A separate process per project gives
@@ -14,7 +14,7 @@ import { nodeOptions } from "./heap.mjs";
 const web = fileURLToPath(new URL("..", import.meta.url));
 const require = createRequire(import.meta.url);
 
-// plan returns the tsc arguments of each step: the source project built, then each test group checked.
+// plan builds the source project, then checks each test group unless --src-only was requested.
 export function plan(extra = []) {
   const ts = require("typescript");
   const read = ts.readConfigFile(path.join(web, "tsconfig.json"), ts.sys.readFile);
@@ -23,6 +23,9 @@ export function plan(extra = []) {
   const [source, ...groups] = refs;
   if (source !== "tsconfig.src.json" || groups.length === 0) {
     throw new Error(`tsconfig.json must list tsconfig.src.json first, then the test groups (it lists ${refs.join(", ") || "nothing"})`);
+  }
+  if (extra.includes("--src-only")) {
+    return [["-b", source, ...extra.filter((arg) => arg !== "--src-only")]];
   }
   return [["-b", source, ...extra], ...groups.map((g) => ["-p", g, ...extra])];
 }

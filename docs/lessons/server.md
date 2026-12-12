@@ -1051,6 +1051,13 @@ A shallow `blob:none` fetch still downloads the commit's trees. Fetch the SHA ca
 and read its committer date with `git log -1 --format=%cI <sha>`. Even `git show -s` can ask the promisor remote for a
 missing tree. Check the metadata repository's object store after the timestamp read to catch either source of tree downloads.
 
+## Check the objects a sparse build actually fetches (#30505)
+
+An absent directory does not prove its blobs stayed remote. The privacy scanner opens every indexed Go module
+and reads missing tracked files from Git. For a private Web development build, index the fresh worktree separately
+before `npm ci`; otherwise the scan can fail on an omitted module or fetch every skipped blob. Test with filtering
+enabled on the fixture remote and inspect the object store without asking Git to fetch a missing object.
+
 ## Recheck the artifact the owner approved (#30273)
 
 A development commit is not a compatibility declaration. Read the compiled contract from the built binary,
@@ -3872,3 +3879,9 @@ a new connection replaces the old one.
 Until the node ends a connection whose hub has gone silent, set `ClientAliveInterval 30` and `ClientAliveCountMax 3` in that
 computer's sshd config. To confirm the case, look for `a node is already listening` in the hub's offline line for that
 computer.
+
+## A compatibility refusal must precede bookkeeping and replay (#30273)
+
+Looking up a device token used to schedule a `last_seen` write. A handler-level rejection could therefore change a
+row even on a GET. Keep lookup read-only and touch the credential only after admission. For sockets, exercise a
+valid resume cursor with an event waiting: an empty log cannot tell a rejected handshake from an accidental replay.

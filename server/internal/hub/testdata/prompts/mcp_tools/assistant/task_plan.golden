@@ -337,7 +337,7 @@
                 "landed",
                 "verified"
               ],
-              "description": "inherit: settings"
+              "description": "Omit by default"
             },
             "user_requested": {
               "type": "boolean",

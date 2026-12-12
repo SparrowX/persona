@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +46,7 @@ import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.knownAgentMark
 import persona.core.designsystem.text
 import persona.core.domain.lines.ApiErrorInfo
+import persona.core.domain.lines.CollaborationCalls
 import persona.core.domain.models.ExecutionRules
 import persona.core.domain.tasks.AgentHandoff
 import persona.core.domain.tasks.AssistantLines
@@ -162,7 +164,18 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
 @Composable
 private fun HandoffBindingLine(handoff: AgentHandoff, session: Session?) {
     val binding = handoff.binding
-    val role = binding?.role
+    val catalogs = LocalCollaborationRoles.current?.catalog
+    val resolved = remember(binding, catalogs) {
+        binding?.let { bound ->
+            CollaborationCalls.resolveRole(CollaborationCalls.RoleIdentity(
+                handle = bound.handle,
+                displayName = bound.role?.takeIf { it != bound.handle },
+                engine = bound.agent,
+            ), catalogs)
+        }
+    }
+    // The role strings below already carry the leading "@"; a resolved unknown handle arrives as "@write".
+    val role = (resolved?.name ?: binding?.role)?.trim()?.removePrefix("@")?.takeIf(String::isNotEmpty)
     val reportedLauncher = binding?.takeIf { it.agent == handoff.reportedAgent }?.launcher
     val agent = when {
         session?.isCodex == true -> "Codex"

@@ -172,6 +172,9 @@ type HistoryAnchorsQuery struct {
 	Cursor string `json:"cursor,omitempty"`
 	// Limit is a hint, as HistoryQuery.Limit.
 	Limit int `json:"limit,omitempty"`
+	// Fill is an optional anchor read mode hint (for example "local" for a fast local-only cache seed, only sent
+	// when the connector declares CapHistoryLocalAnchors).
+	Fill string `json:"fill,omitempty"`
 }
 
 // Check refuses a window that ends before it starts, or a negative limit (wrapping ErrQuery).
@@ -211,5 +214,7 @@ type HistoryAnchors struct {
 	Anchors []HistoryAnchor `json:"anchors,omitempty"`
 	Next    string          `json:"next,omitempty"`
 	More    bool            `json:"more,omitempty"`
-	Pace    *Pace           `json:"pace,omitempty"`
+	// Fill is the anchor read mode that produced this page (for example "local"), when the source reports one.
+	Fill string `json:"fill,omitempty"`
+	Pace *Pace  `json:"pace,omitempty"`
 }

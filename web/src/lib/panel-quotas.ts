@@ -28,7 +28,7 @@ export interface QuotaLauncher {
  * launcher list is available, plain `claude` is the common built-in default, so the speculative poll is skipped.
  * A launcher that advertises a base_url is always queried: it has a gateway the node can read.
  */
-const GATEWAYLESS_QUOTA_SOURCES = new Set(["orca", "builtin", "external", "claude_desktop", "codex_app", "agy", "agy-remote", "antigravity-desktop"]);
+const GATEWAYLESS_QUOTA_SOURCES = new Set(["orca", "builtin", "external", "claude_desktop", "codex_app", "agy", "agy-profile", "agy-remote", "antigravity-desktop"]);
 
 /** True when the panel should not poll GET /launchers/{name}/quota for this provider's known gatewayless state. */
 export function quotaFetchSkipped(name: string, launcher?: QuotaLauncher | null): boolean {
@@ -43,7 +43,7 @@ export function quotaFetchSkipped(name: string, launcher?: QuotaLauncher | null)
 
 /** Provider name for matching a local subscription account ("codex" | "claude" | "agy" | "antigravity"), matching unconnectedUsageProviders. */
 export function localLauncherProvider(id: string, launcher?: QuotaLauncher): string {
-  return (launcher?.agent_type || launcher?.agent || id).toLowerCase();
+  return (launcher?.agent_type || launcher?.agent || (id.startsWith("agy@") ? "agy" : id)).toLowerCase();
 }
 
 const WEEKLY_LABEL_RE = /^(?:7d|1w)$|week|周|週/i;
@@ -158,7 +158,9 @@ export function localSubscriptionQuota(
   const bound = machineId && launcherName
     ? live.filter((a) => a.machine_launchers?.[machineId]?.includes(launcherName))
     : [];
-  const matched = bound.length > 0
+  const exactAgy = canonical === "antigravity" && (launcherName?.startsWith("agy@") ||
+    launcherName === "agy" && Boolean(machineId && live.some((a) => a.machine_launchers?.[machineId]?.some((name) => name.startsWith("agy@")))));
+  const matched = bound.length > 0 || exactAgy
     ? bound
     : live.filter((a) => !machineName || !a.machines?.length || a.machines.includes(machineName));
   if (matched.length !== 1) return undefined;

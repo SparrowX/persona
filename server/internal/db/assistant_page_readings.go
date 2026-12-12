@@ -137,14 +137,7 @@ func (d *DB) AddAssistantPageReading(ctx context.Context, r NewAssistantPageRead
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO assistant_page_readings (page_id, reading, alert_text, note, by_kind,
-			by_machine, by_session, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			r.PageID, []byte(r.Reading), r.AlertText, r.Note, r.ByKind, r.ByMachine, r.BySession, r.At); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM assistant_page_readings WHERE page_id = $1 AND id NOT IN (
-			SELECT id FROM assistant_page_readings WHERE page_id = $1 ORDER BY at DESC, id DESC LIMIT $2)`,
-			r.PageID, AssistantPageReadingsKept); err != nil {
+		if err := insertPageReading(ctx, tx, r); err != nil {
 			return err
 		}
 		row, err := scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET writes_window_start = $2,
@@ -157,6 +150,18 @@ func (d *DB) AddAssistantPageReading(ctx context.Context, r NewAssistantPageRead
 		return nil
 	})
 	return page, prev, err
+}
+
+func insertPageReading(ctx context.Context, tx pgx.Tx, reading NewAssistantPageReading) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO assistant_page_readings (page_id, reading, alert_text, note, by_kind,
+		by_machine, by_session, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		reading.PageID, []byte(reading.Reading), reading.AlertText, reading.Note, reading.ByKind, reading.ByMachine, reading.BySession, reading.At); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM assistant_page_readings WHERE page_id = $1 AND id NOT IN (
+		SELECT id FROM assistant_page_readings WHERE page_id = $1 ORDER BY at DESC, id DESC LIMIT $2)`,
+		reading.PageID, AssistantPageReadingsKept)
+	return err
 }
 
 // AssistantPageReadings returns a page's latest limit readings, newest first (at most AssistantPageReadingsKept;

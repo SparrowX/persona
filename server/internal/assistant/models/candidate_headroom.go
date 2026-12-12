@@ -492,7 +492,7 @@ func (c *Component) machineLocalAccounts(ctx context.Context, accounts []proto.U
 	}
 	// Older nodes may only identify the machine. Retain its single unscoped
 	// reading, but never infer a profile from a sibling or a display name.
-	if !keyedOnMachine && target.QuotaScope == "" && len(legacy) == 1 {
+	if !keyedOnMachine && target.QuotaScope == "" && !strings.HasPrefix(target.Name, "agy@") && len(legacy) == 1 {
 		return legacy, false
 	}
 	return nil, false
@@ -515,6 +515,12 @@ func localQuotaSource(provider string, target proto.Launcher) string {
 			return "claude-cli:" + key
 		}
 	case "antigravity":
+		if id, ok := strings.CutPrefix(launcher, "agy@"); ok && id != "" {
+			if source := proto.AgyProfileUsageSource(proto.AgyProfileID(id)); scope == source {
+				return source
+			}
+			return ""
+		}
 		if launcher == "agy" && (scope == "" || scope == proto.RuntimeQuotaScope("agy", launcher)) {
 			return "runtime:agy"
 		}

@@ -172,6 +172,21 @@ struct DispatchedTasksTests {
                        startError: error, releasedAt: nil, linkedAt: at, source: nil, via: nil)
     }
 
+    @Test func aSpawnedChildRepresentedByItsRoleCardIsNotAlsoAHandoffRow() {
+        let at = Date(timeIntervalSince1970: 1_700_000_000)
+        let linked = agent("linked", at: at)
+        var spawned = linked
+        spawned.sessionID = "spawned"
+        spawned.source = "spawned"
+        let todo = TodoItem(id: "t", title: "Task", agents: [linked, spawned])
+        let entry = DispatchedTasks.Entry(id: "todo:t", todoID: "t", title: "Task", wake: "created", conversation: "main")
+        #expect(DispatchedTasks.cards(of: entry, todo: todo).map(\.sessionID) == ["linked", "spawned"])
+        #expect(DispatchedTasks.cards(of: entry, todo: todo, excludeSpawned: true).map(\.sessionID) == ["linked"])
+        let onlySpawned = TodoItem(id: "t", title: "Task", agents: [spawned])
+        #expect(DispatchedTasks.cards(of: entry, todo: onlySpawned, excludeSpawned: true).map(\.id) == [entry.id],
+                "the task card still stands for the task when its only Agent is drawn by a role card")
+    }
+
     @Test func oneAgentIsOneCardThatOpensThatAgent() {
         let at = Date(timeIntervalSince1970: 1_700_000_000)
         let todo = TodoItem(id: "t", title: "Task", agents: [agent("agent", at: at)])

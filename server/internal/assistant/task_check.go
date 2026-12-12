@@ -93,6 +93,12 @@ func collectReplyClaims(replies []taskDoneReply) (current, previous []string) {
 }
 
 func ensureDeliveryEvidence(ctx context.Context, s *Service, t Todo, binding, extraCurrent, primary string) *assistantwire.DeliveryVerification {
+	return deliveryEvidence(ctx, s, t, binding, extraCurrent, primary, true)
+}
+
+// deliveryEvidence is the evidence bound to binding: the one t's check keeps for it, or a fresh read, which keep keeps on
+// the check while that round is current.
+func deliveryEvidence(ctx context.Context, s *Service, t Todo, binding, extraCurrent, primary string, keep bool) *assistantwire.DeliveryVerification {
 	if s != nil && t.ID != "" {
 		if cur, ok := s.todoNow(t.ID); ok {
 			t = cur
@@ -109,7 +115,7 @@ func ensureDeliveryEvidence(ctx context.Context, s *Service, t Todo, binding, ex
 		current = append([]string{extra}, current...)
 	}
 	report := deliveryverify.Bind(verifyDeliveryForTodo(ctx, s, t, primary, current, previous), binding)
-	if report != nil && s != nil && t.ID != "" {
+	if keep && report != nil && s != nil && t.ID != "" {
 		if cur, ok := s.todoNow(t.ID); ok && cur.DoneAt == nil && cur.Supervision != nil {
 			_, reportBind := doneReportOf(cur.Supervision, time.Time{})
 			if deliveryverify.BindingCurrent(binding, reviewKey(cur.Supervision), reportBind) {
@@ -120,7 +126,10 @@ func ensureDeliveryEvidence(ctx context.Context, s *Service, t Todo, binding, ex
 	return report
 }
 
-func reviewDeliveryEvidence(ctx context.Context, s *Service, t Todo) *assistantwire.DeliveryVerification {
+// reviewDeliveryEvidence is the evidence for t's current review round. An acceptance whose closure will check the delivery
+// it verified passes keep=false: keeping a fresh read on the check writes the whole stage book (updateTaskCheck), which
+// puts this manager's copy over a stage change made during that verification, the change the check must see (#18538).
+func reviewDeliveryEvidence(ctx context.Context, s *Service, t Todo, keep bool) *assistantwire.DeliveryVerification {
 	if cur, ok := s.todoNow(t.ID); ok {
 		t = cur
 	}
@@ -136,7 +145,7 @@ func reviewDeliveryEvidence(ctx context.Context, s *Service, t Todo) *assistantw
 	if cached != nil {
 		return cached
 	}
-	return ensureDeliveryEvidence(ctx, s, t, binding, extra, "")
+	return deliveryEvidence(ctx, s, t, binding, extra, "", keep)
 }
 
 func bindDeliveryEvidence(ctx context.Context, s *Service, id string, report *assistantwire.DeliveryVerification, key string) {

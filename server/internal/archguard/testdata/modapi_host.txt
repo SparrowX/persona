@@ -1,0 +1,21 @@
+# modapi.Host methods. Remove retired ports; new extensions use public sdk/go/*.
+AddBackgroundJob
+AddHubRoute
+AddMCPTool
+AddScheduleFacts
+AddSetting
+DayRecap
+Delivery
+Feed
+Inbox
+Later
+Logf
+OwnerUtterances
+Prompts
+ReviewShares
+Schedule
+SecondOpinion
+Tasks
+Todos
+WebPublish
+WeeklyReview

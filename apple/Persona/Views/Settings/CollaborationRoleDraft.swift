@@ -13,7 +13,7 @@ nonisolated struct CollaborationRoleDraft {
     }
 
     enum Problem: Equatable {
-        case handle, taken, displayName, description, prompt, runtime, model(ModelID.Problem)
+        case handle, taken, displayName, description, prompt, runtime, readonlyPermission, model(ModelID.Problem)
 
         var text: String {
             switch self {
@@ -23,6 +23,7 @@ nonisolated struct CollaborationRoleDraft {
             case .description: String(localized: "Use one line of up to \(CollaborationRoleDraft.maxDescription) characters for the description.")
             case .prompt: String(localized: "Use at most \(CollaborationRoleDraft.maxPrompt) characters for the instructions.")
             case .runtime: String(localized: "Choose an Agent and a source for the role and each fallback.")
+            case .readonlyPermission: String(localized: "A read-only role can only use Plan or read-only permissions.")
             case .model(let problem): problem.text
             }
         }
@@ -35,6 +36,9 @@ nonisolated struct CollaborationRoleDraft {
     var inherit: Bool
     var primary: ModelExecutionCandidate
     var fallbacks: [Fallback]
+    var candidatePolicy: ModelRolePolicy.FallbackPolicy
+    var delegationMode: ModelRolePolicy.DelegationMode
+    var readonly: Bool
 
     init(id: String?, role: ModelRole?) {
         handle = id.map { "@\($0)" } ?? ""
@@ -44,6 +48,27 @@ nonisolated struct CollaborationRoleDraft {
         inherit = role?.inherited ?? false
         primary = role?.primary ?? ModelExecutionCandidate()
         fallbacks = role?.fallbacks.map { Fallback(candidate: $0) } ?? []
+        candidatePolicy = role?.fallbackPolicy ?? .pace
+        delegationMode = role?.delegation ?? .prefer
+        readonly = role?.readonly ?? false
+        if readonly {
+            // Open a read-only role in the state its runtime enforces, never with a stale write mode the picker
+            // cannot show.
+            primary.permissionMode = ModelRolePolicy.isReadonlyPermission(primary.permissionMode) ? primary.permissionMode : nil
+            fallbacks = fallbacks.map { fallback in
+                var fallback = fallback
+                fallback.candidate.permissionMode = ModelRolePolicy.isReadonlyPermission(fallback.candidate.permissionMode)
+                    ? fallback.candidate.permissionMode : nil
+                return fallback
+            }
+        }
+    }
+
+    var candidates: [ModelExecutionCandidate] { [primary] + fallbacks.map(\.candidate) }
+
+    /// The advisory, non-blocking fallback-diversity hint.
+    var diversityIssue: ModelRolePolicy.DiversityIssue? {
+        fallbacks.isEmpty ? nil : ModelRolePolicy.fallbackDiversity(candidates)
     }
 
     var cleanedHandle: String {
@@ -73,20 +98,43 @@ nonisolated struct CollaborationRoleDraft {
                 return .model(problem)
             }
         }
+        if readonly, bindings.contains(where: { !ModelRolePolicy.isReadonlyPermission($0.permissionMode) }) {
+            return .readonlyPermission
+        }
         return nil
     }
 
-    func update(revision: Int64, originalID: String?, makeDefault: Bool? = nil) -> ModelRoleUpdate {
-        ModelRoleUpdate(
+    /// `readonlyPermission`: the read-only mode the primary setup offers (`"plan"`, or `""` when its backend has no
+    /// permission modes). `system`: the built-in supervision role cannot be read-only or always hand off.
+    func update(revision: Int64, originalID: String?, makeDefault: Bool? = nil,
+                readonlyPermission: String = "plan", system: Bool = false) -> ModelRoleUpdate {
+        var primary = Self.cleaned(self.primary)
+        var fallbacks = self.fallbacks.map { Self.cleaned($0.candidate) }
+        if readonly {
+            // The role is the hard boundary: keep only read-only candidate permissions and lock the primary to the
+            // read-only mode the runtime enforces (the server refuses a write mode on a read-only role).
+            primary.permissionMode = Self.cleanedPermission(readonlyPermission)
+            fallbacks = fallbacks.map { candidate in
+                var candidate = candidate
+                candidate.permissionMode = ModelRolePolicy.isReadonlyPermission(candidate.permissionMode)
+                    ? Self.cleanedPermission(candidate.permissionMode) : nil
+                return candidate
+            }
+        }
+        let sendsPolicy = !inherit && !system
+        return ModelRoleUpdate(
             revision: revision,
             previousID: originalID == cleanedHandle ? nil : originalID,
             inherit: inherit,
             displayName: Self.trim(displayName),
             description: Self.trim(description),
             prompt: Self.trim(prompt),
-            primary: Self.cleaned(primary),
-            fallbacks: fallbacks.map { Self.cleaned($0.candidate) },
-            makeDefault: makeDefault
+            primary: primary,
+            fallbacks: fallbacks,
+            makeDefault: makeDefault,
+            candidatePolicy: sendsPolicy && !fallbacks.isEmpty ? ModelRolePolicy.canonicalCandidatePolicy(candidatePolicy) : nil,
+            delegationMode: sendsPolicy ? ModelRolePolicy.canonicalDelegation(delegationMode) : nil,
+            readonly: sendsPolicy ? readonly : nil
         )
     }
 
@@ -100,6 +148,11 @@ nonisolated struct CollaborationRoleDraft {
         candidate.model = trim(candidate.model)
         if candidate.speed == "standard" { candidate.speed = "" }
         return candidate
+    }
+
+    private static func cleanedPermission(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
     }
 
     private static func containsAny(_ text: String, of forbidden: String) -> Bool {

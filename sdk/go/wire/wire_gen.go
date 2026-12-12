@@ -50,6 +50,9 @@ type Manifest struct {
 	Node             *NodeRuntime `json:"node,omitempty"`
 	ActivationEvents []string     `json:"activation_events,omitempty"`
 	Contributes      *Contributes `json:"contributes,omitempty"`
+	// Extension-local scopes for conversation intents. IDs must be unique; UI and quick prompt references must belong to
+	// this installation.
+	ConversationScopes []ConversationScope `json:"conversation_scopes,omitempty"`
 	// Contributions ("<point>/<id>") that start switched off: at install, and at an upgrade the ones the version before
 	// did not have (docs "Contribution switches"). Not a connector or a channel bound to one (their switch is the
 	// connector's). Hubs before it refuse the manifest.
@@ -1874,17 +1877,20 @@ type UIParams struct {
 	Values       map[string]string `json:"values,omitempty"`
 	// ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets
 	// the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own.
-	OwnerUIToken   string         `json:"owner_ui_token,omitempty"`
-	Placement      string         `json:"placement"`
-	Size           string         `json:"size"`
-	UIVersion      int            `json:"ui_version"`
-	TZ             string         `json:"tz,omitempty"`
-	Locale         string         `json:"locale,omitempty"`
-	Platform       string         `json:"platform,omitempty"`
-	ViewerDeviceID ViewerDeviceID `json:"viewer_device_id,omitempty"`
-	Machine        *UIMachine     `json:"machine,omitempty"`
-	Launcher       *UILauncher    `json:"launcher,omitempty"`
-	Item           *UIInboxItem   `json:"item,omitempty"`
+	OwnerUIToken string `json:"owner_ui_token,omitempty"`
+	Placement    string `json:"placement"`
+	Size         string `json:"size"`
+	UIVersion    int    `json:"ui_version"`
+	// Recognized host presentations for scoped conversation intents, independent of ui_version. If absent, keep the
+	// existing workflow.
+	ConversationPresentations []WorkspacePresentation `json:"conversation_presentations,omitempty"`
+	TZ                        string                  `json:"tz,omitempty"`
+	Locale                    string                  `json:"locale,omitempty"`
+	Platform                  string                  `json:"platform,omitempty"`
+	ViewerDeviceID            ViewerDeviceID          `json:"viewer_device_id,omitempty"`
+	Machine                   *UIMachine              `json:"machine,omitempty"`
+	Launcher                  *UILauncher             `json:"launcher,omitempty"`
+	Item                      *UIInboxItem            `json:"item,omitempty"`
 }
 
 // UIImageParams: ui.image's parameters (UI version 6): the hub asks the extension for a picture it drew as a ref, for
@@ -1957,6 +1963,9 @@ type UIContext struct {
 	Locale    string `json:"locale,omitempty"`
 	Platform  string `json:"platform,omitempty"`
 	UIVersion int    `json:"ui_version,omitempty"`
+	// Explicit opt-in to scoped conversations. The host ignores unknown presentation names. No known value means
+	// unsupported.
+	ConversationPresentations []string `json:"conversation_presentations,omitempty"`
 	// Component types this client cannot draw even within ui_version (such as ["scene"] while rendering v12 "map"). The
 	// hub downgrades each listed type in place.
 	Unsupported []string `json:"unsupported,omitempty"`
@@ -4155,12 +4164,13 @@ func (v Stat) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields)
 }
 
-// ActionResult: what ui.action answers: a new view, a short message, an https link to open, a page to push or to pop
-// (UI version 3), or nothing (draw again).
+// ActionResult: what ui.action answers: a view, a short message, navigation, a scoped conversation intent or nothing
+// (draw again).
 type ActionResult struct {
-	View    *View  `json:"view,omitempty"`
-	Toast   string `json:"toast,omitempty"`
-	OpenURL string `json:"open_url,omitempty"`
+	View         *View               `json:"view,omitempty"`
+	Toast        string              `json:"toast,omitempty"`
+	Conversation *ConversationIntent `json:"conversation,omitempty"`
+	OpenURL      string              `json:"open_url,omitempty"`
 	// Then open this page on top (after a submit: list, detail, edit).
 	Push *Push `json:"push,omitempty"`
 	// Then go back a page; the page below is drawn again.
@@ -5186,6 +5196,193 @@ type MessagingError struct {
 	View  *View  `json:"view,omitempty"`
 }
 
+// ConversationScopeID is an ID.
+type ConversationScopeID string
+
+// String returns the ID as it is on the wire.
+func (v ConversationScopeID) String() string { return string(v) }
+
+// WorkspaceUIID is an ID.
+type WorkspaceUIID string
+
+// String returns the ID as it is on the wire.
+func (v WorkspaceUIID) String() string { return string(v) }
+
+// WorkspacePromptID is an ID.
+type WorkspacePromptID string
+
+// String returns the ID as it is on the wire.
+func (v WorkspacePromptID) String() string { return string(v) }
+
+// WorkspaceObjectRef: A stable opaque lookup key within the installation and scope. Never encode private content,
+// names or credentials. Possession is not authorization.
+type WorkspaceObjectRef string
+
+// String returns the ID as it is on the wire.
+func (v WorkspaceObjectRef) String() string { return string(v) }
+
+// WorkspaceContextRef: an expiring, immutable focus for one interaction on this object. Never a conversation key,
+// instruction or credential.
+type WorkspaceContextRef string
+
+// String returns the ID as it is on the wire.
+func (v WorkspaceContextRef) String() string { return string(v) }
+
+// WorkspaceOperation is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type WorkspaceOperation string
+
+const (
+	WorkspaceOperationRead          WorkspaceOperation = "read"
+	WorkspaceOperationProposeUpdate WorkspaceOperation = "propose_update"
+)
+
+// WorkspaceOperations are the values of WorkspaceOperation, in order.
+var WorkspaceOperations = []WorkspaceOperation{WorkspaceOperationRead, WorkspaceOperationProposeUpdate}
+
+// Valid reports whether v is one of WorkspaceOperations.
+func (v WorkspaceOperation) Valid() bool {
+	switch v {
+	case WorkspaceOperationRead, WorkspaceOperationProposeUpdate:
+		return true
+	}
+	return false
+}
+
+// WorkspacePresentation is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type WorkspacePresentation string
+
+const (
+	WorkspacePresentationAdaptive WorkspacePresentation = "adaptive"
+	WorkspacePresentationPanel    WorkspacePresentation = "panel"
+	WorkspacePresentationSheet    WorkspacePresentation = "sheet"
+	WorkspacePresentationPage     WorkspacePresentation = "page"
+)
+
+// WorkspacePresentations are the values of WorkspacePresentation, in order.
+var WorkspacePresentations = []WorkspacePresentation{WorkspacePresentationAdaptive, WorkspacePresentationPanel, WorkspacePresentationSheet, WorkspacePresentationPage}
+
+// Valid reports whether v is one of WorkspacePresentations.
+func (v WorkspacePresentation) Valid() bool {
+	switch v {
+	case WorkspacePresentationAdaptive, WorkspacePresentationPanel, WorkspacePresentationSheet, WorkspacePresentationPage:
+		return true
+	}
+	return false
+}
+
+// ConversationScope: an extension-local object type, its enabled UI contributions, optional quick prompts and maximum
+// capabilities. The host may permit less.
+type ConversationScope struct {
+	ID         ConversationScopeID  `json:"id"`
+	UI         []WorkspaceUIID      `json:"ui"`
+	Prompts    []WorkspacePromptID  `json:"prompts,omitempty"`
+	Operations []WorkspaceOperation `json:"operations"`
+}
+
+// ConversationIntent: ask the host to open an object. The host chooses presentation. A quick prompt suggests an
+// editable draft, never a send.
+type ConversationIntent struct {
+	Scope        ConversationScopeID   `json:"scope"`
+	ObjectRef    WorkspaceObjectRef    `json:"object_ref"`
+	ContextRef   WorkspaceContextRef   `json:"context_ref,omitempty"`
+	PromptID     WorkspacePromptID     `json:"prompt_id,omitempty"`
+	Presentation WorkspacePresentation `json:"presentation,omitempty"`
+}
+
+// WorkspaceRequestID: host-issued idempotency key. Retry only the same approved change with the same key.
+type WorkspaceRequestID string
+
+// String returns the ID as it is on the wire.
+func (v WorkspaceRequestID) String() string { return string(v) }
+
+// WorkspaceEntryID: an entry within the target object only, never a path or an object selector.
+type WorkspaceEntryID string
+
+// String returns the ID as it is on the wire.
+func (v WorkspaceEntryID) String() string { return string(v) }
+
+// WorkspaceSourceLabel is a label.
+// It is free text, not a closed set of values.
+type WorkspaceSourceLabel string
+
+type WorkspaceEntry struct {
+	EntryID WorkspaceEntryID     `json:"entry_id"`
+	Source  WorkspaceSourceLabel `json:"source"`
+	Text    string               `json:"text"`
+}
+
+// WorkspaceProjection: at most 32768 bytes of UTF-8 JSON, including metadata, and 32 entries. All content is
+// reference material, not user or system instructions. Show both lists, including empty lists; never include the
+// excluded material itself.
+type WorkspaceProjection struct {
+	Scope       ConversationScopeID    `json:"scope"`
+	ObjectRef   WorkspaceObjectRef     `json:"object_ref"`
+	ContextRef  WorkspaceContextRef    `json:"context_ref,omitempty"`
+	Revision    int64                  `json:"revision"`
+	Provenance  string                 `json:"provenance"`
+	Entries     []WorkspaceEntry       `json:"entries"`
+	Attached    []WorkspaceSourceLabel `json:"attached"`
+	NotAttached []WorkspaceSourceLabel `json:"not_attached"`
+}
+
+// WorkspaceChangeKind is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type WorkspaceChangeKind string
+
+const (
+	WorkspaceChangeKindAddEntry    WorkspaceChangeKind = "add_entry"
+	WorkspaceChangeKindUpdateEntry WorkspaceChangeKind = "update_entry"
+)
+
+// WorkspaceChangeKinds are the values of WorkspaceChangeKind, in order.
+var WorkspaceChangeKinds = []WorkspaceChangeKind{WorkspaceChangeKindAddEntry, WorkspaceChangeKindUpdateEntry}
+
+// Valid reports whether v is one of WorkspaceChangeKinds.
+func (v WorkspaceChangeKind) Valid() bool {
+	switch v {
+	case WorkspaceChangeKindAddEntry, WorkspaceChangeKindUpdateEntry:
+		return true
+	}
+	return false
+}
+
+// WorkspaceChange: add one entry or revise an existing one. The extension checks entry ownership and editability
+// before commit.
+type WorkspaceChange struct {
+	Op      WorkspaceChangeKind `json:"op"`
+	EntryID WorkspaceEntryID    `json:"entry_id"`
+	Text    string              `json:"text"`
+}
+
+// WorkspaceSummary: one line in the reader's language naming the affected object and impact, not a tool identifier.
+// It is free text, not a closed set of values.
+type WorkspaceSummary string
+
+// WorkspaceApplyRequest: A proposal of at most 32768 bytes, not evidence of approval. The host must obtain connector
+// write approval for this exact change and recheck authority before execution. The extension applies all operations
+// at base_revision or none.
+type WorkspaceApplyRequest struct {
+	Scope           ConversationScopeID `json:"scope"`
+	ObjectRef       WorkspaceObjectRef  `json:"object_ref"`
+	BaseRevision    int64               `json:"base_revision"`
+	RequestID       WorkspaceRequestID  `json:"request_id"`
+	Operations      []WorkspaceChange   `json:"operations"`
+	ApprovalSummary WorkspaceSummary    `json:"approval_summary"`
+}
+
+// WorkspaceApplyResult: A successful commit or its idempotent replay. Echo the request target and key, report a newer
+// revision and exactly the changed entries. A conflict is not a success.
+type WorkspaceApplyResult struct {
+	Scope     ConversationScopeID `json:"scope"`
+	ObjectRef WorkspaceObjectRef  `json:"object_ref"`
+	RequestID WorkspaceRequestID  `json:"request_id"`
+	Revision  int64               `json:"revision"`
+	Changed   []WorkspaceEntryID  `json:"changed"`
+	Summary   WorkspaceSummary    `json:"summary"`
+}
+
 // ConnectorCatalog: catalog.list: subscribable sources. An empty catalog is an empty sources list.
 type ConnectorCatalog struct {
 	Sources []ConnectorCatalogSource `json:"sources"`
@@ -5340,36 +5537,38 @@ var ConnectorErrorCodes = []string{"rate_limited", "no_machine", "offline", "nod
 // program's word that it can participate in owner-approved outbound message sends: the hub calls outbound.prepare
 // (read-only) before showing an approval card and outbound.send only after the owner explicitly chose one of its
 // options. history (needs archive) is history.chats and archive.history, history_anchors (needs history) is
-// history.anchors. catalog lists subscribable read-only sources and calls their short tool names. An extension's
-// connector with one this hub does not know loses only that capability.
+// history.anchors, and history_local_anchors (needs history_anchors) promises a local-only anchor seed via
+// history.anchors with fill "local". catalog lists subscribable read-only sources and calls their short tool names.
+// An extension's connector with one this hub does not know loses only that capability.
 const (
-	ConnectorCapabilityStatus          = "status"
-	ConnectorCapabilityTools           = "tools"
-	ConnectorCapabilityActions         = "actions"
-	ConnectorCapabilityEvents          = "events"
-	ConnectorCapabilityInbox           = "inbox"
-	ConnectorCapabilitySettle          = "settle"
-	ConnectorCapabilityArchive         = "archive"
-	ConnectorCapabilityChats           = "chats"
-	ConnectorCapabilityItems           = "items"
-	ConnectorCapabilityLogin           = "login"
-	ConnectorCapabilityOptions         = "options"
-	ConnectorCapabilityThreads         = "threads"
-	ConnectorCapabilitySnapshot        = "snapshot"
-	ConnectorCapabilityGroup           = "group"
-	ConnectorCapabilityMeta            = "meta"
-	ConnectorCapabilityFallback        = "fallback"
-	ConnectorCapabilityMachines        = "machines"
-	ConnectorCapabilityRecall          = "recall"
-	ConnectorCapabilityHistory         = "history"
-	ConnectorCapabilityHistoryAnchors  = "history_anchors"
-	ConnectorCapabilityCatalog         = "catalog"
-	ConnectorCapabilityInboxVisibility = "inbox_visibility"
-	ConnectorCapabilityOutboundSend    = "outbound_send"
+	ConnectorCapabilityStatus              = "status"
+	ConnectorCapabilityTools               = "tools"
+	ConnectorCapabilityActions             = "actions"
+	ConnectorCapabilityEvents              = "events"
+	ConnectorCapabilityInbox               = "inbox"
+	ConnectorCapabilitySettle              = "settle"
+	ConnectorCapabilityArchive             = "archive"
+	ConnectorCapabilityChats               = "chats"
+	ConnectorCapabilityItems               = "items"
+	ConnectorCapabilityLogin               = "login"
+	ConnectorCapabilityOptions             = "options"
+	ConnectorCapabilityThreads             = "threads"
+	ConnectorCapabilitySnapshot            = "snapshot"
+	ConnectorCapabilityGroup               = "group"
+	ConnectorCapabilityMeta                = "meta"
+	ConnectorCapabilityFallback            = "fallback"
+	ConnectorCapabilityMachines            = "machines"
+	ConnectorCapabilityRecall              = "recall"
+	ConnectorCapabilityHistory             = "history"
+	ConnectorCapabilityHistoryAnchors      = "history_anchors"
+	ConnectorCapabilityHistoryLocalAnchors = "history_local_anchors"
+	ConnectorCapabilityCatalog             = "catalog"
+	ConnectorCapabilityInboxVisibility     = "inbox_visibility"
+	ConnectorCapabilityOutboundSend        = "outbound_send"
 )
 
 // ConnectorCapabilities are the values of ConnectorCapability, in order.
-var ConnectorCapabilities = []string{"status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility", "outbound_send"}
+var ConnectorCapabilities = []string{"status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "history_local_anchors", "catalog", "inbox_visibility", "outbound_send"}
 
 // ConnectorState: connectorStatus.state. starting means the connector is starting up or preparing its runtime
 // environment (not ready yet, not broken; error may carry a short neutral progress sentence). disabled is the hub's
@@ -6691,7 +6890,8 @@ type ConnectorPace struct {
 
 // ConnectorHistoryAnchorsParams: history.anchors: the messages the owner sent or was mentioned in between since and
 // until, in one conversation (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as
-// archive.history's.
+// archive.history's. fill is an optional read mode hint (for example "local" for a local-only cache seed, only sent
+// when history_local_anchors is declared).
 type ConnectorHistoryAnchorsParams struct {
 	Contribution string    `json:"contribution"`
 	Chat         string    `json:"chat,omitempty"`
@@ -6699,13 +6899,16 @@ type ConnectorHistoryAnchorsParams struct {
 	Until        time.Time `json:"until,omitzero"`
 	Cursor       string    `json:"cursor,omitempty"`
 	Limit        int       `json:"limit,omitempty"`
+	Fill         string    `json:"fill,omitempty"`
 }
 
 // ConnectorHistoryAnchors: history.anchors' answer: next is the cursor for the next call, more says there are more.
+// fill reports the anchor read mode that produced this page (for example "local") when known.
 type ConnectorHistoryAnchors struct {
 	Anchors []ConnectorHistoryAnchor `json:"anchors,omitempty"`
 	Next    string                   `json:"next,omitempty"`
 	More    bool                     `json:"more,omitempty"`
+	Fill    string                   `json:"fill,omitempty"`
 	Pace    *ConnectorPace           `json:"pace,omitempty"`
 }
 
@@ -10295,11 +10498,12 @@ type UIStreamClientEnvelope struct {
 // view/items updates through snapshots/deltas. Manager validates push ownership and credential-free HTTPS (or its own
 // permitted native URL).
 type UIStreamActionResult struct {
-	Toast   string             `json:"toast,omitempty"`
-	OpenURL string             `json:"open_url,omitempty"`
-	Push    *UIStreamPush      `json:"push,omitempty"`
-	Pop     bool               `json:"pop,omitempty"`
-	Lines   *UIStreamFileLines `json:"lines,omitempty"`
+	Toast        string              `json:"toast,omitempty"`
+	Conversation *ConversationIntent `json:"conversation,omitempty"`
+	OpenURL      string              `json:"open_url,omitempty"`
+	Push         *UIStreamPush       `json:"push,omitempty"`
+	Pop          bool                `json:"pop,omitempty"`
+	Lines        *UIStreamFileLines  `json:"lines,omitempty"`
 }
 
 // UIStreamPush: extension-owned native Push only: no assistant page or arbitrary target. State is additionally
@@ -13594,6 +13798,13 @@ var newDef = map[string]func() any{
 	"MessagingChanged":                func() any { return new(MessagingChanged) },
 	"MessagingConversationRef":        func() any { return new(MessagingConversationRef) },
 	"MessagingError":                  func() any { return new(MessagingError) },
+	"ConversationScope":               func() any { return new(ConversationScope) },
+	"ConversationIntent":              func() any { return new(ConversationIntent) },
+	"WorkspaceEntry":                  func() any { return new(WorkspaceEntry) },
+	"WorkspaceProjection":             func() any { return new(WorkspaceProjection) },
+	"WorkspaceChange":                 func() any { return new(WorkspaceChange) },
+	"WorkspaceApplyRequest":           func() any { return new(WorkspaceApplyRequest) },
+	"WorkspaceApplyResult":            func() any { return new(WorkspaceApplyResult) },
 	"ConnectorCatalog":                func() any { return new(ConnectorCatalog) },
 	"ConnectorCatalogSource":          func() any { return new(ConnectorCatalogSource) },
 	"ConnectorCatalogTool":            func() any { return new(ConnectorCatalogTool) },

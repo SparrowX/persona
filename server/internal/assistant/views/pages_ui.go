@@ -86,6 +86,7 @@ type PageStore interface {
 	MarkAssistantPageRefresh(context.Context, string, string, time.Time) (*db.AssistantPageRow, error)
 	ClearAssistantPageRefresh(context.Context, string, time.Time) (*db.AssistantPageRow, bool, error)
 	AddAssistantPageReading(context.Context, db.NewAssistantPageReading) (*db.AssistantPageRow, *db.AssistantPageReadingRow, error)
+	PatchAssistantPage(context.Context, db.AssistantPageUpdate, db.ApplyPagePatch, string, []byte, []byte) (*db.AssistantPageRow, bool, error)
 	AssistantPageReadings(context.Context, string, int) ([]db.AssistantPageReadingRow, error)
 	AssistantPagesReadings(context.Context, []string, int) (map[string][]db.AssistantPageReadingRow, error)
 	GrantAssistantPageData(context.Context, db.AssistantPageGrantRow) (*db.AssistantPageGrantRow, error)
@@ -213,10 +214,11 @@ func pagePlace(id, title, icon, color string) extmgr.UIPlace {
 // it draws (p, "" the page itself), the page's version it was drawn from (v: a confirmed action on another one is
 // confirmed again) and the owner's form. Rev identifies the snapshot displayed in version history.
 type PageState struct {
-	P    string `json:"p"`
-	V    int64  `json:"v"`
-	Form string `json:"form,omitempty"`
-	Rev  int64  `json:"rev,omitempty"`
+	Exposure int64  `json:"exposure,omitempty"`
+	P        string `json:"p"`
+	V        int64  `json:"v"`
+	Form     string `json:"form,omitempty"`
+	Rev      int64  `json:"rev,omitempty"`
 }
 
 func readPageState(raw string) PageState {
@@ -417,6 +419,16 @@ func (r *pageRequest) pageResult(ctx context.Context, p *db.AssistantPageRow, su
 		v = drawBrokenPage(p, r.l)
 		if err := r.fit(&v); err != nil {
 			return extension.ActionResult{}, err
+		}
+	}
+	if state := readPageState(v.State); state.V == p.Version && state.Form == "" {
+		if store, ok := r.st.(interface {
+			RecordPageExposure(context.Context, string, int64) (int64, error)
+		}); ok {
+			if cursor, err := store.RecordPageExposure(ctx, p.ID, p.Version); err == nil {
+				state.Exposure = cursor
+				v.State = state.Encode()
+			}
 		}
 	}
 	return extension.ActionResult{View: &v, Toast: toast}, nil
@@ -705,7 +717,7 @@ func drawPageWith(p *db.AssistantPageRow, sub string, last *db.AssistantPageActi
 	if watch != nil && emptyPageView(p.View) {
 		sub = ""
 	} else {
-		root, err := wire.ParseAgentPage(p.View)
+		root, err := wire.ParseStoredAgentPage(p.View)
 		if err != nil {
 			return drawBrokenPage(p, l)
 		}

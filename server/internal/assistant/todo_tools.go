@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -841,17 +842,32 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 	}
 	approvalTool := "todo_reopen"
 	needsConfirm := todoHasWork(t)
+	// A question's to-do (#18759): the conversation that asked closes it itself when the user answered in the chat or
+	// later work overtook it, and is not told it was dropped; one asked as irreversible is the owner's to confirm. A
+	// record that can't be read changes nothing rather than skip that (askround.PlanAskerClose; this is its adapter).
+	askerClose, questionCard := false, false
+	var askerDecide *db.TodoDecisionRow
 	if complete {
 		approvalTool = "todo_complete"
 		if err := s.taskCloseActivityError(ctx, t, now); err != nil {
 			return "", s.taskCloseToolError(ctx, err, taskCloseGuideComplete)
 		}
 		needsConfirm = s.todoCompleteNeedsConfirm(ctx, t, self)
+		var decide *db.TodoDecisionRow
+		askerClose, questionCard, decide, err = askround.PlanFromHost(ctx, askerCloseHost{s: s}, machine, self, t.ID)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", askround.AskerCloseUnreadable, err)
+		}
+		askerClose, askerDecide = askerClose || decide != nil, decide // a decision waiting goes instead (FinishAskerClose relays it)
+		needsConfirm = needsConfirm || questionCard
 	}
 	if needsConfirm {
 		key := "assistant-todos.reopen_card"
 		if complete {
 			key = "assistant-todos.complete_card"
+			if questionCard && !todoHasWork(t) {
+				key = "assistant-todos.question_close_card"
+			}
 		}
 		said, err := s.confirmTodoCard(ctx, machine, self, approvalTool, i18n.T(s.lang(ctx), key, i18n.Args{"title": clip(t.Title, 80)}), args, t.ID)
 		if err != nil || said != "" {
@@ -860,7 +876,28 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 	} else if ok, outcome, err := s.confirmOutbound(ctx, machine, self, approvalTool, "", t.Title, args); err != nil || !ok {
 		return todoNotAllowed(outcome, err)
 	}
-	out, err := s.editTodoWithCloseActivity(ctx, t.ID, db.TodoEdit{Done: &complete}, complete)
+	var out Todo
+	askerNote := ""
+	if askerClose {
+		// Both the asker's close and the owner's waiting decision go through one claim; askround.FinishAskerClose runs
+		// the whole sequence (claim, edit under the close mark, then the asker's close, the owner's decision, or the
+		// claim given back) and this stays its root adapter.
+		note, claimed, finishErr := askround.FinishAskerClose(ctx, askerCloseHost{s: s}, t.ID, t.Title, askerDecide,
+			func(ectx context.Context) (bool, error) {
+				edited, err := s.editTodoWithCloseActivity(ectx, t.ID, db.TodoEdit{Done: &complete}, complete)
+				if err == nil {
+					out = edited
+				}
+				return err == nil, err
+			})
+		if !claimed {
+			// the record can't be read (an error) or the question is claimed or over (nothing changed: note says so)
+			return note, finishErr
+		}
+		askerNote, err = note, finishErr
+	} else {
+		out, err = s.editTodoWithCloseActivity(ctx, t.ID, db.TodoEdit{Done: &complete}, complete)
+	}
 	if err != nil {
 		return "", fmt.Errorf("the change could not be saved, nothing changed: %w", s.taskCloseToolError(ctx, err, taskCloseGuideComplete))
 	}
@@ -870,7 +907,7 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 		}
 	}
 	if complete {
-		return "Completed: " + todoLine(out, now, loc) + s.supervisorBacklogHint(ctx, self, out.ID), nil
+		return "Completed: " + todoLine(out, now, loc) + askerNote + s.supervisorBacklogHint(ctx, self, out.ID), nil
 	}
 	return "Reopened: " + todoLine(out, now, loc), nil
 }

@@ -179,25 +179,26 @@ type ModelSwitchChange struct {
 type ModelSwitchSkipCode string
 
 const (
-	ModelSwitchSkipCodeAlreadyMatches   ModelSwitchSkipCode = "already_matches"
-	ModelSwitchSkipCodeIncompatible     ModelSwitchSkipCode = "incompatible"
-	ModelSwitchSkipCodeReadOnly         ModelSwitchSkipCode = "read_only"
-	ModelSwitchSkipCodeTriageInUse      ModelSwitchSkipCode = "triage_in_use"
-	ModelSwitchSkipCodeLauncherRequired ModelSwitchSkipCode = "launcher_required"
-	ModelSwitchSkipCodeInvalidModel     ModelSwitchSkipCode = "invalid_model"
-	ModelSwitchSkipCodeNoActiveProfile  ModelSwitchSkipCode = "no_active_profile"
-	ModelSwitchSkipCodeBalancedKept     ModelSwitchSkipCode = "balanced_kept"
-	ModelSwitchSkipCodeKeepsItsAgent    ModelSwitchSkipCode = "keeps_its_agent"
-	ModelSwitchSkipCodePinnedDirection  ModelSwitchSkipCode = "pinned_direction"
+	ModelSwitchSkipCodeAlreadyMatches     ModelSwitchSkipCode = "already_matches"
+	ModelSwitchSkipCodeIncompatible       ModelSwitchSkipCode = "incompatible"
+	ModelSwitchSkipCodeReadOnly           ModelSwitchSkipCode = "read_only"
+	ModelSwitchSkipCodeTriageInUse        ModelSwitchSkipCode = "triage_in_use"
+	ModelSwitchSkipCodeLauncherRequired   ModelSwitchSkipCode = "launcher_required"
+	ModelSwitchSkipCodeInvalidModel       ModelSwitchSkipCode = "invalid_model"
+	ModelSwitchSkipCodeNoActiveProfile    ModelSwitchSkipCode = "no_active_profile"
+	ModelSwitchSkipCodeBalancedKept       ModelSwitchSkipCode = "balanced_kept"
+	ModelSwitchSkipCodeKeepsItsAgent      ModelSwitchSkipCode = "keeps_its_agent"
+	ModelSwitchSkipCodePinnedDirection    ModelSwitchSkipCode = "pinned_direction"
+	ModelSwitchSkipCodePinnedConversation ModelSwitchSkipCode = "pinned_conversation"
 )
 
 // ModelSwitchSkipCodes are the values of ModelSwitchSkipCode, in order.
-var ModelSwitchSkipCodes = []ModelSwitchSkipCode{ModelSwitchSkipCodeAlreadyMatches, ModelSwitchSkipCodeIncompatible, ModelSwitchSkipCodeReadOnly, ModelSwitchSkipCodeTriageInUse, ModelSwitchSkipCodeLauncherRequired, ModelSwitchSkipCodeInvalidModel, ModelSwitchSkipCodeNoActiveProfile, ModelSwitchSkipCodeBalancedKept, ModelSwitchSkipCodeKeepsItsAgent, ModelSwitchSkipCodePinnedDirection}
+var ModelSwitchSkipCodes = []ModelSwitchSkipCode{ModelSwitchSkipCodeAlreadyMatches, ModelSwitchSkipCodeIncompatible, ModelSwitchSkipCodeReadOnly, ModelSwitchSkipCodeTriageInUse, ModelSwitchSkipCodeLauncherRequired, ModelSwitchSkipCodeInvalidModel, ModelSwitchSkipCodeNoActiveProfile, ModelSwitchSkipCodeBalancedKept, ModelSwitchSkipCodeKeepsItsAgent, ModelSwitchSkipCodePinnedDirection, ModelSwitchSkipCodePinnedConversation}
 
 // Valid reports whether v is one of ModelSwitchSkipCodes.
 func (v ModelSwitchSkipCode) Valid() bool {
 	switch v {
-	case ModelSwitchSkipCodeAlreadyMatches, ModelSwitchSkipCodeIncompatible, ModelSwitchSkipCodeReadOnly, ModelSwitchSkipCodeTriageInUse, ModelSwitchSkipCodeLauncherRequired, ModelSwitchSkipCodeInvalidModel, ModelSwitchSkipCodeNoActiveProfile, ModelSwitchSkipCodeBalancedKept, ModelSwitchSkipCodeKeepsItsAgent, ModelSwitchSkipCodePinnedDirection:
+	case ModelSwitchSkipCodeAlreadyMatches, ModelSwitchSkipCodeIncompatible, ModelSwitchSkipCodeReadOnly, ModelSwitchSkipCodeTriageInUse, ModelSwitchSkipCodeLauncherRequired, ModelSwitchSkipCodeInvalidModel, ModelSwitchSkipCodeNoActiveProfile, ModelSwitchSkipCodeBalancedKept, ModelSwitchSkipCodeKeepsItsAgent, ModelSwitchSkipCodePinnedDirection, ModelSwitchSkipCodePinnedConversation:
 		return true
 	}
 	return false
@@ -248,6 +249,9 @@ type ModelConversationPick struct {
 	// The defaults run another kind of agent. Such a conversation keeps its own agent unless a cross-engine handoff is
 	// turned on.
 	OtherEngine bool `json:"other_engine,omitempty"`
+	// Its own model is pinned: following the defaults skips it (pinned_conversation, or pinned_direction for a direction
+	// lead).
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 type ModelRoutinePick struct {
@@ -292,6 +296,18 @@ type ModelDirectionPin struct {
 
 type ModelDirectionPins struct {
 	Pins []ModelDirectionPin `json:"pins"`
+	// Every direction lead, pinned or not, so a client can offer to pin one. Absent from an older server.
+	Leads []ModelDirectionLead `json:"leads,omitempty"`
+}
+
+// ModelDirectionLead: A direction lead the pins can name.
+type ModelDirectionLead struct {
+	// The direction lead's conversation.
+	DirectionID wireids.SessionID `json:"direction_id"`
+	// The conversation's title, else its short id.
+	Title string `json:"title"`
+	// It has a pin (listed in pins).
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 // ModelDirectionPinRequest: the body of PUT /api/v1/model-config/direction-pins/{direction}.
@@ -316,5 +332,6 @@ var modelSwitchAllDefs = map[string]func() any{
 	"ModelSwitchAllResult":     func() any { return new(ModelSwitchAllResult) },
 	"ModelDirectionPin":        func() any { return new(ModelDirectionPin) },
 	"ModelDirectionPins":       func() any { return new(ModelDirectionPins) },
+	"ModelDirectionLead":       func() any { return new(ModelDirectionLead) },
 	"ModelDirectionPinRequest": func() any { return new(ModelDirectionPinRequest) },
 }

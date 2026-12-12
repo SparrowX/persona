@@ -8,6 +8,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.Item
+import persona.core.contracts.api.ModelProfileTier
+import persona.core.contracts.api.ModelRole
 import persona.core.domain.parseContexts
 
 class CollaborationCallsTest {
@@ -33,6 +35,63 @@ class CollaborationCallsTest {
         assertEquals("review-result", role.call.result?.id)
         assertTrue(on.indexOf(summary) < on.indexOf(role))
         assertEquals(off, memo.lines(items).lines)
+    }
+
+    @Test fun failedDispatchAttemptsAndRetriesStayInsideTheWorkSummary() {
+        val role = buildJsonObject { put("tier", "@review") }
+        val single = buildJsonObject { put("tasks", buildJsonArray { add(role) }) }
+        val items = listOf(
+            Item("question", 1, kind = "text", role = "user", text = "Check the notes"),
+            Item("start", 2, kind = "tool_use", role = "assistant", toolUseId = "start", toolName = "mcp__persona__agent_start", toolInput = role),
+            Item("start-failed", 3, kind = "tool_result", role = "user", toolUseId = "start", text = "No role was available.", isError = true),
+            Item("retry", 4, kind = "tool_use", role = "assistant", toolUseId = "retry", toolName = "mcp__persona__agent_start", toolInput = role),
+            Item("retry-ok", 5, kind = "tool_result", role = "user", toolUseId = "retry", text = "Started"),
+            Item("plan", 6, kind = "tool_use", role = "assistant", toolUseId = "plan", toolName = "mcp__persona__task_plan", toolInput = single),
+            Item("plan-ok", 7, kind = "tool_result", role = "user", toolUseId = "plan", text = "Planned"),
+            Item("answer", 8, kind = "text", role = "assistant", text = "On it"),
+        ).map(::LineItem)
+        val lines = ChatLinesMemo().lines(items, LineOptions(collaborationRoles = true)).lines
+        assertTrue(lines.none { it is ChatLine.Collaboration })
+        assertEquals(listOf("start", "retry", "plan"), lines.filterIsInstance<ChatLine.Work>().single().steps.map { it.id })
+
+        val spawn = listOf(
+            Item("question", 1, kind = "text", role = "user", text = "Check the notes"),
+            Item("spawn", 2, kind = "tool_use", role = "assistant", toolUseId = "spawn", toolName = "mcp__persona__task_spawn", toolInput = role),
+            Item("spawn-failed", 3, kind = "tool_result", role = "user", toolUseId = "spawn", text = "Could not start.", isError = true),
+            Item("answer", 4, kind = "text", role = "assistant", text = "No luck"),
+        ).map(::LineItem)
+        val failed = ChatLinesMemo().lines(spawn, LineOptions(collaborationRoles = true)).lines
+        assertTrue(failed.none { it is ChatLine.Collaboration })
+        assertEquals("spawn", failed.filterIsInstance<ChatLine.Work>().single().steps.single().id)
+    }
+
+    @Test fun roleNamesPreferTheRecordedNameThenTheCatalogThenTheHandle() {
+        val catalog = mapOf("dev" to ModelRole(ModelProfileTier(displayName = "Developer", launcher = "codex", aliases = listOf("build"))))
+        assertEquals("Build Engineer", CollaborationCalls.resolveRole(
+            CollaborationCalls.RoleIdentity("dev", "Build Engineer", "claude"), catalog).name)
+        assertEquals("Developer", CollaborationCalls.resolveRole(
+            CollaborationCalls.RoleIdentity("@BUILD", null, null), catalog).name)
+        assertEquals("@retired", CollaborationCalls.resolveRole(
+            CollaborationCalls.RoleIdentity("retired", null, null), catalog).name)
+        assertNull(CollaborationCalls.resolveRole(CollaborationCalls.RoleIdentity(null, null, null), catalog).name)
+        assertEquals("codex", CollaborationCalls.resolveRole(
+            CollaborationCalls.RoleIdentity("dev", null, null), catalog).engine)
+    }
+
+    @Test fun aLaunchReceiptCarriesTheRecordedRoleAndChild() {
+        val receipt = CollaborationCalls.receipt(LineItem(Item("result", kind = "tool_result", text = """
+            {"session_id":"child-1","machine_id":"mac","todo_id":"t1",
+             "launch":{"preset":"dev","preset_display_name":"Build Engineer","agent":"claude","actual_model":"opus","speed":"fast"}}
+        """.trimIndent())))
+        assertEquals("child-1", receipt?.sessionId)
+        assertEquals("mac", receipt?.machineId)
+        assertEquals("t1", receipt?.todoId)
+        assertEquals("dev", receipt?.role?.handle)
+        assertEquals("Build Engineer", receipt?.role?.displayName)
+        assertEquals("claude", receipt?.role?.engine)
+        assertEquals("opus", receipt?.model)
+        assertEquals("fast", receipt?.speed)
+        assertNull(CollaborationCalls.receipt(LineItem(Item("plain", kind = "tool_result", text = "A worker started."))))
     }
 
     @Test fun anUnrelatedToolAndMultiTaskPlanStayOrdinary() {

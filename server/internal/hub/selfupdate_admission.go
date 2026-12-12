@@ -18,6 +18,22 @@ import (
 	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
 
+func (client requestClient) incompatibility() (string, error) {
+	policy := installupgrade.HubPolicy{}.WithClientFloors(proto.MinAppBuild, proto.MinClientProtocol)
+	result := policy.CheckClient(proto.Protocol, client.Build, client.ClientProtocol, client.MinHubProtocol)
+	if (proto.MinClientProtocol > 0 || proto.MinAppBuild > 0) && (client.ClientProtocol == 0 || client.MinHubProtocol == 0) {
+		result = installupgrade.ClientTooOld()
+	}
+	switch result {
+	case installupgrade.ClientCompatible():
+		return "", nil
+	case installupgrade.HubTooOld():
+		return "hub_too_old", i18n.Err("hub-selfupdate.hub_too_old")
+	default:
+		return "app_too_old", i18n.Err("hub-selfupdate.app_too_old")
+	}
+}
+
 func installState(dir string) installupgrade.InstallState {
 	return installupgrade.InstallStateAt(filepath.Dir(dir))
 }

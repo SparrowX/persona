@@ -302,12 +302,9 @@ func TestDevelopmentAppliesOlderProgramBackupThroughSharedInstaller(t *testing.T
 				return json.Unmarshal(encoded, result)
 			}
 			setSessions(machine, proto.Session{SessionID: "busy", Status: proto.StatusWorking})
-			api := http.NewServeMux()
-			u.routes(api)
+			api := h.routes()
 			request := func(path string) *httptest.ResponseRecorder {
-				w := httptest.NewRecorder()
-				api.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, nil))
-				return w
+				return admissionRequest(api, http.MethodPost, path, h.cfg.Token, nil)
 			}
 			if w := request("/api/v1/hub/update/backups/missing/apply"); w.Code != 409 {
 				t.Fatal(w.Code)

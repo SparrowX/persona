@@ -194,10 +194,10 @@ func TestGoldenBackgroundSupervisorFresh(t *testing.T) {
 		want = append(want, line)
 		switch {
 		case strings.HasPrefix(line, "（这是 Persona 的督办消息"):
-			want = append(want, "这一轮通常从干净的上下文开始：之前几轮的对话不一定在你眼前，跨轮要记的都在任务台账里（简报、范围调整、已定的事、上次结论），需要时用 todo_get 看。")
+			want = append(want, "这一轮通常从干净的上下文开始：之前几轮的对话不一定在你眼前，跨轮要记的都在任务台账里（简报、范围调整、已定的事、上次结论），需要时用 task_get 看。")
 		case strings.HasPrefix(line, "<persona-supervision level="):
 			want = append(want, prompts.SuperviseRoundMarker)
-		case line == "   验收标准用 todo_get 取原文" && strings.Contains(want[len(want)-2], "任务「修登录崩溃」"):
+		case line == "   验收标准用 task_get 取原文" && strings.Contains(want[len(want)-2], "任务「修登录崩溃」"):
 			want = append(want, "   上次结论（11-14 10:20）：rework，补深色截图")
 		}
 	}
