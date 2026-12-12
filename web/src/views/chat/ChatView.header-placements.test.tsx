@@ -680,9 +680,9 @@ describe("core/conversation.header full runtime projection (#28869 Phase 3-a1)",
       );
     });
     await flush();
-    expect(toolbarButtons().filter((b) => b.getAttribute("aria-label") === t("chat-chatview.terminal"))).toHaveLength(1);
+    expect(toolbarButtons().filter((b) => b.getAttribute("aria-label") === t("lib-terminals.terminal"))).toHaveLength(1);
     await openMoreMenu();
-    expect(allMenuLabels(true)).not.toContain(t("chat-chatview.terminal"));
+    expect(allMenuLabels(true)).not.toContain(t("lib-terminals.terminal"));
 
     act(() => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -695,7 +695,7 @@ describe("core/conversation.header full runtime projection (#28869 Phase 3-a1)",
       ]);
     });
     await flush();
-    const termButtons = toolbarButtons().filter((b) => b.getAttribute("aria-label") === t("chat-chatview.terminal"));
+    const termButtons = toolbarButtons().filter((b) => b.getAttribute("aria-label") === t("lib-terminals.terminal"));
     expect(termButtons).toHaveLength(1);
     act(() => termButtons[0].click());
     expect(onView).toHaveBeenCalledWith("term");

@@ -4,8 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closePanel, getPanel, getPanelHistory, openPanel, type Panel } from "./panel";
 import { getState } from "./store";
 import type { Session } from "./types";
-import { chooseTab, closeTempTab, homeTab, pageOfRoute, resetWorkspace, watchWorkspace, workspaceOf } from "./workspace";
-import { WORKSPACE_LAB_KEY } from "./workspace-lab";
+import { chooseTab, closeTempTab, homeTab, pageOfRoute, resetWorkspace, watchWorkspace, WORKSPACE_LAB_KEY, workspaceOf } from "./workspace";
 
 const page = { mid: "m1", sid: "s1" };
 const files: Panel = { kind: "files", mid: "m1", sid: "s1", cwd: "/code" };

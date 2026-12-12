@@ -144,7 +144,6 @@ import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "./header";
 import { AgentModelPill, AssistantModelPill, useAssistantTurnFix } from "./ModelPill";
 import { mainDefault, subscribeModelLists, switchRefused } from "../../lib/session-models";
 import { mediaMatches, NARROW, NO_HOVER, PHONE, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
-import { workspaceLab } from "../../lib/workspace-lab";
 import { Answer, UserBubble } from "./SegmentView";
 import { SessionAwaitingProvider } from "./WorkGroup";
 import { LatestMessageTime } from "./latest-message-time";
@@ -5369,11 +5368,7 @@ export const Header = memo(function Header({
     ? () => openSideTerminal(session.machine_id, session.session_id)
     : undefined;
   const showFiles = Boolean(session && !assistant && session.cwd);
-  // the right-hand workspace (Labs, #30419): a wide screen's terminal opens in its tab beside the chat (⌘J still switches
-  // the middle)
-  const flipView = () => view === "chat" && session && workspaceLab() && !mediaMatches(NARROW)
-    ? togglePanel({ kind: "terminal", mid: session.machine_id, sid: session.session_id })
-    : view && onView?.(otherView(view));
+  const flipView = () => view && onView?.(otherView(view));
   const openFiles = () => session && togglePanel({ kind: "files", mid: session.machine_id, sid: session.session_id, cwd: session.cwd });
   const openGit = () => session && togglePanel({ kind: "git", mid: session.machine_id, sid: session.session_id, cwd: session.current_cwd || session.current_worktree || session.cwd });
   // the session's dev server, from a browser on its computer (docs/web/preview.md); a hub without previews offers none
@@ -5584,7 +5579,7 @@ export const Header = memo(function Header({
     offeredHeaderActions.push({
       id: CONVERSATION_TERMINAL,
       menuKey: "terminal",
-      label: t("chat-chatview.terminal"),
+      label: t("lib-terminals.terminal"),
       icon: "terminal",
       checked: view === "term",
       attentionDot: (view === "term" ? viewDot : termDot)
@@ -5596,7 +5591,7 @@ export const Header = memo(function Header({
     offeredHeaderActions.push({
       id: CONVERSATION_TERMINAL,
       menuKey: "terminal",
-      label: t("chat-chatview.terminal"),
+      label: t("lib-terminals.terminal"),
       icon: "terminal",
       attentionDot: termDot ? { title: t("chat-chatview.terminal_waits_you"), terminalWaits: true } : undefined,
       onSelect: openPanelTerminal,
@@ -5958,14 +5953,14 @@ export const Header = memo(function Header({
         <ChatHeaderActions action={{
           key: CONVERSATION_TERMINAL,
           icon: view === "chat" ? "terminal" : "chat",
-          label: t(view === "chat" ? "chat-chatview.terminal" : "chat-chatview.chat"),
+          label: t(view === "chat" ? "lib-terminals.terminal" : "chat-chatview.chat"),
           variant: "icon-label",
           attentionDot: (view === "term" ? viewDot : termDot) ? { title: t("chat-chatview.terminal_waits_you"), terminalWaits: view === "chat" } : undefined,
           onSelect: flipView,
         }} />
       ) : (
         <span className="relative flex shrink-0" title={(view === "term" ? viewDot : termDot) ? t("chat-chatview.terminal_waits_you") : undefined}>
-          <IconButton icon={view === "chat" ? "terminal" : "chat"} label={t(view === "chat" ? "chat-chatview.terminal" : "chat-chatview.chat")} onClick={flipView} />
+          <IconButton icon={view === "chat" ? "terminal" : "chat"} label={t(view === "chat" ? "lib-terminals.terminal" : "chat-chatview.chat")} onClick={flipView} />
           {(view === "term" ? viewDot : termDot) && <span aria-hidden data-terminal-waits={view === "chat" || undefined} className="pointer-events-none absolute top-0.5 right-0.5 size-1.5 rounded-full bg-status-needs" />}
         </span>
       ))}
@@ -5973,14 +5968,14 @@ export const Header = memo(function Header({
         <ChatHeaderActions action={{
           key: CONVERSATION_TERMINAL,
           icon: "terminal",
-          label: t("chat-chatview.terminal"),
+          label: t("lib-terminals.terminal"),
           variant: "icon-label",
           attentionDot: termDot ? { title: t("chat-chatview.terminal_waits_you"), terminalWaits: true } : undefined,
           onSelect: openPanelTerminal,
         }} />
       ) : (
         <span className="relative flex shrink-0" title={termDot ? t("chat-chatview.terminal_waits_you") : undefined}>
-          <IconButton icon="terminal" label={t("chat-chatview.terminal")} onClick={openPanelTerminal} />
+          <IconButton icon="terminal" label={t("lib-terminals.terminal")} onClick={openPanelTerminal} />
           {termDot && <span aria-hidden data-terminal-waits className="pointer-events-none absolute top-0.5 right-0.5 size-1.5 rounded-full bg-status-needs" />}
         </span>
       ))}

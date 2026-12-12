@@ -28,7 +28,6 @@ vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" })
 import { applyCompleteSessions, reset, setOutbox } from "../../lib/store";
 import { closePanel, getPanel, openPanel, popPanel, subscribePanel } from "../../lib/panel";
 import type { Session } from "../../lib/types";
-import { WORKSPACE_LAB_KEY } from "../../lib/workspace-lab";
 import { initI18n, t } from "../../i18n";
 import { ChatView } from "./ChatView";
 import { SidePanel } from "../SidePanel";
@@ -62,7 +61,7 @@ async function open(view: React.ReactElement, session = row()) {
   act(() => root.render(view));
   for (let i = 0; i < 6; i++) await settle();
 }
-const terminalButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.terminal")}"]`);
+const terminalButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("lib-terminals.terminal")}"]`);
 const dot = () => terminalButton()?.parentElement?.querySelector("[data-terminal-waits]") ?? null;
 const agent = { kind: "agent", mid: "mac", sid: "s1" } as const;
 const agentPanel = (onClose = closePanel) => <SidePanel deps={{
@@ -86,35 +85,16 @@ async function menuItems(): Promise<string[]> {
 
 it.each(["en", "zh-Hans", "ja"])("on the agent's page: localized terminal entries, no dot while nothing waits (%s)", async (lang) => {
   await initI18n(lang);
-  expect(t("chat-chatview.terminal")).not.toBe("chat-chatview.terminal");
+  expect(t("lib-terminals.terminal")).not.toBe("lib-terminals.terminal");
   await open(<ChatView mid="mac" sid="s1" inPage />);
   expect(terminalButton()).not.toBeNull();
   expect(dot()).toBeNull();
   // The desktop's existing toolbar button owns Terminal; the phone puts it in ⋯.
-  expect((await menuItems()).some((x) => x.includes(t("chat-chatview.terminal")))).toBe(false);
+  expect((await menuItems()).some((x) => x.includes(t("lib-terminals.terminal")))).toBe(false);
 
   media.phone = true;
   await open(<ChatView key={`phone-${lang}`} mid="mac" sid="s1" inPage />);
-  expect((await menuItems()).some((x) => x.includes(t("chat-chatview.terminal")))).toBe(true);
-});
-
-it("with the right-hand workspace on, a wide screen's terminal opens beside the chat; a narrow one still switches (#30419)", async () => {
-  const router = await import("../../lib/router");
-  const navigate = vi.spyOn(router, "navigate").mockImplementation(() => {});
-  try {
-    localStorage.setItem(WORKSPACE_LAB_KEY, "1");
-    await open(<ChatView mid="mac" sid="s1" inPage />);
-    act(() => terminalButton()!.click());
-    expect(getPanel()).toEqual({ kind: "terminal", mid: "mac", sid: "s1" });
-    act(() => terminalButton()!.click());
-    expect(getPanel()).toBeNull();
-    media.phone = true;
-    await open(<ChatView key="phone" mid="mac" sid="s1" inPage />);
-    act(() => terminalButton()!.click());
-    expect(getPanel()).toBeNull();
-  } finally {
-    navigate.mockRestore();
-  }
+  expect((await menuItems()).some((x) => x.includes(t("lib-terminals.terminal")))).toBe(true);
 });
 
 it("drills into the terminal on desktop and keeps the Agent panel in Back history", async () => {
@@ -125,7 +105,7 @@ it("drills into the terminal on desktop and keeps the Agent panel in Back histor
     openPanel(agent);
     await open(agentPanel(onClose));
     expect(terminalButton()).not.toBeNull();
-    expect((await menuItems()).some((x) => x.includes(t("chat-chatview.terminal")))).toBe(false);
+    expect((await menuItems()).some((x) => x.includes(t("lib-terminals.terminal")))).toBe(false);
     act(() => terminalButton()!.click());
     expect(getPanel()).toEqual({ kind: "terminal", mid: "mac", sid: "s1" });
     expect(navigate).not.toHaveBeenCalled();
@@ -150,7 +130,7 @@ it("the side panel's localized terminal menu item opens the terminal page and cl
     await settle();
     openAgentMore();
     const item = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
-      .find((x) => x.textContent?.includes(t("chat-chatview.terminal")));
+      .find((x) => x.textContent?.includes(t("lib-terminals.terminal")));
     expect(item).toBeDefined();
     act(() => item!.click());
     expect(navigate).toHaveBeenCalledWith({ name: "session", mid: "mac", sid: "s1", view: "term" });

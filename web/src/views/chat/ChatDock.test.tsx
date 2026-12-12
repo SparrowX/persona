@@ -115,7 +115,7 @@ describe("Header", () => {
     expect(html).not.toContain("data-chat-branch");
     expect(html).not.toContain("feat/net-tests");
     const files = html.indexOf('aria-label="文件"');
-    const terminal = html.indexOf(`aria-label="${t("chat-chatview.terminal")}"`);
+    const terminal = html.indexOf(`aria-label="${t("lib-terminals.terminal")}"`);
     const divider = html.indexOf("data-header-divider");
     const more = html.indexOf('aria-label="更多操作"');
     expect(files).toBeGreaterThan(-1);
@@ -210,13 +210,13 @@ describe("spaceAgentsItem, ⋯'s 同空间 row (#3576, #5421)", () => {
 describe("Header, the terminal view (#2419, #5421)", () => {
   it("is one button to the other view at every width", () => {
     const chat = bare(header({ view: "chat", onView: () => {} }));
-    expect(chat).toMatch(new RegExp(`<span class="relative flex shrink-0"><button[^>]*aria-label="${t("chat-chatview.terminal")}"`));
+    expect(chat).toMatch(new RegExp(`<span class="relative flex shrink-0"><button[^>]*aria-label="${t("lib-terminals.terminal")}"`));
     expect(chat).not.toContain("radiogroup");
     const term = bare(header({ view: "term", onView: () => {} }));
     expect(term).toMatch(/<span class="relative flex shrink-0"><button[^>]*aria-label="对话"/);
   });
   it("is not there without a terminal to switch to", () => {
-    expect(header()).not.toContain(`aria-label="${t("chat-chatview.terminal")}"`);
+    expect(header()).not.toContain(`aria-label="${t("lib-terminals.terminal")}"`);
   });
   it("marks 对话 when the terminal shows and something wants an answer", () => {
     expect(header({ view: "term", onView: () => {}, viewDot: true })).toMatch(/aria-label="对话"(?:(?!<\/button>).)*<\/button><span aria-hidden="true" class="pointer-events-none absolute[^"]*bg-status-needs"/);
