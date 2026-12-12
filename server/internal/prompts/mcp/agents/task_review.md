@@ -1,4 +1,4 @@
-Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, approval or batch waits with evidence.watch (hub checks without a model); use changed, match_any or match_regex. Avoid Monitor/sleep polling; Monitor only for <=10m with changes-only output. Rules: persona-work references/task-review.md.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
+Review criteria/findings/scope. Waits: evidence.wake_on (replies) or evidence.watch (CI/release/approval; no model). No Monitor/sleep polling over 10m. Rules: persona-work references/task-review.md.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -67,7 +67,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, 
         "type": "object",
         "required": ["met"],
         "properties": {
-          "criterion": {"type": "string", "description": "Exact text or unique prefix + …/..."},
+          "criterion": {"type": "string", "description": "exact text or unique prefix…"},
           "index": {"type": "integer", "minimum": 1, "description": "1-based done_when index"},
           "met": {"type": "boolean"},
           "evidence": {"type": "string"},
@@ -107,15 +107,15 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, 
     "waiting_on": {
       "type": "string",
       "enum": ["someone_else", "external_event", "date"],
-      "description": "parked (req); someone_else: prefer wake_on"
+      "description": "parked (req)"
     },
     "until": {
       "type": "string",
-      "description": "duration/RFC3339; default 2h for unobserved external URLs, otherwise 24h"
+      "description": "duration/RFC3339"
     },
     "recheck_url_if_approval_required": {
       "type": "string",
-      "description": "Job URL for timed recheck if watch needs approval. Give until."
+      "description": "job URL; set until"
     },
     "link": {
       "type": "string"
@@ -137,7 +137,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, 
         "properties": {
           "label": {"type": "string"},
           "leads_to": {"type": "string", "maxLength": 80},
-          "grants_execute": {"type": "boolean", "description": "Owner card choice allows default writes."},
+          "grants_execute": {"type": "boolean", "description": "owner choice allows default writes"},
           "follow_up_message": {
             "type": "object",
             "required": ["channel", "identity", "target", "text"],
@@ -176,7 +176,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, 
       "type": "boolean",
       "description": "close silently"
     },
-    "delivery_review_key": { "type":"string", "description":"Latest changed-delivery key; keeps owner Pass" },
+    "delivery_review_key": { "type":"string", "description":"latest changed-delivery key; keeps Pass" },
     "user_check": {
       "type": "boolean",
       "description": "owner Pass"
@@ -184,7 +184,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, 
     "deferred_scope": {
       "type": "string",
       "maxLength": 600,
-      "description": "Accepted only. No follow-up: leave needs_user unless user_check. Guided rejects; model-led advises."
+      "description": "Accepted only; no follow-up: needs_user unless user_check"
     },
     "follow_up_todo_id": { "type": "string" },
     "reversible": {
@@ -200,7 +200,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, 
         },
         "target": {"type": "string", "maxLength": 200},
         "wake": {"type": "string", "maxLength": 600},
-        "next_actor": {"type": "string", "enum": ["external", "internal", "owner"], "description": "internal date needs consent; owner: link card by ID or use needs_user"},
+        "next_actor": {"type": "string", "enum": ["external", "internal", "owner"], "description": "owner: card ID or needs_user"},
         "url": {"type": "string", "maxLength": 2000},
         "interaction_id": {"type": "string", "maxLength": 200},
         "pr_event": {
@@ -218,8 +218,8 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, 
             "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
             "exit_code": {"type": "integer", "enum": [0, 1]},
             "match": {"type": "string", "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},
-            "match_any": {"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":2048},"description":"Any literal substring"},
-            "match_regex": {"type":"string","minLength":1,"maxLength":2048,"description":"Go RE2; output <= 1 MiB"}
+            "match_any": {"type":"array","items":{"type":"string"},"description":"any literal"},
+            "match_regex": {"type":"string","description":"Go RE2"}
           },
           "description": "read-only check"
         },
@@ -254,7 +254,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, 
             "thread": {"type": "string"},
             "from": {"type": "array", "items": {"type": "string"}}
           },
-          "description": "someone_else: wake on reply (from req in groups)"
+          "description": "reply wake; from req in groups"
         },
         "reply": {
           "type": "object",
@@ -271,8 +271,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, 
           },
           "description": "exact lark-cli ids"
         }
-      },
-      "description": "watch, wake_on"
+      }
     }
   }
 }

@@ -1,4 +1,4 @@
-Report to the Persona assistant that handed you this task and reviews it (your supervisor), not to the user: a decision you need from it (question), that you are stuck (blocked), that you finished with the evidence for each acceptance criterion (done), or where you are in a long task (progress). It reads it within minutes, and answers or redirects you by message. Only for a task Persona supervises; elsewhere nobody receives it and it says so. Don't use it for every small step, and keep asking the user what only the user can decide the usual way. A question that does not hold you up (you can go on with other work, and a late answer costs nothing: which name to prefer, a style choice) can be sent with `urgent: false`: nobody is woken for it, and the owner sees it in their next morning or evening briefing, under "Can wait", and answers you in your chat. If no briefing is switched on it goes as an urgent question, and the answer says so. Ask what blocks you without it. `urgent` is for kind `question` only.
+Report to the Persona assistant that handed you this task and reviews it (your supervisor), not to the user: a decision you need from it (question), that you are stuck (blocked), that you finished with the evidence for each acceptance criterion (done), or where you are in a long task (progress). It reads it within minutes, and answers or redirects you by message. Only for a task Persona supervises; elsewhere nobody receives it and it says so. Don't use it for every small step, and keep asking the user what only the user can decide the usual way. A question that does not hold you up (you can go on with other work, and a late answer costs nothing: which name to prefer, a style choice) can be sent with `urgent: false`: nobody is woken for it, and the owner sees it in their next morning or evening briefing, under "Can wait", and answers you in your chat. If no briefing is switched on it goes as an urgent question, and the answer says so. Ask what blocks you without it.
 
 Omitted criteria keep their state. Pending resets a criterion. Updates persist immediately and reach the supervisor for review.{{template "shared/mcp_language" .}}
 
@@ -40,8 +40,8 @@ Use phase waiting and wait_state for unmet criteria awaiting an actor, PR, issue
           "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
           "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
           "exit_code": {"type": "integer", "enum": [0, 1]}, "match": {"type": "string", "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},
-          "match_any": {"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":2048},"description":"Any literal substring"},
-          "match_regex": {"type":"string","minLength":1,"maxLength":2048,"description":"Go RE2; output <= 1 MiB"}
+          "match_any": {"type":"array","items":{"type":"string"},"description":"any literal"},
+          "match_regex": {"type":"string","description":"Go RE2"}
         }},
         "until": {"type": "string"}, "target": {"type": "string"}, "wake": {"type": "string"}
       }
@@ -78,7 +78,7 @@ Use phase waiting and wait_state for unmet criteria awaiting an actor, PR, issue
     },
     "findings": {
       "type":"array",
-      "description":"Only for a task started with multi_issue_report: true. On a done/blocked report, declare actionable findings or [] when the current report adds none. Ordinary tasks refuse non-empty findings. Keep IDs stable across reports.",
+      "description":"Only for a task started with multi_issue_report: true. On done/blocked, list actionable findings, or [] if none are new. Keep IDs stable across reports.",
       "maxItems":30,
       "items":{
         "type":"object",
@@ -116,7 +116,7 @@ Use phase waiting and wait_state for unmet criteria awaiting an actor, PR, issue
     },
     "urgent": {
       "type": "boolean",
-      "description": "question only; default true. false: it can wait for the owner's next morning or evening briefing and you go on meanwhile; nobody is woken"
+      "description": "question only; default true"
     }
   }
 }
