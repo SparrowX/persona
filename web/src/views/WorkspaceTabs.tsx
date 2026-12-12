@@ -4,12 +4,11 @@
 // are a picker in the slim bar of each of those panels (lib/workspace.ts chooseSubject). Both have one temporary tab with
 // × for what was opened from a message. lib/workspace.ts files each panel under its tab and keeps every tab's back stack;
 // ⌥⌘1–9 (Ctrl+Alt elsewhere) choose the row's tabs while it is shown.
-import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { standaloneOn } from "../core/module-host";
 import { t } from "../i18n";
 import { stateOf } from "../lib/format";
 import { taskChatAgents } from "../lib/handoff";
-import { defaultManager } from "../lib/manager-choice";
 import { executionMachineId } from "../lib/mesh";
 import { outboxKey } from "../lib/outbox";
 import type { Panel } from "../lib/panel";
@@ -20,12 +19,14 @@ import { chordOfEvent } from "../lib/shortcuts";
 import { getSession, getState, useStore, type State } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { Session } from "../lib/types";
-import { chooseSubject, chooseTab, closeTempTab, homeTab, pageOfRoute, subscribeWorkspace, useWorkspaceLab, watchWorkspace, workspaceOf, workspaceVersion, type WorkspaceSubject, type WorkspaceTab } from "../lib/workspace";
-import { Menu, useMenu, type MenuItem } from "../ui/atoms";
-import { Icon, type IconName } from "../ui/icons";
-import { StatusMark } from "../ui/StatusMark";
-import { Tabs, type TabItem } from "../ui/Tabs";
-import { conversationTasks } from "./chat/ConversationTasksPanel";
+import { chatTasks, chooseSubject, chooseTab, closeTempTab, homeTab, pageOfRoute, subscribeWorkspace, useWorkspaceLab, watchWorkspace, workspaceOf, workspaceVersion, type WorkspaceSubject, type WorkspaceTab } from "../lib/workspace";
+import type { IconName } from "../ui/icons";
+import type { TabItem } from "../ui/Tabs";
+
+// What is drawn (ui/Tabs, the Agent picker's menu and marks) loads apart from the side panel: see views/WorkspaceRow.tsx
+const loadRow = () => import("./WorkspaceRow");
+const WorkspaceTabRow = lazy(() => loadRow().then((m) => ({ default: m.WorkspaceTabRow })));
+const SubjectPicker = lazy(() => loadRow().then((m) => ({ default: m.SubjectPicker })));
 
 type Fixed = Exclude<WorkspaceTab, "temp">;
 type AgentPhase = ReturnType<typeof stateOf>;
@@ -77,7 +78,7 @@ export interface WorkspaceView {
 }
 
 /** One of a Persona chat's Agents: an Agent working on one of its to-dos. */
-interface ChatAgent {
+export interface ChatAgent {
   key: string;
   todo: Todo;
   mid: string;
@@ -133,45 +134,15 @@ function NeedsDot({ label, testId }: { label: string; testId?: string }) {
   );
 }
 
-/** The Agent a Persona chat's workspace follows, as the slim bar's title: its state, name and computer; a menu of the
- *  chat's Agents changes it, the tab shown staying. */
-function SubjectPicker({ agents, subject, onPick }: { agents: readonly ChatAgent[]; subject: WorkspaceSubject; onPick: (a: ChatAgent) => void }) {
-  const menu = useMenu();
-  const shown = agents.find((a) => sameAgent(a, subject)) ?? agents.find((a) => a.todo.id === subject.todo);
-  const machines = useStore((s) => s.machines);
-  const where = (mid: string) => machines.find((m) => m.id === mid)?.name || mid;
-  const items: MenuItem[] = agents.map((a) => ({
-    key: a.key, label: a.label, state: a.state, hint: where(a.mid), radio: true, checked: a === shown, onSelect: () => onPick(a),
-  }));
-  return (
-    <div className="min-w-0 flex-1">
-      {/* ui-placement-ok: the workspace's own picker of the Agent its tabs show (#30419) */}
-      <button
-        type="button"
-        data-workspace-subject={shown?.key ?? ""}
-        aria-haspopup="menu"
-        aria-expanded={Boolean(menu.anchor)}
-        aria-label={t("sidepanel.pick_agent")}
-        onClick={menu.open}
-        className="touch-hit -ml-1.5 flex max-w-full min-w-0 items-center gap-1.5 rounded-control px-1.5 py-1 text-left hover:bg-hover"
-      >
-        {shown?.state && <StatusMark state={shown.state} size="sm" label={false} />}
-        <span className="min-w-0 truncate text-[13.5px] leading-tight font-semibold text-ink">{shown?.label ?? ""}</span>
-        {shown && <span className="shrink-0 text-submeta text-ink-3">· {where(shown.mid)}</span>}
-        <Icon name="chevron" size={12} stroke={2.1} className="shrink-0 text-ink-3" />
-      </button>
-      {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} items={items} width={320} />}
-    </div>
-  );
-}
-
 export function useWorkspaceRow(panel: Panel | null): WorkspaceView | undefined {
   const on = useWorkspaceLab();
   const route = useRoute();
   const page = on ? pageOfRoute(route) : null;
   const persona = Boolean(page?.persona);
   useEffect(() => {
-    if (on) watchWorkspace();
+    if (!on) return;
+    watchWorkspace();
+    void loadRow();
   }, [on]);
   useSyncExternalStore(subscribeWorkspace, workspaceVersion, workspaceVersion);
   const ws = page ? workspaceOf(page) : undefined;
@@ -180,10 +151,29 @@ export function useWorkspaceRow(panel: Panel | null): WorkspaceView | undefined 
   const assistant = useStore((s) => (persona ? s.assistant : null));
   const chatSid = persona ? page!.sid || assistant?.main || "" : "";
   const routedManager = route.name === "persona" ? route.manager : undefined;
-  const chatManager = routedManager || assistant?.manager || defaultManager();
+  // the roster's default manager, whose a to-do naming none is: read from lib/manager-choice on use and kept current.
+  // Not a static import: that module is one of main.tsx's own, and naming it would make the side panel's chunk list
+  // main.tsx's chunks among the files it needs, a list the first screen carries (#30419)
+  const [fallbackManager, setFallbackManager] = useState("");
+  useEffect(() => {
+    if (!persona) return;
+    let live = true;
+    let off: (() => void) | undefined;
+    void import("../lib/manager-choice").then((m) => {
+      if (!live) return;
+      const read = () => setFallbackManager(m.defaultManager());
+      read();
+      off = m.onDefaultManager(read);
+    });
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [persona]);
+  const chatManager = routedManager || assistant?.manager || fallbackManager;
   const todos = useStore((s) => s.todos);
   const sessions = useStore((s) => s.sessions);
-  const agents = useMemo(() => (persona && chatSid ? chatAgents(conversationTasks(todos, chatSid, chatManager, defaultManager()), sessions) : []), [persona, chatSid, chatManager, todos, sessions]);
+  const agents = useMemo(() => (persona && chatSid ? chatAgents(chatTasks(todos, chatSid, chatManager, fallbackManager), sessions) : []), [persona, chatSid, chatManager, fallbackManager, todos, sessions]);
   const first = agents[0];
   const subject: WorkspaceSubject | undefined = persona
     ? ws?.subject ?? (first && { todo: first.todo.id, manager: first.todo.manager, mid: first.mid, sid: first.sid })
@@ -254,17 +244,9 @@ export function useWorkspaceRow(panel: Panel | null): WorkspaceView | undefined 
 
   if (!live || !page) return undefined;
   const row = (end: ReactNode) => (
-    <Tabs
-      items={items}
-      value={value}
-      onChange={choose}
-      label={t("sidepanel.workspace")}
-      onClose={() => closeTempTab(page, (id) => own[id])}
-      closeLabel={t("side-question.close_tab")}
-      end={end}
-      data-workspace-tabs=""
-      className="shrink-0 flex-nowrap px-3 pt-2"
-    />
+    <Suspense fallback={null}>
+      <WorkspaceTabRow items={items} value={value} onChange={choose} onClose={() => closeTempTab(page, (id) => own[id])} end={end} />
+    </Suspense>
   );
   const pick = (a: ChatAgent) => {
     const next: WorkspaceSubject = { todo: a.todo.id, manager: a.todo.manager, mid: a.mid, sid: a.sid };
@@ -276,8 +258,9 @@ export function useWorkspaceRow(panel: Panel | null): WorkspaceView | undefined 
     (p.kind === "task" && p.todo === subject.todo) || ((p.kind === "agent" || p.kind === "terminal") && sameAgent(p, subject)) ||
     (p.kind === "screen" && p.mid === screenMid)
   ));
+  const followed = subject && (agents.find((a) => sameAgent(a, subject)) ?? agents.find((a) => a.todo.id === subject.todo));
   const pickerFor = persona && subject && agents.length
-    ? (p: Panel) => (belongs(p) ? <SubjectPicker agents={agents} subject={subject} onPick={pick} /> : undefined)
+    ? (p: Panel) => (belongs(p) ? <Suspense fallback={null}><SubjectPicker agents={agents} shown={followed} onPick={pick} /></Suspense> : undefined)
     : undefined;
   return { row, terminal: ws?.terminal, screen: ws?.screen, pickerFor };
 }

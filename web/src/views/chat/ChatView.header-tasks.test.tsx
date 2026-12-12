@@ -352,7 +352,7 @@ describe("conversation tasks in the header", () => {
     expect(tasksBtn.querySelector("[data-header-action-label]")?.textContent).toBe(TASKS);
     const termBtn = header().querySelector<HTMLButtonElement>('[data-ui-placement="core/conversation.terminal"][data-ui-variant="icon-label"]')!;
     expect(termBtn).not.toBeNull();
-    expect(termBtn.querySelector("[data-header-action-label]")?.textContent).toBe(t("chat-chatview.terminal"));
+    expect(termBtn.querySelector("[data-header-action-label]")?.textContent).toBe(t("lib-terminals.terminal"));
 
     // Files configured as `more` with `icon-label` stays out of toolbar and renders natively in More menu.
     expect(header().querySelector('[data-ui-placement="core/conversation.files"]')).toBeNull();

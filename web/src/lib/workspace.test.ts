@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closePanel, getPanel, getPanelHistory, openPanel, type Panel } from "./panel";
 import { getState } from "./store";
 import type { Session } from "./types";
-import { chooseSubject, chooseTab, closeTempTab, homeTab, pageOfRoute, resetWorkspace, watchWorkspace, workspaceOf } from "./workspace";
-import { WORKSPACE_LAB_KEY } from "./workspace-lab";
+import { conversationTasks } from "../views/chat/ConversationTasksPanel";
+import { chatTasks, chooseSubject, chooseTab, closeTempTab, homeTab, pageOfRoute, resetWorkspace, watchWorkspace, WORKSPACE_LAB_KEY, workspaceOf } from "./workspace";
 
 const page = { mid: "m1", sid: "s1" };
 const files: Panel = { kind: "files", mid: "m1", sid: "s1", cwd: "/code" };
@@ -157,6 +157,19 @@ describe("workspace", () => {
       chooseTab(chat, "chat", own("chat"));
       expect(getPanel()).toEqual(own("chat"));
     });
+  });
+
+  it("lists a Persona chat's to-dos by the Tasks panel's rule", () => {
+    const todos = [
+      { id: "a", origin: "main", manager: "home" },
+      { id: "b", origin: "other", supervision: { supervisor: "main" }, manager: "home" },
+      { id: "c", origin: "main" },
+      { id: "d", origin: "main", manager: "work" },
+      { id: "e", origin: "other" },
+    ] as unknown as Parameters<typeof conversationTasks>[0];
+    for (const [sid, manager, fallback] of [["main", "home", "home"], ["main", "home", "work"], ["main", "work", "home"], ["other", "home", "home"]] as const) {
+      expect(chatTasks(todos, sid, manager, fallback).map((x) => x.id)).toEqual(conversationTasks(todos, sid, manager, fallback).map((x) => x.id));
+    }
   });
 });
 

@@ -2,10 +2,16 @@
 // Settings › Labs "Right-hand workspace" (#30419): a browser-local trial that starts off.
 import { afterEach, expect, it, vi } from "vitest";
 import { parseDocument } from "./configuration/contract";
-import { workspaceLabsSource } from "./labs-workspace";
-import { WORKSPACE_LAB_EVENT, WORKSPACE_LAB_KEY, workspaceLab } from "./workspace-lab";
+import { WORKSPACE_LAB_KEY, workspaceLabsSource } from "./labs-workspace";
+import * as sidePanel from "./workspace";
+
+const workspaceLab = sidePanel.workspaceLab;
 
 afterEach(() => localStorage.clear());
+
+it("writes the key the side panel reads", () => {
+  expect(WORKSPACE_LAB_KEY).toBe(sidePanel.WORKSPACE_LAB_KEY);
+});
 
 it("offers a browser-local trial that starts off and can be saved and reset", async () => {
   const source = workspaceLabsSource();
@@ -24,8 +30,6 @@ it("offers a browser-local trial that starts off and can be saved and reset", as
     expect(listener).toHaveBeenCalledTimes(1);
     window.dispatchEvent(new StorageEvent("storage", { key: WORKSPACE_LAB_KEY }));
     expect(listener).toHaveBeenCalledTimes(2);
-    window.dispatchEvent(new Event(WORKSPACE_LAB_EVENT));
-    expect(listener).toHaveBeenCalledTimes(3);
     expect(parseDocument(await source.update({ ...enabled, reset: ["enabled"] })).doc.values.enabled).toBe(false);
     expect(localStorage.getItem(WORKSPACE_LAB_KEY)).toBeNull();
   } finally {
