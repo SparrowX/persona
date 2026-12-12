@@ -103,7 +103,7 @@ waiting for the profile. iOS still decodes the optional field for mixed-version 
 | Write `settings_v2: false` | The Manager checks type, target, and role as before. An authorized patch with explicit `false` is rejected in full with HTTP 409 and `code: "settings_v2_graduated"` in the standard API error body. |
 | Send `"settings_v2"` in `labs_seen` | Older clients can send it alongside other Labs IDs. The Manager accepts it as an ordinary receipt ID. |
 | Roll back the Manager binary | The old binary reads its original saved Labs preference. A GA Manager keeps the stored false, unset, and true states for rollback. |
-| Prepare a Node | The GA Manager still sends `settings_v2: true` in `assistant.prepare` for older Nodes. A Node advertising `assistant_settings_skill_default` in `node.info` selects the built-in `persona-settings` skill when the field is omitted, `null` or `true`. Explicit `false` disables only the built-in for that workspace. |
+| Prepare a Node | The Manager omits `settings_v2` from `assistant.prepare` only when the Node advertises `assistant_settings_skill_default` in `node.info`. Otherwise it sends `settings_v2: true`. Nodes with this capability select the built-in `persona-settings` skill when the field is omitted, `null` or `true`. Explicit `false` disables only the built-in for that workspace. |
 
 This optional capability describes the default, not proof of installation. User and extension skills still take
 precedence, and the second runtime gets a link only when the managed copy is present. Without the capability, a
@@ -1166,8 +1166,15 @@ tests check them. The test checks both directions:
   At the same protocol version, today's node still announces every capability the release's node announced.
 
 A field removed on purpose is listed in the test's `retiredWireFields`, with the row in this document that covers it.
-After each release, record its corpus with the commands in `server/internal/compatprobe/wire_corpus_test.go` and remove
-the previous corpus. A type added to the corpus is recorded with the next release.
+Record releases with the commands in `server/internal/compatprobe/wire_corpus_test.go`. Keep the `v0.9.1` regression
+corpus alongside `v0.16.0`. A type added to the corpus is recorded with the next release.
+
+The `v0.16.0` app entries come from the tagged Web `client_hello` in `web/src/lib/store.ts` and a Hub built from the
+same tag. Use disposable device and instance IDs, send the frame over an authenticated socket, and capture the Hub's
+hello before any replay. Remove installation IDs, addresses, mesh details and event cursors. With English selected,
+set `manual` to true through `PUT /api/v1/read-settings`, then request `POST /api/v1/hub/update` with no available
+candidate (409). Pass these four JSON values as `app.client_hello`, `app.hello`, `app.read_settings` and
+`app.update_conflict` in the object named by `PERSONA_WIRE_APP_IN`. Never include headers or credentials.
 
 ## 可重复验证
 

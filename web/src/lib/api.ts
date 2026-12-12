@@ -11,10 +11,55 @@ import type { Item } from "./types";
 import { clearFeedCache } from "./feed-cache";
 import { credentialEpoch, renewCredentialEpoch } from "./credential-epoch";
 import { clientInstance } from "./device-id";
-import { CLIENT_FEATURES, CLIENT_HEADERS, CLIENT_PLATFORM, CLIENT_VERSION, READ_TIMEOUT_MS } from "./early-contract";
+import { CLIENT_FEATURES, CLIENT_HEADERS, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER, CLIENT_VERSION, MIN_HUB_PROTOCOL, MIN_HUB_PROTOCOL_HEADER, READ_TIMEOUT_MS } from "./early-contract";
 import { thumbEpoch } from "./thumb-epoch";
 
-export { CLIENT_FEATURES, CLIENT_PLATFORM, CLIENT_VERSION, READ_TIMEOUT_MS } from "./early-contract";
+export { CLIENT_FEATURES, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_VERSION, MIN_HUB_PROTOCOL, READ_TIMEOUT_MS } from "./early-contract";
+
+export type ClientCompatCode = "app_too_old" | "hub_too_old";
+export interface ClientCompatRefusal {
+  code: ClientCompatCode;
+  message: string;
+}
+
+let compatRefusal: ClientCompatRefusal | null = null;
+const compatListeners = new Set<(refusal: ClientCompatRefusal) => void>();
+
+export function clientCompatRefusal(): ClientCompatRefusal | null {
+  return compatRefusal;
+}
+
+/** True once the Hub has rejected this open tab with app_too_old; halts new business writes and auto-retries. */
+export function isWriteBlockedByCompat(): boolean {
+  return compatRefusal?.code === "app_too_old";
+}
+
+export function onClientCompatRefusal(listener: (refusal: ClientCompatRefusal) => void): () => void {
+  compatListeners.add(listener);
+  return () => { compatListeners.delete(listener); };
+}
+
+export function noteClientCompatRefusal(code: ClientCompatCode, message = ""): void {
+  const trimmed = message.trim();
+  if (compatRefusal && compatRefusal.code === code && (!trimmed || compatRefusal.message === trimmed)) return;
+  compatRefusal = { code, message: trimmed || compatRefusal?.message || "" };
+  compatListeners.forEach((l) => l(compatRefusal!));
+}
+
+/** Clears latched compatibility refusal (used on sign-out reset and in unit tests). */
+export function resetClientCompatRefusal(): void {
+  compatRefusal = null;
+}
+
+export function isCompatCode(v: unknown): v is ClientCompatCode {
+  return v === "app_too_old" || v === "hub_too_old";
+}
+
+function noteCompat409(status: number, data: Record<string, unknown>): void {
+  if (status === 409 && isCompatCode(data.code)) noteClientCompatRefusal(data.code, typeof data.error === "string" ? data.error : "");
+}
+
+const RECOVERY_WRITE_RE = /^\/(?:auth\/(?:tokens|browser-login\/approve)|hub\/(?:recovery\/bundles\/[^/]+\/(?:inspect|verify)|update\/backups\/[^/]+\/apply))(?:\?|$)/;
 
 let ownerToken: string | undefined;
 let ownerEpoch: string | undefined;
@@ -162,7 +207,9 @@ export class ApiError extends Error {
   requestId?: string;
   /** The seconds the answer's Retry-After asks to wait before asking again (a busy model, #20110); none without one. */
   retryAfter?: number;
-  constructor(status: number, message: string, body: Record<string, unknown>, isJson = true, requestId?: string, readonly requestPath?: string, retryAfter?: number) {
+  constructor(status: number, message: string, body: Record<string, unknown>, isJson = true, requestId?: string, readonly requestPath?: string, retryAfter?: number,
+    /** The status arrived but reading the body failed; distinct from a successfully read empty body. */
+    readonly bodyReadFailed = false) {
     super(message);
     this.status = status;
     this.body = body;
@@ -318,6 +365,8 @@ function buildHeaders(path: string, init: ApiOptions): Headers {
   CLIENT_HEADERS.forEach(name => headers.set(name, `${CLIENT_PLATFORM}/${CLIENT_VERSION}`));
   // Match client_hello.instance so approval_mirrors cannot be borrowed from another tab.
   headers.set(CLIENT_HEADERS[0] + "-Instance", clientInstance);
+  headers.set(CLIENT_PROTOCOL_HEADER, String(CLIENT_PROTOCOL));
+  headers.set(MIN_HUB_PROTOCOL_HEADER, String(MIN_HUB_PROTOCOL));
   if (!headers.has("X-Persona-Features")) headers.set("X-Persona-Features", CLIENT_FEATURES.join(","));
   const op = OP_HEADERS.map(name => headers.get(name)).find(Boolean);
   if (op) OP_HEADERS.forEach(name => headers.set(name, op));
@@ -363,6 +412,9 @@ async function call<T>(path: string, init: CallOptions, binary: boolean): Promis
   const { timeout, dedupe, lane, query, ...rest } = init;
   const requestPath = withQuery(path, query);
   const read = (init.method ?? "GET").toUpperCase() === "GET";
+  if (!read && isWriteBlockedByCompat() && !RECOVERY_WRITE_RE.test(requestPath)) {
+    return Promise.reject(new ApiError(409, compatRefusal?.message ?? "", { code: "app_too_old" }, true, undefined, requestPath));
+  }
   if (!read) inFlightGets.clear();
   const limit = timeout ?? (read ? READ_TIMEOUT_MS : 0);
   const canDedupe = !binary && read && dedupe !== false && init.body === undefined && init.json === undefined && !init.isAuthContextCurrent;
@@ -526,7 +578,7 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
           }
           throw new ApiError(res.status || 401, t("lib-api.hub_no_response"), {}, false);
         }
-        const text = await bodyText(res);
+        const { text, readFailed } = await bodyText(res);
         let data: Record<string, unknown> = {};
         let isJson = false;
         try {
@@ -542,7 +594,8 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
             onUnauthorized();
           }
           const msg = typeof data.error === "string" && data.error ? data.error : `HTTP ${res.status}`;
-          throw new ApiError(res.status, msg, data, isJson, res.headers?.get("X-Request-Id") ?? undefined, path, retryAfterOf(res.headers));
+          noteCompat409(res.status, data);
+          throw new ApiError(res.status, msg, data, isJson, res.headers?.get("X-Request-Id") ?? undefined, path, retryAfterOf(res.headers), readFailed);
         }
         return { data: compatibleEnvelope(data), rawText: text, isJson, headers: res.headers, status: res.status };
       } catch (e) {
@@ -592,7 +645,7 @@ async function request<T>(path: string, init: ApiOptions, binary = false): Promi
     onResponse?.(res.headers, res.status);
     return (await (readBlob ? readBlob(res, init.signal) : res.blob().catch((e: unknown) => { throw isAbort(e) ? e : unreachable(e); }))) as T;
   }
-  const text = await bodyText(res);
+  const { text, readFailed } = await bodyText(res);
   let data: Record<string, unknown> = {};
   let isJson = false;
   try {
@@ -608,7 +661,8 @@ async function request<T>(path: string, init: ApiOptions, binary = false): Promi
     if (res.status === 401 && owner !== undefined && owner === credentialOwner() && (init.token === undefined || init.token === getToken())
       && (isAuthContextCurrent?.() ?? true)) onUnauthorized();
     const msg = typeof data.error === "string" && data.error ? data.error : `HTTP ${res.status}`;
-    throw new ApiError(res.status, msg, data, isJson, res.headers?.get("X-Request-Id") ?? undefined, path, retryAfterOf(res.headers));
+    noteCompat409(res.status, data);
+    throw new ApiError(res.status, msg, data, isJson, res.headers?.get("X-Request-Id") ?? undefined, path, retryAfterOf(res.headers), readFailed);
   }
   onResponse?.(res.headers, res.status);
   return compatibleEnvelope(data) as T;
@@ -690,6 +744,8 @@ function businessFailureText(e: ApiError): string | undefined {
   if (e.code === "dialog_open") return t("lib-api.dialog_open");
   // nothing the hub can call directly is set up for the request (an Inbox draft): where to set one up
   if (e.code === "model_unavailable") return t("lib-api.model_unavailable");
+  if (e.code === "app_too_old") return t("app.hub_updated_refresh");
+  if (e.code === "hub_too_old") return e.message || t("app.hub_too_old");
   return undefined;
 }
 
@@ -701,11 +757,12 @@ function unreachable(e: unknown): unknown {
   return e instanceof TypeError && !(e instanceof HubUnreachableError) ? new HubUnreachableError(e) : e;
 }
 
-/** The answer's body, a connection that drops partway through it counting as never reached (the hub logged its 200). */
-async function bodyText(res: Response): Promise<string> {
+/** Keep a received 4xx status even if its body was lost, without mistaking it for an empty reply. */
+async function bodyText(res: Response): Promise<{ text: string; readFailed: boolean }> {
   try {
-    return await res.text();
+    return { text: await res.text(), readFailed: false };
   } catch (e) {
+    if (res.status >= 400 && res.status < 500 && !isAbort(e)) return { text: "", readFailed: true };
     throw isAbort(e) ? e : unreachable(e);
   }
 }

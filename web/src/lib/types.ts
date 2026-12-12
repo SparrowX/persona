@@ -166,6 +166,9 @@ export interface ModelPick {
   /** The four dimensions' runtime and channel (lib/execution.ts); the hub projects them from the launcher, and back. */
   runtime?: string;
   channel?: string;
+  /** Pinned (feature `assistant_model_pick_pin`): Switch all models never makes this conversation follow the defaults.
+   *  Output only: the panel pins with PUT …/model {pinned}. */
+  pinned?: boolean;
 }
 
 /** Session.pending_switch (#5035). `agent` is set on a switch to the other engine (feature `engine_switch`, #5054):
@@ -1346,6 +1349,9 @@ export interface Interaction {
   /** Whether answering "Always allow" is kept, as the manager says (#3590): false hides the choice, true offers it;
    *  absent (an older hub, an Agents session's card) the card's own rule (offersAlways). */
   always_honored?: boolean;
+  /** The "always allow" choices the manager offers on a connector write's card (#30587): answering Allow with one of
+   *  them as `always_allow` keeps an auto-allow rule. Absent or empty: the card offers none. */
+  auto_allow_options?: AutoAllowOption[];
   /** The tool by its name for people, from the manager: its own tools ("iPhone control" for iphone_do) and Persona's
    *  MCP tools on a node's card ("Report to supervisor · Done", #4966); absent on other cards. */
   tool_title?: string;
@@ -1557,9 +1563,11 @@ export interface AssistantInfo extends TodoReadMetadata {
   conversation_order?: string[];
   /** Exact user-chosen tag filter entries (#12018); null or absent means the automatic all-in-use-tag row. */
   conversation_tag_filters?: string[] | null;
-  /** The sidebar's groups of chats (#25940), in order, each a tag and its color; the hub derives them from the filter
-   *  entries until the user sets them. Null is no group; absent is a hub without groups (lib/conversation-groups.ts). */
+  /** The sidebar's groups of chats (#25940), in order, each a tag and its color; null/absent settings derive from legacy
+   * filter entries until the user sets them, while [] is authoritative empty (lib/conversation-groups.ts). */
   conversation_groups?: ConversationGroup[] | null;
+  /** The manager atomically compares the list on replacement, move and rename; absent or false means read-only. */
+  conversation_groups_conditional?: boolean;
   /** The background supervisor's conversation (#4927, lib/background-supervisor.ts): its session id once the hub made
    *  it; absent before that and from an older hub. Read-only. */
   background_supervisor?: string;
@@ -1721,3 +1729,13 @@ export interface UndeliveredMessage {
 /** Why a logical conversation's input has not gone in (proto.UndeliveredReason). receipt_expired is `failed`: it may
  *  have gone in, so the owner looks and picks Retry (sent once more, last in the queue) or Ignore; the rest wait. */
 export type UndeliveredReason = "awaiting_receipt" | "behind_unconfirmed" | "switch_pending" | "queued" | "receipt_expired";
+
+/** One "always allow" choice of a connector write's card (Interaction.auto_allow_options, #30587). */
+export interface AutoAllowOption {
+  scope: "conversation" | "tool_target";
+  duration: "conversation" | "24h" | "7d" | "forever";
+  /** What a tool_target rule pins, "<argument>=<value>"; absent when the extension decides (delegated). */
+  target?: string;
+  /** The extension keeps the lease itself and checks every later call. */
+  delegated?: boolean;
+}

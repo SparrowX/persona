@@ -232,6 +232,7 @@ const SHARED_INDEX: SearchGroup[] = [
     ["prompt_runtime_slim", "prompt-runtime-slim"],
     ["prompt_context_dedup", "prompt-context-dedup"],
     ["prompt_worker_slim", "prompt-worker-slim"],
+    ["schedule_conclusion_relay", "schedule-conclusion-relay"],
   ] as const).map(([key, anchor]): SearchGroup => ({
     tab: "persona",
     group: path(t("settings-assistantsettings.advanced_automation"), t(`settings-assistantsettings.${key}`)),
@@ -344,6 +345,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.readable_work_rows_title")), hint: t("settings-labs.readable_work_rows_hint"), anchor: "readable-work-rows-lab" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.collaboration_roles_title")), anchor: "configuration-assistant-collaboration-roles-collaboration_roles" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.agents_highlights_title")), anchor: "configuration-assistant-agents-highlights-agents_highlights" },
+  { tab: "labs", group: path(t("settings-labs.area_knowledge"), t("settings-labs.kb_topic_tree_title")), hint: t("settings-labs.kb_topic_tree_hint"), anchor: "configuration-kb-topic-tree-topic_tree" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.worktree_build_cache_title")), hint: t("settings-labs.worktree_build_cache_hint"), anchor: "configuration-assistant-worktree-build-cache-worktree_build_cache" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.terminal_renderer")), hint: words(t("settings-labs.terminal_renderer_standard"), t("settings-labs.terminal_renderer_webgl")), anchor: "configuration-terminal-renderer" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.terminal_local_output_title")), hint: t("settings-labs.terminal_local_output_hint"), anchor: "configuration-terminal-local-output-local_output" },

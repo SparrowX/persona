@@ -1,10 +1,23 @@
 # Lessons: testing and validation
 
+- A dropped commit reply calls for two tests (#29283). Drop the reply after PostgreSQL commits, then separately hold
+  COMMIT in a deferred trigger and return the transport error while PostgreSQL still holds the rows. Reuse the same
+  warmed service for both reads, before and after releasing COMMIT. A plain SELECT in between can cache the old version
+  indefinitely even though the final database rows are correct. Verify from a separate connection that recovery does not write.
+  After a definite conflict, check the losing manager's next filtered GET as well as the winning rows: a stale list
+  supplied by the client and a revision race inside the transaction can both leave an old publication visible.
+
+- An ordinary assistant profile save can succeed without selecting a Manager, while an atomic change to the digest
+  window requires one (#30273). Name the same Manager on both requests and check its stored JSON after each save.
+  A successful HTTP reply alone cannot establish that unknown fields survived the upgrade and rollback.
+
 - When a JSONL diagnostic reports a physical line number (#21886), test invalid bytes as well as invalid JSON.
   A text reader can decode several lines at once and raise before handing the bad line to the parser. Decode UTF-8
   inside the numbered row loop so both failures identify the damaged line without an incomplete report.
   For a report that skips malformed journal rows (#29767), decode each row inside that same skip boundary
   so valid traffic buckets still reach the report.
+  For elapsed-time replay (#30566), check each physical timestamp before filtering events. A backwards clock
+  invalidates the pacing calculation, while several pushes in the same millisecond are valid.
 
 - Validate explicit transcript selections against physical lines before publishing a redacted fixture (#23367).
   A range may extend past the end if it starts inside the source. A selection entirely past the end is an input error,
@@ -18,6 +31,10 @@
   `build-publish/install.sh`, while archives and indexes live in `build-publish/bin/`. A receipt that only hashes files
   that happened to be copied cannot detect an omitted installer. Stop on failed copies, require bootstrap files before
   binding the CLI/Web receipt, and test missing outputs as well as a complete build.
+
+- When a restore drill report must be new and complete (#30564), finish the write beside its destination and publish
+  it without replacing that destination. Exercise a partial write and a competing publisher so both retry behavior
+  and the existing report are protected.
 
 - New relayed routes need both extension-scope inventories checked (#7100): `TestRouteScopes` records the exact
   scope, and `TestEveryExtensionRouteIsBounded` records how ownership is enforced. Updating `extwire.RouteScopes`

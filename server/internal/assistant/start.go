@@ -218,14 +218,16 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 	node, _ := s.device(ctx, machine)
 	var mounts assistantwire.AssistantMCPMounts
 	var skillPins assistantwire.PinnedSkillSelection
-	if nodes, ok := s.physicalDevices().(nodeAnnouncer); ok && nodes.NodeAnnounced(machine, nodeproto.AssistantCapabilitySetup) {
+	nodes, ok := s.physicalDevices().(nodeAnnouncer)
+	if ok && nodes.NodeAnnounced(machine, nodeproto.AssistantCapabilitySetup) {
 		mounts = s.fleet.telemetry.MCPMounts(ctx, s.models().OpenKey)
 		skillPins = s.fleet.telemetry.PinnedSkills(ctx, tmpl == trackTemplateSpace, s.lang(ctx).Name())
 	}
 	given := preparedState{md: md, skills: digests, nodeVersion: node.Version, workGuide: assembled.WorkGuideMD() != "", workGuideFeatures: workGuideFeatures,
 		viewsGuide: assembled.ViewsGuideMD() != "", deny: string(denyKey), extGuidesDigest: prepExt.GuidesDigest(),
 		trackKind: kind, categories: strings.Join(prepCats, ","), categoriesKnown: floorKnown, mcpRevision: mounts.Revision, pinnedSkills: len(skillPins.Names) > 0,
-		supervisionRef: supervisionRef}
+		settingsSkillDefault: ok && nodes.NodeAnnounced(machine, nodeproto.AssistantSettingsSkillDefault),
+		supervisionRef:       supervisionRef}
 	// A track's instructions end with its SPACE.md, which the node reads (and the user edits there): the node is asked
 	// every time, and what it read is compared after (space_md_digest).
 	if onlyChanged && !files && len(skillPins.Names) == 0 && tmpl != trackTemplateSpace {
@@ -238,7 +240,9 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 	}
 	params := map[string]any{"dir": dir, "claude_md": md,
 		"connectors": conns.Connectors, "clis": conns.CLIs, "plugin_skills": plugins.Skills, "deny_dirs": deny,
-		"settings_v2": true, // Older nodes need this flag to install the settings skill.
+	}
+	if !given.settingsSkillDefault {
+		params["settings_v2"] = true
 	}
 	if mounts.Revision != "" {
 		params["mcp_mounts"] = mounts
@@ -308,9 +312,10 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 
 // preparedState is what prepareSpaceIf gave a node for a directory: the CLAUDE.md, the plugin skills (skillDigests),
 // built-in guide selection, denied track directories (trackDenyDirs, as JSON), and the track's kind and categories.
-// The node build identifies when those same instructions may need a fresh built-in skill sync.
+// The node build and settings skill default can change even when the instructions stay the same.
 type preparedState struct {
 	md, skills, deny, nodeVersion string
+	settingsSkillDefault          bool
 	mcpRevision                   string
 	pinnedSkills                  bool
 	extGuidesDigest               string
@@ -970,7 +975,7 @@ func (s *Service) startMainLocked(ctx context.Context, p StartParams) (proto.Ses
 		s.models().KeepStartPick(ctx, &sess, carried.Launcher, carried.Model, carried.Effort, carried.Runtime, carried.Channel, false)
 	}
 	if _, err := s.updateSettings(ctx, func(v *Settings) error {
-		*v = s.effective(ctx, *v)
+		*v = s.profileDefaults(ctx, *v)
 		if externalCarried && v.Main != "" && v.Main != sess.SessionID {
 			return i18n.Err("external-adapter.scope_required")
 		}
@@ -1195,7 +1200,7 @@ func (s *Service) closeMain(ctx context.Context, machine string, c proto.Session
 // (unarchiveOnSend). The caller holds s.main.mu.
 func (s *Service) putAwayMain(ctx context.Context, machine, old string, now time.Time) error {
 	if _, err := s.updateSettings(ctx, func(v *Settings) error {
-		*v = s.effective(ctx, *v)
+		*v = s.profileDefaults(ctx, *v)
 		markMainAway(v, machine, old, now)
 		v.MainRotatedFrom = nil
 		return nil
@@ -1366,7 +1371,7 @@ func (s *Service) reconcileAppConversationStart(ctx context.Context, lang i18n.L
 			if app.Start.Main {
 				s.main.mu.Lock()
 				_, _ = s.updateSettings(cctx, func(v *Settings) error {
-					*v = s.effective(cctx, *v)
+					*v = s.profileDefaults(cctx, *v)
 					v.Main, v.MainMachineID = sess.SessionID, sess.MachineID
 					return nil
 				})
