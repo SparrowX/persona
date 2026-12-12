@@ -359,6 +359,19 @@ Persona Core is a product on its own: a hub built without any module starts, ser
 
 ### Provider seams
 
+For a legacy module moving to the public extension protocol, call `builtinext.RegisterStandard` once from its
+build-tagged file in `server/internal/modules/all`. Keep the program itself on the Go standard library and `sdk/go`
+only. Pass a `builtinext.StandardExtension` literal with `Subcommand`, `Summary` and `Run` for the program entry
+point. Set `Manifest` to the `manifest.json` bytes (including configuration schema and UI contributions) and
+optionally set `Locales` to embedded translation files keyed by language tag. The host replaces only the process
+launch command with `personad <subcommand>`; the package command takes no extra arguments. No per-extension host
+code is needed. New features go directly to the marketplace.
+
+Set `Module` to the switch ID, or omit it for an unconditional build. A switched-off module leaves even a
+marketplace successor dormant at startup. `EnabledByDefault` defaults to false and applies only before the owner
+has made a choice. Official handoff is allowed unless `DisableBuiltinHandoff` is true. A verified official package with the same
+ID can take over the installation and roll back without changing its settings, storage key or installation time.
+
 Some modules are not code the manager runs but a built-in extension's program: `volc` is `personad volc` and `voice`
 is `personad voice`, which the extension host (`internal/extmgr`) starts and which reach the hub only through its API. The core needs two things of
 such a module, and it declares them in `server/internal/builtinext` in its own terms, never as the module's types:
@@ -774,10 +787,10 @@ manifest declares `feature: module.recording`, which the kernel announces while 
   (meeting.json and the material of an answer), `recording_upload_rest.go` and `echo.go` (PR 5), moved from
   `internal/kb` with their bodies unchanged. They reach the store through the **storage port**, `recordingwire.Core`,
   which the knowledge base implements (`kb.RecordingCore`, `server/internal/kb/recording_core.go`) and hands to the
-  module in its hook (`recordinghost.Layer.Hook`). The port has two groups, 46 methods. `Reader` (22) is the knowledge
-  base's own read path, the functions every other reader calls, with the photo book as stored, the hub's
+  module in its hook (`recordinghost.Layer.Hook`). The port has two groups, `Reader` and `Writer`. `Reader` is the
+  knowledge base's own read path, the functions every other reader calls, with the photo book as stored, the hub's
   transcript, the tombstones, one committed file of a recording, and the three settings the upload reads (the
-  retention days, whether the hub can transcribe, whether an answer may hold earlier meetings). `Writer` (24) is the
+  retention days, whether the hub can transcribe, whether an answer may hold earlier meetings). `Writer` is the
   write primitives (`CommitRecording`, the upload's commit under the undo journal; `PutMeta`, `PutSummary`,
   `WriteFile`, `WriteDurable`,
   `RecoverRecording`, `BumpPhotosRev`, `PutPhotoBook`, `PutPhotoText`, `UpdateMeetingLocked`), the change feed, the
@@ -992,10 +1005,11 @@ workbench, topics and pushes, about 10k lines) is moving into the `lark` module 
   chat's records under its lock for the core's cards (`owner_action_reply.go`, `reports.go`; it goes when they move).
   What the chat asks of the core is the host's chat group: where a target is and the run a message starts
   (`feishu_route.go`, which other channels use too), an interaction answered or closed, an acceptance pressed, the
-  main conversation's model, and the to-do, decision and question ledgers of a topic (`TodoOfThread`, `ThreadRoutes`,
-  `TopicDecision`, `OpenTodo`), which stay in the core. The chat's times are module timings (`turn_wait`,
-  `topic_lookup_wait`, `card_answer_wait`, `start_card_window`, `form_window`), its clock the core's per-instance knob;
-  `Layer.Wait` also waits for the chat's messages being handled and the agents and forms a press starts.
+  main conversation's model, and the to-do, decision and question ledgers of a topic (`TodoOfThread`,
+  `ThreadRouteCandidates`, `TopicDecision`, `OpenTodo`), which stay in the core. The chat's times are module
+  timings (`turn_wait`, `topic_lookup_wait`, `card_answer_wait`, `start_card_window`, `form_window`), its clock
+  the core's per-instance knob; `Layer.Wait` also waits for the chat's messages being handled and the agents and
+  forms a press starts.
 - **The agents' cards are the module's** (`server/internal/modules/lark/asks.go`, `ask_cards.go`): the card of a
   question, a permission, a plan or a terminal dialog, where it goes, the card it becomes once over, and the cards
   closed while their node is away. The core tells the chat through the interaction port, `larkhost.Asks`

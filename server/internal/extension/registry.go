@@ -27,13 +27,15 @@ const SecretMost = 16 << 10
 
 // Record is a plugin's row (table plugins): what the user installed and chose.
 type Record struct {
-	ID         string   `json:"id"`
-	StorageID  string   `json:"storage_id,omitempty"`
-	PreviousID string   `json:"previous_id,omitempty"`
-	Aliases    []string `json:"aliases,omitempty"`
+	standardBuiltin bool
+	ID              string   `json:"id"`
+	StorageID       string   `json:"storage_id,omitempty"`
+	PreviousID      string   `json:"previous_id,omitempty"`
+	Aliases         []string `json:"aliases,omitempty"`
 	// Transaction-only compare-and-swap guards.
 	ExpectedSource    string          `json:"-"`
 	ExpectedUpdatedAt time.Time       `json:"-"`
+	ExpectedRetention time.Time       `json:"-"`
 	ExpectedID        string          `json:"-"`
 	ExpectedVersion   string          `json:"-"`
 	ExpectedConfig    json.RawMessage `json:"-"`
@@ -47,6 +49,7 @@ type Record struct {
 	// MarketKey is the verified market key (official, or a private market's owner key) captured from this installed package's
 	// catalog entry, never inferred from the market's current mutable identity.
 	MarketKey       string `json:"market_key,omitempty"`
+	PackageDigest   string `json:"-"`
 	Version         string `json:"version"`
 	PreviousVersion string `json:"previous_version,omitempty"`
 	// PreviousOrigin and PreviousMarketKey are PreviousVersion's own Origin and MarketKey, kept by the upgrade that
@@ -69,6 +72,10 @@ type Record struct {
 	PackOff     []string  `json:"pack_off,omitempty"`
 	InstalledAt time.Time `json:"installed_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+func (r Record) UsesPublicRuntime() bool {
+	return r.Source == SourceInstalled || r.Source == SourceBuiltin && r.standardBuiltin
 }
 
 // Remote is a plugin that runs elsewhere and is reached on these sockets.
@@ -294,6 +301,20 @@ func (r *Registry) AddHubJSON(m *Manifest, legacy any, enabled bool) error {
 // AddBuiltin registers a plugin compiled into personad (its program at dir, if any). Its switch and settings come
 // from its row once Load reads it; enabled is the default.
 func (r *Registry) AddBuiltin(m *Manifest, dir string, enabled bool) error {
+	return r.addBuiltin(m, dir, enabled, nil, false)
+}
+
+func (r *Registry) AddStandardBuiltin(m *Manifest, enabled bool, translations Translations) error {
+	if _, err := CheckEngines(m, r.build); err != nil {
+		return err
+	}
+	if err := CheckTriageRules(m); err != nil {
+		return err
+	}
+	return r.addBuiltin(m, "", enabled, translations, true)
+}
+
+func (r *Registry) addBuiltin(m *Manifest, dir string, enabled bool, translations Translations, standard bool) error {
 	schema, err := ParseSchema(m.Configuration)
 	if err != nil {
 		return err
@@ -303,10 +324,18 @@ func (r *Registry) AddBuiltin(m *Manifest, dir string, enabled bool) error {
 	if r.extensions[m.ID] != nil {
 		return fmt.Errorf("plugin %q: duplicate id", m.ID)
 	}
+	var disabled []string
+	if standard {
+		if err := r.conflicts(m); err != nil {
+			return err
+		}
+		disabled = m.StartsOff(nil, nil)
+	}
 	raw, _ := json.Marshal(m)
 	mutation := r.settingsWriteLocked(m.ID)
 	r.extensions[m.ID] = &Extension{Record: Record{ID: m.ID, Source: SourceBuiltin, Version: m.Version, Manifest: raw,
-		Granted: m.Permissions, GrantedDigest: Digest(m), Enabled: enabled}, Manifest: m.Without(nil), Full: m, Schema: schema, Dir: dir, builtinDefaultEnabled: enabled}
+		standardBuiltin: standard, DisabledContributions: disabled, Granted: m.Permissions, GrantedDigest: Digest(m), Enabled: enabled},
+		Manifest: m.Without(disabled), Full: m, Schema: schema, Dir: dir, L10n: translations, builtinDefaultEnabled: enabled}
 	mutation.finishLocked()
 	return nil
 }
@@ -314,13 +343,7 @@ func (r *Registry) AddBuiltin(m *Manifest, dir string, enabled bool) error {
 // AddBuiltinTranslated is AddBuiltin for a manifest written in English, with its text in the other languages (a
 // built-in has no package to read l10n/ from).
 func (r *Registry) AddBuiltinTranslated(m *Manifest, dir string, enabled bool, ts Translations) error {
-	if err := r.AddBuiltin(m, dir, enabled); err != nil {
-		return err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.extensions[m.ID].L10n = ts
-	return nil
+	return r.addBuiltin(m, dir, enabled, ts, false)
 }
 
 // KeepOff holds the built-in extension id (registered, before Load) switched off whatever its row says; switching it
@@ -358,7 +381,6 @@ func (r *Registry) Load(ctx context.Context) error {
 	}
 	r.recoverUninstalls(rows) // before the rows are read: a package put back is found where its row says
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.dropStalePreviews()
 	clear(r.dormant)
 	for _, row := range rows {
@@ -394,7 +416,40 @@ func (r *Registry) Load(ctx context.Context) error {
 			mutation.finishLocked()
 		}
 	}
-	return nil
+	r.mu.Unlock()
+	return r.prepareStandardBuiltins(ctx, rows)
+}
+
+func (r *Registry) prepareStandardBuiltins(ctx context.Context, rows []Record) error {
+	var failures []error
+	for _, provider := range r.List() {
+		row := provider.Record
+		if row.Source != SourceBuiltin || !row.standardBuiltin || !row.Enabled {
+			continue
+		}
+		row.NewInstallation = row.InstalledAt.IsZero()
+		if !row.NewInstallation {
+			index := slices.IndexFunc(rows, func(saved Record) bool { return saved.ID == row.ID })
+			if index < 0 || rows[index].GrantedDigest == row.GrantedDigest && rows[index].Version == row.Version {
+				continue
+			}
+			row.ExpectedID, row.ExpectedVersion, row.ExpectedUpdatedAt = row.ID, rows[index].Version, row.UpdatedAt
+		}
+		err := r.canEnable(ctx, row, provider.Manifest)
+		var revision time.Time
+		if err == nil {
+			revision, err = r.write(ctx, row)
+		}
+		r.mu.Lock()
+		if err != nil {
+			provider.Problem, provider.problemErr = err.Error(), err
+			failures = append(failures, fmt.Errorf("plugin %s: %w", row.ID, err))
+		} else {
+			provider.Record.UpdatedAt = revision
+		}
+		r.mu.Unlock()
+	}
+	return errors.Join(failures...)
 }
 
 // loadBuiltinRow restores the saved preferences onto the compiled manifest with r.mu held.
@@ -426,6 +481,7 @@ func (r *Registry) loadInstalledRow(ctx context.Context, row Record) *Extension 
 func (r *Registry) fromRow(row Record) *Extension {
 	row.ExpectedID, row.ExpectedVersion, row.NewInstallation = "", "", false
 	row.ExpectedSource, row.ExpectedUpdatedAt = "", time.Time{}
+	row.ExpectedRetention = time.Time{}
 	row.ExpectedConfig, row.DeleteSecrets = nil, nil
 	p := &Extension{Record: row}
 	m, err := Parse(row.Manifest)

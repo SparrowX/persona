@@ -58,6 +58,7 @@ spec/
     tool-names/       tool names, subjects and arguments in words, checked by Android (iOS later)
     chat-search/      what search in chat and the assistant's chat index find of each item, checked by web (Go and Android later)
     screen-link/      the live screen's session wire, checked by the node (Go) and the iPhone (PersonaScreenKit)
+    runtime-policy-rotation/ when a rotating runtime starts a new native session for a changed policy and the node resends the full context, checked by the node (Go) and the OpenCode companion
     file-types/       a .ts file's type from its bytes, TypeScript or an MPEG transport stream, checked by the node and the hub (Go)
     screen-udp/       the live screen's video over UDP: sealing, packets, Reed-Solomon blocks, checked by the node (Go) and the iPhone
     token-count/      how a count of model tokens reads (K / M / B / T) in every language, checked by the hub, the web and iOS
@@ -144,4 +145,4 @@ spec/
 
 新增用例时，先找到当前 iOS 的函数或单测，编造最小输入，再写明确的期望值。更新领域规则索引，运行已有实现的对照及相关测试；不要用待测实现自动生成期望后直接认定通过。
 
-涉及等待的规格应区分调度常量与实测性能。连续性夹具的 `delay_ms: 1500` 是 `AppModel.settle` 的设定值；实际调度延迟未实测，不作为性能结论。
+涉及等待的规格应区分调度常量与实测性能。当前连续性回填在 `AppModel.settle` 的 `.fill` 分支立即 `Task { await fill(key) }`，不设人为调度延迟；如以后重新引入等待，调度常量与实测耗时应分开记录，调度常量本身不作为性能结论。

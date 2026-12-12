@@ -79,6 +79,18 @@ var componentHooks = []struct {
 	{"internal/assistant/botmuxowner/hooks.go", 2},
 	// the root's question read marks test: the bounds of one POST it goes one past (#7891)
 	{"internal/assistant/questionreads/hooks.go", 2},
+	// the root's missing reply test after a restart: the recheck of one conversation, run at once (#7891)
+	{"internal/assistant/missingreply/hooks.go", 1},
+	// the root's dictation stop test: the stop's wait it shortens (#7891)
+	{"internal/assistant/dictationsocket/hooks.go", 1},
+	// the root's MCP wait tests: a push on a call's reporter, whether a context has one and whether a call is still
+	// live (#7891)
+	{"internal/assistant/mcpwaitreport/hooks.go", 3},
+	// the root's side chat tests: the question and the answer, the opening, a refusal's status and code, and the
+	// nodes' announcement (#7891)
+	{"internal/assistant/aside/hooks.go", 5},
+	// the root's member hub computer test: the kind it gives that computer (#7891)
+	{"internal/assistant/authrelay/hooks.go", 1},
 }
 
 const componentHooksHint = "move the test that needs it into the component's own package and delete the hook " +

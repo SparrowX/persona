@@ -96,6 +96,7 @@ type Options struct {
 	Assistant func(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error)
 	// AssistantEvent tells the assistant an event the hub used to send it (feishu.owner).
 	AssistantEvent func(event string, params json.RawMessage)
+	WorkspaceTurns func() WorkspaceTurns
 	// The owner's isolated reviewers and one-shot selection on this manager.
 	WebBundleReviewOptions func(context.Context) []extwire.WebBundleReviewOption
 	WebBundleReviewer      func(context.Context, *extwire.WebBundleReviewerSelection) (wireids.MachineID, func(context.Context, extwire.WebBundleReviewRun) extwire.WebBundleReviewResult, error)
@@ -303,6 +304,7 @@ type Manager struct {
 	cuaSessions cuaSessionBook
 
 	started chan struct{} // closed once Run started everything
+	stopped chan struct{}
 
 	// schedules is the extension job arm/pause loop (#13402, schedules.go); created in New and started from Run.
 	schedules *scheduler
@@ -361,6 +363,7 @@ func New(opts Options) *Manager {
 	h.ruleStore = &settingRuleStore{h: h}
 	h.byID = map[string]*Machine{}
 	h.started = make(chan struct{})
+	h.stopped = make(chan struct{})
 	h.schedules = newScheduler(h)
 	h.extTokens.dropped = h.tellHubDropped
 	h.droppedWait = time.Second
@@ -647,12 +650,13 @@ var assistantEvents = map[string]func(*Manager, json.RawMessage){}
 func onAssistantEvent(event string, f func(*Manager, json.RawMessage)) { assistantEvents[event] = f }
 
 // AssistantSaid takes one of the assistant's events that is this code's (handled false: the hub's).
-func (h *Manager) AssistantSaid(event string, params json.RawMessage) bool {
-	f, ok := assistantEvents[event]
-	if ok {
+func (h *Manager) AssistantSaid(event string, params json.RawMessage) (handled bool) {
+	f, handled := assistantEvents[event]
+	if handled && h.startedNow() {
+		defer h.containPanic()
 		f(h, params)
 	}
-	return ok
+	return handled
 }
 
 // errAssistantOffline is the hub's "the assistant can't be reached right now".
@@ -694,12 +698,10 @@ func (h *Manager) SyncModules(modules moduleswitch.Set) {
 	h.moduleUpdates.Lock()
 	defer h.moduleUpdates.Unlock()
 	h.moduleSwitch.Store(&modules)
-	select {
-	case <-h.started:
+	if h.startedNow() {
 		h.syncCacheMonitor()
 		if h.syncGitHubConnector() && h.opts.MCPToolsChanged != nil {
 			h.opts.MCPToolsChanged()
 		}
-	default:
 	}
 }

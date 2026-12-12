@@ -136,6 +136,11 @@ data class AssistantConfig(
     @SerialName("prompt_runtime_slim") val promptRuntimeSlim: Boolean? = null,
     @SerialName("prompt_context_dedup") val promptContextDedup: Boolean? = null,
     @SerialName("prompt_worker_slim") val promptWorkerSlim: Boolean? = null,
+    /**
+     * A switch of the same form (#30415): each scheduled run's conclusion goes into the main conversation as a quiet
+     * message. Under `autonomous` the hub reports it on whatever is stored; null from an older hub.
+     */
+    @SerialName("schedule_conclusion_relay") val scheduleConclusionRelay: Boolean? = null,
     /** Supervisor scope for ordinary Agents' cards (`agent_card_supervision` on `GET` / `PUT /api/v1/assistant`). */
     @SerialName("agent_card_supervision") val agentCardSupervision: String? = null,
     /** Automatic learning of task lessons from accepted tasks (`task_lessons` on `GET` / `PUT /api/v1/assistant`). */
@@ -144,12 +149,6 @@ data class AssistantConfig(
     @SerialName("autopull_idle_directions") val autopullIdleDirections: Boolean? = null,
     /** Routine supervision batching interval in minutes (`supervision_batch_minutes` on `GET` / `PUT /api/v1/assistant`). */
     @SerialName("supervision_batch_minutes") val supervisionBatchMinutes: Int? = null,
-    /**
-     * Unified To-dos & Tasks workflow (`todos_v2` on `GET` / `PUT /api/v1/assistant`, #14538):
-     * modern hubs report `true` by default (or `false` when opted out); null from an older hub that omits it.
-     */
-    @Serializable(with = StrictOptionalBooleanSerializer::class)
-    @SerialName("todos_v2") val todosV2: Boolean? = null,
     /** Effective Task Kernel preference. Supporting assistants report the default as true. */
     @Serializable(with = StrictOptionalBooleanSerializer::class)
     @SerialName("tasks_kernel") val tasksKernel: Boolean? = null,
@@ -248,9 +247,6 @@ data class AssistantConfig(
     val effectiveOrchestrationPolicy: OrchestrationPolicy?
         get() = orchestrationPolicy?.takeUnless { it.wire.isBlank() }
 
-    /** Whether unified To-dos & Tasks is active; safely degrades to false when omitted by an older hub. */
-    val todosV2Enabled: Boolean get() = todosV2 == true
-
     /** An assistant that omits the setting still uses the legacy To-dos routes. */
     val tasksKernelEnabled: Boolean get() = tasksKernel == true
 
@@ -344,12 +340,9 @@ data class AssistantConfigUpdate(
     @SerialName("prompt_runtime_slim") val promptRuntimeSlim: Boolean? = null,
     @SerialName("prompt_context_dedup") val promptContextDedup: Boolean? = null,
     @SerialName("prompt_worker_slim") val promptWorkerSlim: Boolean? = null,
+    @SerialName("schedule_conclusion_relay") val scheduleConclusionRelay: Boolean? = null,
     /** Explicit owner confirmation flag required by the hub when escalating `orchestration_policy` to `autonomous`. */
     @SerialName("confirm_autonomous") val confirmAutonomous: Boolean? = null,
-    /** Unified To-dos & Tasks toggle (`todos_v2`, #14538); null leaves the setting unchanged. */
-    @SerialName("todos_v2") val todosV2: Boolean? = null,
-    /** Optimistic-lock expected current value for `todos_v2`; serialized only when non-null. */
-    @SerialName("expected_todos_v2") val expectedTodosV2: Boolean? = null,
     /** Clear restores the server default. Omit the field to leave the preference unchanged. */
     @SerialName("tasks_kernel") val tasksKernel: FieldUpdate<Boolean>? = null,
     /** Expected effective value for assistants that enforce the Tasks Kernel precondition. */

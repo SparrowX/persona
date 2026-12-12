@@ -1,5 +1,11 @@
 import type { HubAccess } from '../core/HubAccess';
-import { CLIENT_PROTOCOL, MIN_HUB_PROTOCOL } from '../core/HubCompat';
+import {
+  CLIENT_PROTOCOL,
+  MIN_HUB_PROTOCOL,
+  evaluateHubCompat,
+  hubCompatFromErrorCode,
+  hubCompatHeaders
+} from '../core/HubCompat';
 import { MAX_VIA_CANDIDATES, canonicalUrlKey, isAllowedAltAddress, isLanAltUrl, normalizeViaHttpsUrl } from '../core/MeshPairing';
 import { SocketReceiveBuffer } from '../core/SocketReceiveBuffer';
 import { TransportBackpressureQueue } from '../core/TransportBackpressure';
@@ -27,6 +33,7 @@ import {
   normalizeHttpEtag,
   planOverlapRef,
   publicMutationError,
+  recordedDecision202,
   resolveHttpFeaturesHeader,
   writeResultUnknown
 } from '../core/TransportPolicy';
@@ -211,6 +218,12 @@ export interface BytesResponse {
   contentType: string;
   status?: number;
   headers?: Record<string, string>;
+}
+
+/** Per-read bounds and lifecycle hook for large, replaceable binary reads. */
+export interface BinaryReadOptions {
+  readonly transferMs: number;
+  readonly bindCancel: (cancel: () => void) => void;
 }
 
 export interface HttpTextResponse {
@@ -474,6 +487,14 @@ export class HubTransport {
     const version = /^[A-Za-z0-9._+-]{1,64}$/.test(info.versionName) ? info.versionName : String(info.versionCode);
     return { platform: 'harmony', version: version, build: String(info.versionCode), os: os };
   }
+  private appBuildNumber(): number {
+    try {
+      const parsed = Number(this.clientMetadata().build);
+      return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
   private clientHeaders(): Record<string, string> {
     const metadata = this.clientMetadata(), identity = metadata.platform + '/' + metadata.version;
     const headers: Record<string, string> = {
@@ -482,6 +503,10 @@ export class HubTransport {
       'Accept-Language': clientLocale(i18n.getSystemLanguage()),
       'X-Persona-Elicitation': '1'
     };
+    const compatHeaders = hubCompatHeaders(metadata.build, CLIENT_PROTOCOL, MIN_HUB_PROTOCOL);
+    for (const key of Object.keys(compatHeaders)) {
+      headers[key] = compatHeaders[key];
+    }
     headers[legacyClientHeader] = identity; return headers;
   }
 
@@ -543,7 +568,7 @@ export class HubTransport {
     }
   }
 
-  private async requestData(path: string, method: string, body: rcp.RequestContent | undefined, contentType: string, limit: number, opId: string, acceptTransfer: boolean = false, transferTimeout: number = REQUEST_TIMEOUT_MS, extraHeaders?: Record<string, string>, allowNotModified: boolean = false): Promise<BytesResponse> {
+  private async requestData(path: string, method: string, body: rcp.RequestContent | undefined, contentType: string, limit: number, opId: string, acceptTransfer: boolean = false, transferTimeout: number = REQUEST_TIMEOUT_MS, extraHeaders?: Record<string, string>, allowNotModified: boolean = false, binaryOptions?: BinaryReadOptions): Promise<BytesResponse> {
     const generation = this.generation; this.assertLive(generation);
     const verb = method.toUpperCase();
     if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(verb)) throw new Error('invalid_method');
@@ -613,21 +638,38 @@ export class HubTransport {
       : machineOpsMidRequest ? 35000
       : clipboardOrInventoryRequest ? 25000
       : transferTimeout;
-    request.configuration = { transfer: { autoRedirect: false, timeout: { connectMs: REQUEST_TIMEOUT_MS, transferMs: responseTimeout, inactivityMs: responseTimeout } },
+    const inactivityTimeout = binaryOptions ? Math.min(responseTimeout, REQUEST_TIMEOUT_MS) : responseTimeout;
+    request.configuration = { transfer: { autoRedirect: false, timeout: { connectMs: REQUEST_TIMEOUT_MS, transferMs: responseTimeout, inactivityMs: inactivityTimeout } },
       security: { remoteValidation: this.pin ? (context: rcp.ValidationContext) => this.validateContextPin(context) : 'system' } };
     if (this.proxy) request.configuration.proxy = { url: 'http://' + this.proxy.host + ':' + this.proxy.port,
       createTunnel: 'always', security: { serverAuthentication: { authenticationType: 'basic', credential: {
         username: this.proxy.username, password: this.proxy.password } } } };
     request.cacheControl = { noCache: true, noStore: true };
     const chunks: Uint8Array[] = []; let received = 0, overLimit = false, dispatched = false;
-    let retryUncachedAssistantGet = false;
+    let retryUncachedAssistantGet = false, cancelledByCaller = false, requestActive = true;
+    const cancel = (): void => {
+      if (!requestActive || cancelledByCaller || overLimit) return;
+      cancelledByCaller = true;
+      chunks.length = 0;
+      if (dispatched) { try { session.cancel(request); } catch (_) {} }
+    };
     request.destination = (chunk: ArrayBuffer): void => {
-      if (received + chunk.byteLength > limit) { overLimit = true; session.cancel(request); return; }
+      if (!requestActive || overLimit || cancelledByCaller) return;
+      if (received + chunk.byteLength > limit) {
+        overLimit = true;
+        chunks.length = 0;
+        session.cancel(request);
+        return;
+      }
       received += chunk.byteLength; chunks.push(new Uint8Array(chunk).slice());
     };
     try {
+      binaryOptions?.bindCancel(cancel);
+      if (cancelledByCaller) throw new HttpFailure(0, 'request_updated');
       if(this.streamNetwork && (!this.streamNetwork.current() || this.streamNetwork.directOnly))throw new HttpFailure(0,'audio_network_unverified');
-      this.assertLive(generation); dispatched = true; const response = await session.fetch(request); this.assertLive(generation);
+      this.assertLive(generation); dispatched = true; const response = await session.fetch(request);
+      if (cancelledByCaller) throw new HttpFailure(0, 'request_updated');
+      this.assertLive(generation);
       if (overLimit) throw new HttpFailure(0, 'response_too_large');
       const bytes = concatArrays(chunks);
       const header = (name: string): string => {
@@ -668,8 +710,11 @@ export class HubTransport {
         if (response.statusCode >= 300 && response.statusCode < 400) throw new HttpFailure(response.statusCode, 'redirect_refused');
         const text = response.statusCode < 200 || response.statusCode >= 300 ? utf8String(bytes, false) : '';
         if (response.statusCode === 202 && !['GET', 'HEAD'].includes(verb) && !acceptTransfer && !offloadRunRequest && !outboundApprovalPost) {
-          const state = messagePost ? heldReceipt202(utf8String(bytes, false), opId) : 'pending';
-          if (state !== 'held') throw new HttpFailure(202, state === 'unknown' ? 'result_unknown' : 'pending', true, state === 'pending');
+          const receipt = utf8String(bytes, false);
+          if (!recordedDecision202(verb, path, receipt)) {
+            const state = messagePost ? heldReceipt202(receipt, opId) : 'pending';
+            if (state !== 'held') throw new HttpFailure(202, state === 'unknown' ? 'result_unknown' : 'pending', true, state === 'pending');
+          }
         }
         if (response.statusCode < 200 || response.statusCode >= 300) {
           const requestId = header('x-request-id');
@@ -695,12 +740,13 @@ export class HubTransport {
         };
       }
     } catch (error) {
+      if (cancelledByCaller) throw new HttpFailure(0, 'request_updated');
       if (error instanceof HttpFailure) throw new HttpFailure(error.status, error.code, error.resultUnknown || (dispatched && !['GET', 'HEAD'].includes(verb) && (error.status === 0 || error.status >= 300 && error.status < 400)), error.resultPending, error.userMessage, error.requestId, error.todoId, error.todoTitle, error.todoUrl, error.rawBody);
       const fields = error as Object as Record<string, Object>, code = fields ? fields['code'] : undefined;
       const diagnostic = overLimit ? 'response_too_large' : (code === 2300060 || code === 1007900060) && this.pin ? 'tls_' + this.pinValidation : typeof code === 'number' ? 'transport_failed_' + code : 'transport_failed';
       throw new HttpFailure(0, diagnostic, dispatched && !['GET', 'HEAD'].includes(verb));
-    } finally { this.requests.delete(session); try { session.close(); } catch (_) {} }
-    return this.requestData(path, method, body, contentType, limit, opId, acceptTransfer, transferTimeout, extraHeaders, allowNotModified);
+    } finally { requestActive = false; this.requests.delete(session); try { session.close(); } catch (_) {} }
+    return this.requestData(path, method, body, contentType, limit, opId, acceptTransfer, transferTimeout, extraHeaders, allowNotModified, binaryOptions);
   }
 
   async requestWithResponse(
@@ -743,9 +789,15 @@ export class HubTransport {
     try { return utf8String(new Uint8Array(response.data), true); }
     catch (_) { throw new HttpFailure(0, 'response_invalid', true); }
   }
-  async requestBytes(path: string, method: string = 'GET', body?: ArrayBuffer, contentType: string = 'application/octet-stream', opId: string = '', requestLimit: number = MAX_BINARY_BYTES): Promise<BytesResponse> {
+  async requestBytes(path: string, method: string = 'GET', body?: ArrayBuffer, contentType: string = 'application/octet-stream',
+    opId: string = '', requestLimit: number = MAX_BINARY_BYTES, responseLimit: number = MAX_BINARY_BYTES,
+    binaryOptions?: BinaryReadOptions): Promise<BytesResponse> {
     if (body && body.byteLength > requestLimit) throw new HttpFailure(0, 'request_too_large');
-    return this.requestData(path, method, body, contentType, MAX_BINARY_BYTES, opId);
+    if (!Number.isSafeInteger(responseLimit) || responseLimit < 0) throw new HttpFailure(0, 'invalid_response_limit');
+    if (binaryOptions && (method.toUpperCase() !== 'GET' || !Number.isSafeInteger(binaryOptions.transferMs) ||
+      binaryOptions.transferMs <= 0 || binaryOptions.transferMs > 600000)) throw new HttpFailure(0, 'invalid_read_options');
+    return this.requestData(path, method, body, contentType, Math.min(responseLimit, MAX_BINARY_BYTES), opId, false,
+      binaryOptions?.transferMs ?? REQUEST_TIMEOUT_MS, undefined, false, binaryOptions);
   }
   async putMeetingGap(path:string,data:ArrayBuffer):Promise<string>{
     if(!this.streamNetwork || !/^\/api\/v1\/recordings\/[0-9a-f-]{36}\/audio\?at=\d+(?:\.\d+)?$/.test(path) || !data.byteLength || data.byteLength%2 || data.byteLength>64000)
@@ -1064,7 +1116,15 @@ export class HubTransport {
             const text = utf8String(message, true);
             const event = JSON.parse(text) as Record<string, Object>;
             if (this.streamPath === '/api/v1/ws' && event['type'] === 'hello' && this.hubId && event['hub_id'] !== this.hubId) {
-              this.failSocket(new Error('hub_identity_mismatch')); return;
+              const missingHubId = !event['hub_id'];
+              const diagnosticCompat = missingHubId ? evaluateHubCompat({
+                protocol: typeof event['protocol'] === 'number' ? (event['protocol'] as number) : undefined,
+                min_client_protocol: typeof event['min_client_protocol'] === 'number' ? (event['min_client_protocol'] as number) : undefined,
+                min_app_build: typeof event['min_app_build'] === 'number' ? (event['min_app_build'] as number) : undefined
+              }, this.appBuildNumber()) : 'ok';
+              if (!missingHubId || diagnosticCompat === 'ok') {
+                this.failSocket(new Error('hub_identity_mismatch')); return;
+              }
             }
             this.messageCallback?.(text);
           }
@@ -1091,9 +1151,12 @@ export class HubTransport {
         this.closeCode = code;
         this.closeReason = reason;
       }
+      const closeError = this.closeCode === 1008 && hubCompatFromErrorCode(this.closeReason)
+        ? new Error(this.closeReason)
+        : new Error('server_closed');
       this.closing = true;
       this.withTimeout(this.enqueueFrame(8, payload), 500, 'close_timeout').catch(() => undefined)
-        .finally(() => this.failSocket(new Error('server_closed')));
+        .finally(() => this.failSocket(closeError));
     }
   }
 
