@@ -63,7 +63,7 @@ func TestAcceptGuardAcceptsStructuredResearch(t *testing.T) {
 		v2                          bool
 	}{
 		{"inconclusive research", "work_mode", "research", "The first experiment was inconclusive. The repeat showed the alternative hypothesis does not hold (不成立).", false},
-		{"quoted scope wording", "completion_mode", "ready", "The report documents the sample's existing status.\n## 未处理\n- Pending sample records were counted.", true},
+		{"quoted scope wording", "completion_mode", "inherit", "The report documents the sample's existing status.\n## 未处理\n- Pending sample records were counted.", true},
 		{"research declared in scope", "", "", "The comparison was inconclusive.", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

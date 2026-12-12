@@ -208,6 +208,48 @@ describe("local Markdown images in chat", () => {
 
 describe("local Markdown file links in chat", () => {
   it.each([
+    ["file:///Users/example/Movies/Demo%20clip.mp4", "/Users/example/Movies/Demo clip.mp4"],
+    ["file://localhost/tmp/preview%23one%25.zip", "/tmp/preview#one%.zip"],
+    ["file:///tmp/%E6%A0%B7%E7%89%87%2520.mov", "/tmp/\u6837\u7247%20.mov"],
+  ])("opens an authored %s link on the session computer", async (ref, path) => {
+    await act(async () => root.render(<Markdown text={`[Open sample](${ref})`} mid="mac-1" cwd="/project" />));
+    const link = host.querySelector<HTMLAnchorElement>("a")!;
+    expect(link.textContent).toBe("Open sample");
+    const target = new URL(link.href);
+    expect(target.pathname).toBe("/file");
+    expect(target.searchParams.get("path")).toBe(path);
+    const event = new MouseEvent("click", { metaKey: true, bubbles: true, cancelable: true });
+    await act(async () => { link.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(false);
+    expect(getPanel()).toBeNull();
+    await act(async () => link.click());
+    expect(getPanel()).toMatchObject({ mid: "mac-1", kind: "file", path });
+  });
+
+  it.each([
+    "file://other/tmp/movie.mp4", "file:////other/share/file.zip", "file:///tmp/bad%00.mp4",
+    "file:///tmp/bad%ZZ.mp4", "file:///api/v1/sessions", "file:///tmp/%2Fsecret",
+  ])(
+    "rejects unsafe or ambiguous file links in chat: %s", async (ref) => {
+      await act(async () => root.render(<Markdown text={`[Sample](${ref})`} mid="mac-1" />));
+      expect(host.querySelector("a[href]")).toBeNull();
+    },
+  );
+
+  it("keeps POSIX file links out of other contexts and automatic image loads", async () => {
+    const text = "[Play](file:///tmp/sample.mp4) ![Poster](file:///tmp/poster.png)";
+    for (const props of [{}, { mid: "mac-1", outward: true }, { mid: "mac-1", sharePreview: true }]) {
+      await act(async () => root.render(<Markdown text={text} {...props} />));
+      expect(host.querySelector('a[href]:not([href=""]), [src^="file:"], [data-local-image]')).toBeNull();
+    }
+    const poster = "[View](file:///tmp/poster.png) ![Poster](file:///tmp/poster.png)";
+    await act(async () => root.render(<Markdown text={poster} mid="mac-1" />));
+    const link = host.querySelector<HTMLAnchorElement>("a")!;
+    expect(new URL(link.href).searchParams.get("path")).toBe("/tmp/poster.png");
+    expect(host.querySelector('img[src], [data-local-image]')).toBeNull();
+  });
+
+  it.each([
     String.raw`C:\workspace\src\example.cs:28`,
     "C:/workspace/src/example.cs:28:5",
     "file:///C:/workspace/src/example.cs:28:5",

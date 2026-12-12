@@ -72,8 +72,6 @@ func InternalFleetAutoApproved(key string) bool {
 		"assistant.leader_acceptance_prompt",
 		"assistant.auto_review_focus_prompt",
 		"assistant.max_rework_rounds",
-		"assistant.delivery_gate",
-		"assistant.done_needs_delivery",
 		"assistant.review_sample_percent",
 		"assistant.leaders",
 		"assistant.agent_tasks",

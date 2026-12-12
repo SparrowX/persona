@@ -116,6 +116,7 @@ go server/internal/assistant/asidepolicy core
 go server/internal/assistant/asktimeout core
 go server/internal/assistant/askround core
 go server/internal/assistant/askround/askroundwire core
+go server/internal/assistant/askround/integration core
 go server/internal/assistant/attentionmetrics core
 go server/internal/assistant/attentionmetrics/integration core
 go server/internal/assistant/autofresh core
@@ -123,6 +124,7 @@ go server/internal/assistant/autonomy core
 go server/internal/assistant/autonomy/integration core
 go server/internal/assistant/autopull core
 go server/internal/assistant/availability core
+go server/internal/assistant/behaviorevents core
 go server/internal/assistant/botmuxowner core
 go server/internal/assistant/callerror core
 go server/internal/assistant/capability core
@@ -168,6 +170,7 @@ go server/internal/assistant/dispatchmatch core
 go server/internal/assistant/dispatchworkspace core
 go server/internal/assistant/dispatchworkspace/dispatchworkspaceadapt core
 go server/internal/assistant/donealert core
+go server/internal/assistant/duphints core
 go server/internal/assistant/durablehistory core
 go server/internal/assistant/entitylinks core
 go server/internal/assistant/externalbinding core
@@ -256,6 +259,7 @@ go server/internal/assistant/modruntime core
 go server/internal/assistant/modruntime/integration core
 go server/internal/assistant/navprefs core
 go server/internal/assistant/navprefs/navprefshttp core
+go server/internal/assistant/noderecovery core
 go server/internal/assistant/nodeupdate core
 go server/internal/assistant/northstar core
 go server/internal/assistant/notifygate core
@@ -299,6 +303,7 @@ go server/internal/assistant/promisecheck core
 go server/internal/assistant/promisecheck/promisecheckadapt core
 go server/internal/assistant/prwait core
 go server/internal/assistant/pushgrade core
+go server/internal/assistant/questionreads core
 go server/internal/assistant/readiness core
 go server/internal/assistant/readonlycmd core
 go server/internal/assistant/reconcile core
@@ -804,6 +809,7 @@ web web/src/views/agents core
 web web/src/views/artifacts core
 web web/src/views/assistant core
 web web/src/views/chat core
+web web/src/views/chat/composer-layout core
 web web/src/views/chat/sync core
 web web/src/views/execution core
 web web/src/views/extensions core

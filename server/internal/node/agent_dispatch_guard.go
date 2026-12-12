@@ -75,10 +75,8 @@ func (n *Node) guardAgentDirectory(ctx context.Context, cwd string) error {
 	return nil
 }
 
-// agentRulesFile is the optional file in the node's data directory whose text goes with every new Agent started on
-// this computer (#13642): its owner's standing rules for it, carried like the caller's task instructions (Claude Code's
-// instruction file, Codex's developer instructions, else after the first message). Persona adds no rules of its own: a
-// computer without the file starts each Agent with what its caller sent, on every platform.
+// agentRulesFile holds optional standing rules for new Agents started with input (#13642, #30491).
+// They travel with the caller's task instructions. Blank starts and resumes skip this file.
 const agentRulesFile = "agent-rules.md"
 
 // agentStartRules is rules followed by this computer's agent-rules.md when it has text, else rules as they are (no

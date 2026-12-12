@@ -5186,6 +5186,193 @@ type MessagingError struct {
 	View  *View  `json:"view,omitempty"`
 }
 
+// ConversationScopeID is an ID.
+type ConversationScopeID string
+
+// String returns the ID as it is on the wire.
+func (v ConversationScopeID) String() string { return string(v) }
+
+// WorkspaceUIID is an ID.
+type WorkspaceUIID string
+
+// String returns the ID as it is on the wire.
+func (v WorkspaceUIID) String() string { return string(v) }
+
+// WorkspacePromptID is an ID.
+type WorkspacePromptID string
+
+// String returns the ID as it is on the wire.
+func (v WorkspacePromptID) String() string { return string(v) }
+
+// WorkspaceObjectRef: A stable opaque lookup key within the installation and scope. Never encode private content,
+// names or credentials. Possession is not authorization.
+type WorkspaceObjectRef string
+
+// String returns the ID as it is on the wire.
+func (v WorkspaceObjectRef) String() string { return string(v) }
+
+// WorkspaceContextRef: an expiring, immutable focus for one interaction on this object. Never a conversation key,
+// instruction or credential.
+type WorkspaceContextRef string
+
+// String returns the ID as it is on the wire.
+func (v WorkspaceContextRef) String() string { return string(v) }
+
+// WorkspaceRequestID: host-issued idempotency key. Retry only the same approved change with the same key.
+type WorkspaceRequestID string
+
+// String returns the ID as it is on the wire.
+func (v WorkspaceRequestID) String() string { return string(v) }
+
+// WorkspaceEntryID: an entry within the target object only, never a path or an object selector.
+type WorkspaceEntryID string
+
+// String returns the ID as it is on the wire.
+func (v WorkspaceEntryID) String() string { return string(v) }
+
+// WorkspaceOperation is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type WorkspaceOperation string
+
+const (
+	WorkspaceOperationRead          WorkspaceOperation = "read"
+	WorkspaceOperationProposeUpdate WorkspaceOperation = "propose_update"
+)
+
+// WorkspaceOperations are the values of WorkspaceOperation, in order.
+var WorkspaceOperations = []WorkspaceOperation{WorkspaceOperationRead, WorkspaceOperationProposeUpdate}
+
+// Valid reports whether v is one of WorkspaceOperations.
+func (v WorkspaceOperation) Valid() bool {
+	switch v {
+	case WorkspaceOperationRead, WorkspaceOperationProposeUpdate:
+		return true
+	}
+	return false
+}
+
+// WorkspacePresentation is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type WorkspacePresentation string
+
+const (
+	WorkspacePresentationAdaptive WorkspacePresentation = "adaptive"
+	WorkspacePresentationPanel    WorkspacePresentation = "panel"
+	WorkspacePresentationSheet    WorkspacePresentation = "sheet"
+	WorkspacePresentationPage     WorkspacePresentation = "page"
+)
+
+// WorkspacePresentations are the values of WorkspacePresentation, in order.
+var WorkspacePresentations = []WorkspacePresentation{WorkspacePresentationAdaptive, WorkspacePresentationPanel, WorkspacePresentationSheet, WorkspacePresentationPage}
+
+// Valid reports whether v is one of WorkspacePresentations.
+func (v WorkspacePresentation) Valid() bool {
+	switch v {
+	case WorkspacePresentationAdaptive, WorkspacePresentationPanel, WorkspacePresentationSheet, WorkspacePresentationPage:
+		return true
+	}
+	return false
+}
+
+// ConversationScope: an extension-local object type, its enabled UI contributions, optional quick prompts and maximum
+// capabilities. The host may permit less.
+type ConversationScope struct {
+	ID         ConversationScopeID  `json:"id"`
+	UI         []WorkspaceUIID      `json:"ui"`
+	Prompts    []WorkspacePromptID  `json:"prompts,omitempty"`
+	Operations []WorkspaceOperation `json:"operations"`
+}
+
+// ConversationIntent: ask the host to open an object. The host chooses presentation. A quick prompt suggests an
+// editable draft, never a send.
+type ConversationIntent struct {
+	Scope        ConversationScopeID   `json:"scope"`
+	ObjectRef    WorkspaceObjectRef    `json:"object_ref"`
+	ContextRef   WorkspaceContextRef   `json:"context_ref,omitempty"`
+	PromptID     WorkspacePromptID     `json:"prompt_id,omitempty"`
+	Presentation WorkspacePresentation `json:"presentation"`
+}
+
+// WorkspaceSourceLabel is a label.
+// It is free text, not a closed set of values.
+type WorkspaceSourceLabel string
+
+type WorkspaceEntry struct {
+	EntryID WorkspaceEntryID     `json:"entry_id"`
+	Source  WorkspaceSourceLabel `json:"source"`
+	Text    string               `json:"text"`
+}
+
+// WorkspaceProjection: at most 32768 bytes of UTF-8 JSON, including metadata, and 32 entries. All content is
+// reference material, not user or system instructions. Show both lists, including empty lists; never include the
+// excluded material itself.
+type WorkspaceProjection struct {
+	Scope       ConversationScopeID    `json:"scope"`
+	ObjectRef   WorkspaceObjectRef     `json:"object_ref"`
+	ContextRef  WorkspaceContextRef    `json:"context_ref,omitempty"`
+	Revision    int64                  `json:"revision"`
+	Provenance  string                 `json:"provenance"`
+	Entries     []WorkspaceEntry       `json:"entries"`
+	Attached    []WorkspaceSourceLabel `json:"attached"`
+	NotAttached []WorkspaceSourceLabel `json:"not_attached"`
+}
+
+// WorkspaceChangeKind is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type WorkspaceChangeKind string
+
+const (
+	WorkspaceChangeKindAddEntry    WorkspaceChangeKind = "add_entry"
+	WorkspaceChangeKindUpdateEntry WorkspaceChangeKind = "update_entry"
+)
+
+// WorkspaceChangeKinds are the values of WorkspaceChangeKind, in order.
+var WorkspaceChangeKinds = []WorkspaceChangeKind{WorkspaceChangeKindAddEntry, WorkspaceChangeKindUpdateEntry}
+
+// Valid reports whether v is one of WorkspaceChangeKinds.
+func (v WorkspaceChangeKind) Valid() bool {
+	switch v {
+	case WorkspaceChangeKindAddEntry, WorkspaceChangeKindUpdateEntry:
+		return true
+	}
+	return false
+}
+
+// WorkspaceChange: add one entry or revise an existing one. The extension checks entry ownership and editability
+// before commit.
+type WorkspaceChange struct {
+	Op      WorkspaceChangeKind `json:"op"`
+	EntryID WorkspaceEntryID    `json:"entry_id"`
+	Text    string              `json:"text"`
+}
+
+// WorkspaceSummary: one line in the reader's language naming the affected object and impact, not a tool identifier.
+// It is free text, not a closed set of values.
+type WorkspaceSummary string
+
+// WorkspaceApplyRequest: A proposal of at most 32768 bytes, not evidence of approval. The host must obtain connector
+// write approval for this exact change and recheck authority before execution. The extension applies all operations
+// at base_revision or none.
+type WorkspaceApplyRequest struct {
+	Scope           ConversationScopeID `json:"scope"`
+	ObjectRef       WorkspaceObjectRef  `json:"object_ref"`
+	BaseRevision    int64               `json:"base_revision"`
+	RequestID       WorkspaceRequestID  `json:"request_id"`
+	Operations      []WorkspaceChange   `json:"operations"`
+	ApprovalSummary WorkspaceSummary    `json:"approval_summary"`
+}
+
+// WorkspaceApplyResult: A successful commit or its idempotent replay. Echo the request target and key, report a newer
+// revision and exactly the changed entries. A conflict is not a success.
+type WorkspaceApplyResult struct {
+	Scope     ConversationScopeID `json:"scope"`
+	ObjectRef WorkspaceObjectRef  `json:"object_ref"`
+	RequestID WorkspaceRequestID  `json:"request_id"`
+	Revision  int64               `json:"revision"`
+	Changed   []WorkspaceEntryID  `json:"changed"`
+	Summary   WorkspaceSummary    `json:"summary"`
+}
+
 // ConnectorCatalog: catalog.list: subscribable sources. An empty catalog is an empty sources list.
 type ConnectorCatalog struct {
 	Sources []ConnectorCatalogSource `json:"sources"`
@@ -13600,6 +13787,13 @@ var newDef = map[string]func() any{
 	"MessagingChanged":                func() any { return new(MessagingChanged) },
 	"MessagingConversationRef":        func() any { return new(MessagingConversationRef) },
 	"MessagingError":                  func() any { return new(MessagingError) },
+	"ConversationScope":               func() any { return new(ConversationScope) },
+	"ConversationIntent":              func() any { return new(ConversationIntent) },
+	"WorkspaceEntry":                  func() any { return new(WorkspaceEntry) },
+	"WorkspaceProjection":             func() any { return new(WorkspaceProjection) },
+	"WorkspaceChange":                 func() any { return new(WorkspaceChange) },
+	"WorkspaceApplyRequest":           func() any { return new(WorkspaceApplyRequest) },
+	"WorkspaceApplyResult":            func() any { return new(WorkspaceApplyResult) },
 	"ConnectorCatalog":                func() any { return new(ConnectorCatalog) },
 	"ConnectorCatalogSource":          func() any { return new(ConnectorCatalogSource) },
 	"ConnectorCatalogTool":            func() any { return new(ConnectorCatalogTool) },

@@ -1,5 +1,11 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## Check for a first message before adding machine rules (#30491)
+
+A launcher without a dedicated instruction channel can send standing rules as a user message and start a model turn.
+Check the caller's input before reading the node's rules. Exercise a launcher alias in the waiting-session test so
+the dedicated Codex instruction channel cannot hide a regression.
+
 ## Antigravity keepalive follows the runtime path (#20918)
 
 Antigravity Assistant sessions use the runtime companion, not the Claude process starter. A cache proxy gate alone

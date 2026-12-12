@@ -2470,7 +2470,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err := n.startHealthRefusal(ctx, p.Cwd); err != nil {
 			return nil, err
 		}
-		if p.ResumeSessionID == "" {
+		// A launcher may append rules to the first message. Machine rules alone must never start a turn.
+		hasInput := strings.TrimSpace(p.Prompt) != "" || strings.TrimSpace(p.TaskInstructions) != "" ||
+			strings.TrimSpace(p.TaskAttachments) != "" || len(p.Images) > 0
+		if p.ResumeSessionID == "" && hasInput {
 			p.TaskInstructions = n.agentStartRules(p.TaskInstructions)
 		}
 		speed, err := n.prepareSessionStartSpeed(ctx, p.Speed, p.Launcher, p.AgentType, p.Host, p.ResumeSessionID)

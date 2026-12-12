@@ -36,8 +36,9 @@ import { restoreWindow, DEFAULT_WINDOW } from "./window-state.js";
 import { WindowZoom } from "./window-zoom.js";
 import { closeToTray, installTray } from "./tray.js";
 import type { DesktopTray } from "./tray.js";
-import { desktopLocale, loadStrings } from "./strings.js";
+import { desktopLocale, loadStrings, type DesktopStrings } from "./strings.js";
 import { appMenuTemplate } from "./app-menu.js";
+import { installFileMenu } from "./file-menu.js";
 import { updateMenu } from "./update-state.js";
 import type { UpdateMenuItem } from "./update-state.js";
 import { hubPartition } from "./sessions.js";
@@ -62,6 +63,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let mainWindow: BrowserWindow | undefined;
+let fileMenuStrings: DesktopStrings;
 let hub: HubAddress | undefined;
 let hubRoute: SavedHubRoute | undefined;
 let routeController: HubRouteController | undefined;
@@ -552,6 +554,9 @@ async function showMain(): Promise<BrowserWindow | undefined> {
   // Hub Admin opens beside this window, never in it; it closes with this window, whose hub it belongs to.
   const admin = new AdminWindow(() => createAdminWindow(owner));
   secureHubWindow(current, url => { admin.open(url); });
+  if (process.platform === "darwin") {
+    installFileMenu(current, () => mainWindow === current ? hub : undefined, fileMenuStrings, { Menu, shell, dialog });
+  }
   // Tier 1 native HTML sandbox (ADR-2): frame-level navigation + webRequest blocking and non-persistent detached views.
   const htmlSandbox = new HtmlSandboxController(current, {
     getPin: () => activePinFor(owner),
@@ -976,6 +981,7 @@ else {
     powerMonitor.on("resume", publishPresence);
     presenceTimer = setInterval(publishPresence, 30_000);
     const strings = await loadStrings(join(import.meta.dirname, "locales"), desktopLocale(app.getLocale()));
+    fileMenuStrings = strings;
     liveLabels = {
       call: strings.tray_call ?? "Call Persona", startMeeting: strings.tray_start_meeting ?? "Start Meeting",
       onCall: strings.tray_on_call ?? "On a call with {name}", mute: strings.tray_mute ?? "Mute", unmute: strings.tray_unmute ?? "Unmute",

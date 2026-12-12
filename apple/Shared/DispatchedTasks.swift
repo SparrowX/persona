@@ -126,10 +126,12 @@ nonisolated enum DispatchedTasks {
     }
 
     /// One card per Agent this hand-off started (#5110). No Agent yet: the one task card, which says it is starting,
-    /// why it did not, or that it closed.
-    static func cards(of entry: Entry, todo: TodoItem?) -> [Entry] {
+    /// why it did not, or that it closed. With collaboration roles on, a `spawned` Agent already has its own role
+    /// card in the chat and is not repeated here (the Web's `excludeSpawned`).
+    static func cards(of entry: Entry, todo: TodoItem?, excludeSpawned: Bool = false) -> [Entry] {
         if entry.covered { return [entry] }
-        let started = (todo?.agents ?? []).filter { ($0.startError ?? "").isEmpty && !$0.sessionID.isEmpty }
+        var started = (todo?.agents ?? []).filter { ($0.startError ?? "").isEmpty && !$0.sessionID.isEmpty }
+        if excludeSpawned { started = started.filter { $0.source != "spawned" } }
         let shown = handoffAgents(started)
         guard let todo, !shown.isEmpty else { return [entry] }
         return shown.map { agent in

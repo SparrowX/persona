@@ -1963,8 +1963,14 @@ struct ChatView: View {
             .equatable()
             .modifier(WorkHeadReport(id: id, moved: workHeadMoved))
         case .workStep(let group, let item, let first):
-            WorkStepView(item: item, first: first, plan: line.plan).equatable()
-                .unfolding(stepUnfolding(group))
+            Group {
+                if let collaboration = line.collaborationTrace {
+                    CollaborationTraceRow(collaboration: collaboration, parent: shownKey)
+                } else {
+                    WorkStepView(item: item, first: first, plan: line.plan).equatable()
+                }
+            }
+            .unfolding(stepUnfolding(group))
         case .agentOut(_, let call):
             // A card of its own (no rail on the timeline: the line above is shut).
             Group {
@@ -9401,6 +9407,8 @@ struct ChatLine: Identifiable {
     /// An upstream refusal's reason on a model-change divider whose switch the refusal's fallback names (#24333).
     var refusalReason: String?
     var plan: ChatPlan?
+    /// A dispatch attempt inside an open work line, drawn as a quiet role row instead of an ordinary tool row.
+    var collaborationTrace: CollaborationCall?
     /// The first visible line of a photo-only or wake exchange (`ChatLines.flatLines`).
     var startsExchange = false
     /// Set on the exchange's process rows before arranging them for display.

@@ -76,13 +76,20 @@ fun missingTodoState(
 }
 
 /** The launch binding reported by the hub when it dispatched the task. */
-data class HandoffBinding(val role: String?, val agent: String?, val launcher: String?) {
+data class HandoffBinding(
+    val role: String?,
+    val agent: String?,
+    val launcher: String?,
+    /** The role handle the launch recorded, when it gave one: the live role catalog may know its display name. */
+    val handle: String? = null,
+) {
     companion object {
         internal fun of(preset: String?, displayName: String?, agent: String?, runtime: String?, launcher: String?): HandoffBinding? {
-            val role = preset.present()?.let { displayName.present() ?: it }
+            val handle = preset.present()
+            val role = handle?.let { displayName.present() ?: it }
             val kind = dispatchAgentKind(agent) ?: dispatchAgentKind(runtime)
             val source = launcher.present()
-            return if (role == null && kind == null && source == null) null else HandoffBinding(role, kind, source)
+            return if (role == null && kind == null && source == null) null else HandoffBinding(role, kind, source, handle)
         }
 
         private fun String?.present() = this?.trim()?.takeIf(String::isNotEmpty)

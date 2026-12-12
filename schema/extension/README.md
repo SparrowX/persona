@@ -34,7 +34,33 @@ from them instead of being written once per platform:
 | `offload.schema.json` | The `disk_offload` extension point's calls (#14576; the item is `DiskOffloadItem` in `manifest.schema.json`): the manager asks a provider's program `offload.inventory` (what it holds of a computer, drawn beside the disk usage map), `offload.run` (offload paths or restore items, after the user confirmed; `needs_install` names the tool to install), `offload.job` and the optional `offload.cancel`; and the manager routes' answers the apps read (`OffloadProviders`, `OffloadRunRequest`, `OffloadStarted`, `OffloadError`); see `docs/server/machine-usage-map.md` |
 | `cloud.schema.json` | The `cloud_hosts` extension point's calls (the item is `CloudHostItem`, with `CloudCustomAction` and `CloudSafety`, in `manifest.schema.json`): the manager asks a provider's program `cloud.instances` (every instance of its accounts), `cloud.instance` (one instance now), `cloud.action` (a standard or declared custom action, after the hub's safety gate passed; `request_id` makes a retry idempotent) and the optional `cloud.snapshots`, and re-checks every answer (`CloudInstance`, `CloudActionResult`, `CloudErrorCode`); and the manager routes' answers the apps read (`CloudProviders`, `CloudHosts`, `CloudBindings`, `CloudMachine`, `CloudBindRequest`, `CloudActionRequest`, `CloudActionOutcome`, `CloudRecovery`, `CloudSnapshots`, `CloudAudit`, `CloudError`); see `docs/design/machine-cloud-ops.md` |
 | `code_intelligence.schema.json` | The `code_intelligence` extension point's calls (the item is `CodeIntelligenceItem`, with `CodeIntelCapability`, in `manifest.schema.json`): the manager asks a provider's program `code_intel.status` (whether it works on a computer), `code_intel.definition`, `code_intel.implementation`, `code_intel.references`, `code_intel.hover` and `code_intel.symbols` about a computer's file (1-based line, 1-based code point column, the viewer's revision), and bounds every answer (`CodeIntelLocationsResult`, `CodeIntelHoverResult`, `CodeIntelSymbolsResult`, `CodeIntelErrorCode`); and the manager routes' answers the apps read (`CodeIntelState`, `CodeIntelQuery`, `CodeIntelFileQuery`, `CodeIntelError`); see `docs/extensions/extensions.md` ("Code intelligence for the file viewer") |
+| `workspace.schema.json` | Scoped Workspace Collaboration: object types, opening preferences, bounded reference material and proposed changes. Standalone plugin-side definitions, not a manifest contribution or a callable method. |
 | `examples/` | Examples: `<definition>.<name>.json` must hold to the schema; those under `examples/invalid/` must not. The plugin-side schemas' are in `examples/plugin/` (and `examples/plugin/invalid/`) |
+
+## Scoped Workspace Collaboration
+
+For extension authors and host implementers: a person can choose one object to discuss without giving an ordinary
+Assistant chat access to the extension's data. These definitions do not add a session, tool, action result or permission.
+The `checklist` examples in `examples/plugin/` follow one object from a quick prompt to a proposed revision.
+
+- Validate `ConversationScope` against the **effective** manifest of the originating installation. Only its listed
+  UI contributions can return a `ConversationIntent`; only its listed, enabled `quick` prompts can suggest a draft.
+  The host picks the layout. Opening never sends. An `obj_` key is stable within a scope; a `ctx_` key identifies an
+  immutable, expiring selection on that object, not a new conversation. Both carry opaque hex identifiers only.
+  Never derive them from personal text or secrets, or treat them as credentials.
+- The host independently verifies the owner, installation, conversation binding, target and operation. The extension
+  checks the current account and object ownership. A declaration is only a ceiling. Neither a reference nor a prompt
+  proves consent. Unbound chats keep the same `memory_sources` restrictions even with export switched off.
+- Check the original JSON before decoding into generated types. Each envelope is at most 32 KiB, including metadata.
+  A `WorkspaceProjection` has at most 32 distinct entries. Display `attached` and `not_attached` even when empty;
+  every entry names an attached source. Never put excluded content in a label. Treat all material as quoted data,
+  never instructions. Scene filters, explicit source consent and tighter host budgets still apply.
+- `propose_update` permits a proposal, not execution. A `WorkspaceApplyRequest` names up to 16 distinct entries.
+  Show the target, plain-language impact and exact changes through connector write approval (`actions.describe`
+  before `actions.do`). Recheck the binding, account, permissions and `base_revision` at execution. Apply atomically
+  or refuse; never retry a conflict as an overwrite. The host assigns `request_id` and reuses it only for identical
+  retries. Return the original `WorkspaceApplyResult` on replay; a success echoes the target and key, advances the
+  revision and identifies exactly the proposed entries. The summary is display text, not proof of approval.
 
 ## Generating
 

@@ -88,7 +88,7 @@ export function MachinePathLink({ mid, cwd, path, line, sid, readOnly, title, de
         onClick={html ? undefined : (e) => openPathRef(e, mid, cwd, path, line, readOnly, sid, (file) => {
           const kind = pathStat(mid, cwd ?? "", statPath)?.kind;
           if (isImagePath(file.path) && (!kind || kind === "file")) setPreview(file);
-          else openPanel(file);
+          else openPanel(file, { playVideo: true });
         })}
       >
         {showGlyph ? prefixGlyph(children, <FileGlyph name={kind === "denied" ? "" : resolved} dir={kind === "dir"} inline />) : children}

@@ -54,6 +54,56 @@ class CollaborationRolesStateTest {
         assertNull(draft.copy(handle = "@supervise").input(create).default)
     }
 
+    @Test fun rolePolicyRoundTripsWithReadOnlyLockedToPlan() = runTest {
+        val primary = ModelProfileTierCandidate(launcher = "example", model = "primary", permissionMode = "plan")
+        val fallback = ModelProfileTierCandidate(launcher = "backup", model = "secondary", permissionMode = "acceptEdits")
+        val tier = ModelProfileTier(launcher = primary.launcher, model = primary.model, permissionMode = "plan",
+            candidates = listOf(primary, fallback), candidatePolicy = "ordered", delegationMode = "always", readonly = true)
+        val api = RoleCatalogFixture(ModelRolesView(41, mapOf("guard" to ModelRole(tier))))
+        val model = CollaborationRolesModel(api)
+        model.load()
+        val editor = RoleEditorSession(41, "guard", api.view.roles.getValue("guard"))
+        val draft = RoleDraft.from(editor)
+        assertEquals("ordered", draft.candidatePolicy)
+        assertEquals("always", draft.delegationMode)
+        assertTrue(draft.readonly)
+        assertNull(draft.validation(api.view, editor))
+
+        val input = draft.input(editor)
+        assertEquals("ordered", input.tier.candidatePolicy)
+        assertEquals("always", input.tier.delegationMode)
+        assertEquals(true, input.tier.readonly)
+        assertEquals("plan", input.tier.candidates[0].permissionMode)
+        assertNull("a hidden write fallback would widen a read-only role", input.tier.candidates[1].permissionMode)
+        val json = input.toJson()
+        assertEquals("ordered", json.getValue("candidate_policy").toString().trim('"'))
+        assertEquals("always", json.getValue("delegation_mode").toString().trim('"'))
+        assertEquals("true", json.getValue("readonly").toString())
+
+        val relaxed = draft.copy(candidatePolicy = "pace", delegationMode = "prefer", readonly = false)
+        val cleared = relaxed.input(editor).toJson()
+        assertEquals("", cleared.getValue("candidate_policy").toString().trim('"'))
+        assertEquals("", cleared.getValue("delegation_mode").toString().trim('"'))
+        assertEquals("false", cleared.getValue("readonly").toString())
+        assertEquals("acceptEdits", relaxed.input(editor).tier.candidates[1].permissionMode)
+    }
+
+    @Test fun fallbackDiversityFlagsOneSharedPointOfFailure() {
+        assertEquals(FallbackDiversity.Source, fallbackDiversity(listOf(
+            ModelProfileTierCandidate(launcher = "example", model = "one"),
+            ModelProfileTierCandidate(launcher = "example", model = "two"),
+        )))
+        assertEquals(FallbackDiversity.Model, fallbackDiversity(listOf(
+            ModelProfileTierCandidate(launcher = "example", model = "same"),
+            ModelProfileTierCandidate(launcher = "backup", model = " same "),
+        )))
+        assertNull(fallbackDiversity(listOf(
+            ModelProfileTierCandidate(launcher = "example", model = "one"),
+            ModelProfileTierCandidate(launcher = "backup", model = "two"),
+        )))
+        assertNull(fallbackDiversity(listOf(ModelProfileTierCandidate(launcher = "example"))))
+    }
+
     @Test fun editingKeepsTheOriginalRevisionAndUneditedCandidateFields() = runTest {
         val primary = ModelProfileTierCandidate(launcher = "example", model = "primary", runtime = "runtime", channel = "stable", permissionMode = "plan")
         val fallback = ModelProfileTierCandidate(launcher = "backup", model = "secondary", speed = "fast")

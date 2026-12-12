@@ -46,8 +46,6 @@ func TestInternalFleetAllowlistAndHardLocks(t *testing.T) {
 		"assistant.leader_acceptance_prompt",
 		"assistant.auto_review_focus_prompt",
 		"assistant.max_rework_rounds",
-		"assistant.delivery_gate",
-		"assistant.done_needs_delivery",
 		"assistant.review_sample_percent",
 		"assistant.leaders",
 		"assistant.agent_tasks",
@@ -100,6 +98,8 @@ func TestInternalFleetAllowlistAndHardLocks(t *testing.T) {
 	// Permanent hard-locks: NEVER allowed even with internal_fleet_autonomy enabled.
 	hardLocked := []string{
 		"",
+		"assistant.delivery_gate",
+		"assistant.done_needs_delivery",
 		AutoApproveReversibleSettingsKey,
 		InternalFleetAutonomyKey,
 		"assistant.outbound_identity",

@@ -256,7 +256,7 @@
   "auto_supervision_mode_off": "关闭",
   "auto_supervision_mode_unconfirmed": "助手未能确认自动督办消息设置，请重新加载后再试。",
   "delivery_gate": "代码任务的完成条件",
-  "delivery_gate_hint": "只影响关联了 GitHub PR 或 Issue 的任务。默认在关联 PR 合入、关联 Issue 关闭后才可验收。需要等上线核验时，选择「已上线并验证」。",
+  "delivery_gate_hint": "提交 PR 不等于完成任务。默认要等关联的 PR 合入、相关 Issue 关闭后才能验收。无需交付代码的任务不受影响。",
   "delivery_gate_off": "关闭（仅按验收标准）",
   "delivery_gate_merged": "PR 已合入且 Issue 已关闭（默认）",
   "delivery_gate_live": "已上线并验证",

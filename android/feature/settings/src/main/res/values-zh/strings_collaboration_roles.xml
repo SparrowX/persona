@@ -42,4 +42,24 @@
     <string name="settings_roles_primary_setup">主配置</string>
     <string name="settings_roles_fallback_summary">备选：%1$s</string>
     <string name="settings_roles_fallback_order">主配置不可用时，Persona 会按下方顺序尝试备选配置。</string>
+    <string name="settings_roles_policy">角色行为</string>
+    <string name="settings_roles_fallback_strategy">备选策略</string>
+    <string name="settings_roles_fallback_strategy_pace">按剩余额度均衡</string>
+    <string name="settings_roles_fallback_strategy_ordered">按顺序尝试</string>
+    <string name="settings_roles_fallback_strategy_pace_hint">Persona 会选择可用额度最多的备选配置，避免一个繁忙账号阻塞工作。</string>
+    <string name="settings_roles_fallback_strategy_ordered_hint">Persona 总是先尝试主配置，无法运行时才继续尝试下一个。</string>
+    <string name="settings_roles_delegation">交接</string>
+    <string name="settings_roles_delegation_prefer">按需交接</string>
+    <string name="settings_roles_delegation_always">总是交接</string>
+    <string name="settings_roles_delegation_always_hint">Persona 会把此角色的工作交给 Agent，而不是在对话里直接完成。</string>
+    <string name="settings_roles_readonly">只读角色</string>
+    <string name="settings_roles_readonly_hint">此角色收到的每个任务都以只读方式运行。Persona 会拒绝写入请求，而不是授予更多权限。</string>
+    <string name="settings_roles_readonly_permission_hint">只读角色以 Plan 权限运行。Hub 会拒绝写入权限和写入派发。</string>
+    <string name="settings_roles_permission">权限</string>
+    <string name="settings_roles_permission_default">使用 Agent 默认值</string>
+    <string name="settings_roles_readonly_badge">只读</string>
+    <string name="settings_roles_always_badge">总是交接</string>
+    <string name="settings_roles_ordered_badge">按顺序</string>
+    <string name="settings_roles_fallback_diversity_source">所有备选配置都使用同一来源。换一个来源，可在这个来源不可用时继续运行。</string>
+    <string name="settings_roles_fallback_diversity_model">所有备选配置都使用同一模型。换一个模型，可给此角色多一次机会。</string>
 </resources>

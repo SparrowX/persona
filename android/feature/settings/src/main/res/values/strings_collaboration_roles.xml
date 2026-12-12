@@ -42,4 +42,24 @@
     <string name="settings_roles_primary_setup">Primary setup</string>
     <string name="settings_roles_fallback_summary">Fallback: %1$s</string>
     <string name="settings_roles_fallback_order">If the primary setup is unavailable, Persona tries the fallbacks below in order.</string>
+    <string name="settings_roles_policy">Role behavior</string>
+    <string name="settings_roles_fallback_strategy">Fallback strategy</string>
+    <string name="settings_roles_fallback_strategy_pace">Balance by remaining quota</string>
+    <string name="settings_roles_fallback_strategy_ordered">Try them in order</string>
+    <string name="settings_roles_fallback_strategy_pace_hint">Persona picks the fallback with the most room, so one busy account does not block the work.</string>
+    <string name="settings_roles_fallback_strategy_ordered_hint">Persona always tries the primary setup first and moves on only when it cannot run.</string>
+    <string name="settings_roles_delegation">Hand-off</string>
+    <string name="settings_roles_delegation_prefer">Hand off when it helps</string>
+    <string name="settings_roles_delegation_always">Always hand off</string>
+    <string name="settings_roles_delegation_always_hint">Persona sends this role’s work to an Agent instead of doing it in the conversation.</string>
+    <string name="settings_roles_readonly">Read-only role</string>
+    <string name="settings_roles_readonly_hint">Every task this role receives runs read-only. Persona refuses a write request rather than giving it more access.</string>
+    <string name="settings_roles_readonly_permission_hint">Read-only roles run with Plan permission. The hub refuses write permissions and write dispatches.</string>
+    <string name="settings_roles_permission">Permission</string>
+    <string name="settings_roles_permission_default">Use the Agent default</string>
+    <string name="settings_roles_readonly_badge">Read-only</string>
+    <string name="settings_roles_always_badge">Always hand off</string>
+    <string name="settings_roles_ordered_badge">In order</string>
+    <string name="settings_roles_fallback_diversity_source">All fallbacks use the same source. Another source would keep the role running if this one is unavailable.</string>
+    <string name="settings_roles_fallback_diversity_model">All fallbacks use the same model. A different model would give the role a second chance.</string>
 </resources>

@@ -316836,6 +316836,512 @@
           }
         }
       }
+    },
+    "Role policy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Role policy"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロールポリシー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "角色策略"
+          }
+        }
+      }
+    },
+    "Fallback strategy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fallback strategy"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フォールバック戦略"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备选策略"
+          }
+        }
+      }
+    },
+    "Quota-aware (pace)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quota-aware (pace)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クォータに応じた配分（pace）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按配额节奏（pace）"
+          }
+        }
+      }
+    },
+    "Strict order (ordered)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Strict order (ordered)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "厳密な順序（ordered）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "严格顺序（ordered）"
+          }
+        }
+      }
+    },
+    "Pace picks the fallback with the most quota headroom. Order follows the list above.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pace picks the fallback with the most quota headroom. Order follows the list above."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ペースはクォータの余裕が最も大きい候補を選びます。順序は上の一覧に従います。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节奏策略选择配额余量最大的备选；顺序策略按上面的列表依次尝试。"
+          }
+        }
+      }
+    },
+    "Order tries the primary setup first and each fallback in turn while its quota holds.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Order tries the primary setup first and each fallback in turn while its quota holds."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "順序はまずメイン設定を使い、クォータが許す限り各フォールバックを順に試します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顺序策略先使用主设置，并在配额允许时依次尝试每个备选。"
+          }
+        }
+      }
+    },
+    "Delegation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delegation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "委任"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "派单方式"
+          }
+        }
+      }
+    },
+    "Prefer the conversation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefer the conversation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話での実行を優先"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先在对话中完成"
+          }
+        }
+      }
+    },
+    "Always hand off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always hand off"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常に委任"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终派单"
+          }
+        }
+      }
+    },
+    "Work this role covers is handed to an Agent instead of being done in the conversation.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Work this role covers is handed to an Agent instead of being done in the conversation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このロールが担う作業は会話内ではなく Agent に渡されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此角色负责的工作会交给 Agent，而不是在对话中完成。"
+          }
+        }
+      }
+    },
+    "Read-only role": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only role"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り専用ロール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读角色"
+          }
+        }
+      }
+    },
+    "Every dispatch on this role runs read-only. The runtime enforces it, so a write request is refused.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every dispatch on this role runs read-only. The runtime enforces it, so a write request is refused."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このロールへの委任はすべて読み取り専用で実行されます。ランタイムが強制するため、書き込み要求は拒否されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此角色的每次派单都以只读方式运行。运行时强制执行，因此写操作请求会被拒绝。"
+          }
+        }
+      }
+    },
+    "Role permission": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Role permission"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロールの権限"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "角色权限"
+          }
+        }
+      }
+    },
+    "Read-only roles run in Plan. The runtime enforces this permission as an upper bound.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only roles run in Plan. The runtime enforces this permission as an upper bound."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り専用ロールは Plan モードで実行されます。ランタイムはこの権限を上限として強制します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读角色以 Plan 模式运行。运行时会将该权限作为上限强制执行。"
+          }
+        }
+      }
+    },
+    "Older hubs ignore these fields and keep the saved role unchanged.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Older hubs ignore these fields and keep the saved role unchanged."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧バージョンの Hub はこれらのフィールドを無視し、保存済みのロールを変更しません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版 Hub 会忽略这些字段，并保持已保存的角色不变。"
+          }
+        }
+      }
+    },
+    "Every fallback uses the same source. A different source is more resilient.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every fallback uses the same source. A different source is more resilient."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのフォールバックが同じソースを使用しています。別のソースを使うとより耐障害性が高まります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有备选都使用同一来源。使用不同的来源可提高容灾能力。"
+          }
+        }
+      }
+    },
+    "Every fallback uses the same model. A different model is more resilient.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every fallback uses the same model. A different model is more resilient."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのフォールバックが同じモデルを使用しています。別のモデルを使うとより耐障害性が高まります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有备选都使用同一模型。使用不同的模型可提高容灾能力。"
+          }
+        }
+      }
+    },
+    "Read-only [Collaboration Roles]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り専用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读"
+          }
+        }
+      }
+    },
+    "Always hands off [Collaboration Roles]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always hands off"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常に委任"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终派单"
+          }
+        }
+      }
+    },
+    "Ordered fallback [Collaboration Roles]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ordered fallback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "順序フォールバック"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顺序备选"
+          }
+        }
+      }
+    },
+    "A read-only role can only use Plan or read-only permissions.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A read-only role can only use Plan or read-only permissions."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り専用ロールは Plan または読み取り専用の権限のみ使用できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读角色只能使用 Plan 或只读权限。"
+          }
+        }
+      }
+    },
+    "Preset “%@” is read-only, so its permission must be Plan or read-only.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preset “%@” is read-only, so its permission must be Plan or read-only."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プリセット「%@」は読み取り専用のため、権限は Plan または読み取り専用である必要があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预设“%@”是只读的，因此其权限必须为 Plan 或只读。"
+          }
+        }
+      }
+    },
+    "Untitled task [Collaboration Role Line]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Untitled task"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無題のタスク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未命名任务"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

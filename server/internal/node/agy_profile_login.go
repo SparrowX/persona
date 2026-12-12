@@ -10,9 +10,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 const agyProfileToken = "antigravity-oauth-token"
@@ -173,7 +174,7 @@ func (w *agyLoginOutput) Write(data []byte) (int, error) {
 	return size, nil
 }
 
-var agyLoginURL = regexp.MustCompile(`https://accounts\.google\.com/o/oauth2/(?:v2/)?auth\?[^\s<>"']+`)
+var agyLoginURL = lazyre.New(`https://accounts\.google\.com/o/oauth2/(?:v2/)?auth\?[^\s<>"']+`)
 
 func (w *agyLoginOutput) flush() {
 	if !w.shown && !w.discard {

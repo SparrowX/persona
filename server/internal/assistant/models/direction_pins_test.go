@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type pinLeadHost struct {
@@ -47,5 +48,59 @@ func TestResolveLaunchFollowsTheDirectionPin(t *testing.T) {
 	// A start that chose its own launcher keeps it.
 	if got := start("lead-1", assistantwire.LaunchDraftInput{Launcher: "claude"}); got.LegacyLauncher != "claude" {
 		t.Fatalf("explicit launcher = %+v", got)
+	}
+}
+
+// TaskStartLauncher, what placement's fallback judges a queued task by, is the launcher ResolveLaunch starts it with:
+// own launcher, own tier, a direction pin, the space's default, the balanced pool, then agent.new.
+func TestTaskStartLauncherIsTheLauncherResolveLaunchStarts(t *testing.T) {
+	c, h := newRoleLaunchComponent(t, proto.Launcher{Name: "pinned", Agent: "codex", Source: "zshrc"}, proto.Launcher{Name: "spaced", Agent: "claude", Source: "zshrc"})
+	h.settings.collaborationRoles = false
+	ctx := t.Context()
+	if err := c.SaveModelRecord(ctx, "agent.new", 0, assistantwire.ModelBinding{Provider: "launcher.claude"}); err != nil {
+		t.Fatal(err)
+	}
+	pool := ModelTier{Launcher: "codex", Model: "m1", Balanced: true, CandidatePolicy: CandidatePolicyPace,
+		Candidates: []TierCandidate{{Launcher: "codex", Model: "m1"}, {Launcher: "codex", Model: "m2"}}}
+	putRoleLaunchProfile(t, h, map[string]ModelTier{"dev": pool, "review": {Launcher: "claude", Model: "r1"}})
+	c.host = pinLeadHost{h, map[string]bool{"lead-1": true}}
+	if err := h.MemStore().PutSetting(ctx, DirectionPinsKey, map[string]assistantwire.ModelDirectionPin{"lead-1": {Provider: "launcher.pinned"}}); err != nil {
+		t.Fatal(err)
+	}
+	spaced := &assistantwire.LaunchDefaultsInput{Launcher: "spaced"}
+	effortOnly := &assistantwire.LaunchDefaultsInput{Effort: "high"}
+	for _, tc := range []struct {
+		name  string
+		draft assistantwire.LaunchDraftInput
+		dir   string
+		space *assistantwire.LaunchDefaultsInput
+		want  string
+	}{
+		{"own launcher", assistantwire.LaunchDraftInput{Launcher: "codex"}, "lead-1", spaced, "codex"},
+		{"own tier", assistantwire.LaunchDraftInput{Preset: "review"}, "lead-1", spaced, "claude"},
+		{"direction pin before the space", assistantwire.LaunchDraftInput{}, "lead-1", spaced, "pinned"},
+		{"space launcher", assistantwire.LaunchDraftInput{}, "", spaced, "spaced"},
+		{"space effort only: balanced pool", assistantwire.LaunchDraftInput{}, "", effortOnly, "codex"},
+		{"unpinned direction: balanced pool", assistantwire.LaunchDraftInput{}, "other", nil, "codex"},
+		{"nothing: balanced pool", assistantwire.LaunchDraftInput{}, "", nil, "codex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draft := tc.draft
+			draft.Workdir = "/code/app"
+			req := LaunchResolveReq{Draft: draft, DraftFn: launchadapt.DraftFromTaskPlan, DirectionID: tc.dir, SpaceDefaults: tc.space, TaskDispatch: true}
+			got, err := c.TaskStartLauncher(ctx, req, "box")
+			if err != nil || got != tc.want {
+				t.Fatalf("TaskStartLauncher = %q, %v; want %q", got, err, tc.want)
+			}
+			req.Draft.Machine = "box"
+			resolved, _, err := c.ResolveLaunch(ctx, req)
+			if err != nil || resolved.LegacyLauncher != got {
+				t.Fatalf("ResolveLaunch started %q (%v); TaskStartLauncher judged %q", resolved.LegacyLauncher, err, got)
+			}
+		})
+	}
+	putRoleLaunchProfile(t, h, map[string]ModelTier{"dev": {Launcher: "codex", Model: "m1"}})
+	if got, err := c.TaskStartLauncher(ctx, LaunchResolveReq{Draft: assistantwire.LaunchDraftInput{Workdir: "/code/app"}}, "box"); err != nil || got != "claude" {
+		t.Fatalf("no balanced pool: TaskStartLauncher = %q, %v; want the agent.new launcher claude", got, err)
 	}
 }

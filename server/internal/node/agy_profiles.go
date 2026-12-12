@@ -7,11 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
@@ -24,7 +24,7 @@ const (
 	agyProfilePrefix   = "agy@"
 )
 
-var agyProfileID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+var agyProfileID = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 type agyProfile struct {
 	ID          string    `json:"id"`

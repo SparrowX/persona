@@ -291,7 +291,10 @@ func TestMemoryConnector(t *testing.T) {
 
 // memReadConnector is a fake connector with two read tools: <id>_read only the assistant gets, <id>_agentread the
 // coding agents get too.
-type memReadConnector struct{ id string }
+type memReadConnector struct {
+	id    string
+	calls int
+}
 
 func (c *memReadConnector) ID() string   { return c.id }
 func (c *memReadConnector) Name() string { return "QA" }
@@ -302,6 +305,7 @@ func (c *memReadConnector) Tools() []proto.Tool {
 	return []proto.Tool{{Name: c.id + "_read", Description: "qa: read"}, {Name: c.id + "_agentread", Description: "qa: read for agents"}}
 }
 func (c *memReadConnector) Call(context.Context, string, json.RawMessage) (string, error) {
+	c.calls++
 	return "qa: entries", nil
 }
 
@@ -315,6 +319,9 @@ func memorySourceRegistry(t *testing.T, contributes map[string]string) *extensio
 		if err := json.Unmarshal([]byte(c), &m.Contributes); err != nil {
 			t.Fatal(err)
 		}
+		if err := m.Validate(); err != nil {
+			t.Fatal(err)
+		}
 		if err := reg.AddBuiltin(m, "/opt/"+id, true); err != nil {
 			t.Fatal(err)
 		}
@@ -325,25 +332,99 @@ func memorySourceRegistry(t *testing.T, contributes map[string]string) *extensio
 	return reg
 }
 
-// The read tools of a declaring extension's connector are neither listed for the assistant's conversations nor callable
-// there, while the coding agents' list keeps its agent tool; another extension's connector keeps both. Its own MCP
-// servers do not reach the assistant either; another extension's do.
-func TestMemoryWithheldTools(t *testing.T) {
-	ctx := context.Background()
+func memoryOutletManager(t *testing.T) *Manager {
+	t.Helper()
 	h := newTestManager(t)
 	h.connectors = connector.NewRegistry(nil)
 	h.extensions = newExtensions(t.TempDir(), nil, h.logf)
 	h.extensions.reg = memorySourceRegistry(t, map[string]string{
 		"qa-memory": `{"memory_sources": [{"id": "memory", "name": "QA memory"}], "connectors": [{"id": "qamem", "name": "QA", "capabilities": ["tools"]}],
+			"ui": [{"id": "lists", "title": "Lists", "placement": "extension_page"}],
+			"prompts": [{"id": "review-list", "kind": "quick", "title": "Review", "text": "Review this list."}],
+			"skills": [{"id": "memory-docs", "source": "data", "dir": "skills"}],
 			"mcp_servers": [{"id": "qamemrecall", "command": "qa-memory", "args": ["mcp"]}]}`,
 		"qa-other": `{"connectors": [{"id": "qaother", "name": "QA", "capabilities": ["tools"]}],
+			"skills": [{"id": "other-docs", "source": "data", "dir": "skills"}],
 			"mcp_servers": [{"id": "qaotherrecall", "command": "qa-other", "args": ["mcp"]}]}`,
 	})
+	for _, id := range []string{"qa-memory", "qa-other"} {
+		mustWrite(t, filepath.Join(h.extensions.reg.DataDir(id), "skills", id, "SKILL.md"), "# "+id+"\n")
+	}
 	for _, id := range []string{"qamem", "qaother"} {
 		if err := h.addConnector(&memReadConnector{id: id}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return h
+}
+
+func TestMemoryWithheldTools(t *testing.T) {
+	manager := memoryOutletManager(t)
+	registry := manager.extensions.reg
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("export=%t", enabled), func(t *testing.T) {
+			if err := registry.SetContribution(t.Context(), "qa-memory", "memory_sources", "memory", enabled, "test"); err != nil {
+				t.Fatal(err)
+			}
+			if sources := registry.MemorySources(); len(sources) != 1 || sources[0].On != enabled {
+				t.Fatalf("expected a declared source with export=%t, got %+v", enabled, sources)
+			}
+			assertUnboundAssistantOutlets(t, manager)
+		})
+	}
+}
+
+func TestWorkspaceContractKeepsUnboundAssistantIsolated(t *testing.T) {
+	manager := memoryOutletManager(t)
+	registry := manager.extensions.reg
+	if err := registry.SetContribution(t.Context(), "qa-memory", "memory_sources", "memory", false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	example := func(definition string) []byte {
+		t.Helper()
+		raw, err := os.ReadFile("../../../schema/extension/examples/plugin/" + definition + ".checklist.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	scope, err := registry.SnapshotExact("qa-memory").ParseConversationScope(example("ConversationScope"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := scope.ParseIntent("lists", example("ConversationIntent"))
+	if err != nil || intent.PromptID != "review-list" || intent.ObjectRef != "obj_7f2a" || intent.ContextRef != "ctx_91bd" {
+		t.Fatalf("open checklist: %+v, %v", intent, err)
+	}
+	read, err := scope.CheckTarget("checklist", "obj_7f2a", wire.WorkspaceOperationRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection, err := read.ParseProjection("ctx_91bd", example("WorkspaceProjection"))
+	if err != nil || projection.Provenance != "reference" || len(projection.Entries) != 1 || len(projection.NotAttached) != 1 {
+		t.Fatalf("read checklist: %+v, %v", projection, err)
+	}
+	write, err := scope.CheckTarget("checklist", "obj_7f2a", wire.WorkspaceOperationProposeUpdate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := write.ParseApplyRequest("req_38ca", projection.Revision, example("WorkspaceApplyRequest"))
+	if err != nil || proposal.Operations[0].EntryID != projection.Entries[0].EntryID {
+		t.Fatalf("propose checklist change: %+v, %v", proposal, err)
+	}
+	if _, err := extension.ParseWorkspaceApplyResult(proposal, example("WorkspaceApplyResult")); err != nil {
+		t.Fatal(err)
+	}
+	result, handled := manager.CallTool(t.Context(), "qa-machine", "qa-main", "qamem_read", example("ConversationIntent"), true)
+	if !handled || !result.IsError {
+		t.Fatalf("an intent in tool arguments bypassed the unbound session's filter: %+v", result)
+	}
+	assertUnboundAssistantOutlets(t, manager)
+}
+
+func assertUnboundAssistantOutlets(t *testing.T, h *Manager) {
+	t.Helper()
+	ctx := t.Context()
 	names := func(tools []proto.Tool) string {
 		var out []string
 		for _, tl := range tools {
@@ -362,6 +443,10 @@ func TestMemoryWithheldTools(t *testing.T) {
 		if !slices.ContainsFunc(offered, func(tl proto.Tool) bool { return tl.Name == name }) {
 			t.Errorf("%s not offered in the assistant's conversations: %s", name, names(offered))
 		}
+		result, handled := h.CallTool(ctx, "qa-machine", "qa-main", name, json.RawMessage(`{}`), true)
+		if !handled || result.IsError || len(result.Content) != 1 || result.Content[0].Text != "qa: entries" {
+			t.Errorf("ordinary read %s: %+v, handled=%t", name, result, handled)
+		}
 	}
 	if agents, _ := h.AgentTools(ctx, false); names(agents) != "qamem_agentread,qaother_agentread" {
 		t.Errorf("coding agents' tools = %s", names(agents))
@@ -370,6 +455,15 @@ func TestMemoryWithheldTools(t *testing.T) {
 		if res, handled := h.CallTool(ctx, "qa-machine", "qa-main", name, json.RawMessage(`{}`), true); !handled || !res.IsError {
 			t.Errorf("%s called in an assistant conversation: %+v %v", name, res, handled)
 		}
+	}
+	if calls := h.connectors.Get("qamem").(*memReadConnector).calls; calls != 0 {
+		t.Errorf("withheld reads reached the connector %d times", calls)
+	}
+	if local, _ := h.extensions.dataSkillsOf(h.extensions.reg.Get("qa-memory")); len(local) != 1 || local[0].Name != "qa-memory" {
+		t.Fatalf("expected a published data skill before Assistant filtering: %+v", local)
+	}
+	if skills := h.extensions.extensionSkills(""); len(skills) != 1 || skills[0].Extension != "qa-other" || string(skills[0].Files["SKILL.md"]) != "# qa-other\n" {
+		t.Errorf("only the ordinary extension's data skill should reach the Assistant: %+v", skills)
 	}
 	var servers []string
 	for _, s := range h.extensions.assistantMCPServers() {
