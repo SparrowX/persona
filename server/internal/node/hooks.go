@@ -69,6 +69,11 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 		_ = json.NewEncoder(c).Encode(n.readonlyReportRPC(ctx, req))
 		return
 	}
+	if req.Kind == agyProfileDrainKind {
+		drained := terminalOutputSocketPrivate(c, binding) && n.drainDisabledAgyProfile(req.Name)
+		_ = json.NewEncoder(c).Encode(map[string]bool{"drained": drained})
+		return
+	}
 	if req.Kind == "hook" && req.AgentPID > 0 {
 		peer, _ := hookPeerPID(c)
 		req.AgentPID, req.AgentStart = translatePeerPID(peer, req.AgentPID, req.AgentStart)

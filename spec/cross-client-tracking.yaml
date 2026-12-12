@@ -2062,7 +2062,7 @@ items:
     client_changes:
       - Persist and validate `delegation_mode` (prefer/always) and `readonly` on a role or Agent preset, keeping omitted fields for older clients.
       - Resolve a read-only role to the read-only capability and Plan mode, refusing an explicit write dispatch before start.
-      - Expose fallback strategy, delegation mode, read-only and role permission in the Web role editor, and mark non-default policies on the role list.
+      - Expose fallback strategy, delegation mode, read-only and role permission in the Web and HarmonyOS role editors, and mark non-default policies on the role list.
       - Add native role-editor controls and run their platform verification in separate follow-up PRs.
     impact: People can say how a role should fall back, when work should be handed to it, and be sure a read-only role cannot be widened by a dispatch.
     rollout: Optional role fields with existing defaults; untouched roles and saved profiles keep their current behavior, and the existing Collaboration roles Labs switch still gates the UI.
@@ -2080,11 +2080,11 @@ items:
         status: gap
         note: Native role editor and list have no delegation, read-only or fallback-strategy controls yet.
       harmony:
-        status: gap
-        note: Native role editor and list have no delegation, read-only or fallback-strategy controls yet.
-    exit_bar: Server and Web ship together; iOS, Android and HarmonyOS add and verify the same role controls in their own PRs.
+        status: experiment
+        note: The native role editor and list expose fallback strategy, delegation, read-only and role permission with en/zh-Hans/ja strings; chat keeps dispatch attempts in the work fold and resolves role labels through the shared fallback order. Host tests and the API 26 HAP build are the evidence.
+    exit_bar: Server and Web ship together; iOS, Android and HarmonyOS add and verify the same role controls and chat presentation in their own PRs.
     evidence:
-      issues: [30331]
+      issues: [30331, 30392]
       paths:
         - server/internal/assistantwire/model_profiles.go
         - server/internal/assistant/models/tier_pick.go
@@ -2094,4 +2094,7 @@ items:
         - web/src/views/settings/CollaborationRoleEditor.tsx
         - web/src/views/settings/CollaborationRoles.tsx
         - web/src/lib/collaboration-roles.ts
+        - harmony/entry/src/main/ets/core/CollaborationRoles.ts
+        - harmony/entry/src/main/ets/core/CollaborationTranscript.ts
+        - harmony/entry/src/main/ets/components/CollaborationRolesSection.ets
         - docs/assistant/model-profiles.md

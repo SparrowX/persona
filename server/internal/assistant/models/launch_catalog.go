@@ -732,6 +732,19 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 		return assistantwire.ResolvedLaunchWire{}, pick, i18n.Err("assistant-models.err_api_as_launcher")
 	}
 
+	var swapNotes []assistantwire.LaunchSwapNoteInput
+	if hasTargetDev && presetInput == nil && req.Keep == nil && !req.KeepLegacyDefaults {
+		selected := agyAccountFromDraft(draftIn, cmp.Or(selLauncher, spaceDefs.Launcher, modelDefs.Launcher))
+		if pooled, model := c.pooledAgyLauncher(ctx, targetMachine, selected, cmp.Or(selModel, spaceDefs.Model, modelDefs.Model)); pooled != "" {
+			draftIn.Launcher, draftIn.Model, draftIn.Channel = pooled, model, ""
+			selLauncher, selModel = pooled, model
+			swapNotes = append(swapNotes, assistantwire.LaunchSwapNoteInput{
+				Kind: assistantwire.LaunchSwapNoteStandIn, From: selected, To: pooled,
+				Text: apierr.StartInstead(lang, "", textfmt.FirstNonEmpty(targetDev.Name, targetMachine), &proto.StartInstead{Launcher: selected}, proto.Session{Launcher: pooled, Model: model}),
+			})
+		}
+	}
+
 	var preloaded []assistantwire.Device
 	if hasTargetDev {
 		preloaded = []assistantwire.Device{targetDev}
@@ -765,7 +778,6 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 		wantRO, req.AllowUnlistedMachine, presetInput != nil, aliases,
 	)
 
-	var swapNotes []assistantwire.LaunchSwapNoteInput
 	targetName := textfmt.FirstNonEmpty(targetDev.Name, targetMachine)
 	if defDesktop := cmp.Or(spaceDefs.Launcher, modelDefs.Launcher); !personStart(ctx) && selLauncher == "" && draftIn.Runtime == "" && draftIn.Channel == "" &&
 		defDesktop != "" && c.desktopAppProvider(ctx, LauncherProvider(defDesktop)) {
@@ -801,7 +813,7 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 				modelDefs.Launcher = list[i].Name
 			}
 		} else if !slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == asked }) {
-			if req.RequireLauncher || strings.TrimSpace(draftIn.Pool) != "" {
+			if req.RequireLauncher || proto.IsAgyAccountLauncher(asked) || strings.TrimSpace(draftIn.Pool) != "" {
 				return assistantwire.ResolvedLaunchWire{}, pick, i18n.Err("apierr-apierr.launcher_missing", i18n.Args{"machine": targetName, "launcher": asked})
 			}
 			kind := c.launcherKindOn(ctx, targetMachine, asked)
@@ -856,7 +868,7 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 		}
 	}
 	strict := cmp.Or(strings.TrimSpace(draftIn.Launcher), presetLauncher)
-	if strict == "" && req.RequireLauncher {
+	if strict == "" && (req.RequireLauncher || proto.IsAgyAccountLauncher(cmp.Or(spaceDefs.Launcher, modelDefs.Launcher))) {
 		strict = cmp.Or(spaceDefs.Launcher, modelDefs.Launcher)
 	}
 	launcherPresent := func(mr proto.MachineReadiness, name string) bool {

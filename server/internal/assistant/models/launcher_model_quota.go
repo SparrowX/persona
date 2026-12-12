@@ -12,11 +12,11 @@ import (
 
 // AGY subscriptions have model-specific tiers. A failure is not evidence that every model is exhausted.
 func (r LauncherHealth) AgyQuota() bool {
-	return r.Kind == ErrKindUsageLimit && (r.Agent == "agy" || r.Launcher == "agy")
+	return r.Kind == ErrKindUsageLimit && (r.Agent == "agy" || proto.IsAgyAccountLauncher(r.Launcher))
 }
 
 func sessionLimitModels(sess proto.Session, text string) []string {
-	if (sess.Agent == "agy" || sess.Launcher == "agy") && sess.Model != "" {
+	if (sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher)) && sess.Model != "" {
 		return []string{"model:" + strings.ToLower(sess.Model)}
 	}
 	return limitFamilies(text)
@@ -38,6 +38,14 @@ func (r LauncherHealth) AgyModelQuota(model string) (*time.Time, bool) {
 		return nil, true
 	}
 	return nil, false
+}
+
+func (c *Component) FallbackRestoreBlocked(ctx context.Context, machine, launcher, model string) (LauncherHealth, bool) {
+	h, found := c.LauncherHealth(ctx, machine, launcher)
+	if h.AgyQuota() && model != "" {
+		return c.ModelQuotaUnavailable(ctx, machine, launcher, model)
+	}
+	return h, found && h.Unusable()
 }
 
 func (c *Component) ModelQuotaUnavailable(ctx context.Context, machine, launcher, model string) (LauncherHealth, bool) {
@@ -74,7 +82,7 @@ func (c *Component) ModelQuotaUnavailable(ctx context.Context, machine, launcher
 // exhausted agy to Claude (#18963). The default comes from the cached model list, else the node's when there is such a
 // record; an unknown default, or a record naming no model, keeps the launcher.
 func (c *Component) AgyDefaultModelExhausted(ctx context.Context, machine, launcher, agent string) bool {
-	if launcher != "agy" && agent != "agy" {
+	if !proto.IsAgyAccountLauncher(launcher) && agent != "agy" {
 		return false
 	}
 	h, ok := c.LauncherHealth(ctx, machine, launcher)
@@ -101,7 +109,12 @@ func (c *Component) AgyDefaultModelExhausted(ctx context.Context, machine, launc
 }
 
 func (c *Component) LauncherModelQuotaView(ctx context.Context, machine, launcher string, models proto.LauncherModels) map[string]*time.Time {
-	h, _ := c.LauncherHealth(ctx, machine, launcher)
+	var h LauncherHealth
+	if models.Agent == "agy" || proto.IsAgyAccountLauncher(launcher) {
+		h, _ = c.launcherHealthWithSessionLimits(ctx, machine, launcher)
+	} else {
+		h, _ = c.LauncherHealth(ctx, machine, launcher)
+	}
 	var limits map[string]*time.Time
 	for _, model := range models.Models {
 		ids := append([]string{model.ID, model.Resolved}, model.Aliases...)
@@ -159,6 +172,19 @@ func (r LauncherHealth) AgyQuotaProbe(now time.Time) (model string, due bool) {
 		earliest = r.CheckedAt.Add((modelQuotaCooldown{Failures: r.Fails}).Delay())
 	}
 	return model, !now.Before(earliest)
+}
+
+func (r *LauncherHealth) recordModelSuccess(key string, at time.Time) bool {
+	key = stripNUL(key)
+	if !at.After(r.ModelSucceededAt[key]) {
+		return false
+	}
+	r.ModelSucceededAt = maps.Clone(r.ModelSucceededAt)
+	if r.ModelSucceededAt == nil {
+		r.ModelSucceededAt = make(map[string]time.Time)
+	}
+	r.ModelSucceededAt[key] = at
+	return true
 }
 
 func (r *LauncherHealth) recordModelCooldown(result HealthResult, at time.Time) {

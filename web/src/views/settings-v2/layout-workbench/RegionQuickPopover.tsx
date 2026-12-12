@@ -5,9 +5,11 @@ import { t } from "../../../i18n";
 import type { UIPlacementVisibility } from "../../../lib/ui-placements-wire";
 import { Icon } from "../../../ui/icons";
 import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-placements";
+import { supportsWorkbenchReorder } from "../interface-layout-model";
 import {
   EntryDestinationPicker,
   EntryVariantPicker,
+  EntryVisibilityPicker,
   hasEntryPresentationChoices,
 } from "./EntryPresentationControls";
 import { reorderableOrderOf } from "./projection";
@@ -351,7 +353,7 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
                           )}
                         </div>
                         <div className="uil-rpop-row-controls">
-                          {popoverOrder.length > 1 && orderIdx >= 0 && (
+                          {supportsWorkbenchReorder(popoverResolved!.region.id) && popoverOrder.length > 1 && orderIdx >= 0 && (
                             <div className="uil-rpop-move-group">
                               <button
                                 type="button"
@@ -388,12 +390,20 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
                         </div>
                       </div>
                       <div className="uil-rpop-rich-controls">
-                        {hasEntrySlots && (
+                        {hasEntrySlots ? (
                           <EntryDestinationPicker
                             entry={entry}
                             disabled={!canEditRow}
                             surface="popover"
                             onSelect={(dest) => handleEntryDestinationChange(popoverResolved!.region, entry, dest)}
+                          />
+                        ) : (
+                          <EntryVisibilityPicker
+                            region={popoverResolved!.region}
+                            entry={entry}
+                            disabled={!canEditRow}
+                            surface="popover"
+                            onSelect={(mode) => handleVisibilityChange(popoverResolved!.region, entry, mode)}
                           />
                         )}
                         {hasEntryVariants && (

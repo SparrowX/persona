@@ -130,6 +130,15 @@ describe("localSubscriptionQuota", () => {
     const dup: UsageAccount = { ...acctB, id: "agy-dup", machine_launchers: { box1: ["agy-acct-a"] } };
     expect(localSubscriptionQuota([acctA, dup], "agy", "MacBook", { machineId: "box1", launcherName: "agy-acct-a" })).toBeUndefined();
   });
+
+  it("never borrows another native account's quota if the matching row is missing", () => {
+    const account = { ...sample, provider: "antigravity", machine_launchers: { box1: ["agy@work"] } };
+    const options = { machineId: "box1" };
+    expect(localSubscriptionQuota([account], "agy", "MacBook", { ...options, launcherName: "agy@work" })).toBeDefined();
+    expect(localSubscriptionQuota([account], "agy", "MacBook", { ...options, launcherName: "agy@personal" })).toBeUndefined();
+    expect(localSubscriptionQuota([account], "agy", "MacBook", { ...options, launcherName: "agy" })).toBeUndefined();
+    expect(localLauncherProvider("agy@work")).toBe("agy");
+  });
 });
 
 describe("quotaFetchSkipped", () => {

@@ -771,15 +771,15 @@ func TestLimitFallbackBookkeeping(t *testing.T) {
 	t.Run("blocked", func(t *testing.T) {
 		var noFailedTurn time.Time
 		open := convswitch.ConversationSwitchState{Batches: []convswitch.ConversationSwitchBatch{{ID: "a", Items: item(convswitch.Switched), Fallback: fb(false, true, now.Add(time.Hour))}}}
-		if limitFallbackBlocked(open, "server", "main-chat", now, noFailedTurn) == "" || limitFallbackBlocked(open, "server", "other", now, noFailedTurn) != "" {
+		if open.LimitFallbackBlocked("server", "main-chat", now, noFailedTurn) == "" || open.LimitFallbackBlocked("server", "other", now, noFailedTurn) != "" {
 			t.Fatal("an open fallback must block only its own conversation")
 		}
 		refused := convswitch.ConversationSwitchState{Batches: []convswitch.ConversationSwitchBatch{{ID: "a", Items: item(convswitch.Refused), Fallback: fb(true, false, now)}}}
-		if limitFallbackBlocked(refused, "server", "main-chat", now, noFailedTurn) == "" || limitFallbackBlocked(refused, "server", "main-chat", now.Add(2*time.Hour), noFailedTurn) != "" {
+		if refused.LimitFallbackBlocked("server", "main-chat", now, noFailedTurn) == "" || refused.LimitFallbackBlocked("server", "main-chat", now.Add(2*time.Hour), noFailedTurn) != "" {
 			t.Fatal("a refused fallback blocks until its limit resets")
 		}
 		restored := convswitch.ConversationSwitchState{Batches: []convswitch.ConversationSwitchBatch{{ID: "a", Items: item(convswitch.Switched), Fallback: fb(true, true, now)}}}
-		if why := limitFallbackBlocked(restored, "server", "main-chat", now, noFailedTurn); why != "" {
+		if why := restored.LimitFallbackBlocked("server", "main-chat", now, noFailedTurn); why != "" {
 			t.Fatalf("a finished fallback blocks: %s", why)
 		}
 	})
@@ -787,10 +787,10 @@ func TestLimitFallbackBookkeeping(t *testing.T) {
 		failedAt := now.Add(-time.Minute)
 		state := convswitch.ConversationSwitchState{Batches: []convswitch.ConversationSwitchBatch{{ID: "g", Items: item(convswitch.Refused),
 			Fallback: &convswitch.ConversationSwitchFallback{Done: true, FailedTurnAt: failedAt}}}}
-		if limitFallbackBlocked(state, "server", "main-chat", now.Add(time.Hour), failedAt) == "" {
+		if state.LimitFallbackBlocked("server", "main-chat", now.Add(time.Hour), failedAt) == "" {
 			t.Fatal("the same failed turn can start another fallback after refusal")
 		}
-		if why := limitFallbackBlocked(state, "server", "main-chat", now, now); why != "" {
+		if why := state.LimitFallbackBlocked("server", "main-chat", now, now); why != "" {
 			t.Fatalf("the old refusal blocked a new failed turn: %s", why)
 		}
 	})

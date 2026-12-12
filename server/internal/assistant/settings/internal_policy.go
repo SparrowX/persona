@@ -333,9 +333,11 @@ func EvaluateLimitFallbacksGuard(before, after []string, isAPILauncher func(stri
 	}
 	var spend bool
 	for _, name := range after {
+		if proto.IsAgyAccountLauncher(name) && !slices.Contains(before, name) {
+			return PayloadGuardVerdict{decisionClass: proto.DecisionInPerson, reason: "allow an Antigravity account as an automatic fallback"}
+		}
 		if isMetered(name) && !slices.Contains(before, name) {
 			spend = true
-			break
 		}
 	}
 	if !spend && len(after) > 0 && isMetered(after[0]) && (len(before) == 0 || !isMetered(before[0])) {

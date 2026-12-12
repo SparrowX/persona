@@ -164,6 +164,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("assistant-bin/", "excluded", False, False, "assistant_bin", "Generated Node launcher shims for the Assistant."),
     RuntimePathSpec("assistant-bins/", "excluded", False, False, "assistant_bins", "Generated per-launcher variants of Assistant shims."),
     RuntimePathSpec("launcher-settings/", "excluded", False, False, "generated_launcher_settings", "Merged launcher settings are regenerated on launch by the Node."),
+    RuntimePathSpec("agy-profiles/", "excluded", False, False, "node_agy_profiles", "Private Node Antigravity profiles and OAuth credentials remain local across Hub upgrades."),
     RuntimePathSpec("model-settings.key", "excluded", False, False, "node_model_settings_key", "Node-local signing key for generated launcher settings."),
     RuntimePathSpec("agent-plugin/", "excluded", False, False, "agent_plugin", "Generated Agent skill and hook package belongs to the Node."),
     RuntimePathSpec("agent-rules.md", "excluded", False, False, "node_agent_rules", "Optional instructions for Agent dispatch are configured on the Node."),

@@ -18,9 +18,10 @@ import (
 // historyExample is sourceExample that can import its history (and search it when anchors): it records each query.
 type historyExample struct {
 	*sourceExample
-	anchors bool
-	queries []connectorwire.HistoryQuery
-	found   []connectorwire.HistoryAnchorsQuery
+	anchors      bool
+	localAnchors bool
+	queries      []connectorwire.HistoryQuery
+	found        []connectorwire.HistoryAnchorsQuery
 }
 
 func (h *historyExample) Manifest() connector.Manifest {
@@ -28,6 +29,9 @@ func (h *historyExample) Manifest() connector.Manifest {
 	m.Capabilities = append(m.Capabilities, connector.CapHistory)
 	if h.anchors {
 		m.Capabilities = append(m.Capabilities, connector.CapHistoryAnchors)
+	}
+	if h.localAnchors {
+		m.Capabilities = append(m.Capabilities, connector.CapHistoryLocalAnchors)
 	}
 	return m
 }
@@ -57,7 +61,7 @@ type historyAnchorsExample struct{ *historyExample }
 
 func (h historyAnchorsExample) HistoryAnchors(_ context.Context, q connectorwire.HistoryAnchorsQuery) (connectorwire.HistoryAnchors, error) {
 	h.found = append(h.found, q)
-	return connectorwire.HistoryAnchors{Anchors: []connectorwire.HistoryAnchor{{Chat: "g1", Position: "1", Mine: true}}, Next: "n1"}, nil
+	return connectorwire.HistoryAnchors{Anchors: []connectorwire.HistoryAnchor{{Chat: "g1", Position: "1", Mine: true}}, Next: "n1", Fill: q.Fill}, nil
 }
 
 // The history reads go to a connector that archives into the knowledge base now and declares them, with the query
@@ -113,6 +117,16 @@ func TestKBHistoryIsRoutedToTheConnector(t *testing.T) {
 		out != `{"anchors":[{"chat":"g1","position":"1","mine":true}],"next":"n1"}` || !hist.found[0].Since.Equal(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)) {
 		t.Fatalf("anchors: %s %v", out, err)
 	}
+	if out, err := ask(assistantwire.ConnectorsHistoryAnchors, `{"id":"example","query":{"fill":"local","cursor":"c1","limit":100}}`); err != nil ||
+		out != `{"anchors":[{"chat":"g1","position":"1","mine":true}],"next":"n1","fill":"local"}` || hist.found[1].Fill != "local" || hist.found[1].Cursor != "c1" {
+		t.Fatalf("local anchors: %s %v %+v", out, err, hist.found)
+	}
+	hist.localAnchors = true
+	if out, err := ask(assistantwire.ConnectorsArchives, `{}`); err != nil ||
+		!strings.Contains(out, `"history_anchors":true,"history_local_anchors":true`) {
+		t.Fatalf("archives with local anchors: %s %v", out, err)
+	}
+	hist.localAnchors = false
 	if _, err := ask(assistantwire.ConnectorsHistory, `{"id":"nope","query":{"chat":"g1"}}`); err == nil {
 		t.Fatal("history of a connector the hub does not have")
 	}

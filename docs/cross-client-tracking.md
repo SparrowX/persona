@@ -69,7 +69,7 @@
 | [published-pages-owner-device-enrollment](#published-pages-owner-device-enrollment) | `P2` | `sync-fix` | `shipped` | `shipped` | `gap` | `n/a` | `gap` |
 | [meeting-bot-attendance-switch](#meeting-bot-attendance-switch) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
 | [cursor-agent-acp-runtime](#cursor-agent-acp-runtime) | `P1` | `feature` | `experiment` | `experiment` | `experiment` | `experiment` | `gap` |
-| [collaboration-role-contract](#collaboration-role-contract) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `gap` |
+| [collaboration-role-contract](#collaboration-role-contract) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
 
 ## Item profiles
 
@@ -1106,7 +1106,7 @@
 1. **Client changes** (`feature`):
    - Persist and validate `delegation_mode` (prefer/always) and `readonly` on a role or Agent preset, keeping omitted fields for older clients.
    - Resolve a read-only role to the read-only capability and Plan mode, refusing an explicit write dispatch before start.
-   - Expose fallback strategy, delegation mode, read-only and role permission in the Web role editor, and mark non-default policies on the role list.
+   - Expose fallback strategy, delegation mode, read-only and role permission in the Web and HarmonyOS role editors, and mark non-default policies on the role list.
    - Add native role-editor controls and run their platform verification in separate follow-up PRs.
 2. **Impact**: People can say how a role should fall back, when work should be handed to it, and be sure a read-only role cannot be widened by a dispatch.
 3. **Rollout**: Optional role fields with existing defaults; untouched roles and saved profiles keep their current behavior, and the existing Collaboration roles Labs switch still gates the UI.
@@ -1115,8 +1115,8 @@
    - **Web** (`experiment`): Role editor and list controls with en/zh-Hans/ja strings and a non-blocking fallback-diversity hint; TypeScript, Vitest and production builds verified.
    - **iOS** (`gap`): Native role editor and list have no delegation, read-only or fallback-strategy controls yet.
    - **Android** (`gap`): Native role editor and list have no delegation, read-only or fallback-strategy controls yet.
-   - **Harmony** (`gap`): Native role editor and list have no delegation, read-only or fallback-strategy controls yet.
-5. **Exit bar**: Server and Web ship together; iOS, Android and HarmonyOS add and verify the same role controls in their own PRs.
+   - **Harmony** (`experiment`): The native role editor and list expose fallback strategy, delegation, read-only and role permission with en/zh-Hans/ja strings; chat keeps dispatch attempts in the work fold and resolves role labels through the shared fallback order. Host tests and the API 26 HAP build are the evidence.
+5. **Exit bar**: Server and Web ship together; iOS, Android and HarmonyOS add and verify the same role controls and chat presentation in their own PRs.
 6. **Evidence**:
-   - Issues: [#30331](https://github.com/nwverse/persona/issues/30331)
-   - Paths: `server/internal/assistantwire/model_profiles.go`, `server/internal/assistant/models/tier_pick.go`, `server/internal/assistant/models/launch_catalog.go`, `server/internal/assistant/tasks_plan.go`, `server/internal/assistant/task_spawn.go`, `web/src/views/settings/CollaborationRoleEditor.tsx`, `web/src/views/settings/CollaborationRoles.tsx`, `web/src/lib/collaboration-roles.ts`, `docs/assistant/model-profiles.md`
+   - Issues: [#30331](https://github.com/nwverse/persona/issues/30331), [#30392](https://github.com/nwverse/persona/issues/30392)
+   - Paths: `server/internal/assistantwire/model_profiles.go`, `server/internal/assistant/models/tier_pick.go`, `server/internal/assistant/models/launch_catalog.go`, `server/internal/assistant/tasks_plan.go`, `server/internal/assistant/task_spawn.go`, `web/src/views/settings/CollaborationRoleEditor.tsx`, `web/src/views/settings/CollaborationRoles.tsx`, `web/src/lib/collaboration-roles.ts`, `harmony/entry/src/main/ets/core/CollaborationRoles.ts`, `harmony/entry/src/main/ets/core/CollaborationTranscript.ts`, `harmony/entry/src/main/ets/components/CollaborationRolesSection.ets`, `docs/assistant/model-profiles.md`

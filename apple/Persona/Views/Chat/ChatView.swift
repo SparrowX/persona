@@ -8164,6 +8164,7 @@ struct Composer: View, Equatable {
         let inCall = voice?.isLive(on: key) ?? false
         let session = model.session(key)
         let showsUltracodeLost = session.map { Ultracode.lostShown($0, features: model.features(key.group)) } == true
+        let showsAgyQuota = !status.isActive && session.map(AgyQuotaNotice.applies) == true
         let showsModelFallback = session.flatMap { ModelFallbackText.card($0, headless: $0.assistant == true) } != nil
         let showsVoiceEnded = voice != nil && !inCall && voice?.showsEnded(on: key) == true
         let activeSuggestion = inCall ? nil : suggestion
@@ -8187,7 +8188,7 @@ struct Composer: View, Equatable {
                 backgroundTasksBlocked: session?.undelivered?.contains(where: \.isBackgroundBlocked) == true
             ),
             advisories: .init(
-                modelFallback: showsModelFallback,
+                modelFallback: showsModelFallback && !showsAgyQuota,
                 ultracodeLost: showsUltracodeLost,
                 compaction: model.compactionNote(key) != nil,
                 pushHealth: isMain && PushHealthStore.shared.notice(group: key.group) != nil,
@@ -8268,7 +8269,10 @@ struct Composer: View, Equatable {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             // After an upstream refusal the session runs on a fallback model (#4489): which, and the way back.
-            if allowAdvisory(.modelFallback), let s = session, s.modelFallback != nil {
+            if showsAgyQuota, let s = session {
+                AgyQuotaNotice(key: key, session: s, pickAccount: s.canSend ? openAssistantModel : nil)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if allowAdvisory(.modelFallback), let s = session, s.modelFallback != nil {
                 ModelFallbackCard(key: key, session: s, working: status.isActive)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }

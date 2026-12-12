@@ -5405,12 +5405,13 @@ export const CONNECTOR_ERROR_CODES = ["rate_limited", "no_machine", "offline", "
  * without those methods, and the install preview says so. outbound_send is the program's word that it can participate
  * in owner-approved outbound message sends: the hub calls outbound.prepare (read-only) before showing an approval
  * card and outbound.send only after the owner explicitly chose one of its options. history (needs archive) is
- * history.chats and archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable
- * read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses
- * only that capability.
+ * history.chats and archive.history, history_anchors (needs history) is history.anchors, and history_local_anchors
+ * (needs history_anchors) promises a local-only anchor seed via history.anchors with fill "local". catalog lists
+ * subscribable read-only sources and calls their short tool names. An extension's connector with one this hub does
+ * not know loses only that capability.
  */
-export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "catalog" | "inbox_visibility" | "outbound_send" | (string & {});
-export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility", "outbound_send"] as const;
+export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "history_local_anchors" | "catalog" | "inbox_visibility" | "outbound_send" | (string & {});
+export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "history_local_anchors", "catalog", "inbox_visibility", "outbound_send"] as const;
 
 /**
  * ConnectorStatus.state. starting means the connector is starting up or preparing its runtime environment (not ready
@@ -6895,7 +6896,9 @@ export interface ConnectorPace {
 
 /**
  * history.anchors: the messages the owner sent or was mentioned in between since and until, in one conversation
- * (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's.
+ * (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's. fill is
+ * an optional read mode hint (for example "local" for a local-only cache seed, only sent when history_local_anchors
+ * is declared).
  */
 export interface ConnectorHistoryAnchorsParams {
   contribution: string;
@@ -6904,15 +6907,18 @@ export interface ConnectorHistoryAnchorsParams {
   until?: string;
   cursor?: string;
   limit?: number;
+  fill?: string;
 }
 
 /**
- * history.anchors' answer: next is the cursor for the next call, more says there are more.
+ * history.anchors' answer: next is the cursor for the next call, more says there are more. fill reports the anchor
+ * read mode that produced this page (for example "local") when known.
  */
 export interface ConnectorHistoryAnchors {
   anchors?: ConnectorHistoryAnchor[];
   next?: string;
   more?: boolean;
+  fill?: string;
   pace?: ConnectorPace;
 }
 

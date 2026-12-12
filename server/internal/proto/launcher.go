@@ -6,12 +6,43 @@ import (
 	"strings"
 )
 
+type AgyProfileID string
+
+const AgyProfileSource = "agy-profile"
+
+func IsAgyAccountLauncher(name string) bool {
+	return name == "agy" || strings.HasPrefix(name, "agy@")
+}
+
+func AgyProfileUsageSource(id AgyProfileID) string {
+	return AgyProfileSource + ":" + string(id)
+}
+
+func AgyAccountScope(launcher, fallback string) string {
+	if id, ok := strings.CutPrefix(launcher, "agy@"); ok && id != "" {
+		return AgyProfileUsageSource(AgyProfileID(id))
+	}
+	return fallback
+}
+
+func (l Launcher) IsAgyProfile() bool {
+	return l.Source == AgyProfileSource && l.Agent == "agy" && l.BaseURL == "" && l.ProfileID != "" &&
+		l.Name == "agy@"+string(l.ProfileID) && l.QuotaScope == AgyProfileUsageSource(l.ProfileID)
+}
+
+func ActiveAgySession(s *Session) bool {
+	return IsAgyAccountLauncher(s.Launcher) && (s.Starting || s.Status == StatusWorking) && !s.IsDeleted()
+}
+
 type Launcher struct {
 	Name string `json:"name"`
 	// QuotaScope is the opaque execution account instance advertised by the node.
-	QuotaScope string `json:"quota_scope,omitempty"`
-	BaseURL    string `json:"base_url"`
-	Model      string `json:"model"`
+	QuotaScope     string       `json:"quota_scope,omitempty"`
+	ProfileID      AgyProfileID `json:"profile_id,omitempty"`
+	IsolationMode  string       `json:"isolation_mode,omitempty"`
+	ActiveSessions int          `json:"active_sessions,omitempty"`
+	BaseURL        string       `json:"base_url"`
+	Model          string       `json:"model"`
 	// Source: "zshrc" (a function in the machine's ~/.zshrc), "path" (a wrapper script on its PATH, node/pathlaunchers.go), "persona" (managed in Settings › Models, the manager's assistant/models/models_launchers.go) "claude_desktop" (claude-desktop, a new session in Claude's desktop app, node/claudedesktop_new.go) or "codex_app" (codex-app, a new chat in the Codex App, node/codexapp_new.go). Empty
 	// from an older node: zshrc.
 	Source string `json:"source,omitempty"`
@@ -271,9 +302,10 @@ type ModelPrice struct {
 
 // AgentModel is one model of the list: Claude Code's initialize, Codex's model/list.
 type AgentModel struct {
-	ID          string `json:"id"` // what --model takes (Claude's aliases too: opus, sonnet…)
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	ID            string `json:"id"` // what --model takes (Claude's aliases too: opus, sonnet…)
+	Name          string `json:"name"`
+	Description   string `json:"description,omitempty"`
+	ContextWindow int    `json:"context_window,omitempty"`
 	// Resolved: the model an alias stands for with this launcher's settings (opus → its model id).
 	Resolved string `json:"resolved,omitempty"`
 	// ResolvedOffered: the gateway's own catalog also lists Resolved verbatim as a selectable ID.

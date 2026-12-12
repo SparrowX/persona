@@ -69,8 +69,17 @@ type agyUsageProbe struct {
 }
 
 type agyUsageLauncher struct {
-	name string
-	path string
+	name       string
+	path       string
+	profileID  string
+	profileEnv map[string]string
+}
+
+func (l agyUsageLauncher) sourceKey() string {
+	if l.profileID != "" {
+		return agyProfileScope(l.profileID)
+	}
+	return proto.AgyLauncherUsageSource(l.name)
 }
 
 func agyWrapperStateKey(launcher agyUsageLauncher) string {
@@ -100,7 +109,7 @@ func (n *Node) agyUsageLaunchers(ctx context.Context) []proto.Launcher {
 			return n.cachedLaunchers()
 		}
 	}
-	return nil
+	return n.withAgyProfileLaunchers(nil)
 }
 
 // collectAgyWrapperUsage polls due wrappers outside the usage lock. Empty or failed reads back off, invalidate cached
@@ -130,14 +139,16 @@ func (n *Node) collectAgyWrapperUsage(
 	allWrappers := make(map[string]agyUsageLauncher)
 	var due []agyUsageLauncher
 	for _, l := range launchers {
-		if !isAgyWrapperLauncher(l) {
+		if !isAgyWrapperLauncher(l) && l.Source != agyProfileSource {
 			continue
 		}
 		target := agyUsageLauncher{name: l.Name}
-		if l.Source == "path" {
+		if l.Source == agyProfileSource {
+			target.profileID = string(l.ProfileID)
+		} else if l.Source == "path" {
 			target.path = scripts[l.Name]
 		}
-		sourceKey := proto.AgyLauncherUsageSource(target.name)
+		sourceKey := target.sourceKey()
 		if _, seen := allWrappers[sourceKey]; seen {
 			continue
 		}
@@ -172,13 +183,18 @@ func (n *Node) collectAgyWrapperUsage(
 				started := agyUsageNow()
 				probeCtx, cancel := context.WithTimeout(ctx, agyUsageProbeTimeout)
 				defer cancel()
-				account := agyUsageProbeFunc(probeCtx, target)
+				var account proto.UsageNodeAccount
+				if target.profileID != "" {
+					account = n.probeAgyProfileUsage(probeCtx, target)
+				} else {
+					account = agyUsageProbeFunc(probeCtx, target)
+				}
 				if ctx.Err() != nil {
 					return nil
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				sourceKey := proto.AgyLauncherUsageSource(target.name)
+				sourceKey := target.sourceKey()
 				if probeCtx.Err() != nil || len(account.Windows) == 0 {
 					agyWrapperState.invalidateIdentity(agyWrapperStateKey(target))
 					updates[target.name] = agyUsageProbe{next: started.Add(agyUsageErrorBackoff), failed: true}
@@ -210,6 +226,49 @@ func (n *Node) collectAgyWrapperUsage(
 		}
 	}
 	return updates
+}
+
+func (n *Node) probeAgyProfileUsage(ctx context.Context, launcher agyUsageLauncher) proto.UsageNodeAccount {
+	ctx, done := n.trackAgyProfileCall(ctx, launcher.profileID)
+	defer done()
+	var empty proto.UsageNodeAccount
+	env, err := enabledAgyProfileEnv(n.home, launcher.profileID)
+	if err != nil {
+		return empty
+	}
+	launcher.path, launcher.profileEnv = n.builtinAgyExecutable(), env
+	if launcher.path == "" {
+		return empty
+	}
+	before, signedIn, err := readAgyProfileSignIn(n.home, launcher.profileID)
+	if err != nil || !signedIn {
+		return empty
+	}
+	account, result := agyUsageCLIProbe(ctx, launcher)
+	after, _, err := readAgyProfileSignIn(n.home, launcher.profileID)
+	if !result.read || err != nil || before != after {
+		return empty
+	}
+	account.AccountKey = agySignInDigest(before)
+	return account
+}
+
+func (n *Node) filterAgyProfileUsage(view map[string]proto.UsageNodeAccount) {
+	var eligible map[string]bool
+	for source := range view {
+		if !strings.HasPrefix(source, agyProfileSource+":") {
+			continue
+		}
+		if eligible == nil {
+			eligible = make(map[string]bool)
+			for _, profile := range n.withAgyProfileLaunchers(nil) {
+				eligible[profile.QuotaScope] = true
+			}
+		}
+		if !eligible[source] {
+			delete(view, source)
+		}
+	}
 }
 
 type agyTimedReset struct {
@@ -947,6 +1006,12 @@ func agyUsageCommand(ctx context.Context, launcher agyUsageLauncher, logPath, di
 // shell with shellArgs, the same words quoted for it. Dir is set before the environment is read, so a changed
 // environment still carries PWD=dir.
 func agyWrapperCommand(ctx context.Context, launcher agyUsageLauncher, dir string, args []string, shellArgs string) *exec.Cmd {
+	if launcher.profileEnv != nil {
+		cmd := exec.CommandContext(ctx, launcher.path, args...)
+		cmd.Dir = dir
+		cmd.Env = agyProfileProcessEnv(cmd.Environ(), launcher.profileEnv)
+		return cmd
+	}
 	var cmd *exec.Cmd
 	if launcher.path != "" && runtime.GOOS != "windows" {
 		cmd = exec.CommandContext(ctx, launcher.path, args...)

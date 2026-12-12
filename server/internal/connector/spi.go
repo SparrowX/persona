@@ -140,6 +140,7 @@ const (
 	CapInboxVisibility                   = connectorwire.CapInboxVisibility
 	CapHistory                           = connectorwire.CapHistory
 	CapHistoryAnchors                    = connectorwire.CapHistoryAnchors
+	CapHistoryLocalAnchors               = connectorwire.CapHistoryLocalAnchors
 	CapOutboundSend                      = connectorwire.CapOutboundSend
 	OutboundIdentityBot                  = connectorwire.OutboundIdentityBot
 	OutboundIdentityUser                 = connectorwire.OutboundIdentityUser

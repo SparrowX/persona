@@ -316334,6 +316334,508 @@
           }
         }
       }
+    },
+    "Account pooling": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account pooling"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントのプール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨号池化"
+          }
+        }
+      }
+    },
+    "Antigravity model usage limit reached": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity model usage limit reached"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity モデルの利用上限に達しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 模型已达到用量上限"
+          }
+        }
+      }
+    },
+    "Antigravity scheduling mode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity scheduling mode"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity のスケジュール方式"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 调度模式"
+          }
+        }
+      }
+    },
+    "Automatic account fallback": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic account fallback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のアカウントに自動で切り替え"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动跨号备选"
+          }
+        }
+      }
+    },
+    "Automatic fallback can switch accounts after a limit, and pooling can distribute concurrent starts on this computer. Use paid subscriptions or enterprise seats. Rotating free or personal accounts to bypass individual quotas may trigger upstream terms-of-service and abuse controls.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic fallback can switch accounts after a limit, and pooling can distribute concurrent starts on this computer. Use paid subscriptions or enterprise seats. Rotating free or personal accounts to bypass individual quotas may trigger upstream terms-of-service and abuse controls."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用上限に達すると同じコンピューターのアカウントに自動で切り替わります。プールでは同時起動も分散されます。有料契約か企業の複数席で使用してください。無料や個人のアカウントを切り替えて個人の利用枠を回避すると、提供元の利用規約に基づく不正利用対策の対象になる可能性があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撞限时可自动切换同机账号，池化还可分流并发启动。请仅用于合法的付费订阅或企业多席位。若轮换免费或个人账号以规避单人配额，可能触发上游服务条款（ToS）的反滥用风控。"
+          }
+        }
+      }
+    },
+    "Default · Explicit isolation (recommended)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default · Explicit isolation (recommended)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デフォルト · 明示的な分離（推奨）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认 · 显式隔离模式（推荐）"
+          }
+        }
+      }
+    },
+    "Each conversation stays on the selected Antigravity account. There is no automatic account rotation.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each conversation stays on the selected Antigravity account. There is no automatic account rotation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話は選択した Antigravity アカウントに固定されます。アカウント間で自動的に切り替わることはありません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个对话都绑定所选 Antigravity 账号。此模式不会自动跨号轮换。"
+          }
+        }
+      }
+    },
+    "Enable cross-account scheduling": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable cross-account scheduling"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウント間の自動切り替えを有効にする"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用跨号调度"
+          }
+        }
+      }
+    },
+    "Enable cross-account scheduling?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable cross-account scheduling?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウント間の自動切り替えを有効にしますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用跨号调度？"
+          }
+        }
+      }
+    },
+    "Explicit isolation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explicit isolation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "明示的な分離"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显式隔离"
+          }
+        }
+      }
+    },
+    "Non-isolated · Cross-account scheduling risk": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non-isolated · Cross-account scheduling risk"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非分離 · アカウント間の自動切り替えリスク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非隔离 · 自动跨号调度风险"
+          }
+        }
+      }
+    },
+    "Preparing a summary for the Antigravity account handoff.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing a summary for the Antigravity account handoff."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity アカウント間の引き継ぎに向けて要約を作成しています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在为 Antigravity 账号交接准备对话摘要。"
+          }
+        }
+      }
+    },
+    "Switch accounts to continue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch accounts to continue"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のアカウントに切り替えて続ける"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换其他账号继续"
+          }
+        }
+      }
+    },
+    "Profile: %@": {
+      "comment": "profile_id is the Antigravity account/profile id this launcher runs under, shown on a launcher row.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profile: %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profile：%1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロファイル：%1$@"
+          }
+        }
+      }
+    },
+    "File-isolated": {
+      "comment": "Shown as a chip when an Antigravity launcher keeps its OAuth credentials in a file.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File-isolated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件隔离"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイル分離"
+          }
+        }
+      }
+    },
+    "Keychain-isolated": {
+      "comment": "Shown as a chip when an Antigravity launcher keeps its OAuth credentials in the keychain.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keychain-isolated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "钥匙串隔离"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーチェーン分離"
+          }
+        }
+      }
+    },
+    "Antigravity profile": {
+      "comment": "Section header in LauncherPicker describing the Antigravity pool mode semantics.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity profile"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity profile"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity プロファイル"
+          }
+        }
+      }
+    },
+    "%ld active session": {
+      "comment": "One active session on an Agy launcher (LauncherModelPicker footer).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld active session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld 个活动会话"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld 件アクティブなセッション"
+          }
+        }
+      }
+    },
+    "%ld active sessions": {
+      "comment": "Multiple active sessions on an Agy launcher (LauncherModelPicker footer).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld active sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld 个活动会话"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%ld 件アクティブなセッション"
+          }
+        }
+      }
+    },
+    "Unnamed profile": {
+      "comment": "AgyProfileView.title fallback when display_name and id are both missing.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unnamed profile"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未命名 profile"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無名のプロファイル"
+          }
+        }
+      }
+    },
+    "Each Antigravity launcher is bound to one profile. Antigravity's pool mode decides how it schedules sessions across profiles (explicit one-profile-per-session, auto fallback when the chosen profile hits a model usage limit, or pooled distributes fresh starts across one shared pool). Changing the pool mode never moves or shares the files already stored under a profile — it only changes which runtime pool the next session lands in.": {
+      "comment": "Description under Antigravity profile section header in LauncherPicker. Explains pool_mode is a scheduling hint, not storage isolation.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each Antigravity launcher is bound to one profile. Antigravity's pool mode decides how it schedules sessions across profiles (explicit one-profile-per-session, auto fallback when the chosen profile hits a model usage limit, or pooled distributes fresh starts across one shared pool). Changing the pool mode never moves or shares the files already stored under a profile — it only changes which runtime pool the next session lands in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个 Antigravity launcher 绑定一个 profile。Antigravity 的 pool mode 决定它如何在 profiles 之间调度会话：explicit 每次只用所选 profile 的运行时；auto fallback 所选 profile 碰到模型额度限制时退到共享运行时；pooled 把新启动分摊到一个共享运行时池。修改 pool mode 不会移动或共享某个 profile 下已经存好的文件——它只改变下一次会话落到哪个运行时池。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "各 Antigravity launcher は 1 つのプロファイルに紐づいています。Antigravity の pool mode はセッションをプロファイル間でどうスケジュールするかを決めます（explicit は選ばれたプロファイルのランタイムのみ、auto fallback は選ばれたプロファイルがモデルの利用上限に達したとき共有ランタイムへ、pooled は新しいセッションを 1 つの共有プールに分散）。pool mode を変えても、既にプロファイルに保存されたファイルが移動したり共有されたりはしません。次のセッションがどのランタイムプールに届くかが変わるだけです。"
+          }
+        }
+      }
+    },
+    "Antigravity bound this launcher to one profile. Antigravity's pool mode decides how sessions are scheduled across profiles — it never moves or shares profile files between runs.": {
+      "comment": "Footer under LauncherModelPicker when the bound launcher is Antigravity. Explains pool_mode is a scheduling hint.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity bound this launcher to one profile. Antigravity's pool mode decides how sessions are scheduled across profiles — it never moves or shares profile files between runs."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 把这个 launcher 绑定到一个 profile。Antigravity 的 pool mode 决定会话如何在多个 profiles 之间调度——它不会移动或共享 profile 下已存好的文件。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity はこの launcher を 1 つのプロファイルに紐づけています。Antigravity の pool mode はセッションをプロファイル間でどうスケジュールするかを決めます——プロファイルに既にあるファイルを移動したり共有したりはしません。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

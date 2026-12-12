@@ -320,11 +320,13 @@ func (d *historyDriver) runSource(ctx context.Context, src assistantwire.KBHisto
 		d.info.HistoryFill = status.HistoryFill
 	}
 	d.localPaceUsed = status.LocalPace != nil || info.HistoryFill == "local"
+	d.localAnchorSeedDisabled = false
 	d.dualTrack = false
 	d.verifiedChats = map[string]bool{}
 	d.droppedMentions = map[string]map[int64]bool{}
 	d.unreadableDuringSearch = map[string]bool{}
 	defer func() {
+		d.localAnchorSeedDisabled = false
 		d.dualTrack = false
 		d.verifiedChats = nil
 		d.droppedMentions = nil
@@ -427,19 +429,12 @@ func (d *historyDriver) runSource(ctx context.Context, src assistantwire.KBHisto
 		return reloaded, nil
 	}
 	i := 0
-	advanceAnchors := func() error {
-		if err := d.stepAnchors(ctx, search); err != nil {
-			return err
-		}
-		if search.cache.Done {
-			work, err = finishSearch()
-			if err != nil {
-				return err
-			}
-			i = 0
+	activatePersonalDuringSearch := func() error {
+		if search == nil {
 			return nil
 		}
 		if touched := search.takeTouched(); len(touched) > 0 {
+			var err error
 			work, err = d.enqueueReadyPersonalChats(e, work, anchors, touched)
 			if err != nil {
 				return err
@@ -447,18 +442,44 @@ func (d *historyDriver) runSource(ctx context.Context, src assistantwire.KBHisto
 		}
 		return nil
 	}
+	advanceLocalAnchors := func() error {
+		if err := d.stepLocalAnchors(ctx, search); err != nil {
+			return err
+		}
+		return activatePersonalDuringSearch()
+	}
+	advanceAnchors := func() error {
+		if err := d.stepAnchors(ctx, search); err != nil {
+			return err
+		}
+		if search.cache.Done {
+			var err error
+			work, err = finishSearch()
+			if err != nil {
+				return err
+			}
+			i = 0
+			return nil
+		}
+		return activatePersonalDuringSearch()
+	}
 	for len(work) > 0 || search != nil {
-		// Dual-track scheduling: when local archive.history and remote anchor search run side by side, each track
-		// runs on its own pacer so remote rests/quiet periods never stall local reads, and local rests never stall
-		// remote anchor searches.
-		d.dualTrack = d.useLocalHistoryPace() && search != nil && len(work) > 0
+		// Dual-track scheduling: when local work (fast local anchor seeding or local archive.history) and remote
+		// anchor search run side by side, each track runs on its own pacer so remote rests/quiet periods never
+		// stall local reads, and local rests never stall remote anchor searches.
+		needLocalSeed := search != nil && d.wantLocalAnchorSeed(search.cache)
+		d.dualTrack = d.useLocalHistoryPace() && search != nil && (len(work) > 0 || needLocalSeed)
 		if d.dualTrack {
 			now := d.now()
-			next, delay := nextHistoryWork(work, i, now)
+			var next int
+			var delay time.Duration
+			if !needLocalSeed {
+				next, delay = nextHistoryWork(work, i, now)
+			}
 			remoteAt, remoteHold := d.preparePacer(d.remotePacer, now)
 			localAt, localHold := d.preparePacer(d.localPacer, now)
 			workAt, workHold, workWaitPacer := localAt, localHold, d.localPacer
-			if delay > 0 {
+			if !needLocalSeed && delay > 0 {
 				retryAt := now.Add(delay)
 				if workHold == "" || retryAt.After(workAt) {
 					workAt, workHold, workWaitPacer = retryAt, "retry_wait", nil
@@ -478,6 +499,11 @@ func (d *historyDriver) runSource(ctx context.Context, src assistantwire.KBHisto
 				continue
 			case remoteHold == "" && (workHold != "" || !remoteAt.After(now) || remoteAt.Before(workAt)):
 				if err := advanceAnchors(); err != nil {
+					return err
+				}
+				continue
+			case needLocalSeed:
+				if err := advanceLocalAnchors(); err != nil {
 					return err
 				}
 				continue

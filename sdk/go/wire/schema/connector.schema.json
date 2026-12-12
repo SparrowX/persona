@@ -331,11 +331,11 @@
       "enum": ["rate_limited", "no_machine", "offline", "node_too_old", "no_gh", "not_signed_in", "not_recallable", "recall_unknown", "not_read_only"]
     },
     "ConnectorCapability": {
-      "description": "What a connector declares (ConnectorItem.capabilities): the hub calls only the methods of declared ones. fallback has no method: every inbox thing promises extra.rule_tier. recall is the program's word that it can take back what it sent: the hub calls recall.can / recall.do after the user agreed, or legacy connector.recall for a program without those methods, and the install preview says so. outbound_send is the program's word that it can participate in owner-approved outbound message sends: the hub calls outbound.prepare (read-only) before showing an approval card and outbound.send only after the owner explicitly chose one of its options. history (needs archive) is history.chats and archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses only that capability.",
+      "description": "What a connector declares (ConnectorItem.capabilities): the hub calls only the methods of declared ones. fallback has no method: every inbox thing promises extra.rule_tier. recall is the program's word that it can take back what it sent: the hub calls recall.can / recall.do after the user agreed, or legacy connector.recall for a program without those methods, and the install preview says so. outbound_send is the program's word that it can participate in owner-approved outbound message sends: the hub calls outbound.prepare (read-only) before showing an approval card and outbound.send only after the owner explicitly chose one of its options. history (needs archive) is history.chats and archive.history, history_anchors (needs history) is history.anchors, and history_local_anchors (needs history_anchors) promises a local-only anchor seed via history.anchors with fill \"local\". catalog lists subscribable read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses only that capability.",
       "type": "string",
       "enum": ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login",
                "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history",
-               "history_anchors", "catalog", "inbox_visibility", "outbound_send"]
+               "history_anchors", "history_local_anchors", "catalog", "inbox_visibility", "outbound_send"]
     },
     "ConnectorState": {
       "description": "ConnectorStatus.state. starting means the connector is starting up or preparing its runtime environment (not ready yet, not broken; error may carry a short neutral progress sentence). disabled is the hub's own (the user switched it off); a program never answers it.",
@@ -1391,7 +1391,7 @@
       }
     },
     "ConnectorHistoryAnchorsParams": {
-      "description": "history.anchors: the messages the owner sent or was mentioned in between since and until, in one conversation (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's.",
+      "description": "history.anchors: the messages the owner sent or was mentioned in between since and until, in one conversation (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's. fill is an optional read mode hint (for example \"local\" for a local-only cache seed, only sent when history_local_anchors is declared).",
       "type": "object",
       "properties": {
         "contribution": {"type": "string"},
@@ -1399,17 +1399,19 @@
         "since": {"type": "string", "format": "date-time"},
         "until": {"type": "string", "format": "date-time"},
         "cursor": {"type": "string"},
-        "limit": {"type": "integer", "minimum": 0, "maximum": 200}
+        "limit": {"type": "integer", "minimum": 0, "maximum": 200},
+        "fill": {"type": "string"}
       },
       "required": ["contribution"]
     },
     "ConnectorHistoryAnchors": {
-      "description": "history.anchors' answer: next is the cursor for the next call, more says there are more.",
+      "description": "history.anchors' answer: next is the cursor for the next call, more says there are more. fill reports the anchor read mode that produced this page (for example \"local\") when known.",
       "type": "object",
       "properties": {
         "anchors": {"type": "array", "items": {"$ref": "#/$defs/ConnectorHistoryAnchor"}},
         "next": {"type": "string"},
         "more": {"type": "boolean"},
+        "fill": {"type": "string"},
         "pace": {"$ref": "#/$defs/ConnectorPace"}
       }
     },

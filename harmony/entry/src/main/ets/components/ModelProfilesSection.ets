@@ -49,6 +49,7 @@ import {
   SortedPurposeEntry,
   suggestProfileId,
   TIER_SPEEDS,
+  tierPolicyTags,
   tierRunsSummary,
   trimOrUndefined,
   validateNewProfile,
@@ -1030,6 +1031,20 @@ export struct ModelProfileSheet {
                   .minFontScale(Tokens.typeMinScale('caption'))
                   .maxFontScale(Tokens.typeMaxScale('caption'))
                   .fontColor(Colors.secondary)
+                if (tierPolicyTags(profile.tiers[tierName]).length) {
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    ForEach(tierPolicyTags(profile.tiers[tierName]), (tag: string) => {
+                      Text(tr('mp_tier_policy_' + tag))
+                        .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                        .minFontScale(Tokens.typeMinScale('label'))
+                        .maxFontScale(Tokens.typeMaxScale('label'))
+                        .fontColor(Colors.secondary)
+                        .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs, top: 1, bottom: 1 })
+                        .backgroundColor(Colors.control)
+                        .borderRadius(Tokens.radiusBadge)
+                    }, (tag: string) => tierName + ':' + tag)
+                  }.width('100%')
+                }
                 if (trimOrUndefined(profile.tiers[tierName].description)) {
                   Text(trimOrUndefined(profile.tiers[tierName].description)!)
                     .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))

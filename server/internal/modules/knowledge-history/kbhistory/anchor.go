@@ -79,14 +79,22 @@ type historyAnchorKey struct {
 	position string
 }
 
+// historyLocalAnchorSeed tracks the progress of the fast local-only anchor seed (history.anchors with fill="local").
+// It is independent of the remote calendar-year/period anchor search and never marks cache.Done.
+type historyLocalAnchorSeed struct {
+	Cursor string `json:"cursor,omitempty"`
+	Done   bool   `json:"done,omitempty"`
+}
+
 // historyAnchorsCache is anchors-<source>.json. The file starts with one full snapshot line (Format 1), followed by
 // one delta line per save; the runtime fields below are never persisted.
 type historyAnchorsCache struct {
-	Format  int                           `json:"format,omitempty"`
-	Source  string                        `json:"source"`
-	Years   []historyAnchorYear           `json:"years"`
-	Anchors []connectorwire.HistoryAnchor `json:"anchors,omitempty"`
-	Done    bool                          `json:"done,omitempty"`
+	Format    int                           `json:"format,omitempty"`
+	Source    string                        `json:"source"`
+	Years     []historyAnchorYear           `json:"years"`
+	Anchors   []connectorwire.HistoryAnchor `json:"anchors,omitempty"`
+	Done      bool                          `json:"done,omitempty"`
+	LocalSeed *historyLocalAnchorSeed       `json:"local_seed,omitempty"`
 	// Since is how far back the years go; a selection that goes further back adds the years before it.
 	Since     time.Time `json:"since,omitzero"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -488,6 +496,115 @@ func (s *historyAnchorSearch) takeTouched() []string {
 	return out
 }
 
+// wantLocalAnchorSeed reports whether this run should advance the fast local-only anchor seed on localPacer.
+func (d *historyDriver) wantLocalAnchorSeed(cache *historyAnchorsCache) bool {
+	return cache != nil && !cache.Done &&
+		d.info.HistoryLocalAnchors &&
+		d.useLocalHistoryPace() &&
+		!d.localAnchorSeedDisabled &&
+		(cache.LocalSeed == nil || !cache.LocalSeed.Done)
+}
+
+// stepLocalAnchors advances at most one fast local-only anchor seed request on localPacer (fill="local", omitting
+// Chat/Since/Until). It never marks cache.Done and never mutates remote year or period completion state. If a
+// response without error or pace omits fill="local", call.go charges its observation to remotePacer and local
+// seeding is disabled for the remainder of this run without marking LocalSeed.Done.
+func (d *historyDriver) stepLocalAnchors(ctx context.Context, search *historyAnchorSearch) error {
+	if search == nil || !d.wantLocalAnchorSeed(search.cache) {
+		return nil
+	}
+	cache := search.cache
+	cursor := ""
+	if cache.LocalSeed != nil {
+		cursor = cache.LocalSeed.Cursor
+	}
+	q := connectorwire.HistoryAnchorsQuery{
+		Fill:   "local",
+		Cursor: cursor,
+		Limit:  d.localPacer.pace.PageLimit,
+	}
+	var ans connectorwire.HistoryAnchors
+	c, callErr := d.call(ctx, d.localPacer, "history_anchors", d.source, "", false, func(cctx context.Context) (int, string, string, error) {
+		a, err := d.src.Anchors(cctx, d.source, q)
+		ans = a
+		if err == nil && a.Pace == nil && a.Fill != "local" {
+			d.localAnchorSeedDisabled = true
+		}
+		res := "ok"
+		if a.Pace != nil {
+			res = "paced"
+		}
+		return len(a.Anchors), res, paceText(a.Pace), err
+	})
+	if callErr != nil {
+		return callErr
+	}
+	switch {
+	case c.err != nil:
+		o, code := c.Classify()
+		if historyAnchorRequestRefused[code] || (code == "error" && cursor != "" && o == StopIt) {
+			// Never split remote time windows or stop the whole import for a local cursor/request refusal;
+			// clear any unusable local cursor, disable local seeding for this run, and let remote search continue.
+			d.localAnchorSeedDisabled = true
+			if cache.LocalSeed != nil && cache.LocalSeed.Cursor != "" {
+				cache.LocalSeed.Cursor = ""
+				if err := d.saveAnchors(ctx, cache); err != nil {
+					return err
+				}
+			}
+			return d.after(ctx, c)
+		}
+		switch o {
+		case historyPauseIt:
+			if c.stop != nil {
+				return c.stop
+			}
+			return d.pause(ctx, d.pauseWait(code), pauseFor(code))
+		case StopIt:
+			return HaltWhy(true, c.stopWhy(code))
+		default:
+			d.localAnchorSeedDisabled = true
+			return d.after(ctx, c)
+		}
+	case ans.Pace != nil && ans.Pace.Stop:
+		return historySourceStop(ans.Pace)
+	case ans.Pace != nil:
+		if c.stop != nil {
+			return c.stop
+		}
+		return d.pause(ctx, d.pauseWait(paceText(ans.Pace)), pauseFor(paceText(ans.Pace)))
+	case ans.Fill != "local":
+		// Contract violation: call() already charged observe() to remotePacer and disabled local seeding for
+		// this run. Do not mark LocalSeed.Done or advance LocalSeed.Cursor.
+		d.localAnchorSeedDisabled = true
+		return d.after(ctx, c)
+	}
+	for _, a := range ans.Anchors {
+		if a.Chat != "" && a.Position != "" {
+			search.noteTouched(a.Chat)
+		}
+		cache.addAnchor(a)
+	}
+	if cache.LocalSeed == nil {
+		cache.LocalSeed = &historyLocalAnchorSeed{}
+	}
+	switch {
+	case !ans.More:
+		cache.LocalSeed.Cursor = ""
+		cache.LocalSeed.Done = true
+	case ans.Next == "" || ans.Next == cursor || len(ans.Next) > maxAnchorCursorBytes:
+		// Missing, stuck, or oversized local cursor: stop local seeding for this run without marking Done.
+		cache.LocalSeed.Cursor = ""
+		d.localAnchorSeedDisabled = true
+	default:
+		cache.LocalSeed.Cursor = ans.Next
+	}
+	if err := d.saveAnchors(ctx, cache); err != nil {
+		return err
+	}
+	return d.after(ctx, c)
+}
+
 // stepAnchors advances at most one source request. A continuation, a pause and
 // the first child of a split all stay at the current period index.
 func (d *historyDriver) stepAnchors(ctx context.Context, search *historyAnchorSearch) error {
@@ -615,6 +732,8 @@ func (d *historyDriver) gatherAnchorPage(ctx context.Context, search *historyAnc
 				}
 				if cache.addAnchor(a) {
 					y.noteNewHit(a, idx)
+				} else if j := y.periodIndexAt(historyAnchorAt(a)); j >= 0 && y.Periods[j].Hits == 0 {
+					y.Periods[j].Hits = 1
 				}
 			}
 			switch {

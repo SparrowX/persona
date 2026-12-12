@@ -1,0 +1,13 @@
+{
+  "identify": "Step 1 of 3 · Add an isolated account",
+  "sign_in": "Step 2 of 3 · Sign in on your computer",
+  "verify": "Step 3 of 3 · Account verified",
+  "run_command": "Run this command in a terminal on the computer you selected.",
+  "headless": "Sign in without a browser",
+  "copy": "Copy command",
+  "copied": "Login command copied.",
+  "ready": "{launcher} is signed in and ready to use.",
+  "done": "Done",
+  "next": "Continue to sign-in",
+  "missing_profile": "The computer did not return the new profile."
+}

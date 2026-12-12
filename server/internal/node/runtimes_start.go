@@ -22,6 +22,15 @@ import (
 // runtimes this machine does not enable never offer launchers (runtimeRegistry.hostOff), so they cannot take a name
 // from an enabled runtime.
 func (n *Node) runtimeOf(name string) *runtimeConn {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		if n.runtimes != nil {
+			h := n.runtimes.launcherRuntime(agyAgent)
+			if n.isBuiltinAgyRuntime(h) || (h != nil && h.localAgyRuntime()) {
+				return h
+			}
+		}
+		return nil
+	}
 	if shellLauncherNames()[name] {
 		return nil
 	}
@@ -43,6 +52,9 @@ func (n *Node) engineHostOff(runtime string) bool {
 // name. Checks about an agent already in a terminal (a launcher switch) ask here; a new start asks startRuntimeIn.
 // nil when the start is not a runtime's.
 func (n *Node) startRuntime(name string) (h *runtimeConn, model string) {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return n.runtimeOf(name), ""
+	}
 	if h = n.runtimeOf(name); h != nil {
 		return h, ""
 	}
@@ -56,6 +68,9 @@ func (n *Node) startRuntime(name string) (h *runtimeConn, model string) {
 // whose engine runtime runs only its own launchers, that runtime for every name it offers); false when none does.
 func (n *Node) runtimeStart(ctx context.Context, p runtimeStartParams) (*proto.Session, *proto.StartInstead, error, bool) {
 	h, model := n.startRuntimeIn(ctx, p.Launcher)
+	if strings.HasPrefix(p.Launcher, agyProfilePrefix) && h == nil {
+		return nil, nil, errors.New("agy-profile: a local Antigravity companion is required"), true
+	}
 	if h == nil || n.usesAgyPane(ctx, p.Launcher, p.AgentType) {
 		return nil, nil, nil, false
 	}
@@ -245,6 +260,9 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		_ = json.Unmarshal(res.Session, &row)
 	}
 	if p.Resume == "" && runtimeIDRe.MatchString(s.SessionID) {
+		if strings.HasPrefix(p.Launcher, agyProfilePrefix) {
+			s.Launcher = p.Launcher
+		}
 		n.recordAgyRuntimeStart(h, &s, p)
 		if !h.isDaemon() && s.StartError == "" {
 			transcript := row.Transcript
@@ -374,7 +392,7 @@ func (n *Node) recordRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeSta
 // taken over keeps its own, runtimetranscript.go), taken as a list naming it would be: a watch right after the start
 // is the transcript's, and the next list naming it moves nothing (transcriptMoved).
 func (n *Node) listStarted(h *runtimeConn, started proto.Session, transcript string) (*proto.Session, error) {
-	list := normalizeRuntimeSessions(h, []proto.Session{started})
+	list := n.normalizeRuntimeSessionsWithForkDenied(h, []proto.Session{started}, nil)
 	if len(list) == 0 {
 		return nil, fmt.Errorf("%s started a session without a valid id", h.label())
 	}

@@ -296,4 +296,7 @@ func TestPayloadGuards(t *testing.T) {
 	if v := EvaluateLimitFallbacksGuard([]string{"claude"}, []string{"claude", "metered"}, isAPI, func(l string) string { return warn(l, "") }); v.DecisionClass() != proto.DecisionMoney || v.ReversibleOK() {
 		t.Fatalf("API limit_fallbacks = %+v", v)
 	}
+	if v := EvaluateLimitFallbacksGuard([]string{"claude"}, []string{"claude", "agy@work"}, isAPI, nil); v.DecisionClass() != proto.DecisionInPerson || v.ReversibleOK() {
+		t.Fatalf("Antigravity account fallback must require owner confirmation: %+v", v)
+	}
 }

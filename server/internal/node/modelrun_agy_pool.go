@@ -99,6 +99,8 @@ type agyWarmLaunch struct {
 	settingsJSON []byte
 	managedEnv   []string
 	sourceHome   string
+	profileID    string
+	profileBin   string
 }
 
 // agyWarmSlot is one process key's place in the pool: its worker (nil while one is starting), whether a request holds
@@ -446,7 +448,25 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 	req = p
 	var proc agyProcKey
 	provider := ""
-	if l, env, prov, managed := n.agyManagedChannel(ctx, p.Launcher); managed {
+	realDataRoot, sourceHome := n.agyDataRoot(), n.home
+	profileStamp := ""
+	if id, profile := strings.CutPrefix(p.Launcher, agyProfilePrefix); profile {
+		env, err := enabledAgyProfileEnv(n.home, id)
+		if err != nil {
+			return agyWarmKey{}, agyWarmLaunch{}, p, false, err
+		}
+		bin := n.builtinAgyExecutable()
+		if bin == "" {
+			return agyWarmKey{}, agyWarmLaunch{}, p, false, nil
+		}
+		profileStamp, _, err = readAgyProfileSignIn(n.home, id)
+		if err != nil {
+			return agyWarmKey{}, agyWarmLaunch{}, p, false, err
+		}
+		proc = agyProcKey{launcherKey: agyProfileScope(id), channel: sha256.Sum256([]byte(bin))}
+		launch.profileID, launch.profileBin = id, bin
+		realDataRoot, sourceHome = env["ANTIGRAVITY_CLI_CONFIG_DIR"], ""
+	} else if l, env, prov, managed := n.agyManagedChannel(ctx, p.Launcher); managed {
 		// A launcher's extra arguments go before agy's subcommand in `personad launch`; with them its process is not
 		// the plain `agy acp` a worker runs, so it stays cold.
 		if len(l.Args) > 0 {
@@ -475,7 +495,6 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 		proc = agyProcKey{launcherKey: "shell:" + n.launcherForScript(p.Launcher)}
 	}
 
-	realDataRoot, sourceHome := n.agyDataRoot(), n.home
 	if launch.managedEnv != nil {
 		realDataRoot, sourceHome = n.agyDataRootForEnv(launch.managedEnv)
 	}
@@ -490,7 +509,9 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 		settingsHash: sha256.Sum256(launch.settingsJSON),
 		realDataRoot: realDataRoot,
 	}
-	if provider == "" {
+	if launch.profileID != "" {
+		key.signInStamp = profileStamp
+	} else if provider == "" {
 		// agy's own sign-in: another account replaces the worker; agy's hourly refresh of the same account's token or
 		// moving the same account between token file and keychain does not (#20670).
 		key.signInStamp = agyEffectiveSignInStamp(filepath.Join(realDataRoot, "antigravity-oauth-token"), launch.managedEnv)
@@ -1478,6 +1499,12 @@ func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, la
 		"--agent", agyModelRunAgentName,
 		"--include-default-customizations=false",
 		"--disable-telemetry",
+	}
+	if launch.profileID != "" {
+		cmd := exec.Command(launch.profileBin, acpArgs...)
+		cmd.Dir = wsDir
+		cmd.Env = agyProfileRunEnv(cmd.Environ(), isoHome, launch.profileID)
+		return cmd, nil
 	}
 	if launch.managedEnv != nil {
 		// A managed launcher: the agy `personad launch` would exec, with the launcher's channel environment in this

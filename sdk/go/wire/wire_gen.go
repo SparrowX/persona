@@ -5340,36 +5340,38 @@ var ConnectorErrorCodes = []string{"rate_limited", "no_machine", "offline", "nod
 // program's word that it can participate in owner-approved outbound message sends: the hub calls outbound.prepare
 // (read-only) before showing an approval card and outbound.send only after the owner explicitly chose one of its
 // options. history (needs archive) is history.chats and archive.history, history_anchors (needs history) is
-// history.anchors. catalog lists subscribable read-only sources and calls their short tool names. An extension's
-// connector with one this hub does not know loses only that capability.
+// history.anchors, and history_local_anchors (needs history_anchors) promises a local-only anchor seed via
+// history.anchors with fill "local". catalog lists subscribable read-only sources and calls their short tool names.
+// An extension's connector with one this hub does not know loses only that capability.
 const (
-	ConnectorCapabilityStatus          = "status"
-	ConnectorCapabilityTools           = "tools"
-	ConnectorCapabilityActions         = "actions"
-	ConnectorCapabilityEvents          = "events"
-	ConnectorCapabilityInbox           = "inbox"
-	ConnectorCapabilitySettle          = "settle"
-	ConnectorCapabilityArchive         = "archive"
-	ConnectorCapabilityChats           = "chats"
-	ConnectorCapabilityItems           = "items"
-	ConnectorCapabilityLogin           = "login"
-	ConnectorCapabilityOptions         = "options"
-	ConnectorCapabilityThreads         = "threads"
-	ConnectorCapabilitySnapshot        = "snapshot"
-	ConnectorCapabilityGroup           = "group"
-	ConnectorCapabilityMeta            = "meta"
-	ConnectorCapabilityFallback        = "fallback"
-	ConnectorCapabilityMachines        = "machines"
-	ConnectorCapabilityRecall          = "recall"
-	ConnectorCapabilityHistory         = "history"
-	ConnectorCapabilityHistoryAnchors  = "history_anchors"
-	ConnectorCapabilityCatalog         = "catalog"
-	ConnectorCapabilityInboxVisibility = "inbox_visibility"
-	ConnectorCapabilityOutboundSend    = "outbound_send"
+	ConnectorCapabilityStatus              = "status"
+	ConnectorCapabilityTools               = "tools"
+	ConnectorCapabilityActions             = "actions"
+	ConnectorCapabilityEvents              = "events"
+	ConnectorCapabilityInbox               = "inbox"
+	ConnectorCapabilitySettle              = "settle"
+	ConnectorCapabilityArchive             = "archive"
+	ConnectorCapabilityChats               = "chats"
+	ConnectorCapabilityItems               = "items"
+	ConnectorCapabilityLogin               = "login"
+	ConnectorCapabilityOptions             = "options"
+	ConnectorCapabilityThreads             = "threads"
+	ConnectorCapabilitySnapshot            = "snapshot"
+	ConnectorCapabilityGroup               = "group"
+	ConnectorCapabilityMeta                = "meta"
+	ConnectorCapabilityFallback            = "fallback"
+	ConnectorCapabilityMachines            = "machines"
+	ConnectorCapabilityRecall              = "recall"
+	ConnectorCapabilityHistory             = "history"
+	ConnectorCapabilityHistoryAnchors      = "history_anchors"
+	ConnectorCapabilityHistoryLocalAnchors = "history_local_anchors"
+	ConnectorCapabilityCatalog             = "catalog"
+	ConnectorCapabilityInboxVisibility     = "inbox_visibility"
+	ConnectorCapabilityOutboundSend        = "outbound_send"
 )
 
 // ConnectorCapabilities are the values of ConnectorCapability, in order.
-var ConnectorCapabilities = []string{"status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility", "outbound_send"}
+var ConnectorCapabilities = []string{"status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "history_local_anchors", "catalog", "inbox_visibility", "outbound_send"}
 
 // ConnectorState: connectorStatus.state. starting means the connector is starting up or preparing its runtime
 // environment (not ready yet, not broken; error may carry a short neutral progress sentence). disabled is the hub's
@@ -6691,7 +6693,8 @@ type ConnectorPace struct {
 
 // ConnectorHistoryAnchorsParams: history.anchors: the messages the owner sent or was mentioned in between since and
 // until, in one conversation (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as
-// archive.history's.
+// archive.history's. fill is an optional read mode hint (for example "local" for a local-only cache seed, only sent
+// when history_local_anchors is declared).
 type ConnectorHistoryAnchorsParams struct {
 	Contribution string    `json:"contribution"`
 	Chat         string    `json:"chat,omitempty"`
@@ -6699,13 +6702,16 @@ type ConnectorHistoryAnchorsParams struct {
 	Until        time.Time `json:"until,omitzero"`
 	Cursor       string    `json:"cursor,omitempty"`
 	Limit        int       `json:"limit,omitempty"`
+	Fill         string    `json:"fill,omitempty"`
 }
 
 // ConnectorHistoryAnchors: history.anchors' answer: next is the cursor for the next call, more says there are more.
+// fill reports the anchor read mode that produced this page (for example "local") when known.
 type ConnectorHistoryAnchors struct {
 	Anchors []ConnectorHistoryAnchor `json:"anchors,omitempty"`
 	Next    string                   `json:"next,omitempty"`
 	More    bool                     `json:"more,omitempty"`
+	Fill    string                   `json:"fill,omitempty"`
 	Pace    *ConnectorPace           `json:"pace,omitempty"`
 }
 

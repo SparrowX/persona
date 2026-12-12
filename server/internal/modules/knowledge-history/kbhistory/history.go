@@ -72,7 +72,11 @@ type historyDriver struct {
 	localPacer  *historyPacer // governs archive.history only while info.HistoryFill == "local"
 	// localPaceUsed tracks whether localPacer was restored or used, so non-local runs omit local_pace from status.json.
 	localPaceUsed bool
-	// dualTrack is true inside workLoop when local archive.history and remote anchor search run side by side.
+	// localAnchorSeedDisabled disables fast local anchor seeding for the remainder of the current runSource execution
+	// after a connector returns fill != "local" or refuses local paging (without persisting LocalSeed.Done).
+	localAnchorSeedDisabled bool
+	// dualTrack is true inside workLoop when local work (local anchor seed or archive.history) and remote anchor
+	// search run side by side.
 	dualTrack   bool
 	pausedSince time.Time
 	halted      error // a halt an image download met inside a page's write, acted on after it
