@@ -38,6 +38,8 @@ Keep the path encoded until path resolution and leave automatic image loading an
 For linked video (#30495), the click can precede both the preview and its signed URL. Keep playback intent
 outside the remembered panel. Consume it once when the matching video mounts, and discard it on navigation.
 An autoplay attribute would also apply to restored panels and to sources refreshed after the user paused.
+Match the click against the requested path (#30510). The node can expand a home directory shortcut in the
+returned path, which is the right path to stream but may differ from the selection.
 
 ## Prove a command read-only on the server, not with a page tokenizer (#27351)
 

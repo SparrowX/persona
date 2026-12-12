@@ -9,11 +9,12 @@
 #   apple   every directory apple/<name>, apple/Persona/<name> and apple/Packages/<name>
 #   gradle  every project android/settings.gradle.kts includes
 #   web     every directory under web/src
+#   harmony every directory under harmony/entry/src/main/ets
 #
 # Lines:
 #   module <id>                    declares a module id (#13430 section 2, plus the modules already built)
 #   <kind> <unit> <core|id>        classifies one unit; the most specific line wins
-#   <kind> <unit>/... <id>         the directory and everything below it (go, apple, web); never core, so a new
+#   <kind> <unit>/... <id>         the directory and everything below it (go, apple, web, harmony); never core, so a new
 #                                  directory cannot become core without a line of its own
 #   <kind> <prefix>/* *            each directory under a module root belongs to the module its name says
 #   gradle :module:* *             the same for Gradle projects
@@ -771,6 +772,28 @@ gradle :platform:notify core
 gradle :platform:phonetools core
 gradle :platform:shortcuts core
 gradle :spacepro core
+
+# --- HarmonyOS (harmony/entry/src/main/ets) ---------------------------------------------------------------------
+harmony harmony/entry/src/main/ets/components core
+harmony harmony/entry/src/main/ets/core core
+harmony harmony/entry/src/main/ets/core/rustcore core
+harmony harmony/entry/src/main/ets/design core
+harmony harmony/entry/src/main/ets/entryability core
+harmony harmony/entry/src/main/ets/entrybackupability core
+harmony harmony/entry/src/main/ets/formability core
+harmony harmony/entry/src/main/ets/liveview core
+harmony harmony/entry/src/main/ets/models core
+harmony harmony/entry/src/main/ets/pages core
+harmony harmony/entry/src/main/ets/platform core
+harmony harmony/entry/src/main/ets/platform/device voice
+harmony harmony/entry/src/main/ets/push core
+harmony harmony/entry/src/main/ets/shareability core
+harmony harmony/entry/src/main/ets/widget core
+harmony harmony/entry/src/main/ets/widget/pages core
+harmony harmony/entry/src/main/ets/workscheduler core
+harmony harmony/entry/src/main/ets/xiaoyi core
+harmony harmony/entry/src/main/ets/xiaoyi/agent core
+harmony harmony/entry/src/main/ets/xiaoyi/intents core
 
 # --- Web (web/src) ----------------------------------------------------------------------------------------------
 web web/src/admin core

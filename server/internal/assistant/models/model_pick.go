@@ -1301,6 +1301,9 @@ func (c *Component) ModelPickRoutes() {
 		var in struct {
 			proto.ModelPick
 			MachineID string `json:"machine_id"` // "": the conversation's machine, found (conversationMachine)
+			// Pinned pins (true) or unpins (false) the pick (model_pick_pins.go); absent keeps the pin as it is, so an
+			// app that knows no pins changes none. It shadows the embedded pick's output-only field.
+			Pinned *bool `json:"pinned"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
 			apierr.Write(w, http.StatusBadRequest, err)
@@ -1308,17 +1311,34 @@ func (c *Component) ModelPickRoutes() {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		p, err := c.PickModel(ctx, id, in.MachineID, in.ModelPick, c.host.RequestLang(r))
+		var (
+			p   ModelPick
+			err error
+		)
+		if in.Launcher == "" && in.Runtime == "" && in.Channel == "" && in.Model == "" && in.Effort == "" && in.Pinned != nil {
+			p, err = c.pinOnly(ctx, id, in.MachineID, *in.Pinned)
+		} else if p, err = c.PickModel(ctx, id, in.MachineID, in.ModelPick, c.host.RequestLang(r)); err == nil {
+			if in.Pinned != nil {
+				err = c.SetConversationPin(ctx, id, p, *in.Pinned)
+			} else {
+				c.pickChangedPinned(ctx, id, p)
+			}
+			if err == nil && in.Pinned != nil {
+				c.host.Publish(ctx) // the apps get model_pick.pinned now
+			}
+		}
 		var pe *PickError
 		switch {
 		case errors.As(err, &pe):
 			apierr.Write(w, pe.Status, pe.Err)
 		case StoredPickRefused(err):
 			apierr.Call(w, err) // 409 with its code; launcher_missing worded by apierr in the app's language
+		case errors.Is(err, ErrModelConflict):
+			apierr.Write(w, http.StatusConflict, err)
 		case err != nil:
 			apierr.Write(w, http.StatusInternalServerError, err)
 		default:
-			apierr.WriteJSON(w, map[string]any{"ok": true, "model_pick": p.ProtoPick()})
+			apierr.WriteJSON(w, map[string]any{"ok": true, "model_pick": c.PinnedProtoPick(ctx, id, p)})
 		}
 	})
 	c.host.Handle("DELETE /api/v1/assistant/conversations/{id}/model", func(w http.ResponseWriter, r *http.Request) {
@@ -1331,10 +1351,16 @@ func (c *Component) ModelPickRoutes() {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-model_pick.err_invalid_id"))
 			return
 		}
-		if err := c.SetModelPick(r.Context(), id, nil); err != nil {
+		var dropped ModelPick
+		var had bool
+		if err := c.UpdateModelPick(r.Context(), id, func(p ModelPick, has bool) (*ModelPick, bool) {
+			dropped, had = p, has
+			return nil, has
+		}); err != nil {
 			apierr.Write(w, http.StatusInternalServerError, err)
 			return
 		}
+		c.pickDroppedUnpin(r.Context(), id, dropped, had) // the pin goes with the pick it pinned (model_pick_pins.go)
 		apierr.WriteJSON(w, map[string]any{"ok": true})
 	})
 }

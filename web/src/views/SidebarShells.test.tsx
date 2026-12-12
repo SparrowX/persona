@@ -7,7 +7,7 @@ import { seedAgentsDisplay } from "../lib/agents-display";
 import { resetAgentListFilters } from "../lib/agent-list-filters";
 import { setSidebarTerminals } from "../lib/sidebar-terminals";
 import { stateName } from "../lib/state-labels";
-import { connect, reset } from "../lib/store";
+import { applyCompleteSessions, connect, reset } from "../lib/store";
 import type { PanesResponse } from "../lib/terminals";
 import type { Machine, Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
@@ -202,6 +202,33 @@ describe("Sidebar unified active shell tabs", () => {
     await flush();
     expect(host.querySelector('a[data-shell-row="term:mac/pane:w1:p2"]')).toBeTruthy();
     expect(host.querySelector('a[data-shell-row="term:mac/pane:w2:p1"]')).toBeTruthy();
+  });
+
+  it("keeps the selected quick filter in place when the last working Agent finishes", async () => {
+    localStorage.setItem("persona.agentFilter", "terminal");
+    await mountSidebar();
+    const buttons = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="' + t("sidebar.quick_filters") + '"] button')];
+    const selected = buttons().find((b) => b.getAttribute("aria-checked") === "true")!;
+    const working = buttons().find((b) => b.title === stateName("working"))!;
+    const initial = buttons().indexOf(selected);
+    expect(working).toBeDefined();
+    expect(initial).toBeGreaterThan(buttons().indexOf(working));
+    await act(async () => applyCompleteSessions([{ ...agent, status: "idle", state: "idle" }]));
+    await flush();
+    expect(buttons()[initial]).toBe(selected);
+    expect(working.disabled).toBe(true);
+    expect(working.getAttribute("aria-label")).toBe(`${stateName("working")} 0`);
+    await act(async () => applyCompleteSessions([agent]));
+    await flush();
+    expect(working.disabled).toBe(false);
+    expect(buttons()[initial]).toBe(selected);
+    await act(async () => applyCompleteSessions([{ ...agent, status: "idle", state: "unread" }]));
+    await flush();
+    expect(buttons()[initial]).toBe(selected);
+    expect(buttons().some((b) => b.getAttribute("aria-label") === `${stateName("unread")} 1`)).toBe(true);
+    await act(async () => buttons()[0]!.click());
+    await flush();
+    expect(buttons()).not.toContain(working);
   });
 
   it("shows plain shells in All, and an In a tab filter chosen before counts only Agents", async () => {

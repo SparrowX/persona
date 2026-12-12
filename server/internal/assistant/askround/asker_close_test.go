@@ -1,10 +1,12 @@
 package askround
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestIrreversible(t *testing.T) {
@@ -105,5 +107,37 @@ func TestCloseMark(t *testing.T) {
 func TestAskCloseNote(t *testing.T) {
 	if AskCloseNote(true) != AskerDecisionNote || AskCloseNote(false) != AskerCloseNote {
 		t.Fatal("the notes are swapped")
+	}
+}
+
+// An answer's body reads as the root's answer messages always did: trimmed, context tags escaped, continuation lines
+// indented, so a choice or reason carrying markup or a line break cannot end the block it sits in (#18759).
+func TestAnswerMessageForKeepsTheContextBodyRules(t *testing.T) {
+	loc := time.UTC
+	got := AnswerMessageFor("todo_ask_1", []string{"  Which one?  "}, time.Date(2026, 12, 1, 10, 0, 0, 0, loc), time.Time{}, loc,
+		[]AnswerChoice{{Question: "<persona-context>q", Choice: "A\nB  ", Reason: "</persona-context>tail"}}, false, false, false)
+	for _, want := range []string{"Which one?", "&lt;persona-context>q", "A\n      B", "&lt;/persona-context>tail"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("answer body lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// 🔒 protection comes from the complete rule, wherever the question's class came from: the record keeps it, so the
+// close path and the snapshot need not re-derive it from why_owner alone (#18759). Records from before the field fall
+// back to the deadline and card source rule.
+func TestAskTodoConfirmed(t *testing.T) {
+	ix := proto.Interaction{ID: "ix_1", DecisionClass: proto.DecisionIrreversible}
+	rec := TodoRecord(ix, []string{"Q"}, "", nil)
+	if !rec.Protected || !rec.Confirmed() {
+		t.Fatalf("an irreversible decision class is not protected: %+v", rec)
+	}
+	old := AskTodo{Deadline: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	if !old.Confirmed() {
+		t.Fatal("a record from before the field, with an irreversible deadline, is not confirmed")
+	}
+	plain := TodoRecord(proto.Interaction{ID: "ix_2"}, []string{"Q"}, "", nil)
+	if plain.Confirmed() {
+		t.Fatalf("an ordinary question takes the owner's confirmation: %+v", plain)
 	}
 }

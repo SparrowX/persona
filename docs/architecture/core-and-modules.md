@@ -58,7 +58,7 @@ yet. A module that declares a slot the host does not serve is not loaded.
 `schema/module-classification.txt` (#13843) is the one list of what is Persona Core and what belongs to a module. It
 classifies every unit as `core` or a module id: each Go package directory under `server/` and `sdk/go/`, each Apple
 directory `apple/<name>`, `apple/Persona/<name>` and `apple/Packages/<name>`, each Gradle project
-`android/settings.gradle.kts` includes, and each directory under `web/src`. A unit that is a
+`android/settings.gradle.kts` includes, and each directory under `web/src` or `harmony/entry/src/main/ets`. A unit that is a
 module's future home gets the module id even while it still lives in a core path (`server/internal/lark` is `lark`), so
 the list shows how far each module is from its own directory.
 
@@ -544,6 +544,14 @@ that edits the list, the check or the guards is itself a core change. The contri
 `server/` (testdata left out), whatever its build constraint or GOOS, so a file only a `persona_core_only` build or one
 platform compiles cannot hide a violation (`TestModuleGuardsSeeEveryBuild` proves it on a fixture).
 
+- **`TestStandardExtensionImports`**: standard built-in extensions under server/extensions/ use only the Go standard
+  library and the public Go SDK, including in tests. They must also work outside the server repository.
+- **`TestExtensionGlueOnlyShrinks`**: remove retired `modapi.Host` methods and `builtinext` package exports from the
+  corresponding lists in `server/internal/archguard/testdata` in the same change. Only the generic `Program` API and
+  `StandardExtension`, `RegisterStandard` and `StandardExtensions` are exempt. Use these instead of a module-specific port.
+- **`TestRootPackageSizeOnlyShrinks`**: the hub and node root packages each have separate limits for source files,
+  test files, source lines and test lines. Subpackages do not count. Move code into its component and run
+  `python3 scripts/ci/lower_baselines.py --only hub-root,node-root` to lower the limits.
 - **`TestCoreImportsNoModule`**: no package outside `internal/modules` imports `internal/modules/…`, except the composition
   roots listed in `testdata/module_roots.txt`, which import only a list: `internal/modules/all` (the manager's) or
   `internal/modules/all/node` (the node's, imported by `internal/nodecmd`). A core package's tests may

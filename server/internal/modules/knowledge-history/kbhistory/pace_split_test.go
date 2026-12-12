@@ -667,10 +667,10 @@ func TestHistoryLocalPacerSafetyGates(t *testing.T) {
 		if src.most.Load() != 1 {
 			t.Fatalf("max in-flight calls = %d, want 1", src.most.Load())
 		}
-		// Local slow-start intervals stay bounded by IntervalCap (5 s) and elevated above normal 0.22 s.
+		// Local slow-start intervals stay bounded by IntervalCap (2 s) and elevated above normal 0.22 s.
 		for i := 1; i < len(localTimes); i++ {
-			if gap := localTimes[i].Sub(localTimes[i-1]); gap < time.Second || gap > 5*time.Second+10*time.Millisecond {
-				t.Fatalf("local slow-start gap %d = %v, want within [1s, 5s]", i, gap)
+			if gap := localTimes[i].Sub(localTimes[i-1]); gap < 720*time.Millisecond || gap > 2*time.Second+10*time.Millisecond {
+				t.Fatalf("local slow-start gap %d = %v, want within [720ms, 2s]", i, gap)
 			}
 		}
 		// Remote slow-start intervals honor careful's slowest pace (20-60 s).
@@ -690,30 +690,33 @@ func TestHistoryLocalSlowBackoffDecoupledFromRemote(t *testing.T) {
 	zone := time.UTC
 	now := time.Date(2026, 12, 12, 10, 0, 0, 0, zone)
 
-	t.Run("local_6s_not_very_slow_and_repeated_3s_short_rest_with_5s_cap", func(t *testing.T) {
+	t.Run("local_slow_rest_cap_and_recovery", func(t *testing.T) {
 		pc := newHistoryPacer(historyProfile(historyProfileLocal), mrand.New(mrand.NewPCG(11, 12)), zone, now, time.Time{})
 		for i := 0; i < 20; i++ {
 			if v := pc.observe("history", 150*time.Millisecond, now); v.slow || v.verySlow || v.rest > 0 {
 				t.Fatalf("normal local call %d: %+v", i, v)
 			}
 		}
-		// 2.5 s is below local's 3 s SlowFloor (would be slow on remote's 2 s floor).
-		if v := pc.observe("history", 2500*time.Millisecond, now); v.slow || v.verySlow || v.rest > 0 {
-			t.Fatalf("2.5s local call should not be slow: %+v", v)
+		if p := pc.pace; p.SlowFloor != 5*time.Second || p.IntervalCap != 2*time.Second || p.NormalRun != 10 || p.RecoverFactor != 0.5 {
+			t.Fatalf("local pace = %+v", p)
 		}
-		// 6 s is slow (> 3 s) but NOT very slow (<= 15 s) and must NOT rest 30 m or stop.
+		for _, d := range []time.Duration{3 * time.Second, 4 * time.Second, 4900 * time.Millisecond, 5 * time.Second} {
+			if v := pc.observe("history", d, now); v.slow || v.verySlow || v.rest != 0 || pc.mult != 1 {
+				t.Fatalf("local call at %v: %+v mult=%v", d, v, pc.mult)
+			}
+		}
 		v1 := pc.observe("history", 6*time.Second, now)
 		if !v1.slow || v1.verySlow || v1.rest != 0 || v1.stop.Code != "" || pc.mult != 2 {
 			t.Fatalf("first 6s local call: %+v mult=%v", v1, pc.mult)
 		}
-		v2 := pc.observe("history", 4*time.Second, now)
+		v2 := pc.observe("history", 6*time.Second, now)
 		if !v2.slow || v2.verySlow || v2.rest != 0 || v2.stop.Code != "" {
-			t.Fatalf("second >3s local call: %+v", v2)
+			t.Fatalf("second >5s local call: %+v", v2)
 		}
-		// Third >3 s slow call among the last 20 triggers a 10-30 s rest and caps intervals at 5 s.
+		// Third >5 s slow call among the last 20 triggers a 10-30 s rest and caps intervals at 2 s.
 		v3 := pc.observe("history", 6*time.Second, now)
 		if !v3.slow || v3.verySlow || v3.stop.Code != "" {
-			t.Fatalf("third >3s local call: %+v", v3)
+			t.Fatalf("third >5s local call: %+v", v3)
 		}
 		if v3.rest < 10*time.Second || v3.rest > 30*time.Second {
 			t.Fatalf("local repeated slow rest = %v, want within [10s, 30s]", v3.rest)
@@ -728,9 +731,22 @@ func TestHistoryLocalSlowBackoffDecoupledFromRemote(t *testing.T) {
 			t.Fatalf("mult = %v, want maxMult %v", pc.mult, pc.maxMult())
 		}
 		for i := 0; i < 100; i++ {
-			if d := pc.interval(false, now); d > 5*time.Second || d < time.Second {
-				t.Fatalf("local slowest interval = %v, want within [1s, 5s]", d)
+			if d := pc.interval(false, now); d > 2*time.Second || d < 720*time.Millisecond {
+				t.Fatalf("local slowest interval = %v, want within [720ms, 2s]", d)
 			}
+		}
+		want := pc.maxMult()
+		for i := 1; i <= 40; i++ {
+			pc.observe("history", 150*time.Millisecond, now)
+			if i%10 == 0 {
+				want = max(1, want*0.5)
+			}
+			if pc.mult != want {
+				t.Fatalf("after %d normal calls mult = %v, want %v", i, pc.mult, want)
+			}
+		}
+		if pc.mult != 1 {
+			t.Fatalf("local recovery incomplete: mult = %v", pc.mult)
 		}
 	})
 
@@ -760,6 +776,10 @@ func TestHistoryLocalSlowBackoffDecoupledFromRemote(t *testing.T) {
 		for _, prof := range []string{historyProfileCareful, historyProfileStandard} {
 			t.Run(prof, func(t *testing.T) {
 				pc := newHistoryPacer(historyProfile(prof), mrand.New(mrand.NewPCG(15, 16)), zone, now, time.Time{})
+				if p := pc.pace; p.SlowFloor != 2*time.Second || p.VerySlow != 5*time.Second || p.IntervalCap != time.Minute ||
+					p.NormalRun != 50 || p.RecoverFactor != 0.8 {
+					t.Fatalf("remote pace = %+v", p)
+				}
 				v1 := pc.observe("history", 6*time.Second, now)
 				if !v1.verySlow || v1.rest != 30*time.Minute || v1.stop.Code != "" {
 					t.Fatalf("%s first 6s call: %+v", prof, v1)
@@ -772,6 +792,15 @@ func TestHistoryLocalSlowBackoffDecoupledFromRemote(t *testing.T) {
 					t.Fatalf("%s second 6s call = %+v, want very_slow_twice minutes=30", prof, v2)
 				}
 			})
+		}
+	})
+
+	t.Run("recovery_defaults_preserve_disabled_watch", func(t *testing.T) {
+		for _, factor := range []float64{0, -1, 1, 2} {
+			p := normalizeHistoryPace(historyPace{SlowFloor: time.Second, RecoverFactor: factor})
+			if p.NormalRun != 50 || p.RecoverFactor != 0.8 || p.VerySlowWatch != 0 {
+				t.Fatalf("normalized pace = %+v", p)
+			}
 		}
 	})
 
@@ -798,7 +827,7 @@ func TestHistoryLocalSlowBackoffDecoupledFromRemote(t *testing.T) {
 		if pc.maxMult() != 1 {
 			t.Fatalf("large slow_factor maxMult = %v, want 1", pc.maxMult())
 		}
-		// Base interval is [4, 11] s (> 5 s cap), so explicit SlowFactor must not be shrunk below its base range.
+		// Base interval is [4, 11] s (> 2 s cap), so explicit SlowFactor must not be shrunk below its base range.
 		for i := 0; i < 50; i++ {
 			if d := pc.interval(false, now); d < 4*time.Second || d > 11*time.Second+time.Millisecond {
 				t.Fatalf("large slow_factor interval = %v, want within [4s, 11s]", d)

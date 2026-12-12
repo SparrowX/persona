@@ -125,7 +125,9 @@ export function resolveSettingsV2Route(
   const anchor = /^[A-Za-z0-9_-]+$/.test(fragment) ? fragment : undefined;
 
   if (tab === "hub") {
-    if (query.get("page") === "recovery") return anchor ? { ...RECOVERY, anchor } : RECOVERY;
+    if (pathname === "/settings/hub/recovery" || query.get("page") === "recovery") {
+      return anchor ? { ...RECOVERY, anchor } : RECOVERY;
+    }
     if (anchor === "mirrors" || (!hash && query.has("manager"))) return { category: "integrations", anchor: "mirrors" };
   }
 

@@ -3,6 +3,7 @@ package kbhistory
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +13,64 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+type backupAwareHistory struct {
+	*fakeHistory
+	data   string
+	latest []assistantwire.ArchiveSource
+	err    error
+}
+
+func (f *backupAwareHistory) Archives(ctx context.Context) ([]assistantwire.ArchiveSource, error) {
+	files, err := filepath.Glob(filepath.Join(historyBackupDir(f.data), "kb-*.tar.gz"))
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return f.fakeHistory.Archives(ctx)
+	}
+	return f.latest, f.err
+}
+
+func TestLocalAnchorSeedRefreshAfterBackup(t *testing.T) {
+	before := assistantwire.ArchiveSource{ID: testSource, History: true, HistoryAnchors: true, HistoryFill: "local"}
+	after := before
+	after.HistoryLocalAnchors = true
+	for _, tc := range []struct {
+		name    string
+		initial assistantwire.ArchiveSource
+		latest  []assistantwire.ArchiveSource
+		err     error
+	}{
+		{"added", before, []assistantwire.ArchiveSource{after}, nil},
+		{"unavailable", after, nil, errors.New("archive lookup failed")},
+		{"missing", after, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &fakeHistory{
+				info:  tc.initial,
+				chats: []connectorwire.HistoryChat{{ID: "g", Kind: "group"}},
+			}
+			ht := newHistoryTest(t, src)
+			ht.d.src = &backupAwareHistory{src, ht.data, tc.latest, tc.err}
+			ht.selection(func(s *kb.Selection) {
+				s.History = map[string]kb.HistorySelection{testSource: {BackDays: intPtr(3), Messages: historyMessages(t, intPtr(2), intPtr(0), false)}}
+			})
+			ht.plan(true, nil)
+			seeds := 0
+			src.anchorHook = func(q connectorwire.HistoryAnchorsQuery) (connectorwire.HistoryAnchors, error, bool) {
+				if q.Fill == "local" {
+					seeds++
+				}
+				return connectorwire.HistoryAnchors{Fill: q.Fill}, nil, true
+			}
+			ht.run()
+			if seeds != 1 {
+				t.Fatalf("local seed calls = %d, want 1", seeds)
+			}
+		})
+	}
+}
 
 // TestLocalAnchorSeedFastPaginationUnlocksPersonalChatsAndRemoteCompletes verifies that when a source declares
 // HistoryLocalAnchors and reports HistoryFill=="local":

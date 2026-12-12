@@ -322,6 +322,8 @@ struct CollaborationRoleDetails: View {
 struct CollaborationTraceRow: View {
     var collaboration: CollaborationCall
     var parent: SessionKey
+    /// Its place among the open work line's steps: the first one rounds the card's top, later ones draw the hairline.
+    var first: Bool
     @Environment(AppModel.self) private var model
     @Environment(\.taskIndex) private var tasks
     @Environment(\.subagentsByCall) private var agents
@@ -370,6 +372,7 @@ struct CollaborationTraceRow: View {
         .task(id: collaboration.handle) {
             if model.modelRoles.catalog == nil, model.collaborationRolesEnabled { await model.modelRoles.load() }
         }
+        .workStepSlice(WorkStepSlice(first: first))
     }
 }
 

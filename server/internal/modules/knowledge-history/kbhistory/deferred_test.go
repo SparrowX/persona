@@ -164,7 +164,7 @@ func TestHistoryLocalPaceProfile(t *testing.T) {
 	if p.Profile != historyProfileLocal || p.Interval != (assistantwire.KBRange{0.08, 0.22}) || p.Skew != 1.5 ||
 		p.Batch != (assistantwire.KBRange{500, 1000}) || p.Rest != (assistantwire.KBRange{0.05, 0.15}) ||
 		p.LongRestEvery[1] != 0 || p.QuietPerDay[1] != 0 || p.PageLimit != historyLocalPageLimit ||
-		p.IntervalCap != 5*time.Second || p.SlowFloor != 3*time.Second || p.VerySlow != 15*time.Second ||
+		p.IntervalCap != 2*time.Second || p.SlowFloor != 5*time.Second || p.VerySlow != 15*time.Second ||
 		p.SlowRest != (assistantwire.KBRange{10, 30}) || p.VerySlowRest != 30*time.Second || p.VerySlowWatch != 0 {
 		t.Fatalf("local pace %+v", p)
 	}
@@ -182,7 +182,7 @@ func TestHistoryLocalPaceProfile(t *testing.T) {
 	lp := localPaceFor(src)
 	if lp.Profile != historyProfileLocal || lp.Interval != (assistantwire.KBRange{0.16, 0.44}) ||
 		lp.Rest != (assistantwire.KBRange{0.1, 0.3}) || lp.QuietPerDay[1] != 0 || lp.PageLimit != 40 ||
-		lp.IntervalCap != 5*time.Second || lp.SlowFloor != 3*time.Second || lp.VerySlow != 15*time.Second ||
+		lp.IntervalCap != 2*time.Second || lp.SlowFloor != 5*time.Second || lp.VerySlow != 15*time.Second ||
 		lp.SlowRest != (assistantwire.KBRange{10, 30}) || lp.VerySlowRest != 30*time.Second || lp.VerySlowWatch != 0 {
 		t.Fatalf("local pace under careful remote config %+v", lp)
 	}

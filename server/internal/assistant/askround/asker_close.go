@@ -183,7 +183,14 @@ func AnswerMessageFor(todoID string, questions []string, askedAt, deadline time.
 	if defaulted {
 		m.Defaulted, m.Deadline = true, deadline.In(loc).Format("01-02 15:04")
 	}
-	return RenderAnswer(m, questions, choices, func(s string) string { return s })
+	return RenderAnswer(m, questions, choices, contextText)
+}
+
+// contextText is s as an answer's body reads it: trimmed, its context-block tags escaped (prompts.ContextBody), each
+// line after the first indented under the item it belongs to. The root's answer messages always read so, so a choice
+// or a reason carrying a context tag or a line break cannot end the block it sits in.
+func contextText(s string) string {
+	return strings.ReplaceAll(strings.TrimSpace(prompts.ContextBody(s)), "\n", "\n      ")
 }
 
 // SnapshotLine is what the live snapshot says of one question to-do: what was asked, clipped, the to-do, when it was
@@ -274,6 +281,12 @@ func FinishAskerClose(ctx context.Context, h AskerCloseHost, id, title string, d
 		return "", true, editErr
 	case closedHere && !decidedNow:
 		h.MarkAskerClosed(bg, id)
+		// A decision committed between the read above and the mark must still go (#18759): read once more; a claim that
+		// already took it keeps this from sending it twice.
+		if d, ok, err := LastUndeliveredDecision(bg, h, id); err == nil && ok {
+			h.RelayDecision(bg, d, title)
+			return AskerDecisionNote, true, editErr
+		}
 		return AskerCloseNote, true, editErr
 	case decidedNow:
 		// the owner decided while the claim held: their answer goes, not the asker's close
@@ -314,7 +327,7 @@ func SnapshotLines(list []AskTodo, loc *time.Location, now time.Time, max int, o
 			continue // over, or its answer is on its way (the to-do closes once it went)
 		}
 		out = append(out, SnapshotLine(a.TodoID, a.Questions, a.AskedAt, loc, a.MachineID, a.SessionID, a.AskerClosedAt,
-			Irreversible(a.Deadline, a.Reversible, a.CardSource), userSince(a)))
+			a.Confirmed(), userSince(a)))
 	}
 	slices.SortStableFunc(out, func(x, y prompts.SnapshotAsked) int { return x.At.Compare(y.At) })
 	if len(out) > max {
@@ -340,7 +353,7 @@ func PlanFromHost(ctx context.Context, h AskerCloseHost, machine, self, id strin
 	}
 	close, decide = PlanAskerClose(machine, self, a.MachineID, a.SessionID,
 		a.AnsweredAt, a.DroppedAt, a.AskerClosedAt, decisions)
-	return close, Irreversible(a.Deadline, a.Reversible, a.CardSource), decide, nil
+	return close, a.Confirmed(), decide, nil
 }
 
 // AnswerTo is AnswerMessageFor for the record a (its questions and times), loc being where its message is read: the

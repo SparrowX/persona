@@ -230,5 +230,6 @@
   "switch_skip_inheritor": "已跳过，以免跟随这个默认设置的「{use}」无法运行。",
   "err_direction_pin_lead": "只有方向主管对话可以固定模型。",
   "err_direction_pin_provider": "请选择这台服务器认识的 Agent 启动器，以及它能运行的模型和思考档位。",
-  "switch_skip_pinned_direction": "这位方向主管固定了自己的模型。"
+  "switch_skip_pinned_direction": "这位方向主管固定了自己的模型。",
+  "switch_skip_pinned_conversation": "这个对话固定了自己的模型。"
 }

@@ -48,7 +48,8 @@ test("typecheck and every tsc and vite step of the builds go through the launche
     for (const step of steps.filter((s) => /^(tsc|vite)\b/.test(s) || s.includes("heap.mjs"))) {
       assert.match(step, /^node scripts\/heap\.mjs (tsc|vite) /, `${name}: ${step}`);
     }
-    assert.equal(steps[0], "node scripts/typecheck.mjs", `${name} type-checks first`);
+    const typecheck = name === "build:development" ? `${scripts.typecheck} --src-only` : scripts.typecheck;
+    assert.equal(steps[0], typecheck, `${name} type-checks first`);
     assert.doesNotMatch(scripts[name], /NODE_OPTIONS|max-old-space-size/, `${name} sets no cap of its own`);
   }
 });

@@ -1965,7 +1965,7 @@ struct ChatView: View {
         case .workStep(let group, let item, let first):
             Group {
                 if let collaboration = line.collaborationTrace {
-                    CollaborationTraceRow(collaboration: collaboration, parent: shownKey)
+                    CollaborationTraceRow(collaboration: collaboration, parent: shownKey, first: first)
                 } else {
                     WorkStepView(item: item, first: first, plan: line.plan).equatable()
                 }
@@ -9682,9 +9682,7 @@ struct WorkStepView: View, Equatable {
                     .padding(.vertical, WorkCardSlice.timeline ? Theme.Space.s : Theme.Space.m)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { WorkCardSlice(top: first, bottom: false) }
-        .overlay(alignment: .top) { if !first { WorkCardSlice.separator } }
+        .workStepSlice(WorkStepSlice(first: first))
     }
 }
 
@@ -9775,6 +9773,25 @@ struct WorkStepView: View, Equatable {
         }
         handlers.openLink(url)
         return .handled
+    }
+}
+
+/// The card slice around one step of an open work line: only the first step rounds the top, and each later step draws
+/// the hairline in the gap above it. Ordinary steps and a role's dispatch trace row share it so the expanded card has no
+/// surface gap between them.
+nonisolated struct WorkStepSlice: Equatable, Sendable {
+    var first: Bool
+    var top: Bool { first }
+    var bottom: Bool { false }
+    var separator: Bool { !first }
+}
+
+extension View {
+    /// Draws `slice`'s card edges with the same timeline/AppStyle decision as `WorkCardSlice`.
+    func workStepSlice(_ slice: WorkStepSlice) -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .background { WorkCardSlice(top: slice.top, bottom: slice.bottom) }
+            .overlay(alignment: .top) { if slice.separator { WorkCardSlice.separator } }
     }
 }
 

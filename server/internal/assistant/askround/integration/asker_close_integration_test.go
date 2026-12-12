@@ -248,27 +248,49 @@ func TestAskTodoReopenedAfterTheAskersCloseIsTheOwnersAgain(t *testing.T) {
 	}
 }
 
-// A decision the owner recorded but that never went (its relay failed; while a claim held it, or because the asking
-// conversation could not be reached) is relayed instead of the asker's close: the close claims and closes the to-do,
-// and the result says the owner's answer comes as a new message. Without it the to-do would be closed as dropped and
-// the owner's decision lost (askTodoDecided stops at a done to-do).
+// A decision the owner recorded but that never went (its relay failed because the asking conversation could not be
+// reached) is relayed instead of the asker's close, not lost: the close claims, closes the to-do, and the owner's
+// answer arrives in the conversation with the result saying so. Without the fix the to-do closed as dropped and the
+// decision stayed in the ledger forever (askTodoDecided stops at a done to-do).
 func TestAskTodoWaitingDecisionGoesInsteadOfTheAskerClose(t *testing.T) {
 	e := newAskerDBEnv(t)
 	id := e.askTodoOf(askTodoArgs)
-	// The asking conversation is gone and there is no main conversation: the recorded decision cannot be relayed, so it
+	// The asking conversation is gone and there is no main conversation: the recorded decision cannot be relayed and
 	// waits in the ledger.
 	e.hub.dropSession("c1x1x1")
+	relayAttempts := e.hub.sessionGets("c1x1x1")
 	e.mustApp(http.MethodPost, "/api/v1/todos/"+id+"/decisions", `{"question":"Merge the release PR now?","choice":"Wait"}`)
-	waitFor(t, "the decision recorded", func() bool {
-		w := e.app(http.MethodGet, "/api/v1/todos/"+id+"/decisions", "")
-		return w.Code == http.StatusOK && strings.Contains(w.Body.String(), "Wait")
+	waitFor(t, "the decision's relay attempted", func() bool { return e.hub.sessionGets("c1x1x1") > relayAttempts })
+	// The conversation is back; the close must relay the decision it finds waiting (retrying while a claim the failed
+	// relay left settles).
+	e.hub.restoreSession(proto.Session{SessionID: "c1x1x1", MachineID: "server", Title: "Release chat", Assistant: true, Status: proto.StatusIdle})
+	var res string
+	waitFor(t, "the close takes the question", func() bool {
+		res = e.closeTodo("c1x1x1", id)
+		return !strings.Contains(res, "Nothing changed")
 	})
-	// Its own claim is given back once the relay failed; the close below takes it.
-	time.Sleep(200 * time.Millisecond) // sleep-ok: the failed relay settles the claim in the background
-	if res := e.closeTodo("c1x1x1", id); !strings.Contains(res, "the owner decided meanwhile") {
+	if !strings.Contains(res, "the owner decided meanwhile") {
 		t.Fatalf("the waiting decision did not go instead of the close: %q", res)
+	}
+	waitFor(t, "the owner's answer in the conversation", func() bool { return strings.Contains(strings.Join(e.hub.told("c1x1x1"), "\n"), "Wait") })
+	if got := strings.Join(e.hub.told("c1x1x1"), "\n"); strings.Contains(got, "没有在待办里给答案") {
+		t.Fatalf("the asker was told its question was dropped: %q", got)
 	}
 	if e.todoOpen(id) {
 		t.Fatal("the to-do is still open")
 	}
+}
+
+// A decision recorded AFTER the asking conversation closed its question still reaches it: the close keeps the ledger
+// read by the decision loop from being stranded on a done to-do (#18759's reconciliation).
+func TestAskTodoDecisionAfterTheAskerCloseStillGoes(t *testing.T) {
+	e := newAskerDBEnv(t)
+	id := e.askTodoOf(askTodoArgs)
+	if res := e.closeTodo("c1x1x1", id); !strings.Contains(res, `no "dropped" message follows`) {
+		t.Fatalf("asker close: %q", res)
+	}
+	e.mustApp(http.MethodPost, "/api/v1/todos/"+id+"/decisions", `{"question":"Merge the release PR now?","choice":"Merge"}`)
+	waitFor(t, "the owner's late answer in the conversation", func() bool {
+		return strings.Contains(strings.Join(e.hub.told("c1x1x1"), "\n"), "Merge")
+	})
 }

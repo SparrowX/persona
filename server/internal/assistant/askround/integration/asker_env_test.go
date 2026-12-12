@@ -30,6 +30,7 @@ type askerHub struct {
 	sends    []recordedSend
 	cards    chan proto.Interaction
 	seenCard map[string]bool
+	gets     map[string]int // session.get calls by session id
 }
 
 type recordedSend struct {
@@ -42,6 +43,7 @@ func newAskerHub(sessions ...proto.Session) *askerHub {
 		sessions: map[string][]proto.Session{"server": sessions},
 		cards:    make(chan proto.Interaction, 16),
 		seenCard: map[string]bool{},
+		gets:     map[string]int{},
 	}
 }
 
@@ -60,6 +62,7 @@ func (h *askerHub) DeviceCall(_ context.Context, call assistant.DeviceCall) (jso
 			SessionID string `json:"session_id"`
 		}
 		_ = json.Unmarshal(call.Params, &in)
+		h.gets[in.SessionID]++
 		for _, s := range h.sessions[call.Device] {
 			if s.SessionID == in.SessionID {
 				return json.Marshal(map[string]any{"session": s, "ok": true})
@@ -106,6 +109,20 @@ func (h *askerHub) Snapshot(_ context.Context, snap assistant.Snapshot) (assista
 		}
 	}
 	return assistant.SnapshotResult{}, nil
+}
+
+// sessionGets is how many session.get calls named conversation id, as the relay's target lookup makes.
+func (h *askerHub) sessionGets(id string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gets[id]
+}
+
+// restoreSession puts s back among the machine's sessions, as a conversation that came back.
+func (h *askerHub) restoreSession(s proto.Session) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sessions["server"] = append(h.sessions["server"], s)
 }
 
 // dropSession removes conversation id from the machine's sessions, as a conversation that ended.
@@ -166,13 +183,37 @@ func newAskerEnvOn(t *testing.T, st assistant.Store) *askerEnv {
 		proto.Session{SessionID: "m1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "c1x1x1", MachineID: "server", Title: "Release chat", Assistant: true, Status: proto.StatusIdle},
 	)
+	lg := &testLog{t: t}
+	t.Cleanup(lg.stop)
 	s := assistant.New(assistant.Options{
 		Hub:     hub,
 		Store:   func() assistant.Store { return st },
 		Modules: []modapi.Module{},
-		Logf:    t.Logf,
+		Logf:    lg.logf,
 	})
 	return &askerEnv{t: t, s: s, hub: hub, st: st}
+}
+
+// testLog is t.Logf only while its test runs: the Service's background timers may log after it, and a Logf from
+// another goroutine once the test completed fails the run.
+type testLog struct {
+	t    *testing.T
+	mu   sync.Mutex
+	done bool
+}
+
+func (l *testLog) logf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.done {
+		l.t.Logf(format, args...)
+	}
+}
+
+func (l *testLog) stop() {
+	l.mu.Lock()
+	l.done = true
+	l.mu.Unlock()
 }
 
 // again is a second assistant on the same store, as after a restart.

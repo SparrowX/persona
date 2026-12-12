@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -712,5 +713,33 @@ func TestRecentlyNotifiedEscapedTitlesStayWithinTheBudget(t *testing.T) {
 	got := fitSnapshot(s)
 	if n := utf8.RuneCountInString(got); n > snapshotBudget {
 		t.Fatalf("%d characters", n)
+	}
+}
+
+// The direct prompt profile's main conversation gets the exceptions: what quiet mode held back (read live, as the
+// standard snapshot reads the recently notified list), missed runs and failed starts, and nothing else of those lists.
+func TestDirectSnapshotCarriesTheExceptions(t *testing.T) {
+	s, _ := notifyHub(t)
+	ctx := context.Background()
+	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
+	p := ContextParams{SessionID: "main-0000-0000", MachineID: "server"}
+	if first := s.Context(ctx, p).Text; !s.settings(ctx).directPromptOn() || strings.Contains(first, "没成功的定时任务") || strings.Contains(first, "被静音没响") {
+		t.Fatalf("not the direct profile, or an exception before anything happened:\n%s", first)
+	}
+	for _, held := range []bool{false, true} {
+		s.recordNotification(ctx, notificationEntry{id: fmt.Sprint("ntf_", held), pushLevel: assistantwire.LevelP0,
+			kind: assistantwire.NotificationKindNotifyUser, source: cardNotifyUser, title: fmt.Sprint("held=", held), body: "x",
+			machineID: "server", sessionID: "main-0000-0000", spaceKnown: true, held: held})
+	}
+	s.live.mu.Lock()
+	s.live.snap.Missed, s.live.snap.MissedTotal = []prompts.SnapshotMiss{{At: time.Now(), Label: "Nightly backup", Why: "disk full"}}, 1
+	s.live.snap.OpenTodos = append(s.live.snap.OpenTodos, prompts.SnapshotOpenTodo{ID: "todo_ok", Title: "Started fine"},
+		prompts.SnapshotOpenTodo{ID: "todo_bad", Title: "Rename the photos", Failed: true})
+	s.live.mu.Unlock()
+	got := s.Context(ctx, p).Text
+	for _, want := range []string{`P0 "held=true"`, `Nightly backup 失败了: disk full`, `"Rename the photos" (todo_bad)`} {
+		if !strings.Contains(got, want) || strings.Contains(got, "held=false") || strings.Contains(got, "Started fine") {
+			t.Fatalf("want %q and neither the rung notification nor the started to-do:\n%s", want, got)
+		}
 	}
 }

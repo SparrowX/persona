@@ -467,6 +467,15 @@ import Testing
         // The attempt inside the open fold is drawn as the role's quiet row, not an ordinary tool row.
         let traces = opened.compactMap(\.collaborationTrace)
         #expect(traces.map(\.handle) == ["audit"])
+        // It keeps the place WorkStepView uses for the card slice: only the first step rounds the card's top, so the
+        // trace row draws the hairline above it and fills the same surface as the step before it.
+        let stepLines = opened.compactMap { line -> (first: Bool, trace: String?)? in
+            guard case .workStep(_, _, let first) = line.content else { return nil }
+            return (first, line.collaborationTrace?.handle)
+        }
+        #expect(stepLines.first?.first == true)
+        #expect(stepLines.last?.first == false)
+        #expect(stepLines.last?.trace == "audit")
         #expect(opened.contains { line in
             if case .workStep = line.content { return line.collaborationTrace == nil }
             return false
@@ -515,6 +524,13 @@ import Testing
         spawned.result = item(2, role: "user", kind: .toolResult, text: receipt)
         #expect(CollaborationCall(spawned, handle: "review").displayName(catalog: catalog) == "Night Reviewer")
         #expect(CollaborationCall(spawned, handle: "").receipt?.launch?.presetDisplayName == "Night Reviewer")
+    }
+
+    @Test func workStepSlicesRoundTheTopOnlyOnceAndDrawTheHairlineBetweenSteps() {
+        let opening = WorkStepSlice(first: true)
+        #expect(opening.top && !opening.bottom && !opening.separator)
+        let later = WorkStepSlice(first: false)
+        #expect(!later.top && !later.bottom && later.separator)
     }
 
     @Test func onlyPersonaDispatchCallsWithRoleArgumentsBecomeCollaborationRows() {

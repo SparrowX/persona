@@ -1,4 +1,6 @@
 {
+  "app_too_old": "Update the Persona app to connect to this server.",
+  "hub_too_old": "Update the Persona server to connect with this app.",
   "broadcast_busy": "Work in progress",
   "broadcast_error": "The Persona server couldn't complete the update. Open update settings for details.",
   "broadcast_held": "The Persona server is waiting for a manual review before updating.",

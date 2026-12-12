@@ -616,7 +616,7 @@ export function FileView({
   } else if (kind === "image" && !(typeof f.text === "string" && mode === "source")) {
     body = <ImageView file={f} src={inlineSrc(mid, f, cwd)} fallback={/^image\/hei[cf]/.test(f.mime ?? "") || /\.(heic|heif)$/i.test(f.name) ? fileThumbURL(mid, f.path, cwd, 1024) : undefined} />;
   } else if (kind === "video" || kind === "audio") {
-    body = <MediaView mid={mid} cwd={cwd} file={f} kind={kind} />;
+    body = <MediaView mid={mid} cwd={cwd} requestedPath={path} file={f} kind={kind} />;
   } else if (kind === "pdf") {
     body = <PdfView file={f} src={f.stream ? inlineSrc(mid, f, cwd) : ""} />;
   } else if (kind === "html" && mode === "rendered" && !(doc.next > 0 && !wantAll)) {
@@ -1352,14 +1352,15 @@ export function viewerImage(file: FileContent, src: string, fallback: boolean): 
 }
 
 /** A video or an audio file, playing from file/download by Range (or the old base64 when it is all there). */
-function MediaView({ mid, cwd, file, kind }: { mid: string; cwd?: string; file: FileContent; kind: "video" | "audio" }) {
+function MediaView({ mid, cwd, requestedPath, file, kind }: { mid: string; cwd?: string; requestedPath: string; file: FileContent; kind: "video" | "audio" }) {
   const panel = usePanel();
   const playLinkedVideo = useCallback((video: HTMLVideoElement | null) => {
-    if (video && takeVideoPlayback(panel, mid, file.path)) {
+    // The panel keeps the clicked path, while file.path can have the node's home directory expanded.
+    if (video && takeVideoPlayback(panel, mid, requestedPath)) {
       // A browser may refuse audible playback. Leave the native controls available.
       void video.play().catch(() => {});
     }
-  }, [panel, mid, file.path]);
+  }, [panel, mid, requestedPath]);
   if (!file.stream && file.truncated)
     return <Empty icon="info" title={t("session-files-fileview.hub_too_old_media")} detail={t("session-files-fileview.hub_too_old_media_detail", { size: bytes(file.size) })} />;
   return (
