@@ -490,6 +490,8 @@ func (s *Service) allOwnSettings() []ownSetting {
 			set: s.setSupervisionTriage},
 		s.promptSlimSetting(settings.PromptContextDedupKey, "assistant-settings_tool.change_prompt_context_dedup", getSet,
 			func(v *Settings) **bool { return &v.PromptContextDedup }),
+		s.promptSlimSetting(settings.ScheduleConclusionRelayKey, "assistant-settings_tool.change_schedule_conclusion_relay", getSet,
+			func(v *Settings) **bool { return &v.ScheduleConclusionRelay }),
 		{Setting: settings.ManagerEntry("assistant.auto_supervision_messages", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.autoSupervisionOn(ctx)), nil },
 			set: s.setAutoSupervisionMessages},
@@ -708,9 +710,7 @@ func settingCardTitle(o ownSetting, l i18n.Lang) string {
 func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 	return settings.NewBatchHooks(
 		func(ctx context.Context) context.Context {
-			s.prefs.mu.Lock()
-			s.prefs.at = time.Time{}
-			s.prefs.mu.Unlock()
+			s.prefs.profile.Expire()
 			return models.WithOwnerProfilePlan(ctx)
 		},
 		func(ctx context.Context, action, key string, value json.RawMessage) error {
@@ -1494,7 +1494,7 @@ func (s *Service) promptWorkerSlimOn(ctx context.Context) bool {
 	return s.settings(ctx).promptWorkerSlimOn()
 }
 
-// promptSlimSetting is one of the three prompt-slimming switches. Its effective value is the saved one, or on under
+// promptSlimSetting is one of the three prompt-slimming switches, or another switch of their form. Its effective value is the saved one, or on under
 // autonomous (autonomy.PromptSlimSetting), and get says which. set works on the saved value alone: under autonomous
 // a change is stored even though the effective value stays on, and it takes effect once the tier is guided
 // again. A tier change never rewrites what is saved.
@@ -2360,7 +2360,7 @@ func (s *Service) setTodosV2QuietHours(ctx context.Context, v json.RawMessage) (
 	}
 	next := strings.TrimSpace(*rawPtr)
 	if next != "" {
-		if _, ok := parseTodosV2QuietHours(next); !ok {
+		if _, ok := settings.ParseQuietHours(next); !ok {
 			return nil, errors.New("todos_v2_quiet_hours must be empty or HH:MM-HH:MM (24-hour range with distinct start and end)")
 		}
 	}

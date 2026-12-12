@@ -45,6 +45,7 @@ const SubagentPanel = lazy(() => import("./chat/SessionOverview").then((m) => ({
 const UsagePanel = lazy(() => import("./UsagePopover").then((m) => ({ default: m.UsagePanel })));
 // an Inbox chat item's conversation, beside the item (views/inbox/chat-panel.ts)
 const InboxChatPanel = lazy(() => import("./inbox/InboxChatPanel").then((m) => ({ default: m.InboxChatPanel })));
+const ExtensionConversationPanel = lazy(() => import("./chat/ExtensionConversationPanel"));
 const CardDetailsPanel = lazy(() => import("./chat/CardDetailsPanel").then((m) => ({ default: m.CardDetailsPanel })));
 // a pinned or referenced message opened beside the chat for side-by-side reading (#25420)
 const PinnedMessagePanel = lazy(() => import("./chat/PinnedMessagePanel"));
@@ -360,6 +361,7 @@ export function SidePanelView({
       ref={asideRef}
       id={asideId}
       data-side-panel=""
+      data-panel-kind={panel.kind}
       data-panel-expanded={expanded || undefined}
       aria-label={panelLabel(panel)}
       inert={leaving || undefined}
@@ -514,8 +516,10 @@ function SidePanelBody({
   const activeWidthGenRef = useRef(widthGen);
   const depsRef = useRef(deps);
   const roomRef = useRef(room);
+  const narrowRef = useRef(narrow);
   const canGoBackRef = useRef(canGoBack);
   const readScopeTokenRef = useRef(readOuterScopeToken);
+  const extensionConversationRef = useRef(panel?.kind === "extension-conversation" ? panel.conversation : undefined);
 
   const capturedEpoch = scopeEpoch;
   const capturedScopeToken = outerScopeToken;
@@ -584,10 +588,14 @@ function SidePanelBody({
   useLayoutEffect(() => {
     depsRef.current = deps;
     roomRef.current = room;
+    narrowRef.current = narrow;
     canGoBackRef.current = canGoBack;
     activeWidthGenRef.current = widthGen;
     readScopeTokenRef.current = readOuterScopeToken;
     handleBackRef.current = handleBack;
+    if (panel) {
+      extensionConversationRef.current = panel.kind === "extension-conversation" ? panel.conversation : undefined;
+    }
   });
 
   useLayoutEffect(() => {
@@ -635,7 +643,11 @@ function SidePanelBody({
         || (activeEpochRef.current !== 0 && activeEpochRef.current !== openedEpoch)
       ) return;
       const cur = depsRef.current;
-      const opener = cur?.getOpener ? cur.getOpener() : panelOpener();
+      const convTarget = extensionConversationRef.current?.getReturnTarget();
+      extensionConversationRef.current = undefined;
+      const opener = cur?.getOpener
+        ? cur.getOpener()
+        : (convTarget?.opener?.isConnected ? convTarget.opener : null) ?? panelOpener();
       const phone = cur?.isPhone !== undefined
         ? (typeof cur.isPhone === "function" ? cur.isPhone() : cur.isPhone)
         : mediaMatches(PHONE);
@@ -646,6 +658,9 @@ function SidePanelBody({
           : () => activeComposer()?.focus();
       if (cur?.restoreFocus) cur.restoreFocus(el, opener, fallback);
       else returnFocus(el, opener, fallback);
+      if (narrowRef.current && convTarget?.scroll?.element.isConnected) {
+        convTarget.scroll.element.scrollTop = convTarget.scroll.top;
+      }
     };
   }, [open, scopeEpoch]);
 
@@ -729,7 +744,8 @@ function SidePanelBody({
 
   // the workspace's tabs (#30419): only for the store's panel (not a controlled one), while the Labs trial is on
   const workspace = useWorkspaceRow(deps?.panel !== undefined ? null : drawn);
-  const pageKey = drawn ? (hasScope ? JSON.stringify([scopeEpoch, drawn]) : JSON.stringify(drawn)) : undefined;
+  const target = drawn?.kind === "extension-conversation" ? drawn.conversation.key : drawn;
+  const pageKey = target ? (hasScope ? JSON.stringify([scopeEpoch, target]) : JSON.stringify(target)) : undefined;
   const viewProps: SidePanelViewProps = {
     panel: drawn,
     floating: presence.floating,
@@ -823,6 +839,8 @@ export function SidePanel({ deps }: SidePanelProps = {}) {
 
 function body(p: Panel, onClose: () => void) {
   switch (p.kind) {
+    case "extension-conversation":
+      return <ExtensionConversationPanel key={p.conversation.key} conversation={p.conversation} onClose={onClose} />;
     case "files":
       return <FilesPanel key={directoryPanelKey(p)} mid={p.mid} sid={p.sid} cwd={p.cwd} path={p.path} file={p.file} highlight={p.highlight} kept={p.kept} onClose={onClose} />;
     case "git":

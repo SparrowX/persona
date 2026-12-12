@@ -40,6 +40,7 @@ task/recovery         13   # embeds platform.Base
 task/workspace        13   # embeds platform.Base, platform.Routes
 agentnaming           12   # embeds platform.Base, platform.Routes, platform.SessionLookup
 larkagentmodel        12   # embeds platform.Base
+aside                 11   # embeds platform.Base, platform.Routes
 notifygate            11   # embeds platform.Base
 readiness             11   # embeds platform.Base, platform.Routes
 healthtell            10   # embeds platform.Base, platform.Routes
@@ -50,10 +51,12 @@ searchindex           8    # embeds platform.Base, platform.Routes
 suggestnext           8    # embeds platform.Base
 task/routes           8    # embeds platform.Base, platform.Routes
 infotag               7    # embeds platform.Base, platform.SessionLookup
+missingreply          7    # embeds platform.Base, platform.SessionLookup
 northstar             6    # embeds platform.Base, platform.Routes
 notifylog             6    # embeds platform.Base, platform.Routes
 ownerstyle            6    # embeds platform.Base, platform.Routes
 segmentrotate         6    # embeds nothing
+authrelay             5    # embeds platform.Base
 inboxtranslate        5    # embeds platform.Base, platform.Routes
 task/taskapp          5    # embeds platform.Base
 commandgate           4    # embeds nothing
@@ -66,6 +69,7 @@ todo/categories       4    # embeds platform.Base, platform.Routes
 workouts              4    # embeds platform.Base, platform.Routes
 botmuxowner           3    # embeds platform.Base, platform.Routes
 convattention         3    # embeds platform.Base, platform.SessionLookup
+dictationsocket       3    # embeds nothing
 exttranscribe         3    # embeds platform.Base
 memorymerge           3    # embeds platform.Base
 ownerwords            2    # embeds nothing

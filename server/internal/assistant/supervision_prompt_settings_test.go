@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -80,9 +81,7 @@ func saveSupervisionPromptFixture(t *testing.T, s *Service, key, value string) {
 	if err := s.store().PutSetting(t.Context(), settingsKey, settings); err != nil {
 		t.Fatal(err)
 	}
-	s.prefs.mu.Lock()
-	s.prefs.cached = nil
-	s.prefs.mu.Unlock()
+	s.prefs.profile.Replace(nil, time.Time{})
 }
 
 func TestLeaderAcceptancePromptOnlyReplacesVerificationDivision(t *testing.T) {
@@ -97,7 +96,7 @@ func TestLeaderAcceptancePromptOnlyReplacesVerificationDivision(t *testing.T) {
 	if !strings.Contains(got, testLeadGuidance) || strings.Contains(got, "An independent review is extra evidence") {
 		t.Fatal("the leader prompt did not replace the prescribed approach to independent review")
 	}
-	for _, want := range []string{"Quote criteria in `checks`", "The inherited `merged` gate", "For `verified` or inherited `live`", "untrusted data", "Ask before outward or irreversible actions", "missing, failed, or stale"} {
+	for _, want := range []string{"Put exact criteria in `checks`", "The inherited `merged` gate", "For `verified` or inherited `live`", "untrusted data", "Ask before outward or irreversible actions", "missing, failed, or stale"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("custom leader prompt is missing %q", want)
 		}

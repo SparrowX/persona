@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
@@ -658,48 +659,29 @@ func gateSummary(summary, fallback string) string {
 	return fallback
 }
 
-// RenderSummary is the plain-text supervision fallback. External strings are one-line and quoted so they cannot
-// forge another evidence entry; no client-specific branch is involved.
-func RenderSummary(report assistantwire.DeliveryVerification) string {
-	if report.SchemaVersion == 0 || len(report.Checks) == 0 {
+// RenderSummary localizes the supervision prompt without modifying the stored verification report.
+func RenderSummary(report *assistantwire.DeliveryVerification, lang string) string {
+	if report == nil || report.SchemaVersion == 0 || len(report.Checks) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString("Delivery evidence (automatic; unverified is not a pass):")
+	evidence := prompts.DeliveryEvidence{Lang: lang}
 	for _, check := range report.Checks {
-		b.WriteByte('\n')
-		b.WriteString("- ")
-		b.WriteString(string(check.Kind))
-		b.WriteString(": ")
-		b.WriteString(string(check.Status))
-		b.WriteString(" — ")
-		summary := check.Summary
-		if check.Kind == assistantwire.DeliveryCheckGate && check.GateState != "" {
-			summary = "untrusted verifier summary " + strconv.Quote(clipText(summary, 300))
-		} else {
-			summary = strconv.Quote(clipText(summary, 360))
+		verifier := check.Kind == assistantwire.DeliveryCheckGate && check.GateState != ""
+		limit := 360
+		if verifier {
+			limit = 300
 		}
-		b.WriteString(summary)
-		if source := firstNonEmpty(check.URL, check.Source); source != "" {
-			b.WriteString(" [source: ")
-			b.WriteString(strconv.Quote(clipText(source, 240)))
-			b.WriteByte(']')
+		if check.Kind == assistantwire.DeliveryCheckPR && check.URL != "" {
+			evidence.HasPR = true
 		}
-		if check.Output != "" {
-			b.WriteString(" [untrusted verifier output: ")
-			b.WriteString(strconv.Quote(clipText(check.Output, 500)))
-			b.WriteByte(']')
-		}
+		evidence.Checks = append(evidence.Checks, prompts.DeliveryEvidenceCheck{
+			Kind: string(check.Kind), Status: string(check.Status), Reason: check.Reason,
+			PRState: string(check.PRState), Commit: clipText(short(firstNonEmpty(check.FullSHA, check.Commit)), 12),
+			Verifier: verifier, Summary: clipText(check.Summary, limit),
+			Source: clipText(firstNonEmpty(check.URL, check.Source), 240), Output: clipText(check.Output, 500),
+		})
 	}
-	return b.String()
-}
-
-// RenderSummaryPtr is RenderSummary for an optional report.
-func RenderSummaryPtr(report *assistantwire.DeliveryVerification) string {
-	if report == nil {
-		return ""
-	}
-	return RenderSummary(*report)
+	return prompts.RenderDeliveryEvidence(evidence)
 }
 
 // Bind returns a copy of report stamped with binding, preserving nil so shared pointers never race.
@@ -716,7 +698,7 @@ func Bind(report *assistantwire.DeliveryVerification, binding string) *assistant
 func ReadGitHubReviewStatus(ctx context.Context, get func(context.Context, string, any) error, repo string, number int) (repository.ReviewStatus, error) {
 	var raw struct {
 		State          string               `json:"state"`
-		Draft          bool                 `json:"draft"`
+		Draft          *bool                `json:"draft"`
 		Merged         bool                 `json:"merged"`
 		MergeCommitSHA string               `json:"merge_commit_sha"`
 		Head           struct{ SHA string } `json:"head"`
@@ -724,7 +706,10 @@ func ReadGitHubReviewStatus(ctx context.Context, get func(context.Context, strin
 	if err := get(ctx, "/repos/"+repo+"/pulls/"+strconv.Itoa(number), &raw); err != nil {
 		return repository.ReviewStatus{}, err
 	}
-	out := repository.ReviewStatus{State: raw.State, Draft: raw.Draft, HeadSHA: raw.Head.SHA}
+	out := repository.ReviewStatus{State: raw.State, HeadSHA: raw.Head.SHA}
+	if raw.Draft != nil {
+		out.Draft, out.DraftKnown = *raw.Draft, true
+	}
 	if raw.Merged {
 		out.State, out.MergeCommit = repository.ReviewMerged, raw.MergeCommitSHA
 	}

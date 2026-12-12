@@ -5,6 +5,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { todoID } from "../lib/ids-wire";
+import type { TodoBoardProjection } from "../lib/todo-board-wire";
 import { seedAgentsDisplay } from "../lib/agents-display";
 const v2TreeLoaded = vi.hoisted(() => vi.fn());
 vi.mock("../features/tasks/board-sidebar-tree", async (load) => {
@@ -18,7 +20,7 @@ vi.hoisted(() => {
 });
 import { t } from "../i18n";
 import { filterAgentList, resetAgentListFilters } from "../lib/agent-list-filters";
-import { connect, getState, patchAssistant, refresh, reset, upsertSession } from "../lib/store";
+import { connect, getState, refresh, refreshTodos, reset, upsertSession } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
 import { Icon, type IconName } from "../ui/icons";
@@ -135,23 +137,39 @@ afterEach(() => {
 });
 
 describe("按待办 before the todos have loaded", () => {
-  it("loads the v2 sidebar chunk only when the Lab and By to-do are both active", async () => {
+  it("loads the projected sidebar only when a board is available and By to-do is active", async () => {
     vi.stubGlobal("fetch", hub(() => json({ todos: [todo] })));
     await refresh();
-    Object.assign(getState(), { assistant: { machine_id: "mac", conversations: [], todos_v2: false } });
+    Object.assign(getState(), { assistant: { machine_id: "mac", conversations: [] } });
     await render();
     expect(await checked()).toBe("按待办");
     expect(v2TreeLoaded).not.toHaveBeenCalled();
 
     await choose("按机器");
     expect(await checked()).toBe("按机器");
-    await act(async () => patchAssistant({ todos_v2: true }));
+    const board: TodoBoardProjection = {
+      status_groups: [],
+      direction_groups: [],
+      sidebar_tree: [{
+        todo_id: todoID(todo.id), section: "in_progress", item_type: "task", folded_count: 0, needs_you_count: 0, active_count: 1,
+      }],
+      counts: {
+        needs_you: 0, can_wait: 0, in_progress: 1, pending_review: 0, waiting: 0,
+        todo: 0, someday: 0, done: 0, cancelled: 0, open_total: 1,
+      },
+    };
+    vi.stubGlobal("fetch", hub(() => json({ todos: [todo], board })));
+    await act(async () => refreshTodos());
+    expect(getState().todoBoard).toEqual(board);
     await flush();
     expect(v2TreeLoaded).not.toHaveBeenCalled();
 
     await choose("按待办");
+    await vi.waitFor(async () => {
+      await flush();
+      expect(agentsBlock().querySelector('[data-tree-branch="todo:td1"]')).not.toBeNull();
+    });
     expect(v2TreeLoaded).toHaveBeenCalledTimes(1);
-    expect(agentsBlock().querySelector('[data-tree-branch="todo:td1"]')).not.toBeNull();
   });
 
   it("says 加载中… until GET /todos answers, then draws the agent under its todo, never under 没挂待办的 first", async () => {

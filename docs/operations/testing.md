@@ -275,8 +275,8 @@ A maintainer-approved `gh run rerun --failed` runs the original commit; it canno
 Deliberate boundaries: web `compatibility.live.test.ts` needs an isolated live hub/token and explicitly skips its one probe without them.
 The offline web tests still run completely. Apple explicitly excludes five fixture/watchdog-dependent iOS cases (`OldHubCompatibilityIntegrationTests`,
 `NotificationServiceTests/opensWhatTheRelayDelivered`, `VideoFileTests/nativeVideoPlaysSeeksAndCleansUp`,
-`VideoFileResourceTests/realHTTPReadsMiddleTailAndRejectsChangedRevision`, `AssistantHTMLSecurityTests/aRealInfiniteLoopCanBeDiscardedWithoutBlockingANewCard`)
-and five `ExtensionStreamSnapshotTests` Mac cases needing a live extension/hub pair. Apple result parsing rejects any unexpected skip and
+`VideoFileResourceTests/realHTTPReadsMiddleTailAndRejectsChangedRevision`, `AssistantHTMLSecurityTests/aRealInfiniteLoopCanBeDiscardedWithoutBlockingANewCard`).
+Apple result parsing rejects any unexpected skip and
 requires the four design-system suites. PersonaSSH's native package integration tests run before the app builds, using a temporary
 loopback SSH server and mock hub; their failure fails the lane. UI suites, visionOS and Persona Link remain outside this lane.
 Full simulator screenshots, device/instrumentation/UI suites, real Agent/phone integrations, release entitlements,
@@ -542,9 +542,10 @@ compiles them.
 //go:build !assistant_shard || assistant_todo
 ```
 
-A build without tags (CI, the pre-merge run, gopls, `go vet`, a plain `go test`) compiles every file, as before. A
-change that only touches one cluster's tests can compile the package's sources, the untagged tests and that
-cluster's tests only; the tag to use is on the first line of the test file being changed:
+A build without tags (the pre-merge run, gopls, the default `go vet ./...` build and a plain `go test`) compiles every
+file, as before. The hosted managers, affected and core-only test shards instead compile the root package in tag
+groups, described below. A change that only touches one cluster's tests can compile the package's sources, the
+untagged tests and that cluster's tests only; the tag to use is on the first line of the test file being changed:
 
 ```sh
 cd server
@@ -559,9 +560,25 @@ Fuzz and Example functions, and accepts only the clusters above in that form (af
 prefix: `workspace_`, `decision_` and `plan_` files are todo tests, and some prefixes (`agent_`, `owner_`) are
 split between clusters. For a new test file, copy the tag of the existing test files that share the longest name
 prefix with it, or leave it untagged: every shard then compiles it, slower but complete. A shard build that fails because a test uses a helper from another
-cluster's file fails loudly at compile time; move the helper into that cluster's testkit file. CI compiles no shard,
-so `TestAssistantShardRefs` (`server/internal/archguard/assistant_shard_refs_test.go`) finds such a use from the
-source with go/parser, in well under a second: an untagged test file, or one of cluster X, that names a function,
+cluster's file fails loudly at compile time; move the helper into that cluster's testkit file.
+
+Hosted CI compiles six groups in sequence. Group 0 uses `-tags assistant_shard` and runs the untagged tests.
+Compile measurements confirmed the split of the fourteen clusters into five tagged groups. Groups 1–5 each add a set of
+`assistant_<cluster>` tags and run only the test names in that listing that were not in group 0, so untagged tests
+run once and the exact `-run` sets are disjoint. `scripts/test/go_partitions.py` parses `assistantShardClusters` and
+requires the configured groups to contain every cluster exactly once; a missing, extra or repeated cluster stops the
+shard with an error instead of silently falling back to a full-package compile. The total partition budget is
+divided among the non-empty groups in proportion to their effective test counts, after reserving the partitions
+needed to keep each exact `-run` list below the per-argument size limit. In a non-race run this total never exceeds
+the previous assistant partition count at the same CPU count. In `-race` mode an implicit budget below the number
+of non-empty groups is raised to that group and argument-size minimum because each tag group is a separate test
+binary; `--max-procs` still bounds concurrent test processes. An explicit partition budget and non-race runs remain
+fail-closed. Existing `-tags` values, including `persona_core_only` supplied
+through `GOFLAGS`, are merged with the group tags rather than replaced. Tagged test files must not declare
+`func init()` or `func TestMain()`; a Python static guard in `scripts/ci/test_shards.py` checks that as well.
+`TestAssistantShardRefs` (`server/internal/archguard/assistant_shard_refs_test.go`) still checks every file from
+source with go/parser in check-fast, independently of the tags a test lane compiles: an untagged test file, or one
+of cluster X, that names a function,
 type, variable, constant, or unexported field or method only test files of other clusters declare. One mistake
 does not fail to compile: an exported method that a tagged file declares on a type every shard compiles (the fake store
 `memStore`, a source type, another cluster's type). The code type-asserts the store to optional interfaces at run
@@ -1051,6 +1068,20 @@ live Persona home. A supplied controlled candidate must include the drill fixtur
 standalone Manager origin routing used by `plain-packages`. With `--scenario all`,
 the supplied candidate is used for the controlled scenarios and the normal candidate is built from the checkout.
 
+Client admission is opt-in, separate from `all`. Fetch `v0.16.0`, run `npm ci` in `web/`, and install Playwright
+Chromium or point `CHROME_BIN` at its executable in a dedicated browser installation. Run:
+
+```sh
+python3 scripts/test/upgrade_cutover_drill.py --scenario client-compat --from-bin "$V016_PERSONAD"
+```
+
+Omit `--from-bin` to build the previous release from the tag. The bridge uses the checkout's zero client floor;
+the candidate changes only that constant to 2 through a Go overlay. Both publish and verify their own manifests.
+The offline Web development build uses cached binaries and Web assets instead of fetching source or packages;
+the Hub's publisher, candidate export, admission and required backup still run. A Chromium tab stays open across
+the switch. The drill waits for the real 15-minute confirmation expiry and a separate Watchdog timeout. Allow
+about half an hour in addition to uncached builds. Do not pass `--to-bin` for this scenario.
+
 Record the JSON phase timings, assertions and final `PASS` in the PR's Verification section. `FAIL` exits with a
 nonzero status. Files and processes are cleaned up at exit, including on interruption and timeout. With
 `--keep-on-fail`, a failed run retains its private temporary files for diagnosis. Run the full drill explicitly
@@ -1261,6 +1292,7 @@ xcrun simctl launch --terminate-running-process $SIM <bundle id> \
 - Temporary-code pairing (#2766): `MOCK_PAIR_TOKEN=jp_…` behaves like `personad hub pair`: usable everywhere before `POST /api/v1/auth/tokens` exchange, then for `MOCK_PAIR_GRACE` seconds (default 10 instead of hub's 2 minutes); a second exchange returns 401. Exchanged device tokens (`jd_mock_<n>`) remain valid; every 401 logs a line. Paired sockets close after grace like hub; `ws open host=… token=…` identifies handshake tokens. `MOCK_PAIR_TRADE_DELAY=<seconds>` delays exchange, `MOCK_PAIR_DROP=<seconds>` drops the first temporary-token socket once. Add `MOCK_HUB_NAME` and `MOCK_MESH_PEERS` with `center: true`, address `http://localhost:<port>`, to reconnect through the group's center (another address). `-openWelcome YES -openPairLink 'persona://pair?url=http://127.0.0.1:<port>&token=jp_…'` pairs like scanning (`-pairURL` doesn't exchange device tokens; `simctl openurl` prompts system confirmation); `-openPairLinkTimes 2` processes it again after a few seconds. Correct only if no 401 after grace and title isn't "Connecting…".
 - Cloudflare Access (#3502): `MOCK_CF_ACCESS=<client id>:<client secret>` puts the mock behind Access: `/api/` requests without those two `CF-Access-Client-*` headers get a `302` to an Access login, wrong ones Access's HTML `403` (each logged). iOS: `-seedCloudflareAccess id:secret` gives the first `-pairURL` hub that token (`-` clears it), `-openCloudflareAccess YES` opens Settings › hub › Cloudflare Access; on the pairing sheet (`-openWelcome YES -openPairSheet other`) `-showPairAccess YES` opens the Cloudflare Access fields (filled from `-seedCloudflareAccess`), and `-showPairAccess '<pairing link>'` also pairs at once, showing the Access error when the token is missing or wrong.
 - Browser (docs/plans/plan-ego-browser.md): `MOCK_BROWSER=missing|setup|ready` enables `ego` and MacBook (not installed / installed without first setup / ready, analytics on; `MOCK_BROWSER_ANALYTICS=off` disables analytics); Mac Studio disabled/uninstalled. "Install ego lite" / "Open ego lite" advance every `MOCK_COMPUTER_STEP` seconds. With `MOCK_EXTENSIONS=1`, list includes "Browser (ego lite)" (`-tab settings -openExtension ego`).
+- Auto-allow rules (#30587, `docs/protocol/protocol.md` "Auto-allow rules"): `MOCK_AUTO_ALLOW=1` adds an extension write's card to the main conversation offering the hub's "always allow" choices (`auto_allow_options`); with `MOCK_SENT=1` the mock also serves `GET` / `DELETE /api/v1/connectors/sent/auto-allow-rules` with two made-up rules (`GET /mock/sent?mode=1` puts them back), for Settings › Records sent as you.
 - Phone control (docs/extensions/iphone.md): `MOCK_IPHONE=one|several|none|pair|off` turns on the extension `iphone` with MacBook switched on. Each Mac lists the iPhones it reaches. `one`: one of them is this simulator, matched on `MOCK_IPHONE_MODEL` (`xcrun simctl getenv <udid> SIMULATOR_MODEL_IDENTIFIER`, default `iPhone18,1`) and `MOCK_IPHONE_IOS` (the runtime's version, default `26.1`); `several`: two look alike and the user picks; `none`: none is this iPhone; `pair`: this iPhone is plugged into MacBook but not paired yet, and Pair runs through Trust to paired in `2 × MOCK_COMPUTER_STEP` seconds; `off`: the extension is off, so no section appears anywhere. `MOCK_IPHONE_CONSENT=1` starts with this iPhone consented; `MOCK_IPHONE_ASK=1` adds an `iphone_do` approval card to Persona's main conversation (`-openSession server/b2e4d6f8-0000-4000-8000-000000000001`). The computer page's section: `-tab settings -openMachines YES -openMachineDetail macbook`; This iPhone's: `-tab settings -openConnectorDevice YES`. Unit tests: `IPhoneControlTests`. The guided setup (#8199): `MOCK_IPHONE=setup MOCK_EXTENSIONS=1` starts from nothing:
   - the extension off, listed as a built-in;
   - MacBook without the bridge (Install takes 2 steps);
@@ -1859,7 +1891,7 @@ Send/terminal-dialog safety (`SendSafetyTests`) uses mock:
 tap dialog option, hub gets `option` not keys and Dialog changed notice; existing computer draft, Clear and send retry carries
 `clear_draft` under a new `client_msg_id`, and Resend after Not Now reaches the computer again under a new one (#6425; `GET /mock/resolved`, `GET /mock/sent`). Screenshot `-openSendMessage <text>` sends after 3 seconds (`-openSendDelay <seconds>` overrides).
 
-Long assistant question cards (#4839): `MOCK_AGENTS=1 MOCK_ASK_LONG=actions PORT=<dedicated port> python3 scripts/mock/mock_hub.py` gives Persona's main conversation one multi-select question with eight described options. Also run `MOCK_ASK_LONG=swipe` (a short single-select card) and `MOCK_ASK_LONG=review` (six single-select questions with a long review) on two more dedicated ports, then set `TEST_RUNNER_PERSONA_MOCK_HUB`, `TEST_RUNNER_PERSONA_SWIPE_HUB` and `TEST_RUNNER_PERSONA_REVIEW_HUB` to their URLs. `xcodebuild test … -only-testing:PersonaUITests/PendingCardsTests` checks real Submit and review-Submit resolutions with the actions wholly inside the card and tapped without scrolling in light, dark and the largest accessibility text, a short single-select drag that neither picks nor auto-sends, and the existing keyboard / single-card / multi-card behavior. Run once in each interface style (`TEST_RUNNER_PERSONA_UI_STYLE=beautiful` for the second) and repeat on a small iPhone; `PERSONA_SHOTS` keeps the screenshots. The original `MOCK_ASK_LONG=1` two-question fixture remains unchanged for #3112.
+Long assistant question cards (#4839): `MOCK_AGENTS=1 MOCK_ASK_LONG=actions PORT=<dedicated port> python3 scripts/mock/mock_hub.py` gives Persona's main conversation one multi-select question with eight described options. Also run `MOCK_ASK_LONG=swipe` (a short single-select card) and `MOCK_ASK_LONG=review` (six single-select questions with a long review) on two more dedicated ports, then set `TEST_RUNNER_PERSONA_MOCK_HUB` and `TEST_RUNNER_PERSONA_LONG_ASK_HUB` to the actions mock's URL (the class setup reads `PERSONA_MOCK_HUB`; the actions test reads its own `PERSONA_LONG_ASK_HUB`), and `TEST_RUNNER_PERSONA_SWIPE_HUB` and `TEST_RUNNER_PERSONA_REVIEW_HUB` to the swipe and review URLs. `xcodebuild test … -only-testing:PersonaUITests/PendingCardsTests` checks real Submit and review-Submit resolutions with the actions wholly inside the card and tapped without scrolling in light, dark and the largest accessibility text, a short single-select drag that neither picks nor auto-sends, and the existing keyboard / single-card / multi-card behavior. Run once in each interface style (`TEST_RUNNER_PERSONA_UI_STYLE=beautiful` for the second) and repeat on a small iPhone; `PERSONA_SHOTS` keeps the screenshots. The original `MOCK_ASK_LONG=1` two-question fixture remains unchanged for #3112.
 
 A question answer on its way (#6279): `MOCK_RESOLVE=slow` holds every answer to a card for 6 seconds before it goes through, `=fail` refuses it with a 400 (nothing is resolved); `GET /mock/resolve-mode?mode=ok|slow|fail` switches it while the mock runs. With `MOCK_AGENTS=1 MOCK_ASK_LONG=swipe`, `TEST_RUNNER_PERSONA_SENDING_HUB=http://127.0.0.1:<port>` (and `PERSONA_MOCK_HUB`) `xcodebuild test … -only-testing:PersonaUITests/PendingCardsTests/testQuestionShowsSendingAndFailure` checks that the card stays with "Sending…" on the picked row until the hub answers, and that a failed answer keeps the card with its error and Retry; `TEST_RUNNER_PERSONA_SHOTS` saves both states.
 

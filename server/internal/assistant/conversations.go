@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
@@ -178,20 +179,15 @@ func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, 
 			v.Leaders = slices.DeleteFunc(slices.Clone(before), func(l string) bool { return l == id })
 		}
 		return nil
-	}, func(ctx context.Context, st Store, profile storedSettings) error {
+	}, func(ctx context.Context, w settings.ProfileEdit, profile storedSettings) error {
 		if ended {
-			batch, ok := st.(interface {
-				PutSettings(context.Context, map[string]any) error
-			})
-			if !ok {
-				return errors.New("archiving a direction needs atomic settings storage")
-			}
-			s.directionRolesChanged(ctx, before, profile.Value().Leaders)
-			if err := batch.PutSettings(ctx, map[string]any{settingsKey: profile, archivedKey: next}); err != nil {
+			if err := w.Put(ctx, map[string]any{settingsKey: profile, archivedKey: next}); err != nil {
 				return err
 			}
+			s.directionRolesChanged(ctx, before, profile.Value().Leaders)
 		} else if changed {
-			if err := st.PutSetting(ctx, archivedKey, next); err != nil {
+			// The admission decision used Main and Leaders. Check that row without rewriting it.
+			if err := w.Put(ctx, map[string]any{archivedKey: next}); err != nil {
 				return err
 			}
 		}
@@ -255,7 +251,9 @@ func (s *Service) archiveRoutes() {
 			machine := s.directionMachine(r.Context(), s.settings(r.Context()), id)
 			if _, err := s.setArchived(r.Context(), machine, id, op.on, titleByUser); err != nil {
 				status := http.StatusInternalServerError
-				if errors.Is(err, errArchiveMain) || errors.Is(err, errArchiveBackground) {
+				if errors.Is(err, settings.ErrProfileConflict) {
+					status = http.StatusConflict
+				} else if errors.Is(err, errArchiveMain) || errors.Is(err, errArchiveBackground) {
 					status = http.StatusBadRequest
 				}
 				apierr.Write(w, status, err)
@@ -1786,8 +1784,8 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	if err != nil {
 		return "", err
 	}
-	var preset models.ModelTier
 	var tierChoice models.TierPick
+	var speed models.AssistantStartSpeed // the preset's faster speed, where the conversation can start on it
 	a.Tier = strings.TrimSpace(a.Tier)
 	if a.Tier != "" {
 		// Pick the tier's candidate for the computer where the conversation will start.
@@ -1795,8 +1793,8 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		if err != nil {
 			return "", err
 		}
-		preset = tierChoice.Tier
 	}
+	preset := tierChoice.Tier
 	counted := time.Now()
 	hop, _, err := s.relayAllowedOn(s.relayRouteFor(ctx, self), self, relayNewKey, counted) // an opening message is a request, never an answer
 	if err != nil {
@@ -1822,9 +1820,9 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	event := s.relaySystemEvent(sctx, relayMsgID(relayNewKey, msg), msg)
 	c, err := s.startSystemEvent(sctx, targetMachine, event, func(machine, body string) (proto.Session, error) {
 		delivery := msg
-		delivery.Text = body
+		delivery.Text, speed = body, s.models().AssistantStartSpeedOf(sctx, cmp.Or(machine, s.settings(sctx).MachineID), preset)
 		return s.startSignedIn(sctx, StartParams{Text: prompts.MessageSourceText(relayText(delivery, words), msg.source()), MachineID: machine, Space: space, Origin: OriginSpawned, OriginRef: self,
-			Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, RequireLauncher: a.Tier != ""})
+			Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, ServiceTier: speed.ServiceTier(), RequireLauncher: a.Tier != ""})
 	})
 	if err != nil && c.SessionID == "" {
 		return "", err
@@ -1855,8 +1853,8 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	note := quoteNote(quote)
 	lang := s.lang(ctx)
 	if a.Tier != "" {
-		run := models.ModelTier{Launcher: c.Launcher, Model: c.Model, Effort: c.Effort}
-		note += " " + i18n.T(lang, "assistant-conversations.started_on", i18n.Args{"run": run.Runs()})
+		run := models.ModelTier{Launcher: c.Launcher, Model: c.Model, Effort: c.Effort, Speed: speed.Speed()}
+		note += " " + i18n.T(lang, "assistant-conversations.started_on", i18n.Args{"run": run.Runs()}) + speed.Note(lang)
 		row := models.ModelRoutingOf(tierChoice, c.MachineID)
 		row.SessionID = c.SessionID
 		s.models().RecordModelRouting(ctx, row)

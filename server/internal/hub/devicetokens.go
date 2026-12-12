@@ -96,8 +96,9 @@ type principal struct {
 	extHash string
 	extAt   time.Time
 	// extAuthConn binds the verdict (or its legacy snapshot) to the connection that validated the route and token.
-	extAuthConn *busConn
-	extOwner    extwire.OwnerVerdict
+	extAuthConn        *busConn
+	extOwner           extwire.OwnerVerdict
+	notifyInstallation string
 	// extOpens, extScope: an extension's token opens the request's route (the manager said), else the scope it lacks.
 	extOpens bool
 	extScope string
@@ -373,7 +374,7 @@ func allowed(p principal, method, path string) bool {
 // terminal, pressing more than a menu's key, filling in a card's fields and making a tool's approval stand (always) are
 // for a full device. A screen card's own "don't ask again" is one of its options, and the watch shows it.
 func answerMayResolve(r proto.Resolution) bool {
-	if r.Text != "" || r.EditedText != "" || r.EditedFrom != "" || len(r.PreKeys) > 0 || r.Always || r.Message != "" || len(r.Values) > 0 || r.Action != "" || len(r.Content) > 0 {
+	if r.Text != "" || r.EditedText != "" || r.EditedFrom != "" || len(r.PreKeys) > 0 || r.Always || r.AlwaysAllow != nil || r.Message != "" || len(r.Values) > 0 || r.Action != "" || len(r.Content) > 0 {
 		return false
 	}
 	return len(r.Keys) == 0 || len(r.Keys) == 1 && answerKey.MatchString(r.Keys[0])
