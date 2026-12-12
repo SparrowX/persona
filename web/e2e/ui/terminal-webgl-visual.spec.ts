@@ -161,7 +161,7 @@ test("OSC 8 opens an Agent pane that shares the shell's atlas without changing i
   await clickCell(shellScreen, 3, 1);
   const panel = page.locator("aside[data-side-panel]");
   await expect(panel.getByText("Inspect split panel", { exact: true }).first()).toBeVisible();
-  await panel.getByRole("button", { name: "Terminal", exact: true }).click();
+  await panel.getByRole("button", { name: "Shell", exact: true }).click();
   const agent = panel.locator(".xterm:visible");
   const agentScreen = agent.locator(".xterm-screen");
   await expect.poll(async () => {

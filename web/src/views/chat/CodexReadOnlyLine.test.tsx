@@ -88,7 +88,7 @@ describe("CodexReadOnlyLine", () => {
     const labels = [...host.querySelectorAll("button")].map((b) => b.textContent?.trim());
     // t() returns an unknown key as is, so compare with real words too: a raw key is not a label
     expect(labels.filter((label) => /^[a-z-]+\.[a-z_]+$/.test(label ?? ""))).toEqual([]);
-    expect(labels).toContain(t("chat-chatview.terminal"));
+    expect(labels).toContain(t("lib-terminals.terminal"));
     expect(labels).toContain(t("session-terminalpanel.resume"));
     expect(labels).toContain(t("chat-takeover.takeover"));
     const more = host.querySelector(`button[aria-label="${t("chat-chatview.more_actions")}"]`);

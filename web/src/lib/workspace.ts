@@ -10,22 +10,30 @@
 // temporary tab; the other tabs keep where they were for the rest of the page's life.
 import { useSyncExternalStore } from "react";
 import { executionMachineId } from "./mesh";
-import { closePanel, getPanel, getPanelHistory, openPanel, subscribePanel, type Panel } from "./panel";
+import { canGoBack, closePanel, getPanel, openPanel, popPanel, subscribePanel, type Panel } from "./panel";
 import { routeAt, type Route } from "./router";
 import { getSession } from "./store";
 import { splitSubagentLink } from "./subagent-link";
-import { WORKSPACE_LAB_EVENT, WORKSPACE_LAB_KEY, workspaceLab } from "./workspace-lab";
+
+// The trial's switch as the side panel reads it; Settings › Labs writes it (lib/labs-workspace.ts spells the same key, a
+// test holds them equal). Neither the chat's first screen nor a module the two lazy parts share carries it: a shared one
+// would be a chunk of its own, whose name the first screen's preload map would list.
+export const WORKSPACE_LAB_KEY = "persona.labs.side_workspace";
+
+export function workspaceLab(): boolean {
+  try {
+    return localStorage.getItem(WORKSPACE_LAB_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function subscribeWorkspaceLab(l: () => void): () => void {
   const storage = (e: StorageEvent) => {
     if (e.key === null || e.key === WORKSPACE_LAB_KEY) l();
   };
   window.addEventListener("storage", storage);
-  window.addEventListener(WORKSPACE_LAB_EVENT, l);
-  return () => {
-    window.removeEventListener("storage", storage);
-    window.removeEventListener(WORKSPACE_LAB_EVENT, l);
-  };
+  return () => window.removeEventListener("storage", storage);
 }
 
 /** The switch, kept current (the Labs page in this tab, or another tab). */
@@ -114,7 +122,10 @@ export function subscribeWorkspace(l: () => void): () => void {
 
 export const workspaceVersion = () => version;
 
-let seen: { current: Panel | null; history: readonly Panel[] } = { current: null, history: [] };
+// What the panel showed last, and whether it had a way back. lib/panel.ts lends no getter for its back stack (one the
+// first screen would then have to keep), so each tab's stack is followed here as the panel changes, and read for
+// certain by popping it (drain) at the moment it is put aside for another tab's.
+let seen: { current: Panel | null; back: boolean } = { current: null, back: false };
 let applying = false;
 let watching = false;
 
@@ -132,15 +143,32 @@ function apply(stack: readonly Panel[]) {
     for (const p of stack.slice(1)) openPanel(p, { push: true });
   } finally {
     applying = false;
-    seen = { current: getPanel(), history: getPanelHistory() };
+    seen = { current: getPanel(), back: canGoBack() };
   }
+}
+
+/** The panels shown now, the back stack's first: read by popping them all, without filing the steps. The caller shows
+ *  another stack at once. */
+function drain(): Panel[] {
+  const stack: Panel[] = [];
+  applying = true;
+  try {
+    for (let p = getPanel(); p; p = getPanel()) {
+      stack.unshift(p);
+      if (!canGoBack()) break;
+      popPanel();
+    }
+  } finally {
+    applying = false;
+  }
+  return stack;
 }
 
 function observe() {
   const current = getPanel();
-  const history = getPanelHistory();
+  const back = canGoBack();
   const was = seen;
-  seen = { current, history };
+  seen = { current, back };
   if (applying || !workspaceLab()) return;
   const page = pageNow();
   if (!page) return;
@@ -154,26 +182,32 @@ function observe() {
     }
     return;
   }
-  // the back stack cleared under the same panel (the page moved on, the panel stayed): filed on this page as if opened
-  // from outside, unless it is already what this page's chosen tab shows
-  if (current === was.current && history !== was.history && !history.length) {
-    const shown = m.active ? m.stacks[m.active] : undefined;
-    if (shown?.[shown.length - 1] === current) return;
+  const shown = m.active ? m.stacks[m.active] : undefined;
+  if (current === was.current) {
+    // the back stack cleared under the same panel (the page moved on, the panel stayed): filed on this page as if opened
+    // from outside, unless it is already what this page's chosen tab shows
+    if (back || !was.back || shown?.[shown.length - 1] === current) return;
     remember(m, homeTab(page, current), [current]);
     changed();
     return;
   }
-  const pushed = history !== was.history && history.length > 0 && history[history.length - 1] === was.current;
-  const popped = was.history.length > 0 && history.length === was.history.length - 1 && current === was.history[was.history.length - 1];
-  const inPlace = Boolean(was.current) && m.active !== undefined && (pushed || popped || history === was.history || current === was.current);
+  // with a way back the panel was drilled into (pushed, popped to an earlier one, replaced in place): the tab it was
+  // opened from; without one it was opened from outside (or popped to its first): its kind's tab
+  const inPlace = back && Boolean(was.current) && m.active !== undefined;
   const home = homeTab(page, current);
-  if (inPlace && pushed && (home === "terminal" || home === "screen") && m.active !== home) {
-    // a terminal or screen opened from inside another tab: that tab goes back to what it showed, this one to its own tab
-    m.stacks[m.active!] = [...was.history, was.current!];
+  if (!inPlace) {
     remember(m, home, [current]);
-    apply([current]);
   } else {
-    remember(m, inPlace ? m.active! : home, [...history, current]);
+    const at = shown?.indexOf(current) ?? -1;
+    if (at < 0 && (home === "terminal" || home === "screen") && m.active !== home) {
+      // a terminal or screen opened from inside another tab: that tab goes back to what it showed, this one to its own tab
+      const stack = drain();
+      m.stacks[m.active!] = stack.slice(0, -1);
+      remember(m, home, [current]);
+      apply([current]);
+    } else {
+      remember(m, m.active!, at >= 0 ? shown!.slice(0, at + 1) : [...(shown ?? []), current]);
+    }
   }
   changed();
 }
@@ -182,7 +216,7 @@ function observe() {
 export function watchWorkspace() {
   if (watching) return;
   watching = true;
-  seen = { current: null, history: [] };
+  seen = { current: null, back: false };
   subscribePanel(observe);
   observe();
 }
@@ -190,8 +224,7 @@ export function watchWorkspace() {
 /** Chooses `tab` on `page`: what it showed last, else `fallback` (a fixed tab's own panel). */
 export function chooseTab(page: WorkspacePage, tab: WorkspaceTab, fallback?: Panel) {
   const m = memoryOf(page);
-  const current = getPanel();
-  if (current && m.active) m.stacks[m.active] = [...getPanelHistory(), current];
+  if (getPanel() && m.active) m.stacks[m.active] = drain();
   const kept = m.stacks[tab];
   const stack = kept?.length ? kept : fallback ? [fallback] : undefined;
   if (!stack) return;
@@ -226,6 +259,6 @@ export function closeTempTab(page: WorkspacePage, fallback: (tab: Exclude<Worksp
 /** Forgets every conversation's tabs (tests). */
 export function resetWorkspace() {
   memory.clear();
-  seen = { current: getPanel(), history: getPanelHistory() };
+  seen = { current: getPanel(), back: canGoBack() };
   changed();
 }

@@ -2,7 +2,7 @@
 // panel's top is a row of ui/Tabs — Files, Terminal, Screen, each while the Agent has it, and one temporary tab with × for
 // what was opened from a message — with ⤢ and × at its end. lib/workspace.ts files each panel under its tab and keeps
 // every tab's back stack; ⌥⌘1–9 (Ctrl+Alt elsewhere) choose the row's tabs while it is shown.
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { standaloneOn } from "../core/module-host";
 import { t } from "../i18n";
 import { executionMachineId } from "../lib/mesh";
@@ -15,7 +15,11 @@ import { chordOfEvent } from "../lib/shortcuts";
 import { useStore } from "../lib/store";
 import { chooseTab, closeTempTab, homeTab, pageOfRoute, subscribeWorkspace, useWorkspaceLab, watchWorkspace, workspaceOf, workspaceVersion, type WorkspaceTab } from "../lib/workspace";
 import type { IconName } from "../ui/icons";
-import { Tabs, type TabItem } from "../ui/Tabs";
+import type { TabItem } from "../ui/Tabs";
+
+// the row itself (ui/Tabs) loads apart from the side panel: see views/WorkspaceRow.tsx
+const loadRow = () => import("./WorkspaceRow");
+const WorkspaceTabRow = lazy(() => loadRow().then((m) => ({ default: m.WorkspaceTabRow })));
 
 type Fixed = Exclude<WorkspaceTab, "temp">;
 
@@ -66,7 +70,9 @@ export function useWorkspaceRow(panel: Panel | null): WorkspaceView | undefined 
   const on = useWorkspaceLab();
   const page = pageOfRoute(useRoute());
   useEffect(() => {
-    if (on) watchWorkspace();
+    if (!on) return;
+    watchWorkspace();
+    void loadRow();
   }, [on]);
   useSyncExternalStore(subscribeWorkspace, workspaceVersion, workspaceVersion);
   const session = useStore((s) => (on && page ? (s.sessions[page.mid] ?? []).find((x) => x.session_id === page.sid) : undefined));
@@ -132,17 +138,9 @@ export function useWorkspaceRow(panel: Panel | null): WorkspaceView | undefined 
 
   if (!live || !page) return undefined;
   const row = (end: ReactNode) => (
-    <Tabs
-      items={items}
-      value={value}
-      onChange={choose}
-      label={t("sidepanel.workspace")}
-      onClose={() => closeTempTab(page, (id) => own[id])}
-      closeLabel={t("side-question.close_tab")}
-      end={end}
-      data-workspace-tabs=""
-      className="shrink-0 flex-nowrap px-3 pt-2"
-    />
+    <Suspense fallback={null}>
+      <WorkspaceTabRow items={items} value={value} onChange={choose} onClose={() => closeTempTab(page, (id) => own[id])} end={end} />
+    </Suspense>
   );
   return { row, terminal: ws.terminal };
 }

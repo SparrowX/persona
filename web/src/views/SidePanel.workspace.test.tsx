@@ -17,8 +17,7 @@ import { closePanel, getPanel, openPanel, type Panel } from "../lib/panel";
 import { currentPlatform } from "../lib/platform";
 import { getState } from "../lib/store";
 import type { Session } from "../lib/types";
-import { resetWorkspace } from "../lib/workspace";
-import { WORKSPACE_LAB_KEY } from "../lib/workspace-lab";
+import { resetWorkspace, WORKSPACE_LAB_KEY } from "../lib/workspace";
 import { PanelHeader } from "../ui/PanelHeader";
 import { SidePanel } from "./SidePanel";
 
@@ -29,9 +28,13 @@ const terminal: Panel = { kind: "terminal", mid: "m1", sid: "s1" };
 let host: HTMLDivElement;
 let root: Root;
 
-const render = () => act(() => root.render(
-  <SidePanel deps={{ renderPanel: (p, { onClose }) => <div data-kind={p.kind}><PanelHeader icon="folder" title={p.kind} onClose={onClose} /></div> }} />,
-));
+const render = () => act(async () => {
+  root.render(
+    <SidePanel deps={{ renderPanel: (p, { onClose }) => <div data-kind={p.kind}><PanelHeader icon="folder" title={p.kind} onClose={onClose} /></div> }} />,
+  );
+  // the tab row loads apart from the panel (views/WorkspaceRow.tsx)
+  await import("./WorkspaceRow");
+});
 const tabs = () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
 
 beforeEach(() => {
@@ -52,18 +55,18 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-it("draws one panel as before while the trial is off", () => {
+it("draws one panel as before while the trial is off", async () => {
   act(() => openPanel(files));
-  render();
+  await render();
   expect(host.querySelector('[role="tablist"]')).toBeNull();
   expect(host.querySelector("[data-panel-header]")).toBeNull();
   expect(host.querySelectorAll(`button[aria-label="${t("sidepanel.close")}"]`)).toHaveLength(1);
 });
 
-it("puts the panel under a row of tabs beside an Agent chat", () => {
+it("puts the panel under a row of tabs beside an Agent chat", async () => {
   localStorage.setItem(WORKSPACE_LAB_KEY, "1");
   act(() => openPanel(files));
-  render();
+  await render();
   expect(tabs().map((b) => b.dataset.tab)).toEqual(["files", "terminal"]);
   expect(tabs()[0]!.getAttribute("aria-selected")).toBe("true");
   expect(host.querySelector('[data-panel-header="compact"]')).not.toBeNull();
@@ -79,18 +82,18 @@ it("puts the panel under a row of tabs beside an Agent chat", () => {
   expect(getPanel()).toEqual(files);
 });
 
-it("shows no tabs beside a page that is not an Agent chat", () => {
+it("shows no tabs beside a page that is not an Agent chat", async () => {
   localStorage.setItem(WORKSPACE_LAB_KEY, "1");
   history.replaceState(null, "", "/persona");
   act(() => openPanel(files));
-  render();
+  await render();
   expect(host.querySelector('[role="tablist"]')).toBeNull();
 });
 
-it("keeps the Terminal tab's terminal mounted, out of sight and reach, while another tab is shown", () => {
+it("keeps the Terminal tab's terminal mounted, out of sight and reach, while another tab is shown", async () => {
   localStorage.setItem(WORKSPACE_LAB_KEY, "1");
   act(() => openPanel(files));
-  render();
+  await render();
   act(() => tabs()[1]!.click());
   const term = host.querySelector('[data-kind="terminal"]');
   expect(term).not.toBeNull();
@@ -111,11 +114,11 @@ it("keeps the Terminal tab's terminal mounted, out of sight and reach, while ano
   expect(host.querySelector('[data-kind="terminal"]')).toBeNull();
 });
 
-it("marks the Terminal tab while the terminal waits on a dialog, until it is chosen", () => {
+it("marks the Terminal tab while the terminal waits on a dialog, until it is chosen", async () => {
   localStorage.setItem(WORKSPACE_LAB_KEY, "1");
   waits.on = true;
   act(() => openPanel(files));
-  render();
+  await render();
   expect(tabs()[1]!.querySelector("[data-terminal-waits]")).not.toBeNull();
   expect(tabs()[0]!.querySelector("[data-terminal-waits]")).toBeNull();
   act(() => tabs()[1]!.click());

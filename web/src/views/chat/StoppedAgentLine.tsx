@@ -25,7 +25,7 @@ export function StoppedAgentLine({ mid, sid, onTerminal, reason, session }: { mi
         </span>
       )}
       <span className="flex shrink-0 items-center gap-1.5">
-        <Button tone="quiet" icon="terminal" onClick={onTerminal}>{t("chat-chatview.terminal")}</Button>
+        <Button tone="quiet" icon="terminal" onClick={onTerminal}>{t("lib-terminals.terminal")}</Button>
         <Button
           tone="secondary"
           icon="play"
