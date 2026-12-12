@@ -2,7 +2,7 @@
 // Web addresses in a waiting card's plain words (#30228): a question's title, body and options draw them as links that
 // open where chat links open (another site in a new tab, a page of this app in place). Pressing or pressing Enter on an
 // option's link opens it and never picks or sends the option; only http(s) addresses become links.
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
@@ -18,6 +18,7 @@ vi.mock("../../lib/ops", () => ({
 import { InteractionCard } from "./Interactions";
 import { Choice } from "./Choice";
 import { CardText, WholeText } from "./CardDetails";
+import { cardLinkWords } from "./card-links";
 import { getState } from "../../lib/store";
 import type { Interaction, Session } from "../../lib/types";
 import { loadPages } from "../../lib/lazy-page";
@@ -36,6 +37,12 @@ let host: HTMLDivElement;
 let root: Root;
 const flush = async () => {
   for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+};
+/** Draws `ui` and waits for the links' reading (card-link-parts.tsx), which loads with the first words that may hold one. */
+const show = async (ui: ReactNode) => {
+  act(() => root.render(ui));
+  await act(async () => { await import("./card-link-parts"); });
+  await flush();
 };
 const links = () => [...host.querySelectorAll<HTMLAnchorElement>("a[data-card-link]")];
 const linkTo = (url: string) => links().find((a) => a.getAttribute("href") === url || a.title === url || a.textContent === url)!;
@@ -67,12 +74,12 @@ afterEach(() => {
 });
 
 describe("addresses in a question card", () => {
-  it("links an address in the title, the body and an option's name and description, opening another site in a new tab", () => {
-    act(() => root.render(<InteractionCard ix={question({
+  it("links an address in the title, the body and an option's name and description, opening another site in a new tab", async () => {
+    await show(<InteractionCard ix={question({
       question: "The draft is ready (on your phone: http://example.test:18181/ ). Which average?",
       body: "Measured on the data at https://example.com/data.",
       options: [{ label: "Even https://example.com/even", description: "As the table at https://example.com/table does" }, { label: "Plain" }],
-    })} />));
+    })} />);
     const title = linkTo("http://example.test:18181/");
     expect(title.textContent).toBe("http://example.test:18181/");
     expect(title.target).toBe("_blank");
@@ -89,9 +96,9 @@ describe("addresses in a question card", () => {
 
   it("pressing an option's link opens it and neither picks nor sends the option; pressing the option still answers", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
-    act(() => root.render(<InteractionCard ix={question({
+    await show(<InteractionCard ix={question({
       options: [{ label: "Even", description: "As https://example.com/table does" }, { label: "Plain" }],
-    })} />));
+    })} />);
     const link = linkTo("https://example.com/table");
     click(link);
     await flush();
@@ -109,10 +116,10 @@ describe("addresses in a question card", () => {
   });
 
   it("Enter on a focused option link is the link's: the card sends nothing, and its digits still pick", async () => {
-    act(() => root.render(<InteractionCard ix={question({
+    await show(<InteractionCard ix={question({
       question: "Which one? See http://example.test:18181/",
       options: [{ label: "Even", description: "As https://example.com/table does" }, { label: "Plain" }],
-    })} />));
+    })} />);
     for (const url of ["https://example.com/table", "http://example.test:18181/"]) {
       const link = linkTo(url);
       act(() => link.focus());
@@ -130,19 +137,19 @@ describe("addresses in a question card", () => {
     expect(calls).toEqual([{ path: "/interactions/q_links/resolve", body: { answers: { "Which one? See http://example.test:18181/": "Even" } } }]);
   });
 
-  it("links only http(s) addresses: javascript: and other schemes stay text", () => {
-    act(() => root.render(<InteractionCard ix={question({
+  it("links only http(s) addresses: javascript: and other schemes stay text", async () => {
+    await show(<InteractionCard ix={question({
       question: "Run javascript:alert(1) or open ftp://example.com/x or data:text/html,hi?",
       body: "javascript:alert(document.cookie) and mailto:me@example.com",
       options: [{ label: "javascript:void(0)", description: "file:///etc/hosts" }, { label: "Plain" }],
-    })} />));
+    })} />);
     expect(links()).toHaveLength(0);
     expect(host.querySelectorAll("a[href^='javascript'], a[href^='ftp'], a[href^='data'], a[href^='file']")).toHaveLength(0);
   });
 
-  it("opens a page of this app in place, and another site in the browser's new tab", () => {
+  it("opens a page of this app in place, and another site in the browser's new tab", async () => {
     const own = `${location.origin}/todos?id=todo_example`;
-    act(() => root.render(<InteractionCard ix={question({ question: `Done? See ${own} and https://example.com/x` })} />));
+    await show(<InteractionCard ix={question({ question: `Done? See ${own} and https://example.com/x` })} />);
     const inApp = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
     document.removeEventListener("click", stopNavigation);
     act(() => {
@@ -159,9 +166,9 @@ describe("addresses in a question card", () => {
     expect(seen.mock.results[0].value).toBe(false); // left to the browser: target=_blank, noopener noreferrer
   });
 
-  it("shows a long address by its short label, the whole of it on hover", () => {
+  it("shows a long address by its short label, the whole of it on hover", async () => {
     const long = "https://example.com/reports/2026/december/the-monthly-summary.html?tab=charts";
-    act(() => root.render(<InteractionCard ix={question({ question: `Read ${long} first` })} />));
+    await show(<InteractionCard ix={question({ question: `Read ${long} first` })} />);
     const link = linkTo(long);
     expect(link.textContent).toBe("example.com/…/the-monthly-summary.html");
     expect(link.title).toBe(long);
@@ -170,9 +177,9 @@ describe("addresses in a question card", () => {
 });
 
 describe("addresses elsewhere in a card's words", () => {
-  it("an option drawn as a terminal dialog's: its link opens without picking it", () => {
+  it("an option drawn as a terminal dialog's: its link opens without picking it", async () => {
     const pick = vi.fn();
-    act(() => root.render(<Choice on={false} label="Use https://example.com/a" desc="or see https://example.com/b" onClick={pick} />));
+    await show(<Choice on={false} label="Use https://example.com/a" desc="or see https://example.com/b" onClick={pick} />);
     click(linkTo("https://example.com/a"));
     click(linkTo("https://example.com/b"));
     expect(pick).not.toHaveBeenCalled();
@@ -180,20 +187,24 @@ describe("addresses elsewhere in a card's words", () => {
     expect(pick).toHaveBeenCalledTimes(1);
   });
 
-  it("an option without an address keeps its one button around its words", () => {
-    act(() => root.render(<Choice on={false} label="Plain" desc="no address here" row onClick={() => {}} />));
+  it("words with no address come back as they are, loading nothing", () => {
+    expect(cardLinkWords("Plain words, javascript:alert(1)")).toBe("Plain words, javascript:alert(1)");
+  });
+
+  it("an option without an address keeps its one button around its words", async () => {
+    await show(<Choice on={false} label="Plain" desc="no address here" row onClick={() => {}} />);
     const button = host.querySelector("button")!;
     expect(button.textContent).toContain("no address here");
     expect(button.hasAttribute("aria-labelledby")).toBe(false);
   });
 
-  it("a card's prose links its addresses; words sent for others to read show every address whole", () => {
+  it("a card's prose links its addresses; words sent for others to read show every address whole", async () => {
     const long = "https://example.com/reports/2026/december/the-monthly-summary.html?tab=charts";
-    act(() => root.render(<>
+    await show(<>
       <CardText id="ix:prose" title="Note" text="See https://example.com/a" />
       <WholeText text={`Posting ${long}`} look="text" outward />
       <CardText id="ix:code" title="Command" text="curl https://example.com/c" look="code" />
-    </>));
+    </>);
     expect(linkTo("https://example.com/a")).toBeTruthy();
     expect(linkTo(long).textContent).toBe(long);
     expect(links()).toHaveLength(2); // code stays code

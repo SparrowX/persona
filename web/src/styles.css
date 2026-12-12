@@ -1052,13 +1052,9 @@ button:disabled { cursor: default; }
 .prose-j ul { list-style: disc; } .prose-j ol { list-style: decimal; }
 .prose-j li { margin: .2em 0; } .prose-j li::marker { color: var(--ink-3); }
 /* File links follow the text flow in prose, tables and user bubbles. */
-.prose-j a, .path-link, .card-link { color: var(--accent-ink); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; transition: text-decoration-color .15s; }
+.prose-j a, .path-link { color: var(--accent-ink); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; transition: text-decoration-color .15s; }
 a.path-link { text-decoration-color: transparent; }
-.prose-j a:hover, a.path-link:is(:hover, :focus-visible), a.card-link:hover { text-decoration-color: currentColor; }
-/* An address in a waiting card's words (views/chat/card-links.tsx) wraps anywhere rather than widen the card; on a
-   chosen option (ink fill) it takes the row's own color. */
-.card-link { overflow-wrap: anywhere; }
-[data-chosen] .card-link { color: inherit; }
+.prose-j a:hover, a.path-link:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
 .bg-user-bubble a.path-link { color: color-mix(in srgb, var(--accent-ink) 75%, var(--ink)); }
 .path-link-start { white-space: nowrap; }
 .path-link-glyph { display: inline-block; width: 1em; height: 1em; margin-inline-end: .18em; vertical-align: -.15em; opacity: .85; }

@@ -4,7 +4,7 @@ import { optionDisplay } from "../../lib/tool-detail";
 import { cx, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { RecommendedTag } from "../../ui/RecommendedTag";
-import { cardLinkWords, hasCardLinks } from "./card-links";
+import { cardLinkWords, mayHoldLinks } from "./card-links";
 
 export interface DigitHintProps {
   n: number;
@@ -104,21 +104,21 @@ export function Choice({
       {pick && (renderRecommendedTag ? renderRecommendedTag("assistant") : <RecommendedTag assistant />)}
     </>
   );
-  // An option whose words hold a web address: the button lies under its words instead of around them, so the address
+  // An option whose words may hold a web address: the button lies under its words instead of around them, so an address
   // is a link of its own beside the button, never inside it. Pressing the words is pressing the button (they let
   // presses through); pressing the link opens it and never picks the option; Tab reaches the link after the option.
-  if (hasCardLinks(shown.text) || hasCardLinks(desc)) {
+  if (mayHoldLinks(shown.text) || mayHoldLinks(desc)) {
     const press = { type: "button" as const, "aria-pressed": on, "aria-labelledby": wordsId, disabled, onClick: handleClick, ...(marker ? { "data-tap-answer": "" } : {}) };
     return row ? (
-      <div data-chosen={on || undefined} className={cx("relative flex w-full min-w-0", on && "text-surface", disabled && "opacity-45", className)}>
+      <div className={cx("relative flex w-full min-w-0", on && "text-surface", disabled && "opacity-45", className)}>
         <button {...press} className={cx("touch-hit absolute inset-0 rounded-control transition-colors",
           on ? "bg-ink" : cx("bg-field enabled:hover:bg-hover", (isRecommended || pick) && "ring-2 ring-inset ring-status-needs"))} />
         <span id={wordsId} className="pointer-events-none relative flex min-h-11 w-full min-w-0 items-center gap-2.5 px-3 py-1.5 text-left">
           {hint !== undefined && (renderHint ? renderHint(hint) : <DigitHint n={hint} />)}
           {multi && <ChoiceMark on={on} multi inverse />}
           <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
-            <span className="min-w-0 text-meta font-semibold [overflow-wrap:anywhere]">{cardLinkWords(shown.text)}{tags}</span>
-            {desc && <span className={cx("min-w-0 grow text-label [overflow-wrap:anywhere]", on ? "opacity-80" : "text-ink-2")}>{cardLinkWords(desc)}</span>}
+            <span className="min-w-0 text-meta font-semibold [overflow-wrap:anywhere]">{cardLinkWords(shown.text, { inverse: on })}{tags}</span>
+            {desc && <span className={cx("min-w-0 grow text-label [overflow-wrap:anywhere]", on ? "opacity-80" : "text-ink-2")}>{cardLinkWords(desc, { inverse: on })}</span>}
           </span>
           {sending && <Spinner />}
         </span>
