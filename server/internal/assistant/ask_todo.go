@@ -89,7 +89,7 @@ func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes 
 	}
 	title := clip(oneLine(questions[0]), askTitleRunes)
 	t, err := s.insertTodo(ctx, db.TodoRow{ID: id, Title: title, Notes: notes, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
-		LifecycleProtected: rec.Protected(ix)}) // no origin: it is no task
+		LifecycleProtected: rec.Protected || rec.ProtectedBy(ix)}) // no origin: it is no task
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" { // another assistant on the store made it a moment ago
 		return Todo{ID: id, Title: title}, nil
@@ -241,7 +241,7 @@ func (s *Service) relayToAskerMsg(ctx context.Context, a askTodo, msg relayMsg) 
 // to-do closes, in the background (the send may wait on the node: the request that wrote the decision does not).
 func (s *Service) askTodoDecided(ctx context.Context, row db.TodoDecisionRow) {
 	t, ok := s.todoNow(row.TodoID)
-	if !ok || t.DoneAt != nil {
+	if !ok || t.DoneAt != nil && !isAskTodo(row.TodoID) { // a question's to-do closed first still hears the owner's decision
 		return
 	}
 	s.relayAskDecision(ctx, row, t.Title)

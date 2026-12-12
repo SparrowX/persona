@@ -66,6 +66,10 @@ type AskTodo struct {
 	// question answered in the chat or overtaken by later work (#18759): it is not told the question was dropped, and
 	// no deadline default goes after it, even if the owner reopens the to-do (a decision of theirs still goes).
 	AskerClosedAt time.Time `json:"asker_closed_at,omitzero"`
+	// Protected: the question may not be quietly retired or closed on the asker's own judgment (an outward write, an
+	// irreversible or outward decision class, a deadline that cannot be undone). Kept on the record because the close
+	// path no longer has the interaction's own fields (#18759); records from before it fall back to Irreversible.
+	Protected bool `json:"protected,omitempty"`
 }
 
 // Held: an answer of a's is being sent.
@@ -359,14 +363,22 @@ func TodoRecord(ix proto.Interaction, questions []string, cardSource string, d *
 	if d != nil {
 		rec.Deadline, rec.Reversible, rec.Recommends = d.At, d.Reversible, d.Recommends
 	}
+	rec.Protected = rec.ProtectedBy(ix)
 	return rec
 }
 
-// Protected: a question-to-do is lifecycle-protected when it may not be quietly retired: an outward write, an
-// irreversible or outward decision class, its own card source saying so, or a deadline that cannot be undone.
-func (a AskTodo) Protected(ix proto.Interaction) bool {
+// ProtectedBy: a question-to-do is lifecycle-protected when it may not be quietly retired or closed on the asker's
+// own judgment: an outward write, an irreversible or outward decision class, its own card source saying so, or a
+// deadline that cannot be undone. One rule for the to-do's lifecycle and the close's confirmation.
+func (a AskTodo) ProtectedBy(ix proto.Interaction) bool {
 	return ix.OutwardWrite || ix.DecisionClass == proto.DecisionIrreversible || ix.DecisionClass == proto.DecisionOutward ||
 		a.CardSource == cardSourceIrreversible || a.CardSource == cardSourceOutward || !a.Deadline.IsZero() && !a.Reversible
+}
+
+// Confirmed: the question is one the owner must confirm before it closes (the record's own protection, or, for one
+// from before it was kept, the deadline and card source rule).
+func (a AskTodo) Confirmed() bool {
+	return a.Protected || Irreversible(a.Deadline, a.Reversible, a.CardSource)
 }
 
 // Questions are the questions as one line's texts, each trimmed, as the record keeps them.

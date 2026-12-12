@@ -236,6 +236,12 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 		return fmt.Errorf("backup before the import: %w", err)
 	}
 	d.log(LogLine{Event: "backup", Result: "ok", historyReason: NewReason("backup", "file", filepath.Base(path))})
+	// A connector may have changed capabilities during backup. Keep the original snapshot if refresh fails or omits a source.
+	if latest, err := d.src.Archives(ctx); err == nil {
+		for _, info := range latest {
+			infos[info.ID] = info
+		}
+	}
 	for _, src := range runnable {
 		info := infos[src.Name]
 		sel, ret := Selection(e)

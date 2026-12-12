@@ -264,25 +264,6 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	out := *snap
 	out.Now = time.Now().In(zoneOf(cfg.Timezone))
 	out.Language = answerLanguage(s.hello(ctx).Locale)
-	if main && !background {
-		s.addSourceSyncToSnapshot(ctx, &out)
-		if cfg.directPromptOn() { // the direct prompt profile's main conversation: the time and what needs the owner
-			return prompts.RenderSnapshotDirect(out, out.Language), cs.rev.readLive(func() {})
-		}
-	}
-	if leaderDirect && !main && !background {
-		// A direction leader under the direct prompt profile (leaderDirectOn): the direct snapshot of the tasks its scope
-		// shows. Without a main conversation the scope is "" and the leader sees every task, as under the standard profile.
-		return prompts.RenderSnapshotDirect(livesnapshot.Scope(out, scope), out.Language), cs.rev.readLive(func() {})
-	}
-	if cfg.collaborationRolesOn() {
-		s.addSnapshotRoles(ctx, &out)
-	} else {
-		if out.ModelProfile = s.modelProfileContext(ctx); out.ModelProfile != nil && len(out.ModelProfile.Tiers) > 0 && lookup != nil {
-			out.ModelProfile.Lookup = lookup()
-		}
-		out.DefaultCodingAgent = s.models().DefaultCodingAgentSummary(ctx)
-	}
 	// The recently notified list is read live (the cached snapshot may be 45 s behind), from the log's in-memory view
 	// (never waiting for its lock), and numbered with the read: overlapping sends to one conversation may arrive out of
 	// order, and the node drops the older answer (node/assistant_context.go).
@@ -296,6 +277,25 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 		})
 	} else {
 		rev = cs.rev.readLive(func() {})
+	}
+	if main && !background {
+		s.addSourceSyncToSnapshot(ctx, &out)
+		if cfg.directPromptOn() { // the direct prompt profile's main conversation: the time and what needs the owner
+			return prompts.RenderSnapshotDirect(livesnapshot.Direct(out, "", false), out.Language), rev
+		}
+	}
+	if leaderDirect && !main && !background {
+		// A direction leader under the direct prompt profile (leaderDirectOn): the direct snapshot of the tasks its scope
+		// shows. Without a main conversation the scope is "" and the leader sees every task, as under the standard profile.
+		return prompts.RenderSnapshotDirect(livesnapshot.Direct(out, scope, true), out.Language), rev
+	}
+	if cfg.collaborationRolesOn() {
+		s.addSnapshotRoles(ctx, &out)
+	} else {
+		if out.ModelProfile = s.modelProfileContext(ctx); out.ModelProfile != nil && len(out.ModelProfile.Tiers) > 0 && lookup != nil {
+			out.ModelProfile.Lookup = lookup()
+		}
+		out.DefaultCodingAgent = s.models().DefaultCodingAgentSummary(ctx)
 	}
 	out = livesnapshot.Scope(out, scope)
 	out.Asked = livesnapshot.MarkAskedBy(out.Asked, machine, self)

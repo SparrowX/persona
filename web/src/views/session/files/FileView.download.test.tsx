@@ -96,6 +96,19 @@ describe("playing a linked video in the file panel", () => {
     await act(async () => { host.querySelector("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
   };
 
+  it("matches the requested home path while streaming the absolute path returned by the node", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    const requested = "~/Movies/sample.mp4";
+    await act(async () => root.render(<MachinePathLink mid="m1" cwd="/w" path={requested}>Play</MachinePathLink>));
+    await activate();
+    expect(getPanel()).toMatchObject({ path: requested });
+    const resolved = "/home/example/Movies/sample.mp4";
+    pages.push(async () => ({ ...sample, name: "sample.mp4", path: resolved }));
+    await open(requested);
+    expect(new URL(host.querySelector("video")!.src).searchParams.get("path")).toBe(resolved);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
   it("plays once when the signed video mounts, and again only on another click", async () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
     await act(async () => root.render(link));

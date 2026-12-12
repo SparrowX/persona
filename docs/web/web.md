@@ -399,6 +399,9 @@ error in the source is reported once rather than once per group. A plain `tsc -b
 process, which keeps much of the source project's memory while it checks the groups (4,577 MB against 2,618 MB for the
 source project alone, Node 26 on macOS); the scripts and the builds use `typecheck.mjs`.
 
+`npm run build:development` passes `--src-only` so a web-dev update checks `tsconfig.src.json` without waiting for
+the four test groups. `npm run typecheck` and `npm run build` still check all five projects.
+
 - `tsconfig.src.json`: everything but the tests (the app, `public-share/`, the Vite configs and the files they import).
   It is `composite` and writes declarations only, into `node_modules/.cache/tsc/declarations`; a composite project
   lists every file it reads, so a new file outside `src/` and `public-share/` that a Vite config imports fails `tsc -b`

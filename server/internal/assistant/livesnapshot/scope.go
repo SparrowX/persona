@@ -9,8 +9,7 @@ import (
 // Scope selects rows from the cached snapshot. A named conversation sees tasks it assigned or supervises.
 // An empty scope sees every conversation and personal to-dos. The selected lists do not share the cached slices.
 func Scope(snap prompts.Snapshot, scope string) prompts.Snapshot {
-	// A personal to-do has neither an origin nor a supervisor, so only an unscoped snapshot lists it.
-	mine := func(o prompts.SnapshotOwner) bool { return scope == "" || o.Origin == scope || o.Supervisor == scope }
+	mine := func(o prompts.SnapshotOwner) bool { return owns(scope, o) }
 	snap.Scoped = scope != ""
 	// Count unstarted tasks even when active work fills all the detail slots. The same
 	// IDs must stay out of the index or their titles and links would still use the budget.
@@ -50,6 +49,25 @@ func Scope(snap prompts.Snapshot, scope string) prompts.Snapshot {
 	snap.OpenTodos, _ = firstOf(snap.OpenTodos, OpenTodoLimit, func(t prompts.SnapshotOpenTodo) bool {
 		return mine(t.Owner) && !skipIndex[t.ID]
 	})
+	return snap
+}
+
+// owns reports whether a conversation scoped to scope lists what o owns. A personal to-do has neither an origin nor a
+// supervisor, so only an unscoped snapshot ("") lists it.
+func owns(scope string, o prompts.SnapshotOwner) bool {
+	return scope == "" || o.Origin == scope || o.Supervisor == scope
+}
+
+// Direct is snap for the direct prompt profile's snapshot: Scope applied when scoped, and the to-do index cut to the
+// failed starts scope owns (the only rows the direct snapshot reads from it), taken before Scope, which drops a to-do
+// from the index when its task has a detail row the direct snapshot never shows.
+func Direct(snap prompts.Snapshot, scope string, scoped bool) prompts.Snapshot {
+	if !scoped {
+		return snap
+	}
+	failed, _ := firstOf(snap.OpenTodos, OpenTodoLimit, func(t prompts.SnapshotOpenTodo) bool { return t.Failed && owns(scope, t.Owner) })
+	snap = Scope(snap, scope)
+	snap.OpenTodos = failed
 	return snap
 }
 

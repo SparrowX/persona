@@ -9,7 +9,6 @@ import (
 	"go/token"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -115,6 +114,29 @@ type assistantRootTree struct {
 	names  map[string][]string
 }
 
+func countRootFiles(files map[string][]byte) (map[string]int, map[string][]string) {
+	counts := map[string]int{}
+	names := map[string][]string{}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if !strings.HasSuffix(name, ".go") {
+			continue
+		}
+		src := files[name]
+		lines := bytes.Count(src, []byte("\n"))
+		if len(src) > 0 && src[len(src)-1] != '\n' {
+			lines++
+		}
+		kind := "src"
+		if strings.HasSuffix(name, "_test.go") {
+			kind = "test"
+		}
+		counts[kind+"_files"]++
+		counts[kind+"_lines"] += lines
+		names[kind+"_files"] = append(names[kind+"_files"], name)
+	}
+	return counts, names
+}
+
 // measureAssistantRoot counts the root package's files, by base name (only *.go; a subdirectory is another package).
 // Every file counts, whatever its build constraints, and the methods are every build variant's.
 func measureAssistantRoot(files map[string][]byte) (assistantRootTree, error) {
@@ -135,26 +157,11 @@ type assistantRootTypes map[string][]ast.Expr
 // of Service itself, and the line counts, hard since #22547, hold the rest.
 func measureAssistantRootWith(files map[string][]byte, fallback assistantRootTypes) (assistantRootTree,
 	assistantRootTypes, error) {
-	tree := assistantRootTree{counts: map[string]int{}, names: map[string][]string{}}
+	counts, names := countRootFiles(files)
+	tree := assistantRootTree{counts: counts, names: names}
 	types := assistantRootTypes{}
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		if !strings.HasSuffix(name, ".go") {
-			continue
-		}
+	for _, name := range names["src_files"] {
 		src := files[name]
-		lines := bytes.Count(src, []byte("\n"))
-		if len(src) > 0 && src[len(src)-1] != '\n' {
-			lines++
-		}
-		if strings.HasSuffix(name, "_test.go") {
-			tree.counts["test_files"]++
-			tree.counts["test_lines"] += lines
-			tree.names["test_files"] = append(tree.names["test_files"], name)
-			continue
-		}
-		tree.counts["src_files"]++
-		tree.counts["src_lines"] += lines
-		tree.names["src_files"] = append(tree.names["src_files"], name)
 		if !bytes.Contains(src, []byte("Service")) && !bytes.Contains(src, []byte("type ")) {
 			continue
 		}
@@ -288,17 +295,17 @@ func fieldNames(f *ast.Field) []string {
 	}
 }
 
-// readAssistantRoot is the *.go files directly in dir, by base name.
-func readAssistantRoot(t *testing.T, dir string) map[string][]byte {
+// readRootGoFiles is the *.go files directly in dir, by base name.
+func readRootGoFiles(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
-	files, err := readAssistantRootFiles(dir)
+	files, err := rootGoFiles(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return files
 }
 
-func readAssistantRootFiles(dir string) (map[string][]byte, error) {
+func rootGoFiles(dir string) (map[string][]byte, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -345,29 +352,35 @@ var (
 	assistantRootGrant = regexp.MustCompile(`^grant-[1-9][0-9]*-[1-9][0-9]*$`)
 )
 
+func parseRootBaseline(name, text string, keys []string) (map[string]int, []string) {
+	counts := map[string]int{}
+	var problems []string
+	for _, line := range listLines(text) {
+		f := strings.Fields(line)
+		n, err := strconv.Atoi(f[len(f)-1])
+		if len(f) != 2 || !slices.Contains(keys, f[0]) || err != nil || n < 0 {
+			problems = append(problems, fmt.Sprintf("testdata/%s: %q is not \"<key> <count>\" with one of the keys %s",
+				name, line, strings.Join(keys, ", ")))
+			continue
+		}
+		if _, dup := counts[f[0]]; dup {
+			problems = append(problems, fmt.Sprintf("testdata/%s: %s is there twice", name, f[0]))
+		}
+		counts[f[0]] = n
+	}
+	for _, key := range keys {
+		if _, ok := counts[key]; !ok {
+			problems = append(problems, fmt.Sprintf("testdata/%s has no %s line", name, key))
+		}
+	}
+	return counts, problems
+}
+
 // parseAssistantRootLists reads the baseline's and the pending file's texts; problems are the lines that are not what
 // they should be, as failures.
 func parseAssistantRootLists(baselineText, pendingText string) (assistantRootLists, []string) {
-	lists := assistantRootLists{baseline: map[string]int{}}
-	var problems []string
-	for _, line := range listLines(baselineText) {
-		f := strings.Fields(line)
-		n, err := strconv.Atoi(f[len(f)-1])
-		if _, known := assistantRootKeyOf(f[0]); len(f) != 2 || !known || err != nil || n < 0 {
-			problems = append(problems, fmt.Sprintf("testdata/%s: %q is not \"<key> <count>\" with one of the keys %s",
-				assistantRootBaseline, line, assistantRootKeyNames()))
-			continue
-		}
-		if _, dup := lists.baseline[f[0]]; dup {
-			problems = append(problems, fmt.Sprintf("testdata/%s: %s is there twice", assistantRootBaseline, f[0]))
-		}
-		lists.baseline[f[0]] = n
-	}
-	for _, k := range assistantRootKeys {
-		if _, ok := lists.baseline[k.key]; !ok {
-			problems = append(problems, fmt.Sprintf("testdata/%s has no %s line", assistantRootBaseline, k.key))
-		}
-	}
+	baseline, problems := parseRootBaseline(assistantRootBaseline, baselineText, assistantRootKeyNames())
+	lists := assistantRootLists{baseline: baseline}
 	seen := map[assistantRootRow]bool{}
 	cutoffs := 0
 	for _, line := range listLines(pendingText) {
@@ -414,12 +427,12 @@ func parseAssistantRootLists(baselineText, pendingText string) (assistantRootLis
 	return lists, problems
 }
 
-func assistantRootKeyNames() string {
+func assistantRootKeyNames() []string {
 	names := make([]string, len(assistantRootKeys))
 	for i, k := range assistantRootKeys {
 		names[i] = k.key
 	}
-	return strings.Join(names, ", ")
+	return names
 }
 
 // rowNames are the distinct names the rows give key.
@@ -610,7 +623,7 @@ func judgeAssistantRoot(now assistantRootTree, lists assistantRootLists, base *a
 // ASSISTANT_ROOT_UPDATE set it first lowers the baseline to the counts now, never raising one.
 func TestAssistantRootOnlyShrinks(t *testing.T) {
 	dir := filepath.Join(serverDir, filepath.FromSlash(assistantRootPkg))
-	now, err := measureAssistantRoot(readAssistantRoot(t, dir))
+	now, err := measureAssistantRoot(readRootGoFiles(t, dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +697,7 @@ func judgeAssistantRootMerge(dir string) (assistantRootVerdict, error) {
 	var none assistantRootVerdict
 	read := func(side string) (assistantRootTree, string, string, error) {
 		root := filepath.Join(dir, side)
-		files, err := readAssistantRootFiles(filepath.Join(root, filepath.FromSlash(assistantRootPkg)))
+		files, err := rootGoFiles(filepath.Join(root, filepath.FromSlash(assistantRootPkg)))
 		if err != nil {
 			return assistantRootTree{}, "", "", err
 		}
@@ -771,24 +784,27 @@ func readTestdata(t *testing.T, name string) string {
 	return string(b)
 }
 
-var assistantRootLine = regexp.MustCompile(`(?m)^([a-z_]+)([ \t]+)([0-9]+)`)
+var rootCountLine = regexp.MustCompile(`(?m)^([a-z_]+)([ \t]+)([0-9]+)`)
 
 // lowerAssistantRoot is the baseline's text with each number lowered to its count now (a hard key's without the
 // allowances in the tree), never raised; comments and layout stay.
 func lowerAssistantRoot(text string, lists assistantRootLists, now assistantRootTree) string {
-	return assistantRootLine.ReplaceAllStringFunc(text, func(m string) string {
-		sub := assistantRootLine.FindStringSubmatch(m)
-		k, ok := assistantRootKeyOf(sub[1])
-		old, err := strconv.Atoi(sub[3])
-		if !ok || err != nil {
-			return m
-		}
-		count := now.counts[k.key]
+	counts := maps.Clone(now.counts)
+	for _, k := range assistantRootKeys {
 		if k.mode == hardLimit {
 			_, admitted := lists.limit(k.key, now)
-			count -= admitted
+			counts[k.key] -= admitted
 		}
-		if count >= old {
+	}
+	return lowerRootCounts(text, counts)
+}
+
+func lowerRootCounts(text string, counts map[string]int) string {
+	return rootCountLine.ReplaceAllStringFunc(text, func(m string) string {
+		sub := rootCountLine.FindStringSubmatch(m)
+		old, err := strconv.Atoi(sub[3])
+		count := counts[sub[1]]
+		if err != nil || count >= old {
 			return m
 		}
 		n := strconv.Itoa(count)
@@ -796,22 +812,21 @@ func lowerAssistantRoot(text string, lists assistantRootLists, now assistantRoot
 	})
 }
 
-// assistantRootAt is the merge base's tree and lists. The tree is the tree now with every .go file directly in the
+// rootFilesAt is the tree now with every .go file directly in the
 // root package that the change touched since mergeBase (committed or not, untracked included) put back as it was
 // there, so only the change's own files are read from git.
-func assistantRootAt(t *testing.T, mergeBase, dir string) *assistantRootBase {
+func rootFilesAt(t *testing.T, mergeBase, pkg string, files map[string][]byte) map[string][]byte {
 	t.Helper()
-	files := readAssistantRoot(t, dir)
-	prefix := "server/" + assistantRootPkg + "/"
+	prefix := "server/" + pkg + "/"
 	inRoot := func(path string) (string, bool) {
 		name, ok := strings.CutPrefix(path, prefix)
 		return name, ok && !strings.Contains(name, "/") && strings.HasSuffix(name, ".go")
 	}
 	// NUL-separated (-z): git quotes a name with a byte outside ASCII otherwise, and a name may hold a space.
 	touched := strings.Split(domainGit(t, "diff", "--name-only", "--no-renames", "-z", mergeBase, "--",
-		assistantRootPkg), "\x00")
+		pkg), "\x00")
 	untracked := strings.Split(domainGit(t, "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--",
-		assistantRootPkg), "\x00")
+		pkg), "\x00")
 	var tracked []string
 	for _, path := range touched {
 		if _, ok := inRoot(path); ok {
@@ -832,20 +847,21 @@ func assistantRootAt(t *testing.T, mergeBase, dir string) *assistantRootBase {
 			delete(files, name) // the change added it
 		}
 	}
-	tree, err := measureAssistantRoot(files)
+	return files
+}
+
+func assistantRootAt(t *testing.T, mergeBase, dir string) *assistantRootBase {
+	t.Helper()
+	tree, err := measureAssistantRoot(rootFilesAt(t, mergeBase, assistantRootPkg, readRootGoFiles(t, dir)))
 	if err != nil {
 		t.Fatalf("the root package at the merge base %s: %v", mergeBase, err)
 	}
 	base := &assistantRootBase{tree: tree}
-	show := func(name string) (string, bool) {
-		out, err := exec.Command("git", "-C", serverDir, "show", mergeBase+":server/internal/archguard/testdata/"+name).Output()
-		return string(out), err == nil
-	}
-	baselineText, ok := show(assistantRootBaseline)
+	baselineText, ok := testdataAtBase(t, mergeBase, assistantRootBaseline)
 	if !ok {
 		return base // the change that adds the ratchet is held to its own lists
 	}
-	pendingText, _ := show(assistantRootPending)
+	pendingText, _ := testdataAtBase(t, mergeBase, assistantRootPending)
 	lists, problems := parseAssistantRootLists(baselineText, pendingText)
 	if len(problems) > 0 {
 		t.Fatalf("the lists at the merge base %s do not read: %s", mergeBase, strings.Join(problems, "; "))
@@ -880,7 +896,7 @@ func TestAssistantRootNames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	self, selfTypes, err := measureAssistantRootWith(readAssistantRoot(t, filepath.Join(serverDir,
+	self, selfTypes, err := measureAssistantRootWith(readRootGoFiles(t, filepath.Join(serverDir,
 		filepath.FromSlash(assistantRootPkg))), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -893,7 +909,7 @@ func TestAssistantRootNames(t *testing.T) {
 		if !e.IsDir() {
 			continue
 		}
-		tree, _, err := measureAssistantRootWith(readAssistantRoot(t, filepath.Join(dir, e.Name())), selfTypes)
+		tree, _, err := measureAssistantRootWith(readRootGoFiles(t, filepath.Join(dir, e.Name())), selfTypes)
 		if err != nil {
 			t.Logf("%s: %v", e.Name(), err)
 			continue

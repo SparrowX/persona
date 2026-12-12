@@ -28,8 +28,8 @@ import (
 //     afresh each day, and 6–15 s between images.
 //   - local: a faster bounded read for local-only history pages that do not hit a remote rate-limited API: 0.08–0.22 s
 //     skewed to the short end, batches of 500–1000 calls, 3–9 s rests, no long rest or quiet period, default page
-//     limit of 200 (connectorwire.HistoryMost), and bounded local slow-response backoff (3 s slow floor, 15 s
-//     very-slow threshold, 5 s interval cap, 10–30 s repeated-slow rest, 30 s very-slow rest, and no very_slow_twice
+//     limit of 200 (connectorwire.HistoryMost), and bounded local slow-response backoff (5 s slow floor, 15 s
+//     very-slow threshold, 2 s interval cap, 10–30 s repeated-slow rest, 30 s very-slow rest, and no very_slow_twice
 //     STOP). STOP, source pace hints, and the disk gate still apply unchanged.
 //
 // All three move to another chat every 20–200 pages. Only one request is ever in flight.
@@ -49,15 +49,18 @@ const (
 	historySlowWindow    = 20               // three slow calls among the last 20: a rest, then the slowest pace
 	historySlowRest      = 3                // (that three)
 	historyNormalRun     = 50               // then every 50 normal calls in a row: back towards the default
+	historyRecoverFactor = 0.8              // remote recovery step
 	historyVerySlowRest  = 30 * time.Minute // remote default: a very slow call rests this long
 	historyVerySlowWatch = 30 * time.Minute // remote default: a second very slow call this soon after the rest stops
 	historySlowStart     = 2 * time.Hour    // kb_history_resume with slow: the slowest pace this long, from its first call
 	historyImageMethod   = "archive_media"
 
-	historyLocalSlowFloor    = 3 * time.Second  // local default: slow above max(3 × baseline, this)
-	historyLocalVerySlow     = 15 * time.Second // local default: very slow above this
-	historyLocalIntervalCap  = 5 * time.Second  // local default: slowing down never waits longer than this between calls
-	historyLocalVerySlowRest = 30 * time.Second // local default: a very slow call rests this long (no very_slow_twice STOP)
+	historyLocalSlowFloor     = 5 * time.Second  // local default: slow above max(3 × baseline, this)
+	historyLocalVerySlow      = 15 * time.Second // local default: very slow above this
+	historyLocalIntervalCap   = 2 * time.Second  // local default: slowing down never waits longer than this between calls
+	historyLocalNormalRun     = 10
+	historyLocalRecoverFactor = 0.5
+	historyLocalVerySlowRest  = 30 * time.Second // local default: a very slow call rests this long (no very_slow_twice STOP)
 )
 
 // historyPace is a profile with a source's overrides.
@@ -76,6 +79,8 @@ type historyPace struct {
 	SwitchPages   assistantwire.KBRange // pages in a chat before another
 	ImageInterval assistantwire.KBRange // seconds
 	PageLimit     int
+	NormalRun     int                   // consecutive normal calls per recovery step
+	RecoverFactor float64               // interval multiplier decay per step
 	IntervalCap   time.Duration         // slowest interval cap when slowing down (unless the drawn base interval is larger)
 	SlowFloor     time.Duration         // a call is slow above max(3 × baseline, SlowFloor)
 	VerySlow      time.Duration         // a non-image call is very slow above this; images above max(3 × baseline, VerySlow)
@@ -95,18 +100,21 @@ func historyProfile(name string) historyPace {
 	if name == historyProfileStandard {
 		return historyPace{Profile: name, Interval: historyRange(3, 8), Skew: 1, Batch: historyRange(50, 150), Rest: historyRange(2, 10),
 			SwitchPages: historyRange(20, 200), ImageInterval: historyRange(3, 8), PageLimit: historyPageLimit,
+			NormalRun: historyNormalRun, RecoverFactor: historyRecoverFactor,
 			IntervalCap: historyIntervalCap, SlowFloor: historySlowFloor, VerySlow: VerySlow,
 			SlowRest: historyRange(600, 1200), VerySlowRest: historyVerySlowRest, VerySlowWatch: historyVerySlowWatch}
 	}
 	if name == historyProfileLocal {
 		return historyPace{Profile: name, Interval: historyRange(0.08, 0.22), Skew: 1.5, Batch: historyRange(500, 1000), Rest: historyRange(0.05, 0.15),
 			SwitchPages: historyRange(20, 200), ImageInterval: historyRange(1, 3), PageLimit: historyLocalPageLimit,
+			NormalRun: historyLocalNormalRun, RecoverFactor: historyLocalRecoverFactor,
 			IntervalCap: historyLocalIntervalCap, SlowFloor: historyLocalSlowFloor, VerySlow: historyLocalVerySlow,
 			SlowRest: historyRange(10, 30), VerySlowRest: historyLocalVerySlowRest, VerySlowWatch: 0}
 	}
 	return historyPace{Profile: historyProfileCareful, Interval: historyRange(2, 6), Skew: 2, LongInterval: historyRange(10, 20), LongChance: 0.05,
 		Batch: historyRange(40, 120), Rest: historyRange(3, 15), LongRestEvery: historyRange(2, 4), LongRest: historyRange(30, 90), QuietPerDay: historyRange(1, 2), QuietHours: historyRange(1, 3),
 		SwitchPages: historyRange(20, 200), ImageInterval: historyRange(6, 15), PageLimit: historyPageLimit,
+		NormalRun: historyNormalRun, RecoverFactor: historyRecoverFactor,
 		IntervalCap: historyIntervalCap, SlowFloor: historySlowFloor, VerySlow: VerySlow,
 		SlowRest: historyRange(600, 1200), VerySlowRest: historyVerySlowRest, VerySlowWatch: historyVerySlowWatch}
 }
@@ -118,6 +126,12 @@ func historyRange(a, b float64) assistantwire.KBRange { return assistantwire.KBR
 func normalizeHistoryPace(p historyPace) historyPace {
 	legacyDefaults := p.IntervalCap == 0 && p.SlowFloor == 0 && p.VerySlow == 0 &&
 		p.SlowRest == (assistantwire.KBRange{}) && p.VerySlowRest == 0 && p.VerySlowWatch == 0
+	if p.NormalRun <= 0 {
+		p.NormalRun = historyNormalRun
+	}
+	if p.RecoverFactor <= 0 || p.RecoverFactor >= 1 {
+		p.RecoverFactor = historyRecoverFactor
+	}
 	if p.IntervalCap <= 0 {
 		p.IntervalCap = historyIntervalCap
 	}
@@ -424,9 +438,9 @@ func (pc *historyPacer) observe(method string, d time.Duration, now time.Time) h
 		}
 	default:
 		pc.normal++
-		if pc.normal >= historyNormalRun && pc.mult > floor {
+		if pc.normal >= pc.pace.NormalRun && pc.mult > floor {
 			pc.normal = 0
-			pc.mult = max(pc.mult*0.8, floor, 1)
+			pc.mult = max(pc.mult*pc.pace.RecoverFactor, floor, 1)
 		}
 	}
 	return v

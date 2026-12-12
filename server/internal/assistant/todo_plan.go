@@ -462,18 +462,17 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 		}
 		row = &r
 	}
-	var beforeWrite func(*Todo) bool
 	var hold error
-	if closeGuard != nil && s.todoDB() == nil || e.Origin != nil {
-		beforeWrite = func(live *Todo) bool {
-			if closeGuard != nil && s.todoDB() == nil {
-				hold = closeGuard(*live)
-			}
-			if hold == nil && e.Origin != nil {
-				live.Origin = row.Origin
-			}
-			return hold == nil
+	wasOpen := false
+	beforeWrite := func(live *Todo) bool {
+		wasOpen = live.DoneAt == nil
+		if closeGuard != nil && s.todoDB() == nil {
+			hold = closeGuard(*live)
 		}
+		if hold == nil && e.Origin != nil {
+			live.Origin = row.Origin
+		}
+		return hold == nil
 	}
 	out, doneKeys, applied := s.setTodoRow(id, *row, beforeWrite)
 	unlock()
@@ -493,9 +492,10 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 			}
 		}
 	}
-	if cur.DoneAt == nil && row.DoneAt != nil {
-		// Done by the user: what the task came to goes in its decisions and its projects' timelines (#2820). cur
-		// still has the agents that were working on it.
+	if wasOpen && row.DoneAt != nil {
+		// Done by THIS edit (the live row was open under the writer lock just before): what the task came to goes in
+		// its decisions and its projects' timelines (#2820). cur still has the agents that were working on it. A close
+		// that won first leaves wasOpen false, so its own edit tells and this one's mark cannot silence it (#18759).
 		var runningReviewID string
 		if out.Supervision != nil && out.Supervision.AutoReview != nil && out.Supervision.AutoReview.State == autoRunning {
 			runningReviewID = out.Supervision.AutoReview.ID
