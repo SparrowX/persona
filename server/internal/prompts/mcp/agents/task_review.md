@@ -68,7 +68,7 @@ Review criteria/findings/scope. Waits: evidence.wake_on (replies) or evidence.wa
         "required": ["met"],
         "properties": {
           "criterion": {"type": "string", "description": "exact text or unique prefix…"},
-          "index": {"type": "integer", "minimum": 1, "description": "1-based done_when index"},
+          "index": {"type": "integer", "minimum": 1, "description": "done_when, 1-based"},
           "met": {"type": "boolean"},
           "evidence": {"type": "string"},
           "artifacts": {"type":"array","maxItems":8,"items":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["pr","file","image","url","deploy"]},"url":{"type":"string"},"machine_id":{"type":"string"},"path":{"type":"string"},"label":{"type":"string"},"head_oid":{"type":"string"},"build":{"type":"string"}}}}
@@ -107,7 +107,7 @@ Review criteria/findings/scope. Waits: evidence.wake_on (replies) or evidence.wa
     "waiting_on": {
       "type": "string",
       "enum": ["someone_else", "external_event", "date"],
-      "description": "parked (req)"
+      "description": "parked (req); someone_else: prefer wake_on"
     },
     "until": {
       "type": "string",
@@ -218,7 +218,7 @@ Review criteria/findings/scope. Waits: evidence.wake_on (replies) or evidence.wa
             "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
             "exit_code": {"type": "integer", "enum": [0, 1]},
             "match": {"type": "string", "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},
-            "match_any": {"type":"array","items":{"type":"string"},"description":"any literal"},
+            "match_any": {"type":"array","items":{"type":"string"}},
             "match_regex": {"type":"string","description":"Go RE2"}
           },
           "description": "read-only check"
@@ -271,7 +271,8 @@ Review criteria/findings/scope. Waits: evidence.wake_on (replies) or evidence.wa
           },
           "description": "exact lark-cli ids"
         }
-      }
+      },
+      "description": "watch, wake_on"
     }
   }
 }

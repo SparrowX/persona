@@ -23,7 +23,7 @@
   },
   "additionalProperties": false
 }
-```{{else}}Without a task, `at` wakes a model once to recheck. On tasks prefer task_review watches. Wakes reset hops ≤1/10m. `at`: RFC3339/30m/2h/1d. Repeat once via `every` (5m-7d) or 5-field `cron` (user zone, ≥5m, aliases, 0/7=Sun, day OR; check next runs); never chain. `until`: no bare clock time.
+```{{else}}Without a task, `at` wakes a model once. On tasks prefer task_review watches. Wakes reset hops ≤1/10m. `at`: RFC3339/30m/2h/1d. Repeat once via `every` (5m-7d) or 5-field `cron` (user zone, ≥5m, aliases, 0/7=Sun, day OR; check next runs); never chain. `until`: no bare clock time.
 
 Inherit Main launcher/model/effort and permissions; overrides need `new_conversation`. `fresh_each_run`: new chat/run with state note.
 
