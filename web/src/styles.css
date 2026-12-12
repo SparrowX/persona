@@ -1134,16 +1134,6 @@ a.path-link { text-decoration-color: transparent; }
 .prose-j th { font-weight: 600; color: var(--ink-2); background: var(--inset); white-space: nowrap; }
 /* The copy button's room in the header row (Markdown.tsx TableBlock): its 24px, its inset and a gap. */
 .prose-j .md-table th:last-child { padding-right: 2.25rem; }
-/* A wide table's scrollbar pinned to the chat's bottom edge (ui/table-scrollbar.ts). It is there to be grabbed, so
-   Chromium and Safari draw it from WebKit's own pseudo-elements, which show without a scroll first where scrollbars
-   are overlays (macOS): a 6px thumb in a 12px strip that takes the press, no track, in the chat scrollbar's color
-   (--ink-3, lighter until the pointer is on it). Firefox has no such pseudo-elements and keeps its thin native bar. */
-@supports selector(::-webkit-scrollbar) {
-  [data-table-scrollbar] { scrollbar-width: auto; scrollbar-color: auto; }
-  [data-table-scrollbar]::-webkit-scrollbar { height: 12px; background: transparent; }
-  [data-table-scrollbar]::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink-3) 55%, transparent) padding-box; border: 3px solid transparent; border-radius: 9999px; }
-  [data-table-scrollbar]::-webkit-scrollbar-thumb:hover { background-color: var(--ink-3); }
-}
 .prose-j tr:last-child td { border-bottom: 0; }
 .prose-j input[type=checkbox] { margin-right: .4em; accent-color: var(--ink); }
 .prose-j img { max-width: 100%; border-radius: 8px; }
