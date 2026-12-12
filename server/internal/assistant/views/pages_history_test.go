@@ -24,6 +24,38 @@ func openHistoryControl(t *testing.T, s *Component, id string, view *wire.View, 
 	return mustPage(t, s, id, wire.UIRequest{State: control.Action.Push.State}).View
 }
 
+func TestDashboardHistoryStoredNavigation(t *testing.T) {
+	service, _, database := pagesTestService(t)
+	ctx := t.Context()
+	page := keptPage(t, database, "Morning run", "main", time.Now().Add(-time.Hour), true)
+	legacy := strings.Replace(runPageView, "https://example.com/guide", "persona://kb/notes", 1)
+	_, err := database.UpdateAssistantPage(ctx, db.AssistantPageUpdate{
+		ID: page.ID, Expected: page.Version, View: json.RawMessage(legacy), At: time.Now(),
+		By: db.AssistantPageWriter{Kind: db.AssistantPageByAgent, Machine: "server", Session: "conv-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := database.RenameAssistantPage(ctx, page.ID, "Running", "tablet", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	live := mustPage(t, service, page.ID, wire.UIRequest{}).View
+	guide := pageItem(live, "guide").Action
+	if pageItem(live, "streak").Value != "12 days" || guide == nil || guide.ID != "guide" || guide.Open != "" {
+		t.Fatalf("stored content or link projection changed: %+v", live)
+	}
+	result := mustPage(t, service, page.ID, wire.UIRequest{Action: guide.ID, State: live.State})
+	if result.Toast == "" || result.OpenURL != "" || result.View != nil || result.Pop {
+		t.Fatalf("expected only a refusal: %+v", result)
+	}
+	history := openHistoryControl(t, service, page.ID, live, "persona.history")
+	preview := openHistoryControl(t, service, page.ID, history, "persona.version:2")
+	actions := wire.Actions(preview)
+	if pageItem(preview, "persona.summary").Text != "Morning run" || len(actions) != 1 || actions[0].ID != "persona.restore_version" {
+		t.Fatalf("expected a readable, inert preview: %+v", preview)
+	}
+}
+
 func TestDashboardHistoryReviewAndRestore(t *testing.T) {
 	s, _, database := pagesTestService(t)
 	ctx := context.Background()

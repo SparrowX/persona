@@ -30,12 +30,13 @@ export interface ConversationSwitchState {
   supervision_required?: boolean;
   direction_clear?: boolean;
   switch?: { phase: string } | null;
+  agy_fallback_handoff_pending?: boolean;
   last_auto_fresh_segment?: number;
   /** Inclusive end of the preceding section in the logical transcript. */
   last_auto_fresh_segment_after_seq?: number;
 }
-export const conversationSwitchState = (session: Pick<Session, "machine_id" | "session_id">, signal?: AbortSignal, manager?: string): Promise<ConversationSwitchState> => api(
-  `${conversationAPIPath(session)}/segments?machine_id=${encodeURIComponent(session.machine_id)}`,
+export const conversationSwitchState = (session: Pick<Session, "machine_id" | "session_id">, signal?: AbortSignal, manager?: string, agyFallbackStatus?: boolean): Promise<ConversationSwitchState> => api(
+  `${conversationAPIPath(session)}/segments?machine_id=${encodeURIComponent(session.machine_id)}${agyFallbackStatus ? "&agy_fallback_status=1" : ""}`,
   { signal, dedupe: signal ? false : undefined, headers: manager ? { [MANAGER_HEADER]: manager } : undefined },
 );
 export async function prepareConversationSwitch(session: Session, pick: ModelPick, targetMachineId?: string): Promise<ConversationSwitchRequest> {

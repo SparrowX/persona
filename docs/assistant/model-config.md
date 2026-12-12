@@ -412,7 +412,8 @@ samples live in `schema/wire/model-switch-all.schema.json` and `spec/fixtures/mo
   override commands. Each target is checked the way a single edit is (the model ID, the final screening binding,
   the connection) and then with the override reset's compatibility evaluator. A target that fails is listed in
   `skipped` with a localized reason (`already_matches`, `incompatible`, `read_only`, `triage_in_use`,
-  `launcher_required`, `invalid_model`, `no_active_profile`, `balanced_kept`, `keeps_its_agent`). A default whose
+  `launcher_required`, `invalid_model`, `no_active_profile`, `balanced_kept`, `keeps_its_agent`, `pinned_direction`,
+  `pinned_conversation`). A default whose
   change would leave an inheriting use unable to run, or break a plugin that needs information screening, is
   skipped rather than failing the switch. A dry run writes nothing and returns the projected revision.
 - **Thinking levels are kept.** With no `effort`, each target keeps its own level when the new model takes it, else
@@ -427,7 +428,8 @@ samples live in `schema/wire/model-switch-all.schema.json` and `spec/fixtures/mo
 - **Following the defaults is a separate choice, off by default.** With `follow_defaults`, every conversation that
   runs on a model of its own drops it and follows the defaults from its next turn. A conversation whose defaults
   run another kind of agent (Claude Code and Codex, say) keeps its own agent and is listed as `keeps_its_agent`,
-  unless `assistant.follow_defaults_across_agents` is on (below).
+  unless `assistant.follow_defaults_across_agents` is on (below). A conversation whose own model is pinned keeps it and
+  is listed as `pinned_conversation` ("Pinning a conversation's model" below); a pinned direction lead as `pinned_direction`.
   Undo does not give conversations their old model back. Without `follow_defaults`, no conversation is touched.
   Each conversation it made follow is marked in `assistant.follow_defaults` (`models_switch_follow_book.go`): without
   the mark an ordinary conversation with no pick would keep the launcher and model it already runs. A marked
@@ -465,6 +467,34 @@ a pin nothing below runs.
 - **Switch all models** lists each pinned lead as skipped (`pinned_direction`) and never changes it, and
   `follow_defaults` leaves its own model alone.
 - A pin of a conversation that is no longer a lead is kept but not applied.
+- `GET` also lists every direction lead in `leads` (`direction_id`, `title`, `pinned`), so a client can offer to pin one
+  that has no pin yet. An older server leaves `leads` out.
+
+### Pinning a conversation's model
+
+Any conversation with a model of its own (the main conversation, a direction lead, any other) can pin it, so Switch all
+models never makes it follow the defaults, even with `follow_defaults` on
+(`server/internal/assistant/models/model_pick_pins.go`, feature `assistant_model_pick_pin`). Nothing is pinned until
+someone pins it, so without a pin Switch all models and the pick behave as before.
+
+- `PUT /api/v1/assistant/conversations/{id}/model` takes `"pinned"`: `true` pins, `false` unpins, absent keeps the pin as
+  it is (an app that knows no pins changes none). Sent alone (`{"pinned": true, "machine_id"?}`) it pins or unpins the
+  pick the conversation has without changing it; a conversation with no pick follows the defaults and has nothing to pin
+  (400). The answer's `model_pick` and the conversation's `model_pick` carry `pinned: true` while it is pinned.
+- An ordinary conversation's pin is kept in `assistant.model_pick_pins` (session id → machine and time, bounded like the
+  picks), apart from the pick itself, so a conversation switched to another agent (its pick is its segment's) pins the
+  same way. Picking another model keeps the pin; going back to the default (`DELETE …/model`) takes it away.
+- A direction lead's pin is its direction pin (above), not a second book: pinning writes the pick's launcher, model and
+  effort as the direction pin, unpinning deletes it, and a model picked while it is pinned moves the pin with it.
+  Going back to the default deletes the direction pin only when it is the pick that was dropped, so a pin set through
+  `/api/v1/model-config/direction-pins` for another model stays.
+- **Switch all models** with `follow_defaults` lists a pinned conversation in `skipped` as `pinned_conversation` and never
+  drops its pick; without `follow_defaults` no conversation is touched or listed, as before. Undo
+  (`POST /api/v1/model-config/overrides/restore`) restores the defaults it wrote and never touches a pick, pinned or not.
+- **Clients.** The conversation's model panel offers "Keep this model when switching all" while the conversation has
+  a pick and the hub lists the feature. Settings › Models › Switch all models shows how many directions are pinned, lets
+  you pin a direction lead to a source and model or return it to the defaults, and says before a switch how many pinned
+  directions and conversations it will skip; the preview lists them as skipped.
 
 ### Handing off to another kind of agent
 

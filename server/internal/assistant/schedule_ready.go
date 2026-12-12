@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/readiness"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -30,13 +31,11 @@ import (
 // errNotReady: the run was skipped because the computer or the model is not set up yet.
 var errNotReady = i18n.Err("assistant-schedule.not_ready_skipped")
 
-// feedNotice is a line the hub writes into a conversation (ref is the to-do ID for a task notice; body: {"text"}).
-const feedNotice = "notice"
+// feedNotice is a line the hub writes into a conversation (assistantwire.FeedNotice says what its ref and body are).
+const feedNotice = assistantwire.FeedNotice
 
-// noticeBody is a notice's body.
-type noticeBody struct {
-	Text string `json:"text"`
-}
+// noticeBody is a notice's body, the wire shape kept in assistantwire.
+type noticeBody = assistantwire.FeedNoticeBody
 
 // taskTarget is where the run of t would go: the machine and launcher, and whether it starts or continues the task's
 // own conversation on the assistant's machine (own) rather than going into the conversation it came from.

@@ -45,6 +45,8 @@ struct SecondaryLayoutPageView: View {
                     }
                     .accessibilityIdentifier("interface-layout-\(region.rawValue)")
                 }
+            } footer: {
+                LayoutScopeNote()
             }
         }
         .themedGroupedPage()
@@ -62,7 +64,7 @@ private struct SecondaryLayoutRegionView: View {
         let editor = reader?.editor(in: region.id)
         let scope = HubLink.placementScope
         SettingsForm {
-            Section {
+            Section("Visibility [Interface Layout]") {
                 LayoutPlacementStatus(editor: editor, id: "interface-layout-status")
                 ForEach(region.rows, id: \.id) { row in
                     LayoutPlacementRow(title: String(localized: row.title), id: row.id, reader: reader,
@@ -71,21 +73,7 @@ private struct SecondaryLayoutRegionView: View {
                                        isCurrent: { model.hub?.uiPlacementEditor === reader })
                 }
             }
-            if let reader {
-                Section {
-                    if editor?.canRetry == true {
-                        Button("Try Again") { reader.retry() }
-                    }
-                    Button("Restore Defaults") {
-                        Task {
-                            guard model.hub?.uiPlacementEditor === reader else { return }
-                            await reader.restoreDefaults(in: region.id)
-                        }
-                    }
-                    .disabled(editor?.status != .ready || editor?.hasOverride != true)
-                    .accessibilityIdentifier("restore-layout-region")
-                }
-            }
+            LayoutRegionActions(reader: reader, region: region.id, title: region.title)
         }
         .themedGroupedPage()
         .detailTitle(String(localized: region.title))

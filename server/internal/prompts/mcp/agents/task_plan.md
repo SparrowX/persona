@@ -142,7 +142,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           "completion_mode": {
             "type": "string",
             "enum": ["inherit", "draft", "ready", "landed", "verified"],
-            "description": "inherit: settings"
+            "description": "Omit by default"
           },
           "user_requested": {
             "type": "boolean",

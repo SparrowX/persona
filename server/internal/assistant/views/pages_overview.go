@@ -101,7 +101,7 @@ func (r *pageRequest) overviewCard(ctx context.Context, gid string) (extension.A
 // overviewRootCard draws a non-watch page's stored root View. A legacy or otherwise invalid root uses the same broken
 // page fallback as the full Dashboard; a valid root that an older client cannot fit degrades to its plain-text fallback.
 func (r *pageRequest) overviewRootCard(p *db.AssistantPageRow, gid string) (extension.ActionResult, error) {
-	root, err := wire.ParseAgentPage(p.View)
+	root, err := wire.ParseStoredAgentPage(p.View)
 	if err != nil {
 		fallback := pageWord(r.l, "broken_title") + "\n" + pageWord(r.l, "broken_detail")
 		v := drawBrokenPage(p, r.l)

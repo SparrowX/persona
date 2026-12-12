@@ -1,9 +1,11 @@
 // Lazy-loaded Cross-Scope Copy Diff Confirmation Dialog (#28869 Phase 12-5).
 // Loaded on demand only when the user chooses a target in "Copy to…" so the initial chunk budget stays untouched.
-import { useState } from "react";
+import { useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../i18n";
+import { DisclosureButton } from "../../../ui/Disclosure";
 import { Icon } from "../../../ui/icons";
+import { entryVariantLabelFor } from "./EntryPresentationControls";
 import { MAX_ATOMIC_PATCH_OPS, type CopyDiffItem, type CopyScopeDiffPlan } from "./scope-diff";
 import { scopeLabelFor } from "./useWorkbenchNavigation";
 
@@ -15,33 +17,7 @@ export interface CopyDiffDialogProps {
 }
 
 function formatEntryVariantLabel(entryId: string | undefined, value: string): string {
-  if (entryId === "core/composer.context-meter") {
-    if (value === "bar") return t("settings-ui-layout.entry_var_context_bar");
-    if (value === "ring") return t("settings-ui-layout.entry_var_context_ring");
-    if (value === "percent") return t("settings-ui-layout.entry_var_context_percent");
-  }
-  if (entryId === "core/composer.model") {
-    if (value === "full") return t("settings-ui-layout.entry_var_model_full");
-    if (value === "compact") return t("settings-ui-layout.entry_var_model_compact");
-  }
-  if (entryId === "core/composer.permission-mode") {
-    if (value === "label") return t("settings-ui-layout.entry_var_permission_label");
-    if (value === "compact") return t("settings-ui-layout.entry_var_permission_compact");
-  }
-  if (entryId === "core/composer.status-quota") {
-    if (value === "summary") return t("settings-ui-layout.entry_var_quota_summary");
-    if (value === "percent") return t("settings-ui-layout.entry_var_quota_percent");
-  }
-  if (entryId === "core/composer.status-source") {
-    if (value === "label") return t("settings-ui-layout.entry_var_source_label");
-    if (value === "icon") return t("settings-ui-layout.entry_var_source_icon");
-  }
-  if (entryId === "core/composer.status-workspace") {
-    if (value === "workspace-branch") return t("settings-ui-layout.entry_var_workspace_full");
-    if (value === "branch") return t("settings-ui-layout.entry_var_workspace_branch");
-    if (value === "compact") return t("settings-ui-layout.entry_var_workspace_compact");
-  }
-  return value;
+  return entryId ? entryVariantLabelFor(entryId, value) : value;
 }
 
 function formatLeafValue(leaf: CopyDiffItem["leaf"], value: string | undefined, entryId?: string): string {
@@ -103,6 +79,7 @@ function describeDiffItem(item: CopyDiffItem): string {
 
 export function CopyDiffDialog({ plan, busy, onConfirm, onCancel }: CopyDiffDialogProps) {
   const [showDetails, setShowDetails] = useState(false);
+  const detailsId = useId();
 
   if (typeof document === "undefined") return null;
 
@@ -238,7 +215,7 @@ export function CopyDiffDialog({ plan, busy, onConfirm, onCancel }: CopyDiffDial
           )}
 
           {showDetails && detailGroups.length > 0 && (
-            <div className="uil-copy-details" data-testid="uil-copy-diff-details">
+            <div id={detailsId} className="uil-copy-details" data-testid="uil-copy-diff-details">
               {detailGroups.map((group) => (
                 <div key={group.id} className="uil-copy-detail-group" data-diff-group={group.id}>
                   <div className="uil-copy-detail-head">{group.title}</div>
@@ -266,15 +243,12 @@ export function CopyDiffDialog({ plan, busy, onConfirm, onCancel }: CopyDiffDial
 
         <div className="uil-copy-dialog-footer">
           {totalDetails > 0 ? (
-            <button
-              type="button"
-              className="uil-subtle-btn"
-              data-testid="uil-copy-diff-toggle"
-              aria-expanded={showDetails}
-              onClick={() => setShowDetails((v) => !v)}
-            >
-              <span>{t(showDetails ? "settings-ui-layout.copy_diff_hide_details" : "settings-ui-layout.copy_diff_view_details")}</span>
-            </button>
+            <DisclosureButton
+              open={showDetails}
+              onToggle={() => setShowDetails((v) => !v)}
+              testId="uil-copy-diff-toggle"
+              controls={detailsId}
+            />
           ) : (
             <span />
           )}

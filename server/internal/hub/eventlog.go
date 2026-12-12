@@ -230,6 +230,25 @@ func resumeOf(r *http.Request) (stream string, after int64, resuming bool) {
 	return stream, after, stream != "" && err == nil
 }
 
+func (h *Hub) registerAndReplay(r *http.Request, c *client, hello wsHello) bool {
+	stream, after, resuming := resumeOf(r)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.socketUnavailableLocked(c) {
+		return false
+	}
+	audience := h.audienceLocked()
+	h.clients[c] = struct{}{}
+	audience.add(c)
+	if c.role == roleScoped {
+		c.sendJSON(hello)
+	} else {
+		h.helloLocked(c, hello, stream, after, resuming)
+	}
+	c.bootstrap.publish(c.out, false)
+	return true
+}
+
 // helloLocked queues the hello, which says where the client's stream stands (event_stream, event_seq) and whether it
 // resumes (resumed: what it missed follows at once, it need not refetch), then those events; h.mu is held.
 func (h *Hub) helloLocked(c *client, hello wsHello, stream string, after int64, resuming bool) {

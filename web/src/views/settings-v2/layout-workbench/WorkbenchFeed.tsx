@@ -5,6 +5,7 @@ import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-
 import { WORKBENCH_DOMAINS } from "../interface-layout-catalog";
 import { PrivateSavedPromptsEditor } from "./PrivateSavedPromptsEditor";
 import { RegionEditorBody } from "./RegionEditorBody";
+import { isRegionSelected } from "./selection";
 import type { WorkbenchController } from "./useWorkbenchController";
 import {
   formatClients,
@@ -20,13 +21,14 @@ export interface WorkbenchFeedProps {
 export function WorkbenchFeed({ controller }: WorkbenchFeedProps) {
   const { navigation, layout, status, edits } = controller;
   const {
+    selection,
     feedFilter,
     setFeedFilter,
     openInfoRegionId,
     setOpenInfoRegionId,
-    activeRegionId,
     feedCardRefs,
     focusRegion,
+    selectControl,
     jumpToManagement,
   } = navigation;
   const {
@@ -42,7 +44,7 @@ export function WorkbenchFeed({ controller }: WorkbenchFeedProps) {
   const { canResetRegion, canResetPrivate } = status;
   const { handleResetRegion, handleResetPrivateSavedPrompts } = edits;
 
-  const isPrivateActive = activeRegionId === COMPOSER_SAVED_PROMPTS_REGION;
+  const isPrivateActive = isRegionSelected(selection, COMPOSER_SAVED_PROMPTS_REGION);
   const privateSavedPromptsHint = t("settings-ui-layout.slot_composer_saved_prompts_hint", {
     assistant: assistantName,
   });
@@ -117,7 +119,7 @@ export function WorkbenchFeed({ controller }: WorkbenchFeedProps) {
                   const regionPlatformHint = t("settings-ui-layout.platforms_hint", {
                     platforms: formatClients(region.clients),
                   });
-                  const isActiveCard = region.id === activeRegionId;
+                  const isActiveCard = isRegionSelected(selection, region.id);
                   const canResetCard = canResetRegion(resolved);
 
                   return (
@@ -129,6 +131,7 @@ export function WorkbenchFeed({ controller }: WorkbenchFeedProps) {
                       className="uil-feed-card"
                       data-feed-slot={region.id}
                       data-active={isActiveCard ? "true" : undefined}
+                      data-selected-item={isActiveCard && selection.itemId ? selection.itemId : undefined}
                       aria-label={t(region.titleKey)}
                     >
                       <div className="uil-inspector-head">
@@ -181,7 +184,16 @@ export function WorkbenchFeed({ controller }: WorkbenchFeedProps) {
                         </div>
                       </div>
 
-                      <div className="uil-inspector-body">
+                      <div
+                        className="uil-inspector-body"
+                        onClick={(e) => {
+                          const row = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-deck-row]");
+                          const rowId = row?.getAttribute("data-deck-row");
+                          if (rowId && (selection.regionId !== region.id || selection.itemId !== rowId)) {
+                            selectControl(region.id, rowId, { surface: "feed", syncCanvas: true });
+                          }
+                        }}
+                      >
                         <RegionEditorBody
                           resolved={resolved}
                           compact={false}

@@ -161,32 +161,51 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 // The first variant is the native fallback. Web-only defaults are recommendation leaves, not
 // accepted bindings: opening settings or changing a single leaf never opts in the whole region.
 func presentationRecommendation(public assistantwire.UIPlacementRecommendation) assistantwire.UIPlacementRecommendation {
-	const region = "core/composer.actions"
+	const composerRegion = "core/composer.actions"
 	rec := assistantwire.UIPlacementRecommendation{Baseline: uiplacementsadapt.ComposerBaseline(public.Baseline)}
-	for _, scope := range []assistantwire.UIPlacementScope{"web:regular", "web:compact"} {
-		defaults := assistantwire.UIPlacementBucket{Scope: scope, RegionID: region}
-		add := func(id assistantwire.UIPlacementID, slot assistantwire.UIPlacementSlotID, variants ...assistantwire.UIPlacementEntryVariantID) {
-			defaults.Entries = append(defaults.Entries, assistantwire.UIPlacementEntry{ID: id, Slot: slot, Variant: variants[0]})
-			rec.EntryChoices = append(rec.EntryChoices, assistantwire.UIPlacementEntryChoices{
-				Scope: scope, RegionID: region, ID: id, Slots: []assistantwire.UIPlacementSlotID{"in-composer", "bottom-bar"},
-				Variants: variants, Visibilities: []assistantwire.UIPlacementVisibility{pinned, more, hidden},
-			})
+	menu := []assistantwire.UIPlacementVisibility{pinned, more, hidden}
+	toggle := []assistantwire.UIPlacementVisibility{pinned, hidden}
+	add := func(defaults *assistantwire.UIPlacementBucket, id assistantwire.UIPlacementID, slot assistantwire.UIPlacementSlotID,
+		visibilities []assistantwire.UIPlacementVisibility, variants ...assistantwire.UIPlacementEntryVariantID) {
+		defaults.Entries = append(defaults.Entries, assistantwire.UIPlacementEntry{ID: id, Slot: slot, Variant: variants[0]})
+		choice := assistantwire.UIPlacementEntryChoices{Scope: defaults.Scope, RegionID: defaults.RegionID, ID: id, Variants: variants, Visibilities: visibilities}
+		if slot != "" {
+			choice.Slots = []assistantwire.UIPlacementSlotID{"in-composer", "bottom-bar"}
 		}
-		add("core/composer.context-meter", "bottom-bar", "bar", "ring", "percent")
-		add("core/composer.model", "in-composer", "full", "compact")
-		add("core/composer.status-quota", "bottom-bar", "summary", "percent")
-		add("core/composer.status-workspace", "bottom-bar", "workspace-branch", "branch", "compact")
-		add("core/composer.status-source", "bottom-bar", "label", "icon")
-		add("core/composer.permission-mode", "in-composer", "label", "compact")
-		rec.Baseline = append(rec.Baseline, defaults)
+		rec.EntryChoices = append(rec.EntryChoices, choice)
+	}
+	for _, scope := range []assistantwire.UIPlacementScope{"web:regular", "web:compact"} {
+		composer := assistantwire.UIPlacementBucket{Scope: scope, RegionID: composerRegion}
+		add(&composer, "core/composer.context-meter", "bottom-bar", menu, "bar", "ring", "percent")
+		add(&composer, "core/composer.model", "in-composer", menu, "full", "compact")
+		add(&composer, "core/composer.status-quota", "bottom-bar", menu, "summary", "percent")
+		add(&composer, "core/composer.status-workspace", "bottom-bar", menu, "workspace-branch", "branch", "compact")
+		add(&composer, "core/composer.status-source", "bottom-bar", menu, "label", "icon")
+		add(&composer, "core/composer.permission-mode", "in-composer", menu, "label", "compact")
+
+		footer := assistantwire.UIPlacementBucket{Scope: scope, RegionID: messageFooter}
+		add(&footer, "core/message.turn-usage", "", menu, "summary", "compact")
+		header := assistantwire.UIPlacementBucket{Scope: scope, RegionID: ConversationHeader}
+		for _, id := range []assistantwire.UIPlacementID{ConversationTasks, conversationLocate, conversationOverview, conversationFiles, conversationNewChat, conversationTerminal} {
+			add(&header, id, "", menu, "icon", "icon-label")
+		}
+		sidebarHeader := assistantwire.UIPlacementBucket{Scope: scope, RegionID: "core/navigation.sidebar-header"}
+		add(&sidebarHeader, "core/navigation.search-chats", "", toggle, "icon", "icon-label")
+		add(&sidebarHeader, "core/navigation.open-split", "", toggle, "icon", "icon-label")
+		add(&sidebarHeader, "core/navigation.theme", "", menu, "icon", "icon-label")
+		add(&sidebarHeader, "core/navigation.fullscreen", "", menu, "icon", "icon-label")
+		sidebarFooter := assistantwire.UIPlacementBucket{Scope: scope, RegionID: "core/navigation.sidebar-footer"}
+		add(&sidebarFooter, "core/navigation.sidebar-spaces", "", toggle, "icon-label", "icon", "icon-badge")
+		add(&sidebarFooter, "core/navigation.sidebar-usage", "", toggle, "summary", "compact", "icon")
+		rec.Baseline = append(rec.Baseline, composer, footer, header, sidebarHeader, sidebarFooter)
 	}
 	for _, scope := range []assistantwire.UIPlacementScope{
 		"android:compact", "android:regular", "harmony:compact", "harmony:regular", "ios:compact", "ios:regular",
 	} {
 		rec.EntryChoices = append(rec.EntryChoices, assistantwire.UIPlacementEntryChoices{
-			Scope: scope, RegionID: region, ID: "core/composer.model",
+			Scope: scope, RegionID: composerRegion, ID: "core/composer.model",
 			Variants:     []assistantwire.UIPlacementEntryVariantID{"full", "compact"},
-			Visibilities: []assistantwire.UIPlacementVisibility{pinned, more, hidden},
+			Visibilities: menu,
 		})
 	}
 	return withDigest(rec)

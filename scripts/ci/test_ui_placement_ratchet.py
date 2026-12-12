@@ -161,6 +161,12 @@ class GuardTests(unittest.TestCase):
         original = (self.root / parity.BEHAVIOR).read_text()
         for change, diagnostic in (
             (lambda data: data["web"]["choices"].pop(), "six distinct"),
+            (lambda data: data["web"]["entry_choices"].pop(), "Web entry choices"),
+            (lambda data: data["web"]["entry_choices"][1].update(id="core/conversation.share"), "Web entry choices"),
+            (lambda data: data["web"]["entry_choices"][0].update(slots=["bottom-bar"]), "unexpected Web entry fields"),
+            (lambda data: data["web"]["entry_choices"][0].update(scope="ios:regular"), "unexpected Web entry fields"),
+            (lambda data: data["web"]["entry_choices"][-1]["variants"].reverse(), "wrong Web variants or default"),
+            (lambda data: data["web"]["entry_choices"][-2]["visibilities"].insert(1, "more"), "unsupported Web visibility"),
             (lambda data: data["cases"].pop(), "four distinct"),
             (lambda data: data["cases"][0]["after"].clear(), "non-minimal"),
             (lambda data: data["mixed"]["after"].pop(), "status reorder"),

@@ -74,7 +74,7 @@ class MessageDraftCardTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     @After fun close() = scope.cancel()
 
-    private val original = FeedItem("draft-one", "conversation", "2026-11-11T09:00:00Z", "message", "source-one", buildJsonObject {
+    private val original = FeedItem("draft-one", "conversation", "2026-11-11T09:00:00Z", "message", "source-one", body = buildJsonObject {
         put("sender", "Example sender"); put("chat", "Release discussion")
         put("text", "How is the task going?"); put("draft", "The fix is ready for review.")
     })

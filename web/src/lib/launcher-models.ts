@@ -35,6 +35,7 @@ export interface AgentModel {
   id: string;
   name: string;
   description?: string;
+  context_window?: number;
   /** The concrete model an alias stands for with this launcher's settings. */
   resolved?: string;
   /** What the agent runs when no model is given. A concrete ID is still selectable. */

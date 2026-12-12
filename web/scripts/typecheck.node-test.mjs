@@ -16,3 +16,8 @@ test("the source project is built first, then every test group is checked in a p
 test("options given to the check reach every step", () => {
   for (const step of plan(["--extendedDiagnostics"])) assert.equal(step.at(-1), "--extendedDiagnostics");
 });
+
+test("--src-only builds just the source project and forwards only tsc options", () => {
+  assert.deepEqual(plan(["--src-only"]), [["-b", "tsconfig.src.json"]]);
+  assert.deepEqual(plan(["--extendedDiagnostics", "--src-only"]), [["-b", "tsconfig.src.json", "--extendedDiagnostics"]]);
+});

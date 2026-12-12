@@ -23,6 +23,7 @@ import { ProviderLinkCopy } from "./ProviderLinkCopy";
 import { builtinRows, loadLaunchers, rcFilesOf, rcGroups, syncStateText, type LauncherSync } from "../../lib/launcher-list";
 import { lazyDialog, lazyOverlay, useOpened } from "../LazyOverlay";
 import { lazyPage } from "../../lib/lazy-page";
+import { AgyProfilesSection } from "../machines/AgyProfilesSection";
 import { formatDate, formatList, t } from "../../i18n";
 
 // ── types (docs/integrations/launchers.md) ───────────────────────────
@@ -673,9 +674,32 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
                 ))}
             </div>
           )}
+          {l.name === "agy" && !managedProvider(l.source) && testOn.length > 0 && (
+            <AgyProfilesOnMachine machines={testOn} machineName={mname} />
+          )}
         </div>
       )}
     </Dialog>
+  );
+}
+
+function AgyProfilesOnMachine({ machines, machineName }: { machines: string[]; machineName: (id: string) => string }) {
+  const [selected, setSelected] = useState("");
+  const machine = machines.includes(selected) ? selected : machines[0];
+  return (
+    <div>
+      {machines.length > 1 && (
+        <label className="flex items-center justify-between gap-2 px-1 py-2 text-submeta text-ink-2">
+          {t("machines.computer_label")}
+          <select value={machine} onChange={(event) => setSelected(event.target.value)} className="rounded-control bg-inset px-2 py-1">
+            {machines.map((id) => <option value={id} key={id}>{machineName(id)}</option>)}
+          </select>
+        </label>
+      )}
+      <AgyProfilesSection key={machine} mid={machine} heading={
+        <h3 id="agy-profiles-heading" className="mb-2 text-sm font-medium text-ink">{t("machines-machinedetail.agy_profiles")}</h3>
+      } />
+    </div>
   );
 }
 

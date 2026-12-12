@@ -118,6 +118,7 @@ inbox.write          DELETE /api/v1/inbox/policies/{id}
 -                    DELETE /api/v1/launchers/{name}
 -                    DELETE /api/v1/looks/uploads/{id}
 -                    DELETE /api/v1/machines/{id}
+-                    DELETE /api/v1/machines/{mid}/agy-profiles
 -                    DELETE /api/v1/machines/{mid}/browser/cookies
 -                    DELETE /api/v1/machines/{mid}/cloud
 -                    DELETE /api/v1/machines/{mid}/computer/apps/revoke/{bundle}
@@ -456,6 +457,7 @@ machines.read        GET /api/v1/machines
 machines.read        GET /api/v1/machines/{id}/metrics
 machines.read        GET /api/v1/machines/{id}/usage
 -                    GET /api/v1/machines/{mid}/agent-dirs/hidden
+-                    GET /api/v1/machines/{mid}/agy-profiles
 -                    GET /api/v1/machines/{mid}/agy-settings
 -                    GET /api/v1/machines/{mid}/botmux
 -                    GET /api/v1/machines/{mid}/browser
@@ -708,6 +710,7 @@ agents.read          GET /api/v1/workspaces
 -                    PATCH /api/v1/connectors/sent/chat-rules/{id}
 inbox.write          PATCH /api/v1/inbox/policies/{id}
 -                    PATCH /api/v1/looks/uploads/{id}
+-                    PATCH /api/v1/machines/{mid}/agy-profiles
 -                    PATCH /api/v1/machines/{mid}/files/entry
 -                    PATCH /api/v1/managers/{id}
 -                    PATCH /api/v1/managers/{id}/navigation/placements
@@ -993,6 +996,7 @@ agents.control       POST /api/v1/interactions/{id}/resolve
 -                    POST /api/v1/machines/ssh/test
 -                    POST /api/v1/machines/{id}/confirm
 -                    POST /api/v1/machines/{id}/reject
+-                    POST /api/v1/machines/{mid}/agy-profiles
 -                    POST /api/v1/machines/{mid}/browser/cookies
 -                    POST /api/v1/machines/{mid}/browser/{action}
 -                    POST /api/v1/machines/{mid}/claude/{sid}/takeover

@@ -107,6 +107,7 @@ describe("Settings v2 destinations", () => {
     ["/settings?tab=models&view=connections&add=1", { category: "models" }],
     ["/settings?tab=models&purpose=assistant.supervise#readonly-mode", { category: "models", anchor: "readonly-mode" }],
     ["/settings?tab=hub&page=recovery#recovery-bundles", { category: "hub", anchor: "recovery-bundles" }],
+    ["/settings/hub/recovery?safe_ui=1", { category: "hub", anchor: "hub-recovery" }],
     ["/settings?tab=hub&manager=work#mirrors", { category: "integrations", anchor: "mirrors" }],
     ["/settings?tab=hub&manager=work", { category: "integrations", anchor: "mirrors" }],
     ["/settings/connectors@work/github", { category: "integrations" }],

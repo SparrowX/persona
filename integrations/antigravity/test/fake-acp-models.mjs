@@ -15,7 +15,7 @@ if (process.argv.includes('models')) {
   else {
   if (catalog.error) { console.error(catalog.error); process.exit(1) }
   console.error('Fetching available models...')
-  for (const m of catalog.models) console.log(`${m.modelId}\t${m.name}`)
+  for (const m of catalog.models) console.log([m.modelId, m.name, m.contextColumn].filter((value) => value !== undefined).join('\t'))
   process.exit(0)
   }
 }

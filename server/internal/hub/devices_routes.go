@@ -150,6 +150,10 @@ func (h *Hub) deviceRoutesRelayed(api *http.ServeMux) {
 			continue
 		}
 		api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(pattern, "/agy-profiles") && !mayTrust(principalOf(r.Context())) {
+				writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-link_switch.forbidden"))
+				return
+			}
 			if pattern == devicewire.HeldOutboxRoute && !personSent(r.Context()) {
 				writeErrCode(w, http.StatusForbidden, proto.CodeReadOnly, i18n.Err("outbox.read_only"))
 				return

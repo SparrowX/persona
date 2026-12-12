@@ -50,7 +50,7 @@ class TaskRecordsShotsTest {
         "Keep the change to the sign-in form; do not touch the session store.",
         "Open a pull request when the tests pass.").joinToString("\n")
     private fun item(id: String, n: Int, kind: String, ref: String? = "task", body: JsonObjectBuilder.() -> Unit = {}) =
-        FeedItem(id, "main", at(n), kind, ref, buildJsonObject(body))
+        FeedItem(id, "main", at(n), kind, ref, body = buildJsonObject(body))
     private val transcript = listOf(
         Item("ask", 1, ts = at(0), role = "user", kind = "text", text = "The login page crashes, can you fix it?"),
         Item("answer", 2, ts = at(1), role = "assistant", kind = "text", text = "I handed it to an agent on your computer."),

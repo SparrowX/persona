@@ -71,6 +71,15 @@ func codexArgsForHome(bin, key, home string, legacyMCP bool, windows ...int) []s
 	return args
 }
 
+// codexAppServerScript starts an unmanaged Codex for Assistant or model discovery.
+// An absolute executable bypasses the shell function that forwards the subcommand and configuration.
+func (n *Node) codexAppServerScript(name string) string {
+	if argv, ok := n.codexArgv(name); ok && len(argv) == 1 && filepath.IsAbs(argv[0]) {
+		return scriptPath(argv[0]) + ` app-server "$@"`
+	}
+	return codexShell(n.launcherForScript(name))
+}
+
 // codexShell runs the launcher with `codex` turned into `codex <its flags> app-server <ours>`: the launcher's
 // function sets what it sets (env, -c model_provider, -m …) exactly as when it starts the TUI.
 // Use alias-safe definitions and calls: zsh expands aliases while parsing the script.
@@ -159,7 +168,7 @@ func (n *Node) codexAssistantCommand(shell, launcher string, args []string) *exe
 			script = codexShellRestoreEnv + script
 		}
 	} else {
-		script = codexShell(n.launcherForScript(launcher))
+		script = n.codexAppServerScript(launcher)
 	}
 
 	cmd := exec.Command(shell, append([]string{shellFlag(shell), script, "persona"}, args...)...)

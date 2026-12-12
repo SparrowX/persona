@@ -2,14 +2,16 @@ package node
 
 import (
 	"context"
-	"github.com/nwverse/persona/server/internal/proto"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestCodexShellZsh(t *testing.T) {
@@ -107,6 +109,39 @@ func TestCodexShellBashFallback(t *testing.T) {
 			got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("arguments = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestCodexAssistantCommandResolvedExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX launcher scripts")
+	}
+	shell, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PERSONA_MODEL_SOURCE_HOSTS", "")
+	dir := filepath.Join(home, "CLI tools")
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	args := []string{"-c", `mcp_servers.persona.command="path with spaces"`, "-c", `features.memories=false`}
+	for _, name := range []string{"codex", "custom-codex"} {
+		t.Run(name, func(t *testing.T) {
+			exe := writeExecutable(t, filepath.Join(dir, name), `#!/bin/sh
+printf '%s\n' "$@"
+`)
+			withCodexLaunchers(t, map[string][]string{name: {exe}})
+			cmd := (&Node{}).codexAssistantCommand(shell, name, args)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+			if want := append([]string{"app-server"}, args...); !reflect.DeepEqual(got, want) {
+				t.Fatalf("executable received %q, want %q", got, want)
 			}
 		})
 	}

@@ -624,8 +624,8 @@ func BatchConflictGroup(key string) string {
 		return "assistant.auto_supervision_mode"
 	case "assistant.agent_cards_to_owner", "assistant.agent_card_supervision":
 		return "assistant.agent_card_supervision"
-	case "assistant.delivery_gate", "assistant.done_needs_delivery":
-		return "assistant.delivery_gate"
+	case DeliveryGateKey, DoneNeedsDeliveryKey:
+		return DeliveryGateKey
 	default:
 		return key
 	}

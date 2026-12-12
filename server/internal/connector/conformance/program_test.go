@@ -389,6 +389,17 @@ func TestCheckProgramReadsHistory(t *testing.T) {
 	}
 }
 
+func TestCheckProgramHistoryLocalAnchorsManifest(t *testing.T) {
+	f := declaring(t, "history", "history_anchors", "history_local_anchors")
+	if got := f.check(t); got != "" {
+		t.Fatalf("CheckProgram failed a program declaring history_local_anchors with history_anchors:\n%s", got)
+	}
+	bad := declaring(t, "history", "history_local_anchors")
+	if got := bad.check(t); !strings.Contains(got, "declares history_local_anchors without history_anchors") {
+		t.Fatalf("CheckProgram should have rejected history_local_anchors without history_anchors, got:\n%s", got)
+	}
+}
+
 // A program that does not declare history is never asked for it.
 func TestCheckProgramLeavesHistoryUndeclared(t *testing.T) {
 	f := &fixtureProgram{}

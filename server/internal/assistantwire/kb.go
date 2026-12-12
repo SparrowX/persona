@@ -70,6 +70,8 @@ type ArchiveSource struct {
 	History bool `json:"history,omitempty"`
 	// HistoryAnchors: it can search for the owner's messages to read around (connectors.history_anchors).
 	HistoryAnchors bool `json:"history_anchors,omitempty"`
+	// HistoryLocalAnchors: it supports fast local-only anchor seeding via connectors.history_anchors with fill "local".
+	HistoryLocalAnchors bool `json:"history_local_anchors,omitempty"`
 	// HistoryFill is the source's current history read mode, when it reports one (for example "local" or
 	// "ephemeral"). A change lets the import try conversations it deferred in the previous mode again.
 	HistoryFill string `json:"history_fill,omitempty"`

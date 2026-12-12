@@ -367,6 +367,30 @@ def check_behavior(fixture, scopes):
         variants = choice["variants"]
         require(choice["slot"] in web["slots"] and isinstance(variants, list) and len(variants) == len(set(variants)) >= 2
                 and all(isinstance(value, str) and value for value in variants), f"invalid slot or variants for {key}")
+    targets = {
+        ("core/message.footer", "core/message.turn-usage"),
+        *(("core/conversation.header", f"core/conversation.{name}") for name in
+          ("tasks", "locate-in-sidebar", "session-overview", "files", "new-chat", "terminal")),
+        *(("core/navigation.sidebar-header", f"core/navigation.{name}") for name in
+          ("search-chats", "open-split", "theme", "fullscreen")),
+        ("core/navigation.sidebar-footer", "core/navigation.sidebar-spaces"),
+        ("core/navigation.sidebar-footer", "core/navigation.sidebar-usage"),
+    }
+    entries = web["entry_choices"]
+    require(len(entries) == len(targets) and {(item["region_id"], item["id"]) for item in entries} == targets <= bindings,
+            "Web entry choices must cover the supported chat and sidebar bindings in both scopes")
+    variants_by_id = {
+        "core/message.turn-usage": ["summary", "compact"],
+        "core/navigation.sidebar-spaces": ["icon-label", "icon", "icon-badge"],
+        "core/navigation.sidebar-usage": ["summary", "compact", "icon"],
+    }
+    for item in entries:
+        key = item["id"]
+        toggle = item["region_id"] == "core/navigation.sidebar-footer" or key in {"core/navigation.search-chats", "core/navigation.open-split"}
+        require(set(item) == {"region_id", "id", "variants", "visibilities"}, f"unexpected Web entry fields for {key}")
+        require(item["variants"] == variants_by_id.get(key, ["icon", "icon-label"]), f"wrong Web variants or default for {key}")
+        require(item["visibilities"] == (["pinned", "hidden"] if toggle else fixture["visibilities"]),
+                f"unsupported Web visibility for {key}")
     require(fixture["edit"] == {"id": meter, "variant": "ring"} and "ring" in choices[meter]["variants"],
             "expected a meter-only ring edit")
     histories = {"neither": [], "actions": [actions], "status": [status], "both": [status, actions]}

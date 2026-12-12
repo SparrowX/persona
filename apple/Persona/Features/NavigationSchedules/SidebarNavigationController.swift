@@ -104,6 +104,35 @@ enum SidebarNavigationCatalog {
         return arrangement.orderedPages(available.map(\.id)).compactMap { byID[$0] }
     }
 
+    /// Keep omitted rows out of the drag order. Reordering a subset preserves the other pages' saved slots.
+    struct EditorPages {
+        var pages: [PageItem] = []
+        var hidden: [PageItem] = []
+
+        init() {}
+
+        init(_ available: [PageItem], arrangement: NavigationArrangement, omitted: Set<NavigationPageID>) {
+            for page in SidebarNavigationCatalog.orderedCatalog(available, using: arrangement) {
+                if omitted.contains(page.id) { hidden.append(page) } else { pages.append(page) }
+            }
+            // These shortcuts can be omitted on another client even though they have no drag handle here.
+            for id in omitted.sorted(by: { $0.rawValue < $1.rawValue }) {
+                let title: String
+                let symbol: String
+                switch id.rawValue {
+                case "assistant", "persona": (title, symbol) = (String(localized: "Assistant"), Theme.Icon.persona)
+                case "agents": (title, symbol) = (String(localized: "Agents"), Theme.Icon.agents)
+                case "home": (title, symbol) = (String(localized: "Overview [Sidebar]"), Theme.Icon.overview)
+                case "published", "published-pages": (title, symbol) = (String(localized: "Published Pages [Web Publishing]"), Theme.Icon.web)
+                case "recordings": (title, symbol) = (MeetingWords.place, Theme.Icon.meeting)
+                case "terminal": (title, symbol) = (String(localized: "Terminal"), Theme.Icon.terminal)
+                default: continue
+                }
+                hidden.append(PageItem(id: id, title: title, subtitle: nil, symbol: symbol, defaultVisible: true, isExtension: false))
+            }
+        }
+    }
+
     /// Fixed rows and pins use local route names. Accept either spelling without changing the pin or its target.
     nonisolated static func showsEntry(_ key: String, omitting omitted: Set<NavigationPageID>) -> Bool {
         if omitted.isEmpty || key == "settings" { return true }
@@ -252,6 +281,8 @@ enum SidebarNavigationCatalog {
     private(set) var snapshot: Snapshot = .empty
     private(set) var hasFullAccess = false
     private(set) var isBound = false
+    private(set) var updatingEntry: NavigationPageID?
+    private(set) var sidebarFailure: NavigationFailure?
 
     @ObservationIgnored private var store: NavigationStore?
     @ObservationIgnored private var binding: BindingKey?
@@ -277,6 +308,8 @@ enum SidebarNavigationCatalog {
                 let data: Data
                 if let body = request.body {
                     data = try await scoped.request(request.method.rawValue, request.path, body: body, timeout: 10)
+                } else if let edit = request.sidebar {
+                    data = try await scoped.request(request.method.rawValue, request.path, body: edit, timeout: 10)
                 } else if let tabs = request.tabs {
                     data = try await scoped.request(request.method.rawValue, request.path, body: tabs, timeout: 10)
                 } else {
@@ -311,6 +344,8 @@ enum SidebarNavigationCatalog {
         let client = Self.makeClient(api: api)
         store = NavigationStore(client: client)
         tabsClient = client
+        updatingEntry = nil
+        sidebarFailure = nil
         snapshot = .empty
     }
 
@@ -334,6 +369,8 @@ enum SidebarNavigationCatalog {
         tabsClient = nil
         isBound = false
         hasFullAccess = false
+        updatingEntry = nil
+        sidebarFailure = nil
         snapshot = .empty
     }
 
@@ -376,9 +413,36 @@ enum SidebarNavigationCatalog {
         return task
     }
 
+    func canUpdateSidebar(features: Set<String>) -> Bool {
+        isBound && hasFullAccess && features.contains("navigation_sidebar_visibility_v1")
+            && (snapshot.access == .editable || snapshot.access == .visibilityOnly)
+    }
+
+    @discardableResult
+    func updateSidebar(_ op: NavigationClient.SidebarUpdate.Operation, page: NavigationPageID,
+                       features: Set<String>) -> Task<Void, Never>? {
+        guard canUpdateSidebar(features: features), updatingEntry == nil, !snapshot.isSaving,
+              let edit = NavigationClient.SidebarUpdate(op, page: page), let store, let binding else { return nil }
+        let gen = generation
+        let previous = pendingEdits
+        updatingEntry = page
+        sidebarFailure = nil
+        return Task {
+            await previous?.value
+            guard self.generation == gen else { return }
+            let before = self.snapshot.confirmedArrangement
+            let failure = await store.updateSidebar(edit)
+            let latest = Snapshot(await store.state)
+            guard self.generation == gen else { return }
+            self.updatingEntry = nil
+            self.sidebarFailure = failure
+            self.publish(latest, previousConfirmed: before, binding: binding)
+        }
+    }
+
     @discardableResult
     func save() -> Task<Void, Never>? {
-        guard canEdit, snapshot.hasDraft, !snapshot.isSaving, let store, let currentBinding = binding else { return nil }
+        guard canEdit, updatingEntry == nil, snapshot.hasDraft, !snapshot.isSaving, let store, let currentBinding = binding else { return nil }
         let gen = generation
         let previousEdits = pendingEdits
         // Publish saving feedback immediately.

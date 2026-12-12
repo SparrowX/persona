@@ -484,12 +484,12 @@ func (tb *taskBrief) estimateDueToldAt() *time.Time {
 	return told
 }
 
-// roundFor names the current task_plan round on t. A manual reopen starts a new measurement from ReopenedAt;
-// a task_plan continuation has a later dispatch event and therefore already has a new round.
-func (tb *taskBrief) roundFor(t Todo) (id string, start time.Time, ok bool) {
+// RoundFor names the current task_plan round on the to-do todoID. A manual reopen starts a new measurement from
+// reopenedAt; a task_plan continuation has a later dispatch event and therefore already has a new round.
+func (tb *taskBrief) RoundFor(todoID string, reopenedAt *time.Time) (id string, start time.Time, ok bool) {
 	for i := len(tb.st.Log) - 1; i >= 0; i-- {
 		e := tb.st.Log[i]
-		if e.Kind != briefEventDispatch || e.Todo != t.ID || e.RoundID == "" {
+		if e.Kind != briefEventDispatch || e.Todo != todoID || e.RoundID == "" {
 			continue
 		}
 		id, start = e.RoundID, e.At
@@ -498,15 +498,15 @@ func (tb *taskBrief) roundFor(t Todo) (id string, start time.Time, ok bool) {
 	if id == "" {
 		return "", time.Time{}, false
 	}
-	if t.ReopenedAt != nil && t.ReopenedAt.After(start) {
-		start = t.ReopenedAt.UTC()
+	if reopenedAt != nil && reopenedAt.After(start) {
+		start = reopenedAt.UTC()
 		id += "@reopened:" + start.Format(time.RFC3339Nano)
 	}
 	return id, start, true
 }
 
-// completionFor is this round's first active completion report, nil when it has none.
-func (tb *taskBrief) completionFor(roundID, todoID string) *BriefEvent {
+// CompletionFor is this round's first active completion report, nil when it has none.
+func (tb *taskBrief) CompletionFor(roundID, todoID string) *BriefEvent {
 	for i := len(tb.st.Log) - 1; i >= 0; i-- {
 		e := &tb.st.Log[i]
 		if e.Kind == briefEventCompletion && e.RoundID == roundID && e.Todo == todoID {
@@ -1172,7 +1172,7 @@ func (s *Service) changeBriefLocked(ctx context.Context, id string, change func(
 // goal, its notes as the prompt at hand-over (not the owner's words), when it was made, its conversation and its
 // ledger's criteria. Nothing else is invented, and it is marked reconstructed.
 func (s *Service) ensureTaskBrief(ctx context.Context, t Todo) (TaskBrief, error) {
-	if v, ok := s.briefOfTodo(t.ID); ok {
+	if v, ok := s.committedBriefOfTodo(t.ID); ok {
 		return v, nil
 	}
 	rec := briefRecord{CreatedAt: t.CreatedAt, StartedBy: briefByUnknown, Conversation: t.Origin, Goal: t.Title,
@@ -1183,7 +1183,7 @@ func (s *Service) ensureTaskBrief(ctx context.Context, t Todo) (TaskBrief, error
 	if _, err := s.putTaskBrief(ctx, rec, t.ID); err != nil {
 		return TaskBrief{}, err
 	}
-	v, _ := s.briefOfTodo(t.ID) // the one it is on now: another call may have linked it first
+	v, _ := s.committedBriefOfTodo(t.ID) // the one it is on now: another call may have linked it first
 	return v, nil
 }
 

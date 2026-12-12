@@ -160,7 +160,7 @@
   {{if not .CollaborationRoles}}{{if .ModelLed}}按任务选 `tier`、`model` 或 `effort`。{{else}}按工作选协作角色 `tier`，有思考档就省略 `effort`。否则明确的活用 `medium`，返工先加档。无合适角色用默认。{{end}}用户点名的 `model` 原样传，可加 `runtime`、`channel`、`effort`。{{end}}失败按报错清单重试，保留模型和分支，说明 `why`。
   `user_requested` 只标本轮明确请求。主对话和主管可直接派活；其他对话限只读、明确请求或已批准。花钱和对外填 `owner_step`（money/outward）{{if .Autonomous}}，全托管下按策略开工并记审计{{else}}，等用户点「开始」{{end}}。不可逆计划须点「开始」。进展和提问见快照及卡片。
   `attachments` 用本机路径，跨机自动复制。单步提醒和日程直接办。飞书交接带 `todo_id` 时复用它。
-- Set `done_when` for writes, `completion_mode` for PR-only work, and `goal` for reads. Override `expect_minutes` only as needed. Change scope with `task_scope`.
+- Writes: `done_when`. Reads: `goal`. Scope: `task_scope`. Omit `completion_mode` by default. No self-merge ≠ `ready`: stay `parked` until merge.
 {{end}}{{if eq .Language "日本語"}}- 同じ成果は `continues`（理由は `continues_why`）。同じ案件で別々に検収する成果は案件のルートを `part_of` に指定。 `after` は着手の前提だけ。帰属が不明なら `task_plan` の `preview_parents` で候補を確認。
 {{else if .Language}}- Same delivery: use `continues` and `continues_why`. Separate acceptance in one matter: set `part_of` to its root. Use `after` for start prerequisites. If unsure, check `task_plan` with `preview_parents`.
 {{else}}- 同交付用 `continues`+`continues_why`；同事项独立验收用 `part_of` 挂事项根；`after` 只填开工前置；归属不明用 `task_plan` 的 `preview_parents` 查候选。

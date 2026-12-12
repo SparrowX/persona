@@ -1,5 +1,11 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## Check for a first message before adding machine rules (#30491)
+
+A launcher without a dedicated instruction channel can send standing rules as a user message and start a model turn.
+Check the caller's input before reading the node's rules. Exercise a launcher alias in the waiting-session test so
+the dedicated Codex instruction channel cannot hide a regression.
+
 ## Antigravity keepalive follows the runtime path (#20918)
 
 Antigravity Assistant sessions use the runtime companion, not the Claude process starter. A cache proxy gate alone
@@ -1329,8 +1335,9 @@ Quota can recover before the reported reset. Skipping every on-demand probe unti
   Reproduce with a fake `personad` that is an app-server only when it gets `app-server`
   (`TestManagedCodexModelsAskTheAppServer`).
 - A PATH wrapper or bundled Codex CLI resolved to an absolute path also bypasses the shell's `codex` function
-  (#30376). Quote the discovered path and pass `app-server` once. Test the arguments received by the executable
-  because the shell script can contain the subcommand in a function that never runs.
+  (#30376). Share the launch script between model discovery and Assistant startup (#30446). Quote the discovered
+  path, pass `app-server` once and forward the Assistant's configuration with `"$@"`. Test the arguments received
+  by the executable because the shell script can contain the subcommand in a function that never runs.
 - Whatever the node does while `launcher.env` waits counts against the 10 seconds `personad launch` waits for the
   node (`LaunchNodeWait`), and those steps add up: finding codex can run a login shell for 15 seconds, a `codex
   --version` whose wrapper's child keeps stdout open outlives its timeout without `WaitDelay`, and the probe takes 5

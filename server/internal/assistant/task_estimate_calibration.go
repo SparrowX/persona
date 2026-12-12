@@ -195,11 +195,11 @@ func (s *Service) learnAcceptedEstimate(ctx context.Context, todoID string) {
 		return
 	}
 	brief := briefFromView(view)
-	round, _, ok := brief.roundFor(todo)
+	round, _, ok := brief.RoundFor(todo.ID, todo.ReopenedAt)
 	if !ok {
 		return
 	}
-	completion := brief.completionFor(round, todoID)
+	completion := brief.CompletionFor(round, todoID)
 	if completion == nil || completion.ActualMinutes <= 0 {
 		return
 	}

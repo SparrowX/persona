@@ -39,9 +39,8 @@ func TestHealthSourceDisclosure(t *testing.T) {
 			if len(body) != 5 {
 				t.Fatalf("public health leaked metadata: %v", body)
 			}
-		} else if len(body) != 13 || body["version"] != h.version || body["features"] == nil || body["protocol"] == nil ||
-			body["min_app_build"] == nil || body["update"] == nil || body["commit"] == nil {
-			// version, features, the update fields (channel, build, protocol, min_app_build, update) and the commit
+		} else if len(body) != 14 || body["version"] != h.version || body["features"] == nil || body["protocol"] != float64(proto.Protocol) ||
+			body["min_app_build"] != float64(proto.MinAppBuild) || body["min_client_protocol"] != float64(proto.MinClientProtocol) || body["update"] == nil || body["commit"] == nil {
 			t.Fatalf("LAN health lost legacy fields: %v", body)
 		}
 	}
@@ -92,7 +91,7 @@ func TestHealthReportsCenterOnlyForMeshMember(t *testing.T) {
 					if hasCenter {
 						t.Fatalf("source %v: unexpected center field: %v", from, rawCenter)
 					}
-					wantKeys := 13
+					wantKeys := 14
 					if from == sourcePublic {
 						wantKeys = 5
 					}
@@ -108,7 +107,7 @@ func TestHealthReportsCenterOnlyForMeshMember(t *testing.T) {
 				if !ok || len(cm) != 1 || cm["hub_id"] != tc.wantCenter {
 					t.Fatalf("source %v: center = %#v, want {hub_id:%q}", from, rawCenter, tc.wantCenter)
 				}
-				wantKeys := 14
+				wantKeys := 15
 				if from == sourcePublic {
 					wantKeys = 6
 				}

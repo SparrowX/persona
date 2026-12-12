@@ -68,6 +68,7 @@ public final class UIPlacementReader {
         public let status: Status
         public let visibility: UIPlacementVisibility?
         public let hasOverride: Bool
+        public let visibilities: [UIPlacementVisibility]
         public let variants: [UIPlacementEntryVariantID]
         public let hasVariantOverride: Bool
         public let canRetry: Bool
@@ -220,7 +221,7 @@ public final class UIPlacementReader {
                       visibility: id.flatMap { projection(in: region)?.visibility(of: $0) },
                       hasOverride: id == nil ? editable?.values.contains { $0.hasOverride || $0.hasOrderOverride || $0.hasVariantOverride } == true
                           : entry?.hasOverride == true,
-                      variants: entry?.variants ?? [], hasVariantOverride: entry?.hasVariantOverride == true,
+                      visibilities: entry?.visibilities ?? [], variants: entry?.variants ?? [], hasVariantOverride: entry?.hasVariantOverride == true,
                       canRetry: status == .unavailable && canRead,
                       feedback: feedback)
     }
@@ -245,7 +246,7 @@ public final class UIPlacementReader {
         let operations: [UIPlacementOp]
         switch edit {
         case .setVisibility(let visibility):
-            guard !region.protectedEntries.contains(id), UIPlacementVisibility.all.contains(visibility) else { return }
+            guard !region.protectedEntries.contains(id), entry.visibilities.contains(visibility) else { return }
             operations = adoption(in: region, editing: id, document: document)
                 + [.setVisibility(UIPlacementSetVisibility(target: target, visibility: visibility))]
         case .restoreDefault:

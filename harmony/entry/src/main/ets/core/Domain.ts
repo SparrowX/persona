@@ -1,5 +1,5 @@
 /** Pure client behavior shared by the Harmony models. This module has no platform calls. */
-import { collaborationHandle } from './CollaborationTranscript.ts';
+import { collaborationHandle, standaloneCollaborationStep } from './CollaborationTranscript.ts';
 import { supervisionInput, supervisionRun } from './SupervisionActivity.ts';
 import type { SupervisionActivity } from './SupervisionActivity.ts';
 
@@ -1381,9 +1381,13 @@ export function projectTranscriptRows(input: readonly TranscriptItem[], live: bo
       } else if (step) {
         if (proposal && step === wrap) continue;
         if (step.kind === 'tool') {
-          const handle = collaborationRoles ? collaborationHandle(step.use) : undefined;
-          if (handle !== undefined) {
-            const role: TranscriptDisplayRow = { kind: 'collaboration', id: 'collaboration:' + step.id, step, handle };
+          // Only a successful spawn has a standalone child card; attempts stay in the work summary with their
+          // input and result, including a failed retry, so one turn keeps one durable hand-off below its reply.
+          if (collaborationRoles && standaloneCollaborationStep(step.use, step.result)) {
+            const role: TranscriptDisplayRow = {
+              kind: 'collaboration', id: 'collaboration:' + step.id, step,
+              handle: collaborationHandle(step.use) ?? ''
+            };
             if (section.length) afterSection.push(role);
             else rows.push(role);
             collaborations++;

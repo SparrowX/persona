@@ -101,6 +101,7 @@ type composerBehavior struct {
 			Slot     assistantwire.UIPlacementSlotID
 			Variants []assistantwire.UIPlacementEntryVariantID
 		}
+		EntryChoices []assistantwire.UIPlacementEntryChoices `json:"entry_choices"`
 	}
 	Model  assistantwire.UIPlacementEntry
 	Mobile struct {
@@ -145,7 +146,7 @@ func readComposerBehavior(t *testing.T) composerBehavior {
 	return fixture
 }
 
-func TestComposerNegotiatedCatalog(t *testing.T) {
+func TestNegotiatedPresentationCatalog(t *testing.T) {
 	client := composerFixture(t)
 	state := client.get(t, presentationPath)
 	legacy := client.get(t, legacyPath)
@@ -177,28 +178,36 @@ func TestComposerNegotiatedCatalog(t *testing.T) {
 	if legacy.Recommendation.EntryChoices != nil {
 		t.Fatal("V1 advertised presentation choices")
 	}
-	if want := len(fixture.Web.Scopes)*len(fixture.Web.Choices) + len(fixture.Mobile.Scopes); len(rec.EntryChoices) != want {
+	if want := len(fixture.Web.Scopes)*(len(fixture.Web.Choices)+len(fixture.Web.EntryChoices)) + len(fixture.Mobile.Scopes); len(rec.EntryChoices) != want {
 		t.Fatalf("got %d scoped choices, want %d", len(rec.EntryChoices), want)
 	}
-	checkChoice := func(scope assistantwire.UIPlacementScope, id assistantwire.UIPlacementID, variants []assistantwire.UIPlacementEntryVariantID, slots []assistantwire.UIPlacementSlotID) {
+	checkChoice := func(want assistantwire.UIPlacementEntryChoices) {
 		t.Helper()
-		want := assistantwire.UIPlacementEntryChoices{Scope: scope, RegionID: actionsRegion, ID: id,
-			Slots: slots, Variants: variants, Visibilities: fixture.Visibilities}
 		if !slices.ContainsFunc(rec.EntryChoices, func(choice assistantwire.UIPlacementEntryChoices) bool { return reflect.DeepEqual(choice, want) }) {
 			t.Errorf("missing choice: %+v", want)
 		}
 	}
 	for _, scope := range fixture.Web.Scopes {
 		for _, choice := range fixture.Web.Choices {
-			checkChoice(scope, choice.ID, choice.Variants, fixture.Web.Slots)
+			checkChoice(assistantwire.UIPlacementEntryChoices{Scope: scope, RegionID: actionsRegion, ID: choice.ID,
+				Slots: fixture.Web.Slots, Variants: choice.Variants, Visibilities: fixture.Visibilities})
 			want := assistantwire.UIPlacementEntry{ID: choice.ID, Slot: choice.Slot, Variant: choice.Variants[0]}
 			if got := composerEntry(composerBucket(rec.Baseline, scope, actionsRegion), choice.ID); !reflect.DeepEqual(got, want) {
 				t.Errorf("%s default = %+v, want %+v", scope, got, want)
 			}
 		}
+		for _, choice := range fixture.Web.EntryChoices {
+			choice.Scope = scope
+			checkChoice(choice)
+			want := assistantwire.UIPlacementEntry{ID: choice.ID, Variant: choice.Variants[0]}
+			if got := composerEntry(composerBucket(rec.Baseline, scope, choice.RegionID), choice.ID); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s default = %+v, want %+v", scope, got, want)
+			}
+		}
 	}
 	for _, scope := range fixture.Mobile.Scopes {
-		checkChoice(scope, modelID, fixture.Mobile.Variants, nil)
+		checkChoice(assistantwire.UIPlacementEntryChoices{Scope: scope, RegionID: actionsRegion, ID: modelID,
+			Variants: fixture.Mobile.Variants, Visibilities: fixture.Visibilities})
 		if entry := composerEntry(composerBucket(rec.Baseline, scope, actionsRegion), modelID); entry.ID != "" {
 			t.Errorf("%s gained a model default: %+v", scope, entry)
 		}
@@ -206,6 +215,51 @@ func TestComposerNegotiatedCatalog(t *testing.T) {
 	for _, choice := range rec.EntryChoices {
 		if slices.Contains(fixture.Unsupported, choice.Scope) {
 			t.Errorf("unsupported scope advertised %+v", choice)
+		}
+	}
+}
+
+func TestWebVariantAdoptsOnlyItsBinding(t *testing.T) {
+	fixture := readComposerBehavior(t)
+	for _, scope := range fixture.Web.Scopes {
+		for _, choice := range fixture.Web.EntryChoices {
+			t.Run(scope.String()+"/"+choice.ID.String(), func(t *testing.T) {
+				client := composerFixture(t, []assistantwire.UIPlacementBucket{}...)
+				before := client.get(t, presentationPath)
+				target := assistantwire.UIPlacementTarget{Scope: scope, RegionID: choice.RegionID, ID: choice.ID}
+				adopt := assistantwire.UIPlacementOp{Op: "adopt_recommendation", Revision: before.Layout.Revision, RecommendationDigest: before.Recommendation.Digest,
+					Confirmed: []assistantwire.UIPlacementConfirmation{{Target: target, Leaf: "binding"}}}
+				variant := choice.Variants[len(choice.Variants)-1]
+				set := assistantwire.UIPlacementOp{Op: "set_entry_variant", Target: &target, EntryVariant: &variant}
+				edited := client.patch(t, presentationPath, before.Layout.Revision, http.StatusOK, adopt, set)
+				want := []assistantwire.UIPlacementBucket{{Scope: scope, RegionID: choice.RegionID, Entries: []assistantwire.UIPlacementEntry{{ID: choice.ID, Variant: variant}}}}
+				if !reflect.DeepEqual(edited.Overrides, want) || len(edited.Baseline) != 1 || len(edited.Baseline[0].Entries) != 1 {
+					t.Fatalf("non-minimal edit: %s", encode(t, edited))
+				}
+				binding := composerEntry(composerBucket(edited.Baseline, scope, choice.RegionID), choice.ID)
+				if binding.Binding == nil || binding.Slot != "" || binding.Variant != "" {
+					t.Fatalf("unexpected adoption: %+v", binding)
+				}
+				client.patch(t, legacyPath, edited.Revision, http.StatusBadRequest, set)
+				client.patch(t, presentationPath, edited.Revision, http.StatusBadRequest, assistantwire.UIPlacementOp{Op: "set_slot", Target: &target, Slot: "bottom-bar"})
+				if !slices.Contains(choice.Visibilities, more) {
+					client.patch(t, presentationPath, edited.Revision, http.StatusBadRequest, assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: more})
+				}
+				legacy := client.get(t, legacyPath)
+				for _, sheet := range [][]assistantwire.UIPlacementBucket{legacy.Layout.Overrides, legacy.Effective} {
+					if entry := composerEntry(composerBucket(sheet, scope, choice.RegionID), choice.ID); entry.Variant != "" {
+						t.Fatalf("V1 exposed the negotiated variant: %+v", entry)
+					}
+				}
+				old := client.patch(t, legacyPath, edited.Revision, http.StatusOK, assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: hidden})
+				if entry := composerEntry(composerBucket(client.get(t, presentationPath).Effective, scope, choice.RegionID), choice.ID); entry.Variant != variant || entry.Visibility != hidden {
+					t.Fatalf("V1 write lost the presentation: %+v", entry)
+				}
+				cleared := client.patch(t, presentationPath, old.Revision, http.StatusOK, assistantwire.UIPlacementOp{Op: "clear_override", Target: &target, Leaf: "entry_variant"})
+				if !reflect.DeepEqual(cleared.Baseline, edited.Baseline) || !reflect.DeepEqual(cleared.Overrides, old.Overrides) {
+					t.Fatalf("clearing the variant changed another leaf: %s", encode(t, cleared))
+				}
+			})
 		}
 	}
 }

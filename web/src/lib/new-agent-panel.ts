@@ -4,7 +4,7 @@
 // theirs, else the launcher's own), the profile's Agent presets, the setup that runs now, what a pick puts in the form
 // and what the pill says. Pure: views/NewAgentModel.tsx draws it, views/NewAgent.tsx holds the form.
 import { passthroughModelProviders, type ExecutionCatalog } from "./execution";
-import { localizeModelDescription } from "./model-copy";
+import { localizeModelDescription, modelRowDescription } from "./model-copy";
 import { t } from "../i18n";
 import { agentId, providerAgent } from "./agent-kind";
 import {
@@ -15,8 +15,9 @@ import {
 import { isOrchestratorModelId } from "./orchestrator-models";
 import { launcherBlock } from "./launcher-health";
 import type { ModelBinding } from "./model-config";
-import { cleanSetup, type PanelConfig, type PanelModel, type PanelPreset, type PanelProvider, type PanelState } from "./model-panel";
+import { cleanSetup, contextSize, type PanelConfig, type PanelModel, type PanelPreset, type PanelProvider, type PanelState } from "./model-panel";
 import { providerIdNote, providerTitle } from "./provider-names";
+import { modelQuotaReason } from "./quota";
 import { effortTitle, modeTitle } from "./session-actions";
 import { isCurrentModel } from "./model-switch";
 import { currentModelRow, defaultRunsName, modelLabel, type ModelList, type PillSetup } from "./session-models";
@@ -142,6 +143,8 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
     const defaultEffort = settingsEffort(agent, choice, followed, l) || (agent === "codex" ? undefined : d?.default_effort);
     if (defaultEffort) first.defaultEffort = defaultEffort;
     if (folded?.resolved) first.resolved = folded.resolved;
+    const defaultQuotaModel = followed.model || l.model || d?.resolved || d?.id;
+    if (defaultQuotaModel) first.unavailable = modelQuotaReason(list?.unavailable_models, defaultQuotaModel);
     const models: PanelModel[] = [first];
     // a launcher that fixes its own --model takes no pick of a model: its Default row alone
     const typed = typedModelOffered(agent, list, nativeOmp);
@@ -150,7 +153,17 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
         if (m.id === DEFAULT_ROW) continue;
         const row: PanelModel = { id: m.id, name: modelName(m), efforts: effortsOf(m) };
         if (m.default && !m.custom) row.currentDefault = true;
-        if (m.description) row.description = localizeModelDescription(m.description);
+        const description = modelRowDescription(m);
+        if (description) row.description = description;
+        if (m.context_window) {
+          row.context = m.context_window;
+          const size = contextSize(m.context_window);
+          if (!description?.includes(size)) {
+            row.description = [description, t("ui-modelpanel.context", { value: size })].filter(Boolean).join(" · ");
+          }
+        }
+        const unavailable = modelQuotaReason(list?.unavailable_models, m.resolved || m.id) ?? modelQuotaReason(list?.unavailable_models, m.id);
+        if (unavailable) row.unavailable = unavailable;
         if (m.resolved) row.resolved = m.resolved;
         if (m.aliases?.length) row.aliases = m.aliases;
         if (m.default_effort && agent !== "codex") row.defaultEffort = m.default_effort;

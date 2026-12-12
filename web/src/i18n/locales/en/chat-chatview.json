@@ -1,4 +1,7 @@
 {
+  "agy_quota_reached": "{launcher} reached its model usage limit.",
+  "agy_switch_account": "Switch accounts to continue",
+  "agy_handoff_pending": "Preparing a summary and handing this conversation to a backup launcher.",
   "skills_route": "Selected skills belong to this assistant. Cancel task routing before sending.",
   "share": "Share…",
   "forked": "Branched to a new chat",

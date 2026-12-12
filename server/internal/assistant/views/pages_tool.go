@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"net/http"
 	"slices"
 	"strconv"
@@ -171,26 +172,78 @@ func (s *Component) pageWrites(c PageCaller, p *db.AssistantPageRow) bool {
 
 // pageToolInput is the page tool's arguments (prompts/mcp/assistant/page.md).
 type pageToolInput struct {
-	Action    string          `json:"action"`
-	ID        string          `json:"id"`
-	Title     string          `json:"title"`
-	Icon      string          `json:"icon"`
-	Why       string          `json:"why"`
-	View      json.RawMessage `json:"view"`
-	FromView  json.RawMessage `json:"from_view"`
-	Watch     json.RawMessage `json:"watch"`
-	Reading   json.RawMessage `json:"reading"`
-	Items     json.RawMessage `json:"items"`
-	AlertText string          `json:"alert_text"`
-	Version   int64           `json:"version"`
-	Note      string          `json:"note"`
-	Reason    string          `json:"reason"`
+	Action          string          `json:"action"`
+	ID              string          `json:"id"`
+	Title           string          `json:"title"`
+	Icon            string          `json:"icon"`
+	Why             string          `json:"why"`
+	View            json.RawMessage `json:"view"`
+	FromView        json.RawMessage `json:"from_view"`
+	Watch           json.RawMessage `json:"watch"`
+	Reading         json.RawMessage `json:"reading"`
+	Items           json.RawMessage `json:"items"`
+	AlertText       string          `json:"alert_text"`
+	Version         int64           `json:"version"`
+	ExpectedVersion *int64          `json:"-"`
+	IdempotencyKey  string          `json:"-"`
+	Note            string          `json:"note"`
+	Reason          string          `json:"reason"`
+}
+
+func checkPatchNulls(args json.RawMessage) error {
+	if !bytes.Contains(args, []byte("null")) {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(args, &fields); err != nil {
+		return err
+	}
+	for name, value := range fields {
+		if name != "watch" && isExplicitNullJSON(value) {
+			return fmt.Errorf("%s must not be null", name)
+		}
+	}
+	return nil
+}
+
+func (in *pageToolInput) decode(args json.RawMessage) error {
+	raw := struct {
+		*pageToolInput
+		ExpectedVersion json.RawMessage `json:"expected_version"`
+		IdempotencyKey  json.RawMessage `json:"idempotency_key"`
+	}{pageToolInput: in}
+	if err := json.Unmarshal(args, &raw); err != nil {
+		return err
+	}
+	if in.Action == "patch" {
+		if err := checkPatchNulls(args); err != nil {
+			return err
+		}
+	} else if raw.ExpectedVersion != nil || raw.IdempotencyKey != nil {
+		return errors.New("expected_version and idempotency_key require patch")
+	}
+	if raw.ExpectedVersion != nil {
+		number, ok := new(big.Rat).SetString(string(raw.ExpectedVersion))
+		if !ok || !number.IsInt() || !number.Num().IsInt64() || number.Sign() <= 0 || number.Num().Int64() >= 9007199254740991 {
+			return errors.New("expected_version must be a positive safe version")
+		}
+		version := number.Num().Int64()
+		in.ExpectedVersion = &version
+	}
+	if raw.IdempotencyKey != nil {
+		var key string
+		if err := json.Unmarshal(raw.IdempotencyKey, &key); err != nil || strings.TrimSpace(key) == "" || utf8.RuneCountInString(key) > 128 {
+			return errors.New("invalid idempotency_key")
+		}
+		in.IdempotencyKey = key
+	}
+	return nil
 }
 
 // ToolPage runs the page tool for conversation self on machine.
 func (s *Component) ToolPage(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	var in pageToolInput
-	if err := json.Unmarshal(args, &in); err != nil {
+	if err := in.decode(args); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
 	if len(in.FromView) != 0 && in.Action != "create" {
@@ -805,7 +858,7 @@ func (c *Component) RedrawPageOffer(ctx context.Context, p *db.AssistantPageRow,
 		return
 	}
 	if v == nil && HasNonNullJSON(p.View) && !bytes.Equal(bytes.TrimSpace(p.View), []byte("{}")) {
-		v, _ = wire.ParseAgentPage(p.View)
+		v, _ = wire.ParseStoredAgentPage(p.View)
 	}
 	var watch *wire.PageWatch
 	if HasNonNullJSON(p.Watch) {
@@ -1025,6 +1078,10 @@ func pageRoutineTool(pageID string) proto.Tool {
 		Type        string   `json:"type"`
 		Enum        []string `json:"enum,omitempty"`
 		MaxLength   int      `json:"maxLength,omitempty"`
+		MinLength   int      `json:"minLength,omitempty"`
+		Pattern     string   `json:"pattern,omitempty"`
+		Minimum     int64    `json:"minimum,omitempty"`
+		Maximum     int64    `json:"maximum,omitempty"`
 		Items       *prop    `json:"items,omitempty"`
 		Description string   `json:"description,omitempty"`
 	}
@@ -1038,12 +1095,14 @@ func pageRoutineTool(pageID string) proto.Tool {
 		Required:             []string{"action", "id"},
 		AdditionalProperties: false,
 		Properties: map[string]prop{
-			"action":     {Type: "string", Enum: []string{"get", "patch"}},
-			"id":         {Type: "string", Description: "the dashboard id (" + pageID + ")"},
-			"reading":    {Type: "object", Description: "patch: new watch reading"},
-			"items":      {Type: "array", Items: &prop{Type: "object"}, Description: "patch: replace up to 50 existing components by key and type"},
-			"alert_text": {Type: "string", MaxLength: db.AssistantPageAlertTextMost, Description: "patch: optional note for alert push if rule trips"},
-			"note":       {Type: "string", MaxLength: db.AssistantPageNoteMost, Description: "patch: one-line history note"},
+			"action":           {Type: "string", Enum: []string{"get", "patch"}},
+			"id":               {Type: "string", Description: "the dashboard id (" + pageID + ")"},
+			"reading":          {Type: "object", Description: "patch: new watch reading"},
+			"items":            {Type: "array", Items: &prop{Type: "object"}, Description: "patch: replace up to 50 existing components by key and type"},
+			"alert_text":       {Type: "string", MaxLength: db.AssistantPageAlertTextMost, Description: "patch: optional note for alert push if rule trips"},
+			"note":             {Type: "string", MaxLength: db.AssistantPageNoteMost, Description: "patch: one-line history note"},
+			"expected_version": {Type: "integer", Minimum: 1, Maximum: 9007199254740990},
+			"idempotency_key":  {Type: "string", MinLength: 1, MaxLength: 128, Pattern: `\S`},
 		},
 	})
 	return proto.Tool{

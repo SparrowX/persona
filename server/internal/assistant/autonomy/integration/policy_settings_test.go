@@ -135,6 +135,37 @@ func TestOrchestrationPolicyManagersKeepIndependentSettings(t *testing.T) {
 	}
 }
 
+func TestDeliveryGateWritesKeepOwnerCard(t *testing.T) {
+	for _, item := range []string{
+		`{"action":"set","key":"assistant.delivery_gate","value":"off"}`,
+		`{"action":"set","key":"assistant.delivery_gate","value":"live"}`,
+		`{"action":"set","key":"assistant.delivery_gate","value":"merged"}`,
+		`{"action":"set","key":"assistant.done_needs_delivery","value":false}`,
+	} {
+		for _, payload := range []string{item, `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},` + item + `]}`} {
+			t.Run(payload, func(t *testing.T) {
+				svc, hub, _ := seedTrustedService(t, settings.OrchestrationAutonomous)
+				before := "merged"
+				if strings.Contains(item, `"merged"`) {
+					before = "live"
+					if rec := doHTTPWithManager(t, svc, "PUT", "/api/v1/assistant", "assistant", "full", `{"delivery_gate":"live"}`); rec.Code != http.StatusOK {
+						t.Fatal(rec.Body.String())
+					}
+				}
+				call := assistant.ToolCall{Name: settings.ToolName, MachineID: "server", SessionID: "main-sess", Arguments: json.RawMessage(payload)}
+				card := toolWantsCard(t, svc, hub, call)
+				if card.DecisionClass != proto.DecisionInPerson || !strings.Contains(string(card.ToolInput), "delivery") {
+					t.Fatalf("expected owner-only delivery confirmation: %+v", card)
+				}
+				call.Arguments = json.RawMessage(`{"action":"get","key":"assistant.delivery_gate"}`)
+				if result := svc.Tool(t.Context(), call); result.IsError || result.Content[0].Text != before {
+					t.Fatalf("unconfirmed change affected the gate: %+v", result)
+				}
+			})
+		}
+	}
+}
+
 func TestOrchestrationPolicyMCPToolConfirmationAndNotAutoApproved(t *testing.T) {
 	yes, no := true, false
 	for _, tc := range []struct {

@@ -218,18 +218,24 @@ func (n *Node) codexPaneIdentity(a host.Agent, bound string, waiting bool, taken
 }
 
 func (n *Node) readCodexPane(q codexPaneQuery, a host.Agent, taken map[string]host.Agent) codexPaneMatch {
+	id := q.reported
+	var path string
+	if id != "" {
+		id, path = mainThreadRollout(q.home, id)
+		// A rename can leave the former title on screen. When another thread
+		// still uses that name, neither title lookup should take its rollout.
+		if _, match, ok := codexTitleName(a.Title); ok && path != "" && id == q.reported &&
+			threadFormerlyNamed(q.home, id, match) && (q.hook == "" || q.hook == n.codexPublicID(q.home, id)) {
+			a.Title = ""
+		}
+	}
 	if q.hook != "" {
 		if titled := n.codexTitleThread(q.home, a); titled != "" && (titled != q.hook || q.reported == "") {
 			return codexPaneMatch{id: titled, titled: titled}
 		}
 	}
-	id := q.reported
-	var path string
-	if id != "" {
-		id, path = mainThreadRollout(q.home, id)
-		if !q.verified && path == "" {
-			return codexPaneMatch{}
-		}
+	if id != "" && !q.verified && path == "" {
+		return codexPaneMatch{}
 	}
 	if q.waiting {
 		m := codexPaneMatch{titled: n.codexTitleThread(q.home, a)}
