@@ -26,9 +26,13 @@ const terminal: Panel = { kind: "terminal", mid: "m1", sid: "s1" };
 let host: HTMLDivElement;
 let root: Root;
 
-const render = () => act(() => root.render(
+const render = () => act(async () => {
+  root.render(
   <SidePanel deps={{ renderPanel: (p, { onClose }) => <PanelHeader icon="folder" title={p.kind} onClose={onClose} /> }} />,
-));
+);
+  // the tab row loads apart from the panel (views/WorkspaceRow.tsx)
+  await import("./WorkspaceRow");
+});
 const tabs = () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
 
 beforeEach(() => {
@@ -48,18 +52,18 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-it("draws one panel as before while the trial is off", () => {
+it("draws one panel as before while the trial is off", async () => {
   act(() => openPanel(files));
-  render();
+  await render();
   expect(host.querySelector('[role="tablist"]')).toBeNull();
   expect(host.querySelector("[data-panel-header]")).toBeNull();
   expect(host.querySelectorAll(`button[aria-label="${t("sidepanel.close")}"]`)).toHaveLength(1);
 });
 
-it("puts the panel under a row of tabs beside an Agent chat", () => {
+it("puts the panel under a row of tabs beside an Agent chat", async () => {
   localStorage.setItem(WORKSPACE_LAB_KEY, "1");
   act(() => openPanel(files));
-  render();
+  await render();
   expect(tabs().map((b) => b.dataset.tab)).toEqual(["files", "terminal"]);
   expect(tabs()[0]!.getAttribute("aria-selected")).toBe("true");
   expect(host.querySelector('[data-panel-header="compact"]')).not.toBeNull();
@@ -75,10 +79,10 @@ it("puts the panel under a row of tabs beside an Agent chat", () => {
   expect(getPanel()).toEqual(files);
 });
 
-it("shows no tabs beside a page that is not an Agent chat", () => {
+it("shows no tabs beside a page that is not an Agent chat", async () => {
   localStorage.setItem(WORKSPACE_LAB_KEY, "1");
   history.replaceState(null, "", "/persona");
   act(() => openPanel(files));
-  render();
+  await render();
   expect(host.querySelector('[role="tablist"]')).toBeNull();
 });
