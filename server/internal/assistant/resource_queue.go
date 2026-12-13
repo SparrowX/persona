@@ -21,7 +21,17 @@ func (s *Service) sharedResources() *sharedresources.Component {
 	return sharedresources.New(sharedresourcesHost{s, s, s})
 }
 
-// resourceToolNames are the resource_* tools (fleet_tools.go).
+type verifiedLaneCallerKey struct{}
+
+func (s *Service) laneAgent(ctx context.Context, machine, session string) bool {
+	if session == "" || s.isMainOn(ctx, machine, session) {
+		return false
+	}
+	row, listed := s.nodeSession(machine, session)
+	return !listed || !s.isAssistantRow(row)
+}
+
+// resourceToolNames are the runner tools. Lane tools require a verified caller.
 var resourceToolNames = sharedresources.ToolNames()
 
 // resourceDefinitions and resourceMirror are what the scheduled work queue reads (orchestration_policy.go).
@@ -37,7 +47,7 @@ func (s *Service) resourceRoutes() { s.sharedResources().Routes() }
 
 // resourceTool runs one of the resource_* tools for session on machine (tools.go, fleet_tools.go).
 func (s *Service) resourceTool(ctx context.Context, machine, session, name string, args json.RawMessage) proto.ToolResult {
-	return s.sharedResources().Tool(ctx, machine, session, name, args)
+	return s.sharedResources().Tool(ctx, s.canonical(machine), session, name, args)
 }
 
 // resourceLoop refreshes the shared resources until ctx ends (service_run.go).
@@ -53,7 +63,21 @@ type sharedresourcesHost struct {
 
 var _ sharedresources.Host = sharedresourcesHost{}
 
-func (h sharedresourcesHost) Canonical(machine string) string { return h.s.canonical(machine) }
+// LaneSession distinguishes a confirmed exit from a stale or missing device snapshot.
+// A manager notice may only reach a session within the owner's A2A scope.
+func (h sharedresourcesHost) LaneSession(ctx context.Context, machine, session string) (proto.Session, bool) {
+	row, presence, err := h.s.sessionState(ctx, machine, session)
+	if err != nil || !presence.listed {
+		return proto.Session{}, err == nil && presence.absent
+	}
+	if row.Archived || row.IsDeleted() {
+		return proto.Session{}, true
+	}
+	if !h.s.a2aEndpointAllowed(ctx, h.s.a2aConfig(ctx), a2aRef{machine, session}, true) {
+		return proto.Session{}, false
+	}
+	return h.s.a2aDecorated(row), false
+}
 
 // Nodes is the Service's devices, read at each call as the queue read s.devs before it moved: nil when the Service has
 // none (a nil Devices converts to a nil Nodes).
