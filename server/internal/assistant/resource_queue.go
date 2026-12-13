@@ -10,13 +10,8 @@ import (
 	rq "github.com/nwverse/persona/server/internal/resourcequeue"
 )
 
-// The shared resources' side of the root package (#7891, internal/assistant/sharedresources): the component on each
-// use, the Host it reaches the rest of the assistant through, and the root's old names for the files that still call
-// them.
-
-// sharedResources is the Service's shared resources (internal/assistant/sharedresources). They hold no state of their
-// own (the leases are rows, the definitions and the mirrors settings), so each use makes them on the Service, a Service
-// a test builds as a literal too.
+// sharedResources creates a stateless adapter for the runner queue and session
+// lanes. The manager store owns leases, definitions and notifications.
 func (s *Service) sharedResources() *sharedresources.Component {
 	return sharedresources.New(sharedresourcesHost{s, s, s})
 }
@@ -24,11 +19,8 @@ func (s *Service) sharedResources() *sharedresources.Component {
 type verifiedLaneCallerKey struct{}
 
 func (s *Service) laneAgent(ctx context.Context, machine, session string) bool {
-	if session == "" || s.isMainOn(ctx, machine, session) {
-		return false
-	}
 	row, listed := s.nodeSession(machine, session)
-	return !listed || !s.isAssistantRow(row)
+	return session != "" && !s.isMainOn(ctx, machine, session) && (!listed || !s.isAssistantRow(row))
 }
 
 // resourceToolNames are the runner tools. Lane tools require a verified caller.

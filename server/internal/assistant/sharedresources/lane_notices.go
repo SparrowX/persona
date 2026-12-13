@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -98,28 +97,16 @@ func (c *Component) sendLaneNotice(ctx context.Context, n laneNotice) (bool, err
 		return false, err
 	}
 	text := prompts.RenderResourceLaneNotice(n.Kind, n.Lane, n.ID, n.Reason, n.Until.UTC().Format(time.RFC3339))
-	params := map[string]any{"session_id": n.Session, "text": text, "client_msg_id": id,
-		"message_source": &proto.MessageSource{Kind: proto.SourceNotice, Title: "Persona"}}
-	method := "session.a2a.send"
-	if resume {
-		if row.Capabilities.A2AWakeOnSend {
-			params["a2a_wake_on_send"] = true
-		} else {
-			method = "session.a2a.wake"
-		}
-	}
-	var reply struct {
-		Queued  bool
-		Session proto.Session
-	}
+	source := &proto.MessageSource{Kind: proto.SourceNotice, Title: "Persona"}
+	method, params := relaypriority.A2AParams(n.Session, text, id, source, resume, row.Capabilities != nil && row.Capabilities.A2AWakeOnSend)
 	// The node enforces idle-only delivery again. No sender session, task, or
 	// reply queue is created. An old message cannot grant a slot without claim.
-	if err := c.host.Call(ctx, n.Machine, method, params, &reply); err != nil {
-		if callerror.A2ANoDelivery(err) {
-			_, err = c.markLaneAttempt(ctx, n, false)
-			return false, err
-		}
-		return false, nil
+	var reply relaypriority.A2AReply
+	err := c.host.Call(ctx, n.Machine, method, params, &reply)
+	receipt, _ := reply.Receipt(method, n.Session, err, false)
+	if receipt == relaypriority.A2AQueued {
+		_, err = c.markLaneAttempt(ctx, n, false)
+		return false, err
 	}
-	return !reply.Queued && (method == "session.a2a.send" || reply.Session.SessionID == n.Session && reply.Session.StartError == ""), nil
+	return receipt == relaypriority.A2ADelivered, nil
 }
