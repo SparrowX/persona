@@ -53,6 +53,9 @@ type Plugin struct {
 	avatarDial  avatarDialer
 	// posters is the avatar's poster (avatar_poster.go; nil without an avatar).
 	posters *avatarPosters
+	// avatarLooks are the looks the avatar service's last session declared when it had more than one (nil: none
+	// known), which the upstream sessions of avatar calls declare change_look with (avatar_controls.go).
+	avatarLooks atomic.Pointer[[]string]
 }
 
 func New(cfg Config, hubURL, hubToken string, logger *log.Logger) *Plugin {
@@ -258,7 +261,7 @@ func Run(ctx context.Context) error {
 		logger.Printf("tts: enabled (model %s, key set: %t)", tts.Model(), tts.Key() != "")
 	}
 	if av := cfg.Avatar(); av.Configured() {
-		logger.Printf("avatar: enabled (%s dialect, %d@%d, key set: %t)", av.dialect, av.maxSide, av.fps, av.key != "")
+		logger.Printf("avatar: enabled (%s dialect, %s, key set: %t)", av.dialect, av.video(), av.key != "")
 		pl.posters.refresh() // its poster, asked again from nothing each start: a settings change restarts the extension
 	}
 	if cfg.ArchiveMachine != "" {

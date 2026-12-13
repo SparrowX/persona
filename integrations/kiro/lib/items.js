@@ -1,4 +1,5 @@
 import { appToolName, clipInput, snippet } from '../../runtime-sdk/index.js'
+import { stripAssistantContext } from './assistant.js'
 
 const tools = { execute: 'Bash', terminal: 'Bash', read: 'Read', edit: 'Edit', write: 'Write',
   patch: 'Edit', search: 'Grep', web_extract: 'WebFetch', todo: 'TodoWrite' }
@@ -35,7 +36,7 @@ function updateTs(update, envelope) {
 }
 
 export function transcript() {
-  return { items: [], segment: null, activeTools: new Map(), lastText: '', fallbackTs: undefined }
+  return { items: [], segment: null, activeTools: new Map(), lastText: '', fallbackTs: undefined, stripContext: false }
 }
 
 export function addItem(state, item) {
@@ -100,17 +101,71 @@ export function isUserText(item) {
   return item.role === 'user' && item.kind === 'text'
 }
 
+// Kiro's own credit line reads "Credits: turn 0.50 · session 1.00".
+export function creditNotice(credit, total) {
+  const session = Number.isFinite(total) ? ` · session ${total.toFixed(2)}` : ''
+  return `Credits: turn ${credit.toFixed(2)}${session}`
+}
+
+// ACP replay carries no credit notices, but the session file records every user turn's
+// metering_usage. Put each turn's notice back where a live turn ended it: before the next
+// turn, ahead of the images replay puts before its user text. A saved turn count that does
+// not match the native transcript inserts nothing.
+export function insertCreditNotices(state, turns) {
+  if (!Array.isArray(turns)) return null
+  const users = state.items.flatMap((item, index) => isUserText(item) ? [index] : [])
+  if (turns.length !== users.length) return false
+  const notices = new Map()
+  let total = 0
+  turns.forEach((credit, index) => {
+    if (typeof credit !== 'number' || !Number.isFinite(credit) || credit <= 0) return
+    total += credit
+    let at = index + 1 < users.length ? users[index + 1] : state.items.length
+    // Replay holds images only as user items, each before its own user text.
+    while (state.items[at - 1]?.kind === 'image') at--
+    notices.set(at, creditNotice(credit, total))
+  })
+  if (notices.size === 0) return true
+  const restored = transcript()
+  for (let index = 0; index <= state.items.length; index++) {
+    const text = notices.get(index)
+    if (text) addItem(restored, { role: 'system', kind: 'notice', text })
+    if (index === state.items.length) break
+    const { id, seq, ...item } = state.items[index]
+    addItem(restored, item)
+  }
+  state.items = restored.items
+  state.lastText = restored.lastText
+  return true
+}
+
 export function reconcileReplay(previous, next) {
   if (!previous) return next
   const oldInputs = previous.items.filter(isUserText)
   const newInputs = next.items.filter(isUserText)
+  // A message's client ID sits on its leading user item, which may be an image when
+  // text and images were sent together. Carry it to the replay's matching user text.
+  const oldIds = []
+  let pending
+  for (const item of previous.items) {
+    // The ID spans only one message's contiguous images and text.
+    if (item.role !== 'user' || (item.kind !== 'image' && !isUserText(item))) {
+      pending = undefined
+      continue
+    }
+    if (item.client_msg_id) pending = item.client_msg_id
+    if (isUserText(item)) {
+      oldIds.push(item.client_msg_id || pending)
+      pending = undefined
+    }
+  }
   // ACP replay does not carry Persona's client IDs. Keep them on the matching
   // input prefix, without attaching an old ID to a different native turn.
   for (let i = 0; i < Math.min(oldInputs.length, newInputs.length); i++) {
     if (oldInputs[i].text !== newInputs[i].text) break
-    if (oldInputs[i].client_msg_id && !newInputs[i].client_msg_id) {
-      newInputs[i].client_msg_id = oldInputs[i].client_msg_id
-    }
+    if (newInputs[i].client_msg_id) continue
+    const id = oldInputs[i].client_msg_id || oldIds[i]
+    if (id) newInputs[i].client_msg_id = id
   }
   const comparable = (list) => list.map(({ id, seq, ts, ...value }) => value)
   return JSON.stringify(comparable(previous.items)) === JSON.stringify(comparable(next.items)) ? previous : next
@@ -160,7 +215,16 @@ export function applyUpdate(state, update, replay, envelope) {
             image: { mime: update.content.mimeType || 'image/png', data: update.content.data || '' },
             ...(ts ? { ts } : {}) })
         } else {
-          chunk(state, update, 'user', 'text', envelope)
+          // Kiro replays the whole assistant prompt, so the node's private context block
+          // arrives as part of the user message. It stays out of the chat; a user turn that
+          // held nothing else is dropped entirely. Ordinary Agent sessions keep their text.
+          if (state.stripContext) {
+            const text = stripAssistantContext(update.content?.text)
+            if (typeof text !== 'string' || !text.trim()) break
+            chunk(state, { ...update, content: { ...update.content, text } }, 'user', 'text', envelope)
+          } else {
+            chunk(state, update, 'user', 'text', envelope)
+          }
         }
       }
       break

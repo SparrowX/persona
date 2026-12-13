@@ -39,6 +39,9 @@ class HubUpdateStateTest {
         override suspend fun settings(auto: Boolean?, noticeSeen: Boolean?): HubUpdateStatus {
             calls += "settings auto=$auto seen=$noticeSeen"; fail?.let { throw it }; return next ?: status
         }
+        override suspend fun settings(auto: Boolean?, noticeSeen: Boolean?, hideUpdateNotice: Boolean?): HubUpdateStatus {
+            calls += "settings auto=$auto seen=$noticeSeen hide=$hideUpdateNotice"; fail?.let { throw it }; return next ?: status
+        }
         override suspend fun history(): List<HubUpdateRecord> { historyReads++; return history }
     }
 
@@ -83,14 +86,25 @@ class HubUpdateStateTest {
     }
 
     @Test fun settingsAndTheNotice() = runBlocking {
-        val api = FakeUpdates(current.copy(auto = true, autoNotice = true))
+        val api = FakeUpdates(current.copy(auto = true, autoNotice = true, hideUpdateNotice = false))
         val model = HubUpdateModel(api)
         model.load()
-        api.next = current.copy(auto = false)
+        api.next = current.copy(auto = false, hideUpdateNotice = false)
         model.setAuto(false)
         model.noticeSeen()
-        assertEquals(listOf("status", "settings auto=false seen=null", "settings auto=null seen=true"), api.calls)
+        api.next = current.copy(auto = false, hideUpdateNotice = true)
+        model.setHideUpdateNotice(true)
+        assertEquals(
+            listOf(
+                "status",
+                "settings auto=false seen=null",
+                "settings auto=null seen=true",
+                "settings auto=null seen=null hide=true",
+            ),
+            api.calls,
+        )
         assertFalse(model.state.value.status!!.auto)
+        assertEquals(true, model.state.value.status!!.hideUpdateNotice)
     }
 
     @Test fun anUpdateThatEndsReadsTheHistoryAgain() = runBlocking {
@@ -333,5 +347,41 @@ class HubUpdateStateTest {
         model.update(now = false)
         assertNull(model.state.value.compatConfirm)
         assertEquals(HubUpdateView.HardBlocked("数据库迁移校验未通过"), HubUpdateText.view(model.state.value.status!!, res))
+    }
+
+    @Test fun unknownFutureUpgradeRiskFailsClosedAndCannotBeSkipped() = runBlocking {
+        val unknownRiskStatus = newer.copy(
+            canUpdate = true,
+            auto = true,
+            confirmClientCompat = "should-be-ignored-token",
+            upgrade = HubUpgradeStatus(
+                epoch = HubUpgradeEpoch("11111111111111111111111111111111"),
+                revision = 4,
+                risk = HubUpgradeRisk.Unknown("future_migration_lock"),
+            ),
+        )
+        assertTrue(unknownRiskStatus.isHardBlocked)
+        assertFalse(unknownRiskStatus.isClientCompatWarning)
+        assertFalse(unknownRiskStatus.isAutoPausedForClientCompat)
+        assertEquals(
+            HubUpdateView.HardBlocked(res.getString(R.string.settings_hub_update_hard_blocked)),
+            HubUpdateText.view(unknownRiskStatus, res),
+        )
+
+        // Even if a 409 returns an unknown future risk with a token, it fails closed with no confirmation dialog.
+        val api = FakeUpdates(newer)
+        val model = HubUpdateModel(api)
+        model.load()
+        api.fail = HubUpdateConflictException(unknownRiskStatus)
+        model.update(now = false)
+        assertNull(model.state.value.compatConfirm)
+        assertNull(model.state.value.actionError)
+        assertTrue(model.state.value.status!!.isHardBlocked)
+
+        // Subsequent programmatic update calls are also refused client-side while hard-blocked.
+        val callsBefore = api.calls.size
+        api.fail = null
+        model.update(now = true, confirmClientCompat = "should-be-ignored-token")
+        assertEquals(callsBefore, api.calls.size)
     }
 }

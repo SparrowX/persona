@@ -21,6 +21,14 @@ import PersonaWire
     private(set) var visible = false
     private(set) var recoveryIssue: String?
     @ObservationIgnored private(set) var hasMountedNative = false
+    @ObservationIgnored var conversationAccess: (() -> ExtensionViewModel.ConversationAccess?)?
+    @ObservationIgnored private(set) var negotiatedAccess: ExtensionViewModel.ConversationAccess?
+    @ObservationIgnored private var conversationRejected = false
+    private var offeredAccess: ExtensionViewModel.ConversationAccess? {
+        conversationRejected ? nil : conversationAccess?()
+    }
+    @ObservationIgnored var onSessionEnd: (() -> Void)?
+    @ObservationIgnored var onForbidden: (() -> Void)?
     @ObservationIgnored var onView: ((ExtensionView) -> Void)?
     @ObservationIgnored var onFailure: ((String) -> Void)?
     @ObservationIgnored var onLegacy: (() -> Void)?
@@ -84,6 +92,24 @@ import PersonaWire
         if let observer { connection.removeExtensionStreamObserver(observer); self.observer = nil }
     }
 
+    /// Presentation support is fixed by open. A resume or snapshot cannot
+    /// change it, so discard the old mount when the presenter changes.
+    func updateConversationAccess() {
+        guard supported == true, tree != nil || snapshotRequest != nil,
+              negotiatedAccess != offeredAccess else { return }
+        if let tree {
+            send(.close(.init(protocol: 1, requestId: UUID().uuidString, session: tree.session, epoch: tree.epoch)))
+        } else if let snapshotRequest {
+            connection.retireExtensionStreamOpen(snapshotRequest, manager: manager)
+        }
+        tree = nil
+        ready = false
+        snapshotRequest = nil
+        generation += 1
+        finishEvents(error: Raw.Failure.version)
+        if visible { requestSnapshot() }
+    }
+
     func refresh() { guard visible, supported == true else { return }; requestSnapshot() }
 
     var displayedRevision: ExtensionDisplayedRevision? {
@@ -126,6 +152,7 @@ import PersonaWire
     private func receive(_ signal: LiveConnection.ExtensionStreamSignal) {
         switch signal {
         case .disconnected:
+            conversationRejected = false
             if supported != false { supported = nil }
             generation += 1; ready = false; snapshotRequest = nil
             finishEvents(error: Raw.Failure.version)
@@ -226,6 +253,7 @@ import PersonaWire
                 drainReceipts()
             case .error(let frame):
                 guard correlated else { return }
+                if frame.error.code == "forbidden" { onForbidden?() }
                 if let correlation, let event = requests.removeValue(forKey: correlation) {
                     events.removeValue(forKey: event)?.continuation.resume(throwing: Raw.Failure.version)
                 }
@@ -233,8 +261,16 @@ import PersonaWire
                     snapshotRequest = nil; ready = false
                     // A hub feature is not proof that a legacy process implements component pages.
                     // This is only an initial read-only mount: never fall back/retry an entered write.
-                    if !hasMountedNative, tree == nil, events.isEmpty, ["rejected", "negotiation", "unsupported"].contains(frame.error.code) {
-                        legacyPage = true; supported = false; onLegacy?(); return
+                    if !hasMountedNative, tree == nil, events.isEmpty {
+                        // Older hubs can reject the optional context field before opening a session.
+                        if frame.error.code == "invalid", negotiatedAccess != nil {
+                            conversationRejected = true
+                            requestSnapshot()
+                            return
+                        }
+                        if ["rejected", "negotiation", "unsupported"].contains(frame.error.code) {
+                            legacyPage = true; supported = false; onLegacy?(); return
+                        }
                     }
                     recoveryIssue = frame.error.code
                     if ["expired", "stale"].contains(frame.error.code) {
@@ -282,6 +318,7 @@ import PersonaWire
         }
     }
     private func finishEvents(error: Error) {
+        onSessionEnd?()
         let pending = Array(events.values); events = [:]; requests = [:]; receipts = [:]
         for event in pending { event.continuation.resume(throwing: error) }
     }
@@ -304,7 +341,8 @@ import PersonaWire
             if resume { send(.resume(.init(protocol: 1, requestId: id, session: tree.session, epoch: tree.epoch, version: tree.version))) }
             else { send(.snapshot(.init(protocol: 1, requestId: id, session: tree.session, epoch: tree.epoch, version: tree.version))) }
         } else {
-            var context = context
+            negotiatedAccess = offeredAccess
+            var context = context.offeringConversation(negotiatedAccess?.presentation)
             context.uiVersion = Self.uiVersion
             context.stream = .init(protocol: 1, components: Self.components.sorted())
             send(.open(.init(protocol: 1, requestId: id, extension: owner, contribution: contribution, context: context, state: state)))

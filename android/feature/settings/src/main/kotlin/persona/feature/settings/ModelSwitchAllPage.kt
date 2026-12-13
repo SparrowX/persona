@@ -18,14 +18,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
 import persona.core.contracts.generated.ModelConversationPick
 import persona.core.contracts.generated.ModelConversationRole
 import persona.core.contracts.generated.ModelDirectionLead
+import persona.core.contracts.generated.ModelPickSource
 import persona.core.contracts.generated.ModelSwitchBinding
 import persona.core.contracts.generated.ModelSwitchSkipCode
 import persona.core.contracts.generated.ModelSwitchSourceGroup
 import persona.core.contracts.generated.ModelSwitchSourceHealth
+import persona.core.contracts.generated.ModelSwitchTargetKind
 import persona.core.designsystem.*
 
 /**
@@ -83,6 +84,25 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
         val sources = state.sources
         if (sources == null && state.error == null) item("loading") { JLoading() }
         if (sources != null) {
+            if (state.balancedSupported) {
+                item("mode") {
+                    JSegmented(
+                        options = listOf(
+                            JSegment(stringResource(R.string.settings_switch_all_mode_single)),
+                            JSegment(stringResource(R.string.settings_switch_all_mode_balanced)),
+                        ),
+                        selected = if (state.isBalanced) 1 else 0,
+                        onSelect = { idx -> model.pickMode(if (idx == 1) ModelSwitchAllMode.Balanced else ModelSwitchAllMode.Single) },
+                        modifier = Modifier.padding(top = Tokens.Space.s).testTag("switch-all-mode"),
+                    )
+                }
+            }
+            if (state.isBalanced) {
+                item("balanced-intro") {
+                    JNotice(stringResource(R.string.settings_switch_all_balanced_intro),
+                        Modifier.padding(top = Tokens.Space.s).testTag("switch-all-balanced-intro"))
+                }
+            }
             listOf(ModelSwitchSourceGroup.Launcher, ModelSwitchSourceGroup.Managed, ModelSwitchSourceGroup.API).forEach { group ->
                 val list = sources.filter { it.group == group }
                 if (list.isEmpty()) return@forEach
@@ -91,16 +111,52 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                     item("source-${source.provider}") {
                         val down = source.health == ModelSwitchSourceHealth.Down
                         val note = sourceStatus(source)
-                        JGroupItem(GroupPosition.of(index, list.size)) {
-                            JRow(source.name, Modifier.testTag("switch-all-source-${source.provider}"), subtitle = note,
-                                enabled = !down, chevron = false,
-                                trailing = { JRadio(source.provider == choice.provider, null, enabled = !down) },
-                                onClick = { model.pickSource(source.provider) })
+                        if (state.isBalanced) {
+                            val picked = choice.balancedSources.firstOrNull { it.provider == source.provider }
+                            val checked = picked != null
+                            val canSelect = !down && (checked || choice.balancedSources.size < 3)
+                            JGroupItem(GroupPosition.of(index, list.size)) {
+                                JRow(source.name, Modifier.testTag("switch-all-balanced-source-${source.provider}"), subtitle = note,
+                                    enabled = canSelect, chevron = false,
+                                    trailing = { JCheckbox(checked, null, enabled = canSelect) },
+                                    onClick = { model.toggleBalancedSource(source.provider) })
+                            }
+                        } else {
+                            JGroupItem(GroupPosition.of(index, list.size)) {
+                                JRow(source.name, Modifier.testTag("switch-all-source-${source.provider}"), subtitle = note,
+                                    enabled = !down, chevron = false,
+                                    trailing = { JRadio(source.provider == choice.provider, null, enabled = !down) },
+                                    onClick = { model.pickSource(source.provider) })
+                            }
+                        }
+                    }
+                    if (state.isBalanced) {
+                        val picked = choice.balancedSources.firstOrNull { it.provider == source.provider }
+                        if (picked != null && source.models.isNotEmpty()) {
+                            val models = listOf("" to sourceDefault) + source.models.map { it.id to (it.name ?: it.id) }
+                            item("balanced-model-header-${source.provider}") {
+                                JSectionHeader("${source.name} · ${stringResource(R.string.settings_switch_all_model)}")
+                            }
+                            models.forEachIndexed { mIdx, (id, name) ->
+                                item("balanced-model-${source.provider}-$id") {
+                                    JGroupItem(GroupPosition.of(mIdx, models.size)) {
+                                        JRow(name, Modifier.testTag("switch-all-balanced-model-${source.provider}-$id"), chevron = false,
+                                            trailing = { JRadio(id == picked.model, null) },
+                                            onClick = { model.pickBalancedModel(source.provider, id) })
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            state.source?.let { source ->
+            if (state.isBalanced && !state.canPreview) {
+                item("balanced-hint") {
+                    JNotice(stringResource(R.string.settings_switch_all_balanced_min_hint),
+                        Modifier.padding(top = Tokens.Space.s).testTag("switch-all-balanced-hint"))
+                }
+            }
+            if (!state.isBalanced) state.source?.let { source ->
                 item("model-header") { JSectionHeader(stringResource(R.string.settings_switch_all_model)) }
                 val models = listOf("" to sourceDefault) +
                     source.models.map { it.id to (it.name ?: it.id) }
@@ -124,21 +180,7 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                 }
             }
         }
-        item("options-header") { JSectionHeader(stringResource(R.string.settings_switch_all_options)) }
-        val options = listOf(
-            Triple(R.string.settings_switch_all_include_overrides, choice.includeOverrides) { on: Boolean -> model.choose { it.copy(includeOverrides = on) } },
-            Triple(R.string.settings_switch_all_include_tiers, choice.includeTiers) { on: Boolean -> model.choose { it.copy(includeTiers = on) } },
-            Triple(R.string.settings_switch_all_clear_routines, choice.clearRoutines) { on: Boolean -> model.choose { it.copy(clearRoutines = on) } },
-            Triple(R.string.settings_switch_all_follow, choice.followDefaults) { on: Boolean -> model.choose { it.copy(followDefaults = on) } },
-        )
-        options.forEachIndexed { index, (title, on, set) ->
-            item("option-$title") {
-                JGroupItem(GroupPosition.of(index, options.size)) {
-                    JSwitchRow(stringResource(title), on, set, Modifier.testTag("switch-all-option-$index"), titleLines = 2,
-                        subtitle = if (title == R.string.settings_switch_all_follow) stringResource(R.string.settings_switch_all_follow_hint) else null)
-                }
-            }
-        }
+        switchAllOptions(state, model)
         state.across?.let { across ->
             item("across") {
                 JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.s)) {
@@ -164,10 +206,38 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                 JSectionHeader(if (preview.changes.isEmpty()) stringResource(R.string.settings_switch_all_nothing)
                     else pluralStringResource(R.plurals.settings_switch_all_changes, preview.changes.size, preview.changes.size))
             }
+            if (preview.willCreateProfile == true) {
+                item("will-create-profile") {
+                    JNotice(
+                        stringResource(R.string.settings_switch_all_will_create_profile, preview.activeProfileName ?: preview.activeProfileId.orEmpty()),
+                        Modifier.padding(bottom = Tokens.Space.s).testTag("switch-all-will-create-profile"),
+                    )
+                }
+            }
+            if (state.showsReplaceBalancedPreview) {
+                item("replace-balanced-notice") {
+                    JNotice(
+                        stringResource(R.string.settings_switch_all_replace_balanced_preview),
+                        Modifier.padding(bottom = Tokens.Space.s).testTag("switch-all-replace-balanced-notice"),
+                        status = Status.NeedsYou,
+                    )
+                }
+            }
             preview.changes.forEachIndexed { index, change ->
                 item("change-${change.kind.raw}-${change.id}") {
+                    val afterBinding = change.afterCandidates?.takeIf { it.isNotEmpty() }?.map { bindingText(it) }?.joinToString(" + ")
+                        ?: bindingText(change.after)
+                    val afterText = if (change.kind == ModelSwitchTargetKind.Routine) {
+                        stringResource(R.string.settings_switch_all_routine_follows, afterBinding)
+                    } else {
+                        afterBinding
+                    }
                     JGroupItem(GroupPosition.of(index, preview.changes.size)) {
-                        JRow(change.name, subtitle = "${bindingText(change.before)} → ${bindingText(change.after)}", subtitleLines = 3)
+                        JRow(change.name, Modifier.testTag("switch-all-change-${change.id}"),
+                            subtitle = "${bindingText(change.before)} → $afterText", subtitleLines = 4, chevron = false,
+                            titleAccessory = if (change.balanced == true) {
+                                { JTag(stringResource(R.string.settings_switch_all_balanced_pool_badge), Modifier.testTag("switch-all-balanced-badge-${change.id}")) }
+                            } else null)
                     }
                 }
             }
@@ -227,10 +297,66 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
             Row(Modifier.fillMaxWidth().padding(vertical = Tokens.Space.m), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s, androidx.compose.ui.Alignment.End)) {
                 JButton(stringResource(R.string.settings_switch_all_preview), { scope.launch { model.preview() } },
                     Modifier.testTag("switch-all-preview"), kind = JButtonKind.Secondary, size = JButtonSize.Small,
-                    enabled = choice.provider.isNotBlank() && state.busy == null, loading = state.busy == ModelSwitchAllBusy.Preview)
-                JButton(stringResource(R.string.settings_switch_all_apply, state.preview?.changes?.size ?: 0), { scope.launch { if (model.apply()) onBack() } },
+                    enabled = state.canPreview && state.busy == null, loading = state.busy == ModelSwitchAllBusy.Preview)
+                val changeCount = state.preview?.changes?.size ?: 0
+                val applyLabel = if (changeCount > 0) {
+                    stringResource(R.string.settings_switch_all_apply, changeCount)
+                } else {
+                    stringResource(R.string.settings_switch_all_apply_idle)
+                }
+                JButton(applyLabel, { scope.launch { if (model.apply()) onBack() } },
                     Modifier.testTag("switch-all-apply"), size = JButtonSize.Small,
                     enabled = state.canApply, loading = state.busy == ModelSwitchAllBusy.Apply)
+            }
+        }
+    }
+}
+
+private data class SwitchOptionRow(
+    val key: String,
+    val tag: String,
+    val titleRes: Int,
+    val checked: Boolean,
+    val enabled: Boolean = true,
+    val subtitleRes: Int? = null,
+    val indented: Boolean = false,
+    val onToggle: (Boolean) -> Unit,
+)
+
+private fun LazyListScope.switchAllOptions(state: ModelSwitchAllState, model: ModelSwitchAllModel) {
+    val choice = state.choice
+    item("options-header") { JSectionHeader(stringResource(R.string.settings_switch_all_options)) }
+    val rows = buildList {
+        add(SwitchOptionRow("overrides", "switch-all-option-0", R.string.settings_switch_all_include_overrides,
+            choice.includeOverrides) { on -> model.choose { it.copy(includeOverrides = on) } })
+        add(SwitchOptionRow("tiers", "switch-all-option-1", R.string.settings_switch_all_include_tiers,
+            checked = if (state.isBalanced) true else choice.includeTiers,
+            enabled = !state.isBalanced,
+            subtitleRes = if (state.isBalanced) R.string.settings_switch_all_balanced_tiers_included else null,
+            onToggle = model::setIncludeTiers))
+        if (!state.isBalanced) {
+            add(SwitchOptionRow("replace-balanced", "switch-all-replace-balanced-tiers", R.string.settings_switch_all_replace_balanced_tiers,
+                checked = choice.includeTiers && choice.replaceBalancedTiers,
+                enabled = choice.includeTiers,
+                subtitleRes = R.string.settings_switch_all_replace_balanced_tiers_hint,
+                indented = true,
+                onToggle = model::setReplaceBalancedTiers))
+        }
+        add(SwitchOptionRow("routines", "switch-all-option-2", R.string.settings_switch_all_clear_routines,
+            choice.clearRoutines) { on -> model.choose { it.copy(clearRoutines = on) } })
+        add(SwitchOptionRow("follow", "switch-all-option-3", R.string.settings_switch_all_follow,
+            choice.followDefaults, subtitleRes = R.string.settings_switch_all_follow_hint) { on -> model.choose { it.copy(followDefaults = on) } })
+    }
+    rows.forEachIndexed { index, row ->
+        item("option-${row.key}") {
+            JGroupItem(GroupPosition.of(index, rows.size)) {
+                val mod = if (row.indented) Modifier.padding(start = Tokens.Space.l).testTag(row.tag) else Modifier.testTag(row.tag)
+                JSwitchRow(
+                    stringResource(row.titleRes), row.checked, row.onToggle, mod,
+                    enabled = row.enabled, titleLines = 2,
+                    subtitle = row.subtitleRes?.let { stringResource(it) },
+                    subtitleLines = Int.MAX_VALUE,
+                )
             }
         }
     }
@@ -258,8 +384,14 @@ private fun conversationRow(pick: ModelConversationPick) {
         ModelConversationRole.Supervisor -> stringResource(R.string.settings_switch_all_role_supervisor)
         else -> null
     }
-    val set = pick.pickedAt?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant() }.getOrNull() }
-        ?.let { stringResource(R.string.settings_switch_all_picked_at, agoText(res, it)) }
+    val sourceLabel = pickSourceText(pick.source)?.let { stringResource(it) }
+    val ago = pick.pickedAt?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant() }.getOrNull() }?.let { agoText(res, it) }
+    val provenance = when {
+        sourceLabel != null && ago != null -> "$sourceLabel · $ago"
+        sourceLabel != null -> sourceLabel
+        ago != null -> stringResource(R.string.settings_switch_all_picked_at, ago)
+        else -> null
+    }
     val next = when {
         pick.otherEngine == true -> stringResource(R.string.settings_switch_all_other_engine)
         pick.launcherChange == true -> stringResource(R.string.settings_switch_all_launcher_change)
@@ -268,7 +400,17 @@ private fun conversationRow(pick: ModelConversationPick) {
     // The role leads the subtitle, not the value column: at phone width a value squeezes the model and time into a
     // narrow column.
     JRow(pick.title, Modifier.testTag("switch-all-conversation-${pick.sessionId.raw}"), subtitleLines = 4,
-        subtitle = listOfNotNull(listOfNotNull(role, bindingText(pick.current), set).joinToString(" · "), next).joinToString("\n"))
+        subtitle = listOfNotNull(listOfNotNull(role, bindingText(pick.current), provenance).joinToString(" · "), next).joinToString("\n"))
+}
+
+private fun pickSourceText(source: ModelPickSource?): Int? = when (source) {
+    ModelPickSource.App -> R.string.settings_switch_all_pick_source_app
+    ModelPickSource.Start -> R.string.settings_switch_all_pick_source_start
+    ModelPickSource.Tier -> R.string.settings_switch_all_pick_source_tier
+    ModelPickSource.Switch -> R.string.settings_switch_all_pick_source_switch
+    ModelPickSource.Chat -> R.string.settings_switch_all_pick_source_chat
+    ModelPickSource.LastGood -> R.string.settings_switch_all_pick_source_last_good
+    else -> null
 }
 
 private fun groupTitle(group: ModelSwitchSourceGroup): Int = when (group) {
@@ -314,10 +456,11 @@ private fun LazyListScope.directionPins(
     }
     leads.forEachIndexed { index, lead ->
         val id = lead.directionId.raw
+        val title = directionLeadTitle(lead)
         val pin = state.pins?.pins.orEmpty().firstOrNull { it.directionId == lead.directionId }
         item("pin-$id") {
-            JGroupItem(GroupPosition.of(index, leads.size), Modifier.padding(top = if (index == 0) Tokens.Space.s else 0.dp)) {
-                JRow(lead.title, Modifier.testTag("direction-pin-row-$id"),
+            JGroupItem(GroupPosition.of(index, leads.size), Modifier.padding(top = if (index == 0) Tokens.Space.s else Tokens.Space.flush)) {
+                JRow(title, Modifier.testTag("direction-pin-row-$id"),
                     subtitle = pin?.let { pinText(it, sourceName) } ?: stringResource(R.string.settings_switch_all_direction_follows),
                     chevron = false, enabled = state.pinBusy == null,
                     trailing = {
@@ -325,7 +468,7 @@ private fun LazyListScope.directionPins(
                             if (pin != null) JTextButton(stringResource(R.string.settings_switch_all_direction_unpin),
                                 { scope.launch { model.clearPin(lead)?.let(say) } }, Modifier.testTag("direction-unpin-$id"))
                             JTextButton(stringResource(if (pin != null) R.string.settings_switch_all_direction_edit else R.string.settings_switch_all_direction_pin),
-                                { model.editPin(ModelPinDraft(id, lead.title, pin?.provider ?: state.pinSources.firstOrNull()?.provider.orEmpty(), pin?.model.orEmpty())) },
+                                { model.editPin(ModelPinDraft(id, title, pin?.provider ?: state.pinSources.firstOrNull()?.provider.orEmpty(), pin?.model.orEmpty(), pin?.effort.orEmpty())) },
                                 Modifier.testTag("direction-pin-$id"))
                         }
                     })

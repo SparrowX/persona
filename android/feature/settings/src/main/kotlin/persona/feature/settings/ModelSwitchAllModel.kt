@@ -16,6 +16,10 @@ import persona.core.contracts.generated.ModelDirectionPins
 import persona.core.contracts.generated.ModelSwitchAllRequest
 import persona.core.contracts.generated.ModelSwitchAllResult
 import persona.core.contracts.generated.ModelSwitchSource
+import persona.core.contracts.generated.ModelSwitchSourceGroup
+import persona.core.contracts.generated.ModelSwitchSourceTarget
+import persona.core.contracts.generated.ModelSwitchTargetKind
+import persona.core.contracts.generated.ModelSwitchTiersMode
 import persona.core.designsystem.failureReasonText
 
 /**
@@ -36,8 +40,8 @@ internal class ModelSwitchAllModel(
     suspend fun loadSources() {
         if (state.value.sources != null) return
         try {
-            val sources = api.switchSources().sources
-            mutable.update { it.copy(sources = sources, error = null) }
+            val response = api.switchSources()
+            mutable.update { it.copy(sources = response.sources, balancedSupported = response.balanced == true, error = null) }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { mutable.update { it.copy(error = ResText.of(R.string.settings_src_read_failed, failureReasonText(error))) } }
     }
@@ -72,7 +76,7 @@ internal class ModelSwitchAllModel(
         mutable.update { it.copy(across = before.copy(on = on), acrossBusy = true) }
         return try {
             val saved = api.setFollowAcrossAgents(on)
-            mutable.update { it.copy(across = saved, preview = null) }
+            mutable.update { it.copy(across = saved, preview = null, previewReplacesBalanced = false) }
             null
         } catch (cancelled: CancellationException) { mutable.update { it.copy(across = before) }; throw cancelled }
         catch (error: Exception) {
@@ -90,9 +94,9 @@ internal class ModelSwitchAllModel(
         if (state.value.pinBusy != null || draft.provider.isBlank()) return null
         mutable.update { it.copy(pinBusy = draft.direction, error = null) }
         return try {
-            val pin = api.putDirectionPin(draft.direction, ModelDirectionPinRequest(provider = draft.provider, model = draft.model.ifBlank { null }))
+            val pin = api.putDirectionPin(draft.direction, ModelDirectionPinRequest(provider = draft.provider, model = draft.model.ifBlank { null }, effort = draft.effort.ifBlank { null }))
             loadPins()
-            mutable.update { it.copy(pinDraft = null, preview = null) }
+            mutable.update { it.copy(pinDraft = null, preview = null, previewReplacesBalanced = false) }
             ResText.of(R.string.settings_switch_all_direction_pin_saved, draft.name, pinText(pin, sourceName))
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { mutable.update { it.copy(error = ResText.of(R.string.settings_src_read_failed, failureReasonText(error))) }; null }
@@ -105,9 +109,9 @@ internal class ModelSwitchAllModel(
         mutable.update { it.copy(pinBusy = lead.directionId.raw, error = null) }
         return try {
             api.deleteDirectionPin(lead.directionId.raw)
-            mutable.update { it.copy(pinDraft = it.pinDraft?.takeUnless { d -> d.direction == lead.directionId.raw }, preview = null) }
+            mutable.update { it.copy(pinDraft = it.pinDraft?.takeUnless { d -> d.direction == lead.directionId.raw }, preview = null, previewReplacesBalanced = false) }
             loadPins()
-            ResText.of(R.string.settings_switch_all_direction_pin_cleared, lead.title)
+            ResText.of(R.string.settings_switch_all_direction_pin_cleared, directionLeadTitle(lead))
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { mutable.update { it.copy(error = ResText.of(R.string.settings_src_read_failed, failureReasonText(error))) }; null }
         finally { mutable.update { it.copy(pinBusy = null) } }
@@ -115,11 +119,30 @@ internal class ModelSwitchAllModel(
 
     /** A change to the choice: the preview no longer answers it. */
     fun choose(change: (ModelSwitchAllChoice) -> ModelSwitchAllChoice) =
-        mutable.update { it.copy(choice = change(it.choice), preview = null, error = null) }
+        mutable.update { it.copy(choice = change(it.choice), preview = null, previewReplacesBalanced = false, error = null) }
 
     fun pickSource(provider: String) = choose { it.copy(provider = provider, model = "", effort = "") }
     fun pickModel(model: String) = choose { it.copy(model = model, effort = "") }
     fun pickEffort(effort: String) = choose { it.copy(effort = effort) }
+    fun pickMode(mode: ModelSwitchAllMode) = choose { it.copy(mode = mode) }
+    fun setIncludeTiers(on: Boolean) = choose {
+        it.copy(includeTiers = on, replaceBalancedTiers = if (on) it.replaceBalancedTiers else false)
+    }
+    fun setReplaceBalancedTiers(on: Boolean) = choose {
+        if (!it.includeTiers) it else it.copy(replaceBalancedTiers = on)
+    }
+    fun toggleBalancedSource(provider: String) = choose { choice ->
+        val existing = choice.balancedSources.any { it.provider == provider }
+        val next = when {
+            existing -> choice.balancedSources.filterNot { it.provider == provider }
+            choice.balancedSources.size >= 3 -> choice.balancedSources
+            else -> choice.balancedSources + ModelBalancedPick(provider)
+        }
+        choice.copy(balancedSources = next)
+    }
+    fun pickBalancedModel(provider: String, model: String) = choose { choice ->
+        choice.copy(balancedSources = choice.balancedSources.map { if (it.provider == provider) it.copy(model = model) else it })
+    }
 
     suspend fun preview() { val _ = send(dryRun = true) }
 
@@ -129,19 +152,29 @@ internal class ModelSwitchAllModel(
     private suspend fun send(dryRun: Boolean): Boolean {
         val now = state.value
         val rev = revision()
-        if (now.busy != null || now.choice.provider.isBlank() || rev.isNullOrBlank() || (!dryRun && now.preview == null)) return false
+        if (now.busy != null || !now.canPreview || rev.isNullOrBlank() || (!dryRun && now.preview == null)) return false
         mutable.update { it.copy(busy = if (dryRun) ModelSwitchAllBusy.Preview else ModelSwitchAllBusy.Apply, error = null, undoError = null) }
+        val req = now.choice.request(dryRun, rev)
         return try {
-            when (val outcome = api.switchAll(now.choice.request(dryRun, rev))) {
+            when (val outcome = api.switchAll(req)) {
                 is ModelSwitchAllOutcome.Done ->
-                    if (dryRun) { mutable.update { it.copy(preview = outcome.result) }; false }
-                    else {
-                        mutable.update { it.copy(preview = null, applied = outcome.result, undone = false, busy = null) }
+                    if (dryRun) {
+                        mutable.update {
+                            it.copy(
+                                preview = outcome.result,
+                                previewReplacesBalanced = !now.isBalanced && req.tiersMode == ModelSwitchTiersMode.All,
+                            )
+                        }
+                        false
+                    } else {
+                        mutable.update {
+                            it.copy(preview = null, previewReplacesBalanced = false, applied = outcome.result, undone = false, busy = null)
+                        }
                         reload()
                         true
                     }
                 ModelSwitchAllOutcome.Conflict -> {
-                    mutable.update { it.copy(preview = null, error = ResText.of(R.string.settings_switch_all_conflict)) }
+                    mutable.update { it.copy(preview = null, previewReplacesBalanced = false, error = ResText.of(R.string.settings_switch_all_conflict)) }
                     reload()
                     false
                 }
@@ -180,8 +213,14 @@ internal class ModelSwitchAllModel(
 
 internal enum class ModelSwitchAllBusy { Preview, Apply, Undo }
 
-/** A direction pin being set: the lead, its title, the launcher source and an optional model ("" is the source's default). */
-internal data class ModelPinDraft(val direction: String, val name: String, val provider: String, val model: String = "")
+internal enum class ModelSwitchAllMode { Single, Balanced }
+
+internal data class ModelBalancedPick(val provider: String, val model: String = "")
+
+/** A direction pin being set: the lead, its title, the launcher source and an optional model ("" is the source's default),
+ *  and the effort the pin already has, kept as it is: the hub replaces the whole pin on save and this editor has no
+ *  effort control. */
+internal data class ModelPinDraft(val direction: String, val name: String, val provider: String, val model: String = "", val effort: String = "")
 
 /** "Claude Code · claude-small · high": a pin as the page says it. */
 internal fun pinText(pin: ModelDirectionPin, sourceName: (String) -> String): String =
@@ -189,25 +228,45 @@ internal fun pinText(pin: ModelDirectionPin, sourceName: (String) -> String): St
 
 /** What the person chose; every option is off until they turn it on. */
 internal data class ModelSwitchAllChoice(
+    val mode: ModelSwitchAllMode = ModelSwitchAllMode.Single,
     val provider: String = "",
     val model: String = "",
     val effort: String = "",
+    val balancedSources: List<ModelBalancedPick> = emptyList(),
     val includeOverrides: Boolean = false,
     val includeTiers: Boolean = false,
+    val replaceBalancedTiers: Boolean = false,
     val clearRoutines: Boolean = false,
     val followDefaults: Boolean = false,
 ) {
-    fun request(dryRun: Boolean, revision: String) = ModelSwitchAllRequest(
-        provider = provider, model = model.ifBlank { null }, effort = effort.ifBlank { null },
-        includeOverrides = includeOverrides, includeTiers = includeTiers, followDefaults = followDefaults,
-        clearRoutineOverrides = clearRoutines, dryRun = dryRun, expectedRevision = revision,
-    )
+    fun request(dryRun: Boolean, revision: String) = if (mode == ModelSwitchAllMode.Balanced && balancedSources.isNotEmpty()) {
+        ModelSwitchAllRequest(
+            provider = balancedSources.first().provider,
+            sources = balancedSources.map { ModelSwitchSourceTarget(provider = it.provider, model = it.model.ifBlank { null }) },
+            includeOverrides = includeOverrides, includeTiers = true, followDefaults = followDefaults,
+            clearRoutineOverrides = clearRoutines, dryRun = dryRun, expectedRevision = revision,
+        )
+    } else {
+        ModelSwitchAllRequest(
+            provider = provider, model = model.ifBlank { null }, effort = effort.ifBlank { null },
+            includeOverrides = includeOverrides, includeTiers = includeTiers,
+            tiersMode = if (includeTiers) {
+                if (replaceBalancedTiers) ModelSwitchTiersMode.All else ModelSwitchTiersMode.KeepBalanced
+            } else null,
+            followDefaults = followDefaults,
+            clearRoutineOverrides = clearRoutines, dryRun = dryRun, expectedRevision = revision,
+        )
+    }
 }
 
 internal data class ModelSwitchAllState(
     val sources: List<ModelSwitchSource>? = null,
+    /** True when the server advertises balanced-pool support on switch-sources. */
+    val balancedSupported: Boolean = false,
     val choice: ModelSwitchAllChoice = ModelSwitchAllChoice(),
     val preview: ModelSwitchAllResult? = null,
+    /** True when [preview] came from a single-source request with tiers_mode=all. */
+    val previewReplacesBalanced: Boolean = false,
     val applied: ModelSwitchAllResult? = null,
     val undone: Boolean = false,
     val busy: ModelSwitchAllBusy? = null,
@@ -228,17 +287,39 @@ internal data class ModelSwitchAllState(
     /** The preview's list of conversations that will follow is open (folded by default). */
     val conversationsOpen: Boolean = false,
 ) {
-    /** Directions with a pin: Switch all models skips each one. */
-    val pinnedDirections: Int get() = pins?.pins.orEmpty().map { it.directionId }.toSet().size
-    /** Conversations (not direction leads) pinned to their own model: following the defaults skips each one. */
+    /** Current direction leads with a pin: Switch all models skips each one. The hub keeps a former lead's pin but skips
+     *  only current leads, so with the server's leads list only theirs count; an older hub without it counts every pin. */
+    private val pinnedLeads: Set<persona.core.contracts.generated.SessionID> get() {
+        val current = pins?.leads?.map { it.directionId }?.toSet()
+        return pins?.pins.orEmpty().map { it.directionId }.filter { current == null || it in current }.toSet()
+    }
+    val pinnedDirections: Int get() = pinnedLeads.size
+    /** Conversations (not pinned direction leads) pinned to their own model: following the defaults skips each one. */
     val pinnedConversations: Int get() {
-        val leads = pins?.pins.orEmpty().map { it.directionId }.toSet()
+        val leads = pinnedLeads
         return picks?.conversations.orEmpty().count { it.pinned == true && it.sessionId !in leads }
     }
     /** Launcher sources a direction can be pinned to (the server refuses the rest). */
     val pinSources: List<ModelSwitchSource> get() =
         sources.orEmpty().filter { it.provider.startsWith("launcher.") && it.health != persona.core.contracts.generated.ModelSwitchSourceHealth.Down }
+    val isBalanced: Boolean get() = balancedSupported && choice.mode == ModelSwitchAllMode.Balanced
+    val balancedLauncherCount: Int get() = choice.balancedSources.count { pick ->
+        val group = sources?.firstOrNull { it.provider == pick.provider }?.group
+        group == ModelSwitchSourceGroup.Launcher || group == ModelSwitchSourceGroup.Managed
+    }
+    val canPreview: Boolean get() = if (isBalanced) {
+        choice.balancedSources.size in 2..3 && balancedLauncherCount >= 2
+    } else {
+        choice.provider.isNotBlank()
+    }
     val source: ModelSwitchSource? get() = sources?.firstOrNull { it.provider == choice.provider }
     val efforts: List<String> get() = source?.models?.firstOrNull { it.id == choice.model }?.efforts.orEmpty()
-    val canApply: Boolean get() = busy == null && preview != null && (preview.changes.isNotEmpty() || preview.conversations.isNotEmpty())
+    val canApply: Boolean get() = busy == null && preview != null &&
+        (preview.changes.isNotEmpty() || preview.conversations.isNotEmpty() || preview.willCreateProfile == true)
+    val showsReplaceBalancedPreview: Boolean get() = previewReplacesBalanced &&
+        preview?.changes.orEmpty().any { it.kind == ModelSwitchTargetKind.Preset && it.balanced != true }
 }
+
+/** Display name of a direction lead: the hub's title when non-blank, else the 8-char short session id. */
+internal fun directionLeadTitle(lead: ModelDirectionLead): String =
+    lead.title.trim().ifEmpty { lead.directionId.raw.take(8) }

@@ -439,7 +439,7 @@ type Settings struct {
 	// BriefingWaits tunes the briefing's deterministic wait rows. Nil uses the supervision thresholds. Changes use
 	// persona_settings' owner approval or the allowlisted reversible-setting approval in modules.go.
 	BriefingWaits moduleValue `json:"briefing_waits,omitempty"`
-	// WeeklyReview sets when the module prepares a review and which sources it reads (#19125).
+	// WeeklyReview preserves the pre-cutover preference during profile updates (#30273).
 	WeeklyReview moduleValue `json:"weekly_review,omitempty"`
 	// Task Workspace stores its progress threshold, its default-off opt-in to automatic triage and its interval here.
 	ProgressAway            moduleValue `json:"progress_away_hours,omitempty"`
@@ -497,6 +497,10 @@ type Settings struct {
 	PromptContextDedup *bool `json:"prompt_context_dedup,omitempty"`
 	// ScheduleConclusionRelay relays scheduled runs' conclusions into the main conversation (#30415); on under autonomous.
 	ScheduleConclusionRelay *bool `json:"schedule_conclusion_relay,omitempty"`
+	// ScheduleLauncherFallback reruns a scheduled run that hit a usage limit or failed to start once on the next
+	// launcher of its role, and escalates repeated failures to the main conversation and the Inbox (#30414); on under
+	// autonomous.
+	ScheduleLauncherFallback *bool `json:"schedule_launcher_fallback,omitempty"`
 	// SupervisionBatchMinutes independently batches routine supervision per final recipient, anchored at its first
 	// routine signal. Nil or 0 preserves the legacy shared gather and spacing. Immediate signals bypass the batch.
 	SupervisionBatchMinutes *int `json:"supervision_batch_minutes,omitempty"`
@@ -1433,6 +1437,8 @@ type assistantView struct {
 	PromptContextDedup  bool   `json:"prompt_context_dedup"`
 	// ScheduleConclusionRelay is in effect (autonomy.ScheduleConclusionRelaySetting).
 	ScheduleConclusionRelay bool `json:"schedule_conclusion_relay"`
+	// ScheduleLauncherFallback is in effect (autonomy.ScheduleLauncherFallbackSetting).
+	ScheduleLauncherFallback bool `json:"schedule_launcher_fallback"`
 }
 
 // view is GET /api/v1/assistant; withArchived lists archived conversations too (flagged `archived`). It lists the
@@ -1583,6 +1589,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		SupervisionTriage:              v.supervisionTriageOn(),
 		PromptContextDedup:             v.promptContextDedupOn(),
 		ScheduleConclusionRelay:        autonomy.ScheduleConclusionRelaySetting(v.OrchestrationPolicy, v.ScheduleConclusionRelay),
+		ScheduleLauncherFallback:       autonomy.ScheduleLauncherFallbackSetting(v.OrchestrationPolicy, v.ScheduleLauncherFallback),
 		NextSuggestions:                v.NextSuggestions != nil && *v.NextSuggestions}
 	if out.ConversationGroupsConditional && out.ConversationGroups == nil {
 		// An empty writable snapshot is [] on the wire. Leave the unset list in the stored profile alone.

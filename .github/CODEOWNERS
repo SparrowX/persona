@@ -53,6 +53,8 @@
 /scripts/test/test_module_schema.py @chyroc @szupzj18
 /sdk/go/ @chyroc @szupzj18
 /server/ @chyroc @szupzj18
+/server/extensions/
+/server/cmd/weekly-review/
 /server/internal/lark/
 /server/internal/orcart/
 /server/internal/protectedapps/
@@ -76,7 +78,6 @@
 /server/internal/modules/voice/
 /server/internal/modules/volc/
 /server/internal/modules/web-publishing/
-/server/internal/modules/weekly-review/
 /server/scripts/transcribelive/
 /web/eslint.modules.config.mjs @chyroc @szupzj18
 /web/src/core/module-boundary.lint.test.ts @chyroc @szupzj18

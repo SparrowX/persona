@@ -13,7 +13,7 @@ enum class HubCompat {
 
     companion object {
         /** The protocol level this client implements. */
-        const val ClientProtocol = 1
+        const val ClientProtocol = 2
         /** The lowest hub protocol this client supports (kept at 1 for N-1 hub compatibility). */
         const val MinHubProtocol = 1
         const val ClientProtocolHeader = "X-Persona-Client-Protocol"
@@ -117,6 +117,7 @@ sealed interface HubNotice {
             if (status.state == "rolled_back" && !status.error.isNullOrBlank() && status.latest?.build != null) {
                 out.add(RolledBack(status.error, status.latest.build))
             }
+            if (status.hideUpdateNotice == true) return out
             if (status.autoNotice) {
                 out.add(AutoOn)
             }
@@ -126,7 +127,7 @@ sealed interface HubNotice {
                     out.add(NewImage(latest.version))
                 } else if (status.canUpdate && status.isAutoPausedForClientCompat && !latest.bad) {
                     out.add(AutoPaused(latest.version, latest.build))
-                } else if (status.canUpdate && (!status.auto || latest.held != null) && !latest.bad) {
+                } else if (status.canUpdate && !status.isHardBlocked && (!status.auto || latest.held != null) && !latest.bad) {
                     out.add(Available(latest.version, latest.build))
                 }
             }
