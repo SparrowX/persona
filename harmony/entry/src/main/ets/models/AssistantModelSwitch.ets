@@ -1,3 +1,4 @@
+import { explicitEffort } from '../core/ModelDisplay';
 import { util } from '@kit.ArkTS';
 import type { ClientModel } from './ClientModel';
 import type { HubRepository } from './HubRepository';
@@ -128,7 +129,8 @@ export function sessionSnapshotFromRow(row: ResourceRow): AssistantSessionSnapsh
   const sourceInstanceId = Wire.text(data, 'source_instance_id').trim();
   return {
     launcher,
-    model: Wire.text(data, 'model').trim(),
+    model: row.kind === 'conversation' ? '' : Wire.text(data, 'model').trim(),
+    requestedModel: typeof data['requested_model'] === 'string' ? Wire.text(data, 'requested_model').trim() : undefined,
     effort: Wire.text(data, 'effort').trim(),
     agent,
     sourceKind,
@@ -402,7 +404,7 @@ export class AssistantModelSwitchController {
       this.sessionEfforts = parseSessionEfforts(rawSessionObj);
       this.sessionIsPi = isPiSessionRow(rawSessionObj);
       this.effectiveSetup = effectiveAssistantSetup(snap, this.mainCatalogCache, rule, this.superviseCatalogCache);
-      this.selectedEffort = this.effectiveSetup.effort || snap.effort;
+      this.selectedEffort = explicitEffort(this.effectiveSetup.effort);
 
       const savedLauncher = snap.pick?.launcher || '';
       this.missingSavedLauncher = savedLauncher && !this.launchers.some((l: AssistantLauncherOption) => l.name === savedLauncher)
@@ -546,8 +548,7 @@ export class AssistantModelSwitchController {
   }
 
   selectedModelIdFor(launcherName: string): string | undefined {
-    const option = this.launchers.find((l: AssistantLauncherOption) => l.name === launcherName);
-    return selectedModelForLauncher(this.effectiveSetup, launcherName, this.aliases, option?.model || '');
+    return selectedModelForLauncher(this.effectiveSetup, launcherName, this.aliases);
   }
 
   private isInspectedLauncherPi(): boolean {
@@ -584,7 +585,21 @@ export class AssistantModelSwitchController {
   }
 
   currentEffortForSheet(): string {
-    return this.effectiveSetup.effort || this.selectedEffort || '';
+    return explicitEffort(this.effectiveSetup.effort || this.selectedEffort);
+  }
+
+  effortChoices(): string[] {
+    const values = this.activeEffortsForSheet().filter((e: string) => !!explicitEffort(e));
+    return values.length ? [''].concat(values) : [];
+  }
+
+  carriedEffort(modelId: string, row: ResourceRow): string {
+    const current = this.currentEffortForSheet();
+    if (!current || !this.canSwitchEffortOnRow(row)) return '';
+    const target = this.models.find((item: AssistantModelOption) => item.isDefault ? !modelId : item.id === modelId);
+    const supported = target && target.efforts.length ? target.efforts :
+      (target && this.sessionIsPi && this.isInspectedLauncherPi() ? this.sessionEfforts : []);
+    return supported.includes(current) ? current : '';
   }
 
   canSwitchEffortOnRow(row: ResourceRow): boolean {
@@ -679,7 +694,7 @@ export class AssistantModelSwitchController {
     row: ResourceRow,
     launcherName: string,
     modelId: string,
-    effort: string = ''
+    chosenEffort?: string
   ): Promise<boolean> {
     if (this.saving || !this.canPickFromCatalog() || this.targetKey !== this.conversationKey(client, row)) return false;
     const option = this.launchers.find((l: AssistantLauncherOption) => l.name === launcherName);
@@ -687,6 +702,8 @@ export class AssistantModelSwitchController {
       this.error = 'assistant_supervision_unavailable';
       return false;
     }
+    // Omission means a model change. An explicit empty effort is a deliberate reset.
+    const effort = chosenEffort === undefined ? this.carriedEffort(modelId, row) : explicitEffort(chosenEffort);
     const snap = sessionSnapshotFromRow(row);
     const crossComputer = this.isCrossComputerSwitch(row, client);
     if (option && (switchNeeded(snap, option) || crossComputer)) {

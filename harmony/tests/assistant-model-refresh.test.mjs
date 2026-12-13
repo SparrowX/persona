@@ -26,7 +26,7 @@ const ui = readFileSync(new URL('../entry/src/main/ets/components/AssistantModel
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function row(id = 'chat', machine = 'box', manager = 'owner') {
   const r = new ResourceRow(id, 'Example', 'conversation');
-  Object.assign(r, {session: id, machine, manager, raw: JSON.stringify({launcher: 'claude', model: 'm-1'})});
+  Object.assign(r, {session: id, machine, manager, raw: JSON.stringify({launcher: 'claude', requested_model: 'm-1', model: 'gateway/m-2'})});
   return r;
 }
 function setup() {
@@ -349,4 +349,42 @@ test('an uncertain operation reported without the original payload permits statu
   assert.equal(c.switchUncertain, false);
   assert.ok(requests.every(r => r.verb === 'GET'));
   assert.match(ui, /canRetrySwitch\(\) \? 'retry' : 'check_status'/);
+});
+
+test('the model sheet uses the requested id, carries compatible effort and sends no effort on an explicit reset', async () => {
+  const {controller: c,client,repo}=setup();
+  const current=row();
+  current.raw=JSON.stringify({launcher:'claude',requested_model:'m-7',model:'route/m-8',effort:'high'});
+  await c.load(client,current);
+  assert.equal(c.selectedModelIdFor('claude'),'m-7');
+  assert.deepEqual(c.effortChoices(),['','low','high']);
+  const writes=[];
+  repo.call=async (path, method, body)=>{
+    assert.equal(path,'/api/v1/assistant/conversations/chat/model');
+    assert.equal(method,'PUT');writes.push(body);return {model_pick:body};
+  };
+  assert.equal(await c.chooseModelOrStageSwitch(client,current,'claude','m-9'),true);
+  assert.equal(writes[0].effort,'high');
+  assert.equal(writes[0].model,'m-9');
+  assert.equal(await c.chooseEffort(client,current,''),true);
+  assert.equal(writes[1].model,'m-9');
+  assert.equal('effort' in writes[1],false);
+  assert.equal(c.currentEffortForSheet(),'');
+  assert.equal(await c.chooseEffort(client,current,'high'),true);
+  c.models.find(m=>m.id==='m-10').efforts=['low'];
+  assert.equal(c.carriedEffort('m-10',current),'');
+  assert.equal(await c.chooseModelOrStageSwitch(client,current,'claude','m-10'),true);
+  assert.equal('effort' in writes[3],false);
+  assert.equal(c.currentEffortForSheet(),'');
+});
+
+test('explicit launcher default wins over an echo, and auto has no selection of its own', async () => {
+  const {controller:c,client}=setup();
+  const current=row();
+  current.raw=JSON.stringify({launcher:'claude',requested_model:'',model:'route/m-7',effort:'auto'});
+  await c.load(client,current);
+  assert.equal(c.selectedModelIdFor('claude'),'');
+  assert.equal(c.currentEffortForSheet(),'');
+  assert.equal(c.carriedEffort('m-3',current),'');
+  assert.equal(c.selectedModelIdFor('other'),undefined);
 });

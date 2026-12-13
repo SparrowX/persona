@@ -64,7 +64,7 @@ test('ComposerIdentity parses Pi sessions, efforts, models capability, and defau
   const identity = composerIdentityMod.sessionComposerIdentity(piSession);
   assert.deepEqual(
     { ...identity },
-    { agent: 'Pi', model: 'openai/gpt-5', brand: 'pi', effort: 'medium', speed: '' }
+    { agent: 'Pi', model: 'GPT-5', brand: 'pi', effort: 'medium', speed: '' }
   );
 
   // Non-default permission mode on terminal Pi disallows RPC model/effort switching
@@ -120,7 +120,7 @@ test('AssistantModelSwitch & Sheet handle live Pi active default: true, tab-scop
   assert.ok(fbSlice.includes('.enabled(!this.controller.saving && this.activeLauncherEligible())'));
 
   // Effort chips and Pi default permission mode note
-  assert.ok(modelSheet.includes("'assistant.model.effort.' + level"));
+  assert.ok(modelSheet.includes("'assistant.model.effort.' + (level || 'default')"));
   assert.ok(modelSheet.includes("tr('pi_effort_default_mode_required')"));
   assert.ok(modelSheet.includes("id('assistant.model.effort.pi_mode_hint')"));
 });
