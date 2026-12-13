@@ -45,6 +45,7 @@ import {
   type TaskSummary,
 } from "../../features/tasks";
 import { TaskDetailView } from "./TaskDetailView";
+import { TaskUsageLine } from "./TaskUsage";
 import { TasksRailToggle } from "./TasksRailToggle";
 import { useTasksRailCollapsed, useTasksSplitWidth } from "./tasks-split-layout";
 import { clearShownTaskAgents, useTaskPaneLayout } from "./tasks-session-layout";
@@ -179,7 +180,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
 
   const hasWorkspaceSlot = useHasTasksSlot("tasks.page");
   const workspaceActive = hasWorkspaceSlot && viewMode === "workspace" && !kernelUnavailable;
-  const { fillers: activeWorkspaceFillers } = useTasksSlot("tasks.page", workspaceActive);
+  const { fillers: activeWorkspaceFillers, pending: workspacePending } = useTasksSlot("tasks.page", workspaceActive);
   const workspaceMounted = workspaceActive && activeWorkspaceFillers.length > 0;
   const rail = useTasksRailCollapsed({ narrow });
   const isRailCollapsed = rail.collapsed;
@@ -881,6 +882,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                                   </>
                                 )}
                               </div>
+                              {!workspacePending && <TaskUsageLine owner={owner} manager={task.manager || listManager || defaultManager()} id={task.id} />}
                             </button>
                           </li>
                         );

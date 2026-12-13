@@ -316,6 +316,8 @@ Core reads report saved execution gates even when `todos_v2` is disabled.
 | `GET /api/v1/tasks/{id}` | The task and its brief, acceptance criteria, retained conversation rounds and decisions. Full credentials also see stored links, gates and handoff history, and `blocks`: the open tasks waiting for this one to be done, each `{id, title}` (#26743). A task whose Agent did not start also carries `start_failure` (`code`, `args`, `machine`, `retry`) and `retry_with` ("Retrying on another launcher", #24265). |
 | `GET /api/v1/tasks/{id}/timeline` | Retained lifecycle facts in chronological order. An event can carry a `cause_ref` when its source is recorded. |
 | `GET /api/v1/tasks/{id}/images/{image}` | Private image bytes for full and answer devices. |
+| `GET /api/v1/tasks/usage?ids=a,b` | Usage summaries for up to 200 task IDs on one manager, available on a full device with `todo_usage_v1`. |
+| `GET /api/v1/tasks/{id}/usage` | One task's total, sessions, subagents and models. The Task and To-do routes share this projection. |
 
 **Which to-dos are tasks.** A to-do is listed when it has task work: Agents, a plan, done-when criteria, pieces or a
 `part_of` request, prerequisites (`after`), a structured wait (`waiting_kind`), a task origin, repositories, an
@@ -380,6 +382,34 @@ extension granted `todos.read` can list and read visible tasks and timeline
 events on its own Manager. Its list uses a scoped `ETag`. If a task's visibility
 is still being resolved, the list returns `503 todo_not_told_yet` with
 `Retry-After`. The revision and image routes require device credentials.
+
+### Usage and estimated cost of a task (#12936)
+
+People who hand work to Agents can see the tokens on a task and, when all the rates are known, an estimated
+cost. The manager projects the task's current links just as detail does, including released sessions and excluding
+dismissed ones. The unit is the **whole linked session**. A late subagent's work stays with its session. If two
+tasks share a session, each includes that history, so adding task totals together can overcount a machine's spend.
+
+The node reads local Claude Code transcripts, including subagents and workflow agents, and Codex or compatible
+CLI rollouts, including archived continuation files. It keeps a bounded file cache and resumes at the last complete
+line. A request has a digest of its parser key when available. Each session stays self-contained, even when the
+node is asked about its fork at the same time. The manager groups reads by machine and stores the last snapshot
+under a separate settings key per machine and session. Repeated foreground reads reuse it for a minute. An
+offline computer, failed read or omitted answer leaves a known snapshot marked stale. A definitive miss clears
+the old answer. A task with missing sessions is partial, and an unreadable one has no estimated total.
+
+Within one task, shared requests count once. Copies can end mid-stream, so keep the largest observation of
+each counter. The first session in machine and session ID order gets the credit. Its subagents' rows are already
+in its total. This rule is stable across batch order, concurrent reads and independent cache refreshes. Rows
+without a request identity remain separate. These reads are independent of the machine usage calendar.
+
+Prices are USD per million tokens. Fresh input, output, cache reads and cache writes are disjoint. One-hour writes
+are a subset of writes, priced separately where a rate exists. Otherwise the ordinary write rate applies. An
+explicit model override takes precedence over the same reference lookup as the reply bar. The editable default
+starts at the catalog's Opus 5.5 prices and only pre-fills **new overrides**. Save a price for a specific model
+to use it. Unknown models, Fast mode and a missing rate for a used token kind leave the amount absent. The
+breakdown still shows priced models. A configured zero is a real zero. These are estimates, independent of
+provider billing. Editing prices reprices existing token snapshots on the next read.
 
 ## Core Task write API
 

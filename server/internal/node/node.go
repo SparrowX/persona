@@ -63,7 +63,8 @@ type Node struct {
 	runtimeUserInputsFlights runtimeUserInputsFlightGroup
 	runtimeBackfillGate      runtimeReadGate // yields bulk runtime backfills to foreground reads/watches (runtime_read_sched.go)
 	// usageDirs resolves the directories the usage names, while this connection's manager keeps them (usage_dirs.go).
-	usageDirs usageDirsOn
+	usageDirs    usageDirsOn
+	sessionFiles sessionUsageFiles
 
 	// Only the manager's initial node.info can negotiate source delivery on this connection.
 	managerInfoOnce           sync.Once

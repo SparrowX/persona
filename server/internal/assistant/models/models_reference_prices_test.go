@@ -122,10 +122,10 @@ func TestReferencePriceKey(t *testing.T) {
 // is priced as its base only when the full id is unknown; nothing is guessed.
 func TestModelPrice(t *testing.T) {
 	c, _ := newPriceTestComponent(t)
-	if p := c.modelPrice("gemini-4-neon-high"); p != nil {
+	if p := c.ReferencePrice("gemini-4-neon-high"); p != nil {
 		t.Fatalf("no list read yet, but gemini-4-neon-high has %+v", *p)
 	}
-	if p := c.modelPrice("claude-opus-5-5-high"); p == nil || p.Input != 4 {
+	if p := c.ReferencePrice("claude-opus-5-5-high"); p == nil || p.Input != 4 {
 		t.Fatalf("claude-opus-5-5-high without a list: %+v, want the catalog's Opus 5.5", p)
 	}
 	withFixtureBook(t, c)
@@ -157,7 +157,7 @@ func TestModelPrice(t *testing.T) {
 		"claude-opus-latest":               nil,
 		"unknown-model-high":               nil,
 	} {
-		got := c.modelPrice(id)
+		got := c.ReferencePrice(id)
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %s, want %s", id, describePrice(got), describePrice(want))
 		}
@@ -190,7 +190,7 @@ func describePrice(p *proto.ModelPrice) string {
 func TestCatalogLookupReferencePrices(t *testing.T) {
 	c, _ := newPriceTestComponent(t)
 	withFixtureBook(t, c)
-	got, err := catalogLookup([]string{"gemini-4-neon-high", "nothing-anyone-knows", "claude-opus-5-5-high"}, c.modelPrice)
+	got, err := catalogLookup([]string{"gemini-4-neon-high", "nothing-anyone-knows", "claude-opus-5-5-high"}, c.ReferencePrice)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,16 +279,16 @@ func TestReferencePricesStoredAndKept(t *testing.T) {
 	if _, err := c.refreshReferencePrices(context.Background(), cl, srv.URL, now.Add(time.Hour)); err == nil {
 		t.Fatal("a failed read reported no error")
 	}
-	if p := c.modelPrice("gemini-4-neon"); p == nil || p.Input != 3 {
+	if p := c.ReferencePrice("gemini-4-neon"); p == nil || p.Input != 3 {
 		t.Fatalf("a failed read dropped the prices: %+v", p)
 	}
 
 	restarted := New(&priceTestHost{FakeBase: h.FakeBase})
-	if p := restarted.modelPrice("gemini-4-neon"); p != nil {
+	if p := restarted.ReferencePrice("gemini-4-neon"); p != nil {
 		t.Fatal("priced before loading")
 	}
 	restarted.loadReferencePrices(context.Background())
-	if p := restarted.modelPrice("gemini-4-neon-high"); p == nil || p.Input != 3 || p.CacheWrite == nil || *p.CacheWrite != 3 {
+	if p := restarted.ReferencePrice("gemini-4-neon-high"); p == nil || p.Input != 3 || p.CacheWrite == nil || *p.CacheWrite != 3 {
 		t.Fatalf("after a restart: %+v", p)
 	}
 }

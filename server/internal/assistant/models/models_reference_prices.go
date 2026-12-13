@@ -24,7 +24,7 @@ import (
 // the user's, through the process's proxy environment. The last good list is kept in the settings table, so a restart
 // prices models before the next read, and a read that fails keeps it. With nothing ever read, the catalog alone prices.
 //
-// A price from the list fills only a gap: the catalog's own price always wins (modelPrice). Entries the list prices
+// A price from the list fills only a gap: the catalog's own price always wins (ReferencePrice). Entries the list prices
 // differently from the model's maker are left out (referenceEntry): an open-weight model's top-level price is the
 // cheapest third-party host's, often a quantized one, not the maker's. The figures are estimates, never a bill.
 
@@ -107,10 +107,10 @@ func referencePriceKey(id string) string {
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
-// modelPrice is the reference price of a model id: the catalog's exact entry's, else the list's, else, for an id
+// ReferencePrice is the reference price of a model id: the catalog's exact entry's, else the list's, else, for an id
 // ending in a thinking level, the same for the id without it. Nil when none knows the model; never inherited from an
 // earlier generation.
-func (c *Component) modelPrice(id string) *proto.ModelPrice {
+func (c *Component) ReferencePrice(id string) *proto.ModelPrice {
 	if p := c.priceOf(id); p != nil {
 		return p
 	}

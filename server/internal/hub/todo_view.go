@@ -43,26 +43,29 @@ const (
 	todoPlacesRoute = "GET /api/v1/todos/places"
 )
 
-// todoViewFeatures are todo_view and todo_places, each while every manager whose to-dos the list merges (listManagers)
+// todoViewFeatures are todo_view, todo_places and todo_usage_v1, each while every manager whose to-dos the list merges (listManagers)
 // is connected and names it in its hello: a hub-wide feature cannot promise the view for part of the list, so an older
 // or offline manager hides it until it is ready, and clients keep their own rules until then.
 func (h *Hub) todoViewFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	view, places := true, true
+	view, places, usage := true, true, true
 	for _, id := range h.listManagers(ctx) {
 		view = view && h.archiveManagerHas(id, assistantwire.CapabilityTodoView) == http.StatusOK
 		places = places && h.archiveManagerHas(id, assistantwire.CapabilityTodoPlaces) == http.StatusOK
+		usage = usage && h.archiveManagerHas(id, assistantwire.CapabilityTodoUsage) == http.StatusOK
 	}
-	switch {
-	case view && places:
-		return []string{featureTodoView, featureTodoPlaces}
-	case view:
-		return []string{featureTodoView}
-	case places:
-		return []string{featureTodoPlaces}
+	out := []string{}
+	if view {
+		out = append(out, featureTodoView)
 	}
-	return nil
+	if places {
+		out = append(out, featureTodoPlaces)
+	}
+	if usage {
+		out = append(out, assistantwire.CapabilityTodoUsage)
+	}
+	return out
 }
 
 // todoRevisionFeatures promises the cheap merged read only when every manager has it. Otherwise the web sends no extra

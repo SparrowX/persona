@@ -3740,6 +3740,18 @@ quiet line in the detail with the local return time and **Show now**. The labels
 a task waiting on someone or something else, and a quiet task with no recent progress. The Web draws the same store
 receipt in To-dos and Tasks, with English, Simplified Chinese and Japanese copy.
 
+### Task usage on the web (#12936)
+
+For people following work handed to Agents, a single quiet line on each task with measured usage shows
+the token count and, when fully priced, an approximate cost with its price basis. Use the same token and
+currency formatters as the reply bar. Label partial or last-known data. Keep the task readable while usage
+loads, and omit the line for a task with no linked sessions.
+
+In the task's Agents section, the same line opens a `DisclosureSection` with the four token counts, the
+one-hour share of cache writes, model estimates and sessions. Indent subagents under their session. Show
+tokens for unpriced models and explain the missing price in the breakdown. Rate editing sits in a second fold.
+The basic list and the optional workspace use the same line. Older servers leave the layout unchanged.
+
 ### Tasks page panes (web, #30043)
 
 For people following work they handed to Agents, a wide Tasks page shows the task tree, the task's detail and the

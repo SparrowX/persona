@@ -1,5 +1,12 @@
 # Lessons: hub / node and networking
 
+## Deduplicate at the boundary of the question (#12936)
+
+A node batch can contain a session and its fork for two different tasks. Dropping shared requests across the
+whole batch poisons the second session's cache. Reading the same sessions separately can then double the
+count for a task linking both. Preserve independent snapshots and match request identities only within the
+task being measured. Test both batch orders, separate cold reads, a refresh of just one fork and restart offline.
+
 ## Scope requested reconnects to the peer that closed (2026-12-10, #28449)
 
 An SSH update closes its current RPC peer before waiting for the replacement. Treat that close as planned using a

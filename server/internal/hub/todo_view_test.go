@@ -215,6 +215,18 @@ func todoCountsJSON(open, needsYou, inProgress int, sections map[string]int) str
 	return string(b)
 }
 
+func TestTodoUsageRequiresAllManagers(t *testing.T) {
+	h, _, a, b, _, _ := todoViewHub(t)
+	todoViewCapabilities(t, a, assistantwire.CapabilityTodoUsage)
+	if slices.Contains(h.features(), assistantwire.CapabilityTodoUsage) {
+		t.Fatal("advertised usage for a mixed-version list")
+	}
+	todoViewCapabilities(t, b, assistantwire.CapabilityTodoUsage)
+	if !slices.Contains(h.features(), assistantwire.CapabilityTodoUsage) {
+		t.Fatal("usage absent when both managers support it")
+	}
+}
+
 // Each feature is listed only while every manager whose to-dos the list merges is connected and names it.
 func TestTodoViewFeaturesWhileEveryManagerNamesThem(t *testing.T) {
 	h, _, a, b, _, _ := todoViewHub(t)

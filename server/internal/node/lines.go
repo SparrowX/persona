@@ -25,7 +25,8 @@ func eachLine(r io.Reader, fn func([]byte)) int64 {
 // after the line fn returns false for (the bytes returned include that line). Lines longer than usageMaxLine are
 // skipped, but counted.
 func eachLineAt(r io.Reader, fn func(line []byte, at, size int64) bool) int64 {
-	return scanLines(r, fn)
+	done, _ := scanLines(r, fn)
+	return done
 }
 
 // withLineAt calls fn with the line of size bytes at off in r (one eachLineAt gave).
@@ -36,7 +37,8 @@ func withLineAt(r io.ReaderAt, off, size int64, fn func([]byte)) {
 	}
 }
 
-func scanLines(r io.Reader, fn func(line []byte, at, size int64) bool) int64 {
+// scanLines also reports IO and decompression failures to readers that cache complete results.
+func scanLines(r io.Reader, fn func(line []byte, at, size int64) bool) (int64, error) {
 	br := lineReaders.Get().(*bufio.Reader)
 	br.Reset(r)
 	defer func() {
@@ -57,8 +59,11 @@ func scanLines(r io.Reader, fn func(line []byte, at, size int64) bool) int64 {
 			pending += int64(len(chunk))
 			continue
 		}
-		if err != nil { // EOF: whatever is left is an unfinished line
-			return done
+		if errors.Is(err, io.EOF) { // whatever is left is an unfinished line
+			return done, nil
+		}
+		if err != nil {
+			return done, err
 		}
 		at := done
 		done += pending + int64(len(chunk))
@@ -70,7 +75,7 @@ func scanLines(r io.Reader, fn func(line []byte, at, size int64) bool) int64 {
 			line = append(long, chunk...)
 		}
 		if !skipping && !fn(bytes.TrimSpace(line), at, done-at) {
-			return done
+			return done, nil
 		}
 		long, skipping, pending = long[:0], false, 0
 	}

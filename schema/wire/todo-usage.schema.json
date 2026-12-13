@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "todo-usage.schema.json",
+  "title": "To-do usage and cost estimates",
+  "description": "Optional owner reads, separate from the to-do payload (#12936).",
+  "x-out": {
+    "go": "server/internal/assistantwire/todo_usage_gen.go",
+    "ts": "web/src/lib/todo-usage-wire.ts"
+  },
+  "x-guard": [
+    "swift",
+    "kotlin",
+    "arkts",
+    "rust"
+  ],
+  "$defs": {
+    "TodoUsageTotal": {
+      "description": "Input is fresh input. One-hour writes are part of cache_write. USD is present only for fully priced requests. A missing model, missing rate for a used kind, Fast mode or incomplete coverage leaves the total unpriced.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "output", "cache_read", "cache_write", "cache_write_1h", "total", "requests"],
+      "properties": {
+        "input": {"type": "integer", "x-go-type": "int64", "minimum": 0},
+        "output": {"type": "integer", "x-go-type": "int64", "minimum": 0},
+        "cache_read": {"type": "integer", "x-go-type": "int64", "minimum": 0},
+        "cache_write": {"type": "integer", "x-go-type": "int64", "minimum": 0},
+        "cache_write_1h": {"type": "integer", "x-go-type": "int64", "minimum": 0},
+        "total": {"type": "integer", "x-go-type": "int64", "minimum": 0},
+        "requests": {"type": "integer", "x-go-type": "int64", "minimum": 0},
+        "usd": {"type": "number", "minimum": 0, "x-go-pointer": true}
+      }
+    },
+    "TodoUsageSummary": {
+      "description": "Usage across distinct linked sessions. A missing session makes the result partial. A disconnected computer can still provide its last snapshot, marked stale.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["usage", "sessions", "found", "partial", "stale", "custom"],
+      "properties": {
+        "usage": {"$ref": "#/$defs/TodoUsageTotal"},
+        "sessions": {"type": "integer", "x-go-type": "int64", "minimum": 0},
+        "found": {"type": "integer", "x-go-type": "int64", "minimum": 0},
+        "partial": {"type": "boolean"},
+        "stale": {"type": "boolean"},
+        "custom": {"type": "boolean"}
+      }
+    },
+    "TodoUsageList": {
+      "description": "Summaries by to-do ID on the selected manager.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["todos"],
+      "properties": {
+        "todos": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/TodoUsageSummary"}
+        }
+      }
+    },
+    "TodoUsageSubagent": {
+      "description": "Usage already included in the parent session.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "usage"],
+      "properties": {
+        "id": {"type": "string"},
+        "usage": {"$ref": "#/$defs/TodoUsageTotal"}
+      }
+    },
+    "TodoUsageSession": {
+      "description": "Usage of one linked session and all its subagents. Shared history is attributed to only one session per to-do.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["machine_id", "session_id", "found", "stale", "usage", "subagents"],
+      "properties": {
+        "machine_id": {"type": "string", "x-id": "MachineID"},
+        "session_id": {"type": "string", "x-id": "SessionID"},
+        "title": {"type": "string"},
+        "agent": {"type": "string"},
+        "found": {"type": "boolean"},
+        "stale": {"type": "boolean"},
+        "usage": {"$ref": "#/$defs/TodoUsageTotal"},
+        "subagents": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/TodoUsageSubagent"}
+        }
+      }
+    },
+    "TodoUsagePriceSource": {
+      "description": "Provenance of an estimate, or why none is available.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "reference",
+        "override",
+        "unpriced"
+      ]
+    },
+    "TodoUsageModel": {
+      "description": "One model and speed tier. A missing model name means the runtime omitted it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "fast", "price_source", "usage"],
+      "properties": {
+        "model": {"type": "string"},
+        "fast": {"type": "boolean"},
+        "price_source": {"$ref": "#/$defs/TodoUsagePriceSource"},
+        "usage": {"$ref": "#/$defs/TodoUsageTotal"}
+      }
+    },
+    "TodoUsageDetail": {
+      "description": "Two views of the same deduplicated requests, by session and by model.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["todo_id", "summary", "sessions", "models"],
+      "properties": {
+        "todo_id": {"type": "string", "x-id": "TodoID"},
+        "summary": {"$ref": "#/$defs/TodoUsageSummary"},
+        "sessions": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/TodoUsageSession"}
+        },
+        "models": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/TodoUsageModel"}
+        }
+      }
+    },
+    "TodoUsageRate": {
+      "description": "USD per million tokens. An explicit zero is free. One-hour writes use the ordinary write rate if not separately priced.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "output", "cache_read", "cache_write"],
+      "properties": {
+        "input": {"type": "number", "minimum": 0, "x-go-pointer": true},
+        "output": {"type": "number", "minimum": 0, "x-go-pointer": true},
+        "cache_read": {"type": "number", "minimum": 0, "x-go-pointer": true},
+        "cache_write": {"type": "number", "minimum": 0, "x-go-pointer": true},
+        "cache_write_1h": {"type": "number", "minimum": 0, "x-go-pointer": true}
+      }
+    },
+    "TodoUsagePrices": {
+      "description": "Owner overrides by exact model ID. Default is an editable starting point for new overrides. An empty object resets all rates.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": {"$ref": "#/$defs/TodoUsageRate", "x-go-pointer": true},
+        "models": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/TodoUsageRate"}
+        }
+      }
+    },
+    "TodoUsagePriceTable": {
+      "description": "The editable overrides and the starting rates for the editor. Never apply a substitute price automatically.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prices", "builtin_default"],
+      "properties": {
+        "prices": {"$ref": "#/$defs/TodoUsagePrices"},
+        "builtin_default": {"$ref": "#/$defs/TodoUsageRate"}
+      }
+    }
+  }
+}

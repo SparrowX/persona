@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/todo/duegroups"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
+	todousage "github.com/nwverse/persona/server/internal/assistant/todo/usage"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistant/todopush"
@@ -1001,36 +1001,30 @@ func formatTodoWithSupervision(t Todo, supervision *Supervision) Todo {
 	if out.Spaces == nil {
 		out.Spaces = []TodoSpace{}
 	}
-	out.Agents = make([]TodoAgent, 0, len(t.Agents))
-	var curr, past []TodoAgent
-	for _, a := range t.Agents {
-		// Dismissed rows are not returned by the API (#762)
-		if a.DismissedAt != nil {
-			continue
+	out.Agents = visibleTodoAgents(t)
+	slices.SortStableFunc(out.Agents, func(a, b TodoAgent) int {
+		switch {
+		case a.ReleasedAt == nil && b.ReleasedAt == nil:
+			return b.LinkedAt.Compare(a.LinkedAt)
+		case a.ReleasedAt == nil:
+			return -1
+		case b.ReleasedAt == nil:
+			return 1
+		default:
+			return b.ReleasedAt.Compare(*a.ReleasedAt)
 		}
-		if a.ReleasedAt == nil {
-			curr = append(curr, a)
-		} else {
-			past = append(past, a)
-		}
-	}
-	sort.Slice(curr, func(i, j int) bool {
-		return curr[i].LinkedAt.After(curr[j].LinkedAt)
 	})
-	sort.Slice(past, func(i, j int) bool {
-		if past[i].ReleasedAt != nil && past[j].ReleasedAt != nil {
-			return past[i].ReleasedAt.After(*past[j].ReleasedAt)
-		}
-		return false
-	})
-	out.Agents = append(out.Agents, curr...)
-	out.Agents = append(out.Agents, past...)
 	out.Supervision = supervision
 	if out.Supervision != nil && out.Supervision.State == reviewNeedsUser && triageReviewState(out) != reviewNeedsUser {
 		out.Supervision.State = "" // its old review stays in history; only a fresh review may ask the owner again
 	}
 	projectCriterionReviews(&out)
 	return out
+}
+
+// Dismissed agents stay out of both the task and its usage. Keep a non-nil copy for the wire (#762).
+func visibleTodoAgents(t Todo) []TodoAgent {
+	return slices.DeleteFunc(append([]TodoAgent{}, t.Agents...), func(a TodoAgent) bool { return a.DismissedAt != nil })
 }
 
 // ---- reading them ----
@@ -1167,16 +1161,17 @@ func (s *Service) completedTodo(ctx context.Context, mid, sid string) (bool, err
 		return t != nil && (t.Supervision.state(*t) == reviewTimedOut || t.Supervision.state(*t) == reviewClosing), nil
 	}
 	for _, t := range s.todos.todos {
-		if t.DoneAt == nil {
-			continue
-		}
-		for _, a := range t.Agents {
-			if a.MachineID == mid && a.SessionID == sid && a.ReleasedAt == nil && a.DismissedAt == nil {
-				return true, nil
-			}
+		if t.DoneAt != nil && t.hasCurrentAgent(mid, sid) {
+			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func (t *Todo) hasCurrentAgent(mid, sid string) bool {
+	return slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
+		return a.MachineID == mid && a.SessionID == sid && a.ReleasedAt == nil && a.DismissedAt == nil
+	})
 }
 
 // closedTaskOf is the task the hub closed (judged done, or accepted by its supervisor) the agent mid/sid still belongs
@@ -1193,14 +1188,8 @@ func (s *Service) closedTaskOf(ctx context.Context, mid, sid string) (Todo, bool
 	}
 	var found *Todo
 	for _, t := range s.todos.todos {
-		if !hubClosedTask(t) || found != nil && !t.DoneAt.After(*found.DoneAt) {
-			continue
-		}
-		for _, a := range t.Agents {
-			if a.MachineID == mid && a.SessionID == sid && a.ReleasedAt == nil && a.DismissedAt == nil {
-				found = t
-				break
-			}
+		if hubClosedTask(t) && (found == nil || t.DoneAt.After(*found.DoneAt)) && t.hasCurrentAgent(mid, sid) {
+			found = t
 		}
 	}
 	if found == nil {
@@ -1222,6 +1211,13 @@ func hubClosedTask(t *Todo) bool {
 var errTodosUnavailable = errors.New("todos service unavailable")
 
 func (s *Service) todoRoutes() {
+	todousage.Register(s, s.tasksKernelEnabled, s.models().ReferencePrice, func(ctx context.Context, id string, add func(string, string, string)) (bool, error) {
+		t, ok, err := s.todo(ctx, id)
+		for _, a := range visibleTodoAgents(t) {
+			add(a.MachineID, a.SessionID, a.Title)
+		}
+		return ok, err
+	})
 	s.parkWatchRoutes()
 	s.criterionEvidenceRefreshRoutes()
 	s.todoCategoryRoutes()

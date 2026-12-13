@@ -644,6 +644,7 @@ style.read           GET /api/v1/style/resolve
 -                    GET /api/v1/task-trust
 todos.read           GET /api/v1/tasks
 -                    GET /api/v1/tasks/revision
+-                    GET /api/v1/tasks/usage
 todos.read           GET /api/v1/tasks/{id}
 todos.read           GET /api/v1/tasks/{id}/decisions
 -                    GET /api/v1/tasks/{id}/gates
@@ -651,6 +652,7 @@ todos.read           GET /api/v1/tasks/{id}/decisions
 -                    GET /api/v1/tasks/{id}/images/{image}
 -                    GET /api/v1/tasks/{id}/links
 todos.read           GET /api/v1/tasks/{id}/timeline
+-                    GET /api/v1/tasks/{id}/usage
 -                    GET /api/v1/text-lookup
 todos.read           GET /api/v1/todos
 -                    GET /api/v1/todos/categories
@@ -658,6 +660,7 @@ todos.read           GET /api/v1/todos
 -                    GET /api/v1/todos/mergetrain
 todos.read           GET /api/v1/todos/places
 -                    GET /api/v1/todos/revision
+-                    GET /api/v1/todos/usage
 todos.read           GET /api/v1/todos/{id}
 -                    GET /api/v1/todos/{id}/backend-workspace
 -                    GET /api/v1/todos/{id}/backend-workspace/operations/{operation_id}
@@ -670,12 +673,14 @@ todos.read           GET /api/v1/todos/{id}/decisions
 todos.read           GET /api/v1/todos/{id}/repositories
 todos.read           GET /api/v1/todos/{id}/timeline
 -                    GET /api/v1/todos/{id}/trace
+-                    GET /api/v1/todos/{id}/usage
 todos.read           GET /api/v1/todos/{id}/workspace-naming/plans/{operation_id}
 todos.read           GET /api/v1/todos/{id}/workspace-rules
 -                    GET /api/v1/usage
 -                    GET /api/v1/usage/day
 -                    GET /api/v1/usage/days
 -                    GET /api/v1/usage/hours
+-                    GET /api/v1/usage/prices
 -                    GET /api/v1/usage/projects
 -                    GET /api/v1/usage/projects/detail
 -                    GET /api/v1/usage/windows
@@ -1419,6 +1424,7 @@ todos.write          PUT /api/v1/todos/{id}/spaces/{mid}/{space...}
 -                    PUT /api/v1/todos/{id}/thread
 -                    PUT /api/v1/todos/{id}/visual
 todos.write          PUT /api/v1/todos/{id}/workspace-rules
+-                    PUT /api/v1/usage/prices
 -                    PUT /api/v1/weekly-review/settings
 -                    PUT /api/v1/workspace-board/settings
 -                    PUT {base}

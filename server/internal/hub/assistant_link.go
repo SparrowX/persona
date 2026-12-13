@@ -101,7 +101,7 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 		case assistantwire.RouteTaskRevision:
 			api.HandleFunc(pattern, h.mergeTaskRevision)
 			continue
-		case assistantwire.RouteTaskDetail, assistantwire.RouteTaskTimeline, assistantwire.RouteTaskImage:
+		case assistantwire.RouteTaskDetail, assistantwire.RouteTaskTimeline, assistantwire.RouteTaskImage, assistantwire.RouteTaskUsage, assistantwire.RouteTasksUsage:
 			api.HandleFunc(pattern, h.forwardTaskRead)
 			continue
 		}
@@ -369,6 +369,7 @@ func (l assistantLink) deviceCallFrom(ctx context.Context, from string, p assist
 					SpaceWorkspace:    info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.SpaceWorkspace),
 					ExternalInventory: info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.ExternalLauncherInventory),
 					RepoAdapters:      online && info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.RepoAdapters),
+					SessionUsage:      info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.SessionUsage),
 					TodoCreationID:    info.Protocol > 0 && slices.Contains(info.Capabilities, nodeproto.TodoCreationID)})
 			}
 			d := &h.devices

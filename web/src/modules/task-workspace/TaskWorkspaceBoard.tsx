@@ -53,6 +53,7 @@ import {
 import { settingsFieldClass } from "../../views/settings/SettingsParts";
 import { useTasksRailCollapsed, useTasksSplitWidth } from "../../views/tasks/tasks-split-layout";
 import { taskRowHover } from "../../views/tasks/TaskRowHover";
+import { TaskUsageLine } from "../../views/tasks/TaskUsage";
 import { TasksViewSwitcher } from "../../views/tasks/TasksViewSwitcher";
 import { TaskStatusIndicator } from "./TaskStatusMark";
 import { TaskWorkspaceCanvas, type WorkspaceCanvasTab } from "./TaskWorkspaceCanvas";
@@ -1137,6 +1138,7 @@ export function TaskWorkspaceBoard({
               )}
             </div>
           )}
+          <TaskUsageLine owner={owner} manager={task.manager || detailManager} id={task.id} />
         </div>
       </div>
     );
@@ -1318,6 +1320,7 @@ export function TaskWorkspaceBoard({
                       )}
                     </div>
                   )}
+                  <TaskUsageLine owner={owner} manager={taskMgr || detailManager} id={item.id} />
                 </div>
               </div>
             );

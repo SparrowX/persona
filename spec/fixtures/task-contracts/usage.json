@@ -1,0 +1,82 @@
+{
+  "cases": [
+    {
+      "name": "one ordinary and one long cache write",
+      "schema": "todo-usage",
+      "expected": {
+        "definition": "TodoUsageDetail",
+        "value": {
+          "todo_id": "task-1",
+          "summary": {
+            "usage": {"input": 1000000, "output": 1000000, "cache_read": 1000000, "cache_write": 2000000, "cache_write_1h": 1000000, "total": 5000000, "requests": 1, "usd": 37.2},
+            "sessions": 1,
+            "found": 1,
+            "partial": false,
+            "stale": false,
+            "custom": false
+          },
+          "sessions": [
+            {
+              "machine_id": "machine-1",
+              "session_id": "agent-1",
+              "title": "Review",
+              "agent": "claude",
+              "found": true,
+              "stale": false,
+              "usage": {"input": 1000000, "output": 1000000, "cache_read": 1000000, "cache_write": 2000000, "cache_write_1h": 1000000, "total": 5000000, "requests": 1, "usd": 37.2},
+              "subagents": [
+                {
+                  "id": "reader",
+                  "usage": {"input": 1000000, "output": 1000000, "cache_read": 1000000, "cache_write": 2000000, "cache_write_1h": 1000000, "total": 5000000, "requests": 1, "usd": 37.2}
+                }
+              ]
+            }
+          ],
+          "models": [
+            {
+              "model": "claude-opus-5-5",
+              "fast": false,
+              "price_source": "reference",
+              "usage": {"input": 1000000, "output": 1000000, "cache_read": 1000000, "cache_write": 2000000, "cache_write_1h": 1000000, "total": 5000000, "requests": 1, "usd": 37.2}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a task card with the same total",
+      "schema": "todo-usage",
+      "expected": {
+        "definition": "TodoUsageList",
+        "value": {
+          "todos": {
+            "task-1": {
+              "usage": {"input": 1000000, "output": 1000000, "cache_read": 1000000, "cache_write": 2000000, "cache_write_1h": 1000000, "total": 5000000, "requests": 1, "usd": 37.2},
+              "sessions": 1,
+              "found": 1,
+              "partial": false,
+              "stale": false,
+              "custom": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "owner rates and the built-in editor defaults",
+      "schema": "todo-usage",
+      "expected": {
+        "definition": "TodoUsagePriceTable",
+        "value": {
+          "prices": {
+            "default": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5, "cache_write_1h": 8},
+            "models": {
+              "example-model": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5, "cache_write_1h": 8}
+            }
+          },
+          "builtin_default": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5, "cache_write_1h": 8}
+        }
+      }
+    }
+  ]
+}
