@@ -25,9 +25,11 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/outboxcli"
+	"github.com/nwverse/persona/server/internal/quotacli"
 	"github.com/nwverse/persona/server/internal/recordingcli"
 	"github.com/nwverse/persona/server/internal/selfprofile"
 	"github.com/nwverse/persona/server/internal/settingscli"
+	"github.com/nwverse/persona/server/internal/todocli"
 
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/extension/sourcevalidate"
@@ -91,9 +93,11 @@ func usageText() string {
                            also personad ext …, and personad plugin … as before)
 ` + nodecmd.SysmonUsage + `
 ` + outboxcli.Usage + `
+` + todocli.Usage + `
 ` + chatexport.Usage + `
 ` + recordingcli.Usage + `
 ` + agentsend.Usage + `
+` + quotacli.Usage + `
   personad kb put-doc --id <id> --title <title> --body <text>|--body-file <path|-> [options]
                            write a controlled knowledge-base document as the owner through this machine's Persona node
                            (no token; personad kb put-doc -h; docs/assistant/knowledge.md "Command line")
@@ -147,6 +151,9 @@ func main() {
 	case "profile":
 		finish(runProfile(ctx, os.Args[2:], os.Stdout))
 		return
+	case "quota":
+		finish(quotacli.Run(ctx, os.Args[2:], os.Stdout))
+		return
 	}
 	selfprofile.Start(os.Args[1]) // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)
 	var err error
@@ -172,6 +179,8 @@ func main() {
 			break
 		}
 		err = usageError(versionUsage)
+	case "todo":
+		err = todocli.Run(ctx, os.Args[2:], os.Stdin, os.Stdout)
 	case "outbox":
 		err = outboxcli.Run(ctx, os.Args[2:], os.Stdout)
 	case "agent":
@@ -248,6 +257,9 @@ func main() {
 func finish(err error) {
 	if errors.Is(err, agentsend.ErrUnconfirmed) || errors.Is(err, hubcli.ErrUpgradeCheck) {
 		os.Exit(1) // the command already printed its result
+	}
+	if errors.Is(err, quotacli.ErrUnavailable) {
+		os.Exit(2) // the command already printed its result
 	}
 	var ue usageError
 	if errors.As(err, &ue) { // a usage mistake: what to type instead, exit 2 like the other usage mistakes
