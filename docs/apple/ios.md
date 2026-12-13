@@ -921,11 +921,11 @@ Inspired by dot and ChatGPT App (user-provided screenshots). Code in `Persona/Vi
   Copy shows a confirmation on the large avatar's name capsule or as a toast in the shell. Slow / offline networks replace the name with spinner + Waiting for network / Connecting… / Updating…,
   and the menu's first item becomes Connection details.
 - Left circular **Chat history** button opens the sidebar; right circular **New chat** button (disabled on the new-chat page). Both icon-only.
-- **Share conversation** is the title menu's first item. On a phone's drawer bar (the Tab Bar layout and the Sidebar layout,
-  `drawerRow`) it is the only Share entry: New Chat stands alone on the right, and the title capsule takes the room, as wide as
-  the name up to the space between the face and New Chat (#29040). The Assistant | Agents switch bar, the iPhone Duo side
-  rail and the iPad bar keep a round Share button too. In Agent sessions (`ChatView`), Share has no standalone top-bar button
-  and lives inside the `⋯` menu (`agent-share`, first item in `More` on iOS; #30772).
+- **Share conversation** is the title menu's first item (`assistant-share`, opening `AgentSharingSheet`). Persona
+  conversations render no standalone top-right Share button in any bar form (the Tab Bar / Sidebar drawer bar, the
+  Assistant | Agents switch bar, the iPhone Duo side rail, or the iPad bar; #29040, #31232), so the title capsule and
+  primary right-hand actions keep their room. In Agent sessions (`ChatView`), Share likewise has no standalone top-bar
+  button and lives inside the `⋯` menu (`agent-share`, first item in `More` on iOS; #30772).
 - **Assistant model menus** request `purpose=assistant` for both launchers and their models, including the new-chat
   composers and the typed-model sheet. They use the assistant catalog separately from New Agent's cached list: on a
   Paseo computer, a shell launcher can share a provider's name while running different credentials and models.
@@ -1367,7 +1367,7 @@ regular width it stays beside the page. The Mac (frozen) and Apple Vision Pro ke
 
 ## Hidden sidebar pages
 
-iPhone and iPad follow the owner's Inbox and To-dos visibility in the web app's Settings › General sidebar arrangement
+iPhone and iPad follow the owner's Inbox and To-dos visibility in the web app's Settings › Appearance › Sidebar pages
 (#16211). The app reads `pages.hidden` from `GET /api/v1/navigation` when the current hub connects or changes and when
 Persona returns to the foreground. Both pages are visible with default settings, an older hub or a failed read.
 
@@ -2209,7 +2209,7 @@ every platform are described from #13430; this section is the Apple side.
   Persona takes it too. The ratchet counts `apple/Modules/Voice` (and `apple/PersonaCallIntents`); the voice directories
   still in `apple/Persona` count as the core until they move (`guarded_dirs` in `scripts/test/test_apple_module_refs.py`).
 - **`weekly-review`** (`apple/Modules/WeeklyReview/`, #19125, `feature` = `module.weekly-review`;
-  `docs/assistant/weekly-review.md`): Settings › Weekly Review (listed under Advanced: the weekly switch, the day and
+  `docs/assistant/weekly-review.md`): Settings › Weekly Review (listed under General & Features: the weekly switch, the day and
   time, one switch per source, Review My Week and the kept reviews) and the presenter a review opens in, full screen, a
   page at a time ("Presenting a weekly review" in `docs/design/DESIGN_SYSTEM.md`). It adds the `weekly-review`
   settings entry, the review links of its pushes (#19126), the `ReviewMeetingCall` capability, which walks a review
@@ -2344,7 +2344,7 @@ state in `AppModel.readiness`, `AssistantReadinessModel`), using the same presen
 
 ## Welcome screen and post-pairing checklist (#4195, onboarding M2)
 
-- Welcome (`WelcomeView`) shows no commands: the main button is Scan to connect hub (Mac: Paste pairing link), followed by where to find the code (the screen after installing the hub, or Devices › Connect a new device in Settings on a connected device — under Advanced › Devices & Pairing on Apple, or Advanced on Web);
+- Welcome (`WelcomeView`) shows no commands: the main button is Scan to connect hub (Mac: Paste pairing link), followed by where to find the code (the screen after installing the hub, or Devices › Connect a new device in Settings on a connected device — under Devices & Persona Server › Devices & Pairing on Apple, or directly in Settings on the web);
   No hub yet? opens the public page from build configuration `publish.getting_started_url` (Info.plist `PersonaGettingStartedURL`, hidden if absent), alongside Try it first and Other ways.
   Manual entry, SSH tunnels and command-line instructions appear only under Other ways in `PairView`. Expired or used codes (401 `invalid_token`) say "This code expired or was already used; generate another", with Scan again on iPhone; externally opened pairing links behave the same (`AppModel.showPairing`).
   On iPhone, **Choose from Photos** uses the system `PhotosPicker` without full-library access, even when `DataScannerViewController` is unsupported or unavailable. Vision accepts exactly one QR and feeds the same `PairConfirmation` path as the camera; unreadable, zero-code and multiple-code photos get localized errors without changing pairing state.
@@ -2354,7 +2354,7 @@ state in `AppModel.readiness`, `AssistantReadinessModel`), using the same presen
 
 ## Connect a new device (#3077)
 
-"Connect a new device" at the top of Settings › Advanced › Devices & Pairing › Devices follows the web (#2731, `docs/web/web.md` ("Settings")): request a one-time temporary pairing code from the hub (`POST /api/v1/auth/pair-codes`, with `{"web": the hub address}`,
+"Connect a new device" at the top of Settings › Devices & Persona Server › Devices & Pairing › Devices follows the web (#2731, `docs/web/web.md` ("Settings")): request a one-time temporary pairing code from the hub (`POST /api/v1/auth/pair-codes`, with `{"web": the hub address}`,
 `docs/protocol/protocol.md` ("Temporary pairing")), so the new device does not need `personad hub pair` run on the hub machine. The card (`Views/Settings/ConnectDeviceView.swift`, logic in `ConnectDeviceModel`) has two modes:
 
 - Persona App: pairing QR code (hub-generated `qr.rows`, `QRCodeView`), the temporary code itself (selectable), "Copy pairing link" (paste to pair Mac and Android).
@@ -2366,7 +2366,7 @@ Screenshots: `-openDevices YES -openConnectDevice YES` (`web`: open the Browser 
 
 ## Primary device for phone calls (#12019)
 
-Settings › Advanced › Devices & Pairing › Devices has a **Primary Device** row below the device list, for someone who uses Persona on more than one phone or tablet
+Settings › Devices & Persona Server › Devices & Pairing › Devices has a **Primary Device** row below the device list, for someone who uses Persona on more than one phone or tablet
 (`DevicesView`, `PhonePrimaryChoices`). Audience: everyday owners with an iPhone and an iPad on one Apple ID; the plain-language
 footer says what the choice does and what "Automatic" means. The hub's rule is in `docs/apple/phone-tools.md`.
 
