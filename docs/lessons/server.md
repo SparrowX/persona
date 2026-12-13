@@ -1331,6 +1331,14 @@ Pitfalls, odd behavior, and the trade-offs made at the time (formerly "Lessons" 
 - Start the first full usage scan only after a successful state load, not merely after the load attempt finishes. On a failed load, preserve the hub's previous window rather than publishing unknown attribution: the meter waits until a later try on the same connection (`reloadState`) loads the state, or the connection ends. Cancellation must release the waiting meter.
 - Regressions use synthetic transcripts and a captured RPC writer, with historical and current replies in the first report; no real transcript directories or hub database are needed.
 
+## Partition usage before discarding session identity (#24058)
+
+A project bucket can hold several leaders or workers. Partition it at the same point as the deduplicated request,
+including later increments of that request. Keep the original bucket authoritative and check all five counters
+before accepting a partition. Directory re-splits cannot recover ownership and must leave attributed rows intact.
+Deleting the whole file window before replay also loses credited counts. Compare keys in the write transaction
+and discard only missing rows. Test that a filing change leaves each owner's counts intact, even when the sum agrees.
+
 ## One silent address must not take the whole dial (2026-11-08, #1181)
 
 A name with several addresses, dialed one at a time with one long timeout, fails as soon as the first address drops SYNs: the attempt sits until the
@@ -1734,7 +1742,7 @@ with stale inputs.
 - `docker pull --platform linux/amd64 <image>` replaces the local same-name tag with amd64; later `docker run` without `--platform` uses emulation.
   After testing, restore with `docker pull --platform linux/arm64 <image>`.
 
-## persona-link passive mode and node service (docs/operations/link.md ("Passive mode", "Installing the node service"), 2026-11-02)
+## persona-link passive mode and node service (docs/operations/link.md ("Passive mode", "Install the node service"), 2026-11-02)
 
 - Link only relays node streams; remote updates belong in node RPC (#1158, `docs/operations/node-update.md`). Each attach creates a new `Node`, so update exclusion and installation transactions must belong to the resident process; closing the current RPC doesn't restart resident node. Shut down the resident service only after the success response is actually written; a separate recovery process rolls back if the new version can't start. Old nodes don't know the update protocol and need one local upgrade first; version mismatch alone mustn't enable a deployment button.
 - **Record the backup's version after executable drift** (#15686). A resident still running V1 can have V2 on disk.

@@ -971,6 +971,12 @@ The schema is `schema/extension/models.schema.json`; the Go SDK has it as `ext.H
   The user keeps control on the extension's purpose in Settings › Model configuration (docs/assistant/model-config.md "Extensions' own purposes"): the lists the extension sent are shown there,
   and the user can switch them off (every call runs on the purpose's model, and the result has no `candidate`) or replace them with a list of their own (`candidate` then names the user's model).
   Without either request list (and without a list of the user's) the call is exactly as before. A hub older than this field answers `invalid_params` (`unknown field "models"`): send the call again without it.
+- **System prompt caching**. Send `cache_system: true` only when the hub advertises `model_cache_system`.
+  Messages providers receive one ephemeral breakpoint on the entire nonempty system prompt, including the
+  rendered `json_schema`. Keep this text stable across calls. A cache hit depends on the provider. Check
+  `usage.cache_read_input_tokens` and `usage.cache_creation_input_tokens` when reported. If a gateway rejects
+  the breakpoint, the hub retries with plain text and skips the breakpoint for that connection and model for
+  one hour. Other protocols ignore the flag. Omit it by default and on older hubs.
 - **Per-candidate effort**. When the hub advertises `model_candidate_effort`, extensions can send
   `"candidates":[{"model":"fast","effort":"off"},{"model":"deep","effort":"high"}]` in place of `models`.
   Send 1 to 8 distinct model IDs. Supplying both lists, a repeated or invalid ID, or an invalid effort returns
@@ -2494,7 +2500,7 @@ When an extension works through some command-line tool (for example, wrapping th
 | `name` | `^[a-z0-9][a-z0-9._-]{0,31}$`, the command name put on `PATH`; at most 8, no duplicates |
 | `title`, `version` | For people; `version` is required |
 | `requires` | Other programs in the same manifest installed first (no cycles); when checking and installing this one, those are already on `PATH` |
-| `check` | If present, first look for a command of the same name on the hub's `PATH`: run `<name> <args…>` (default `--version`, 10 seconds); if the first `x.y.z` in the output is not below `min_version`, use it directly (reuse) and don't download. Ones in the home directory are not reused (the sandbox can't see them). After installing, it is also used to check that the program runs. Without `check`, it always installs its own |
+| `check` | If present, first look for a command of the same name on the hub's `PATH`: run `<name> <args…>` (default `--version`, 10 seconds); if the first `x.y.z` in the output is not below `min_version`, use it directly (reuse) and don't download. Ones in the home directory are not reused (the sandbox can't see them), and on a Linux hub with bubblewrap only ones the sandbox can run are ("Reused programs" below). After installing, it is also used to check that the program runs. Without `check`, it always installs its own |
 | `archive` | `{"<GOOS>-<GOARCH>": {url, sha256, path?, mirrors?}}`: https only; `url` and up to 4 `mirrors` are tried in order; `.tar.gz` / `.tgz` / `.zip` are unpacked and `path` is the program inside, other extensions are treated as the program itself |
 | `npm` | `{package, version, integrity, registry?, bin?}`: the hub itself downloads `<registry>/<package>/-/<name>-<version>.tgz` (`registry` defaults to npmjs, https only; for a private registry give its address), verifies it against `integrity` (`sha512-…` / `sha256-…`), then unpacks it. **No install scripts run and no dependencies are installed**: only suitable for packages that bundle their dependencies. `bin` is a name in `package.json`'s `bin` (default `name`); it's usually a `#!/usr/bin/env node` script, so usually `requires: ["node"]` |
 
@@ -2503,8 +2509,12 @@ Exactly one of `archive` and `npm`; if this hub's platform has no `archive` entr
 - **When it's installed**: the `tools` step of install and upgrade (after consent, before writing to the database, `extension.Registry.planTools`); if one can't be installed, the whole install fails (`error_code` `tools_failed`), the extension stays as it was, and you can retry.
 - **Where it goes**: `~/.persona/extensions/tools/<id>/<name>-<spec hash>/` (`pkg/` is the unpacked content, `bin/<name>` points to the program); a reused one is `machine-<name>/bin/<name>`, pointing to the machine's copy;
   `versions/<version>.json` records which ones this version uses. The same spec hash means the same copy: upgrades don't re-download, rollbacks use the previous version's; only what the current and previous versions use is kept, and uninstall deletes it all (`--keep-data` deletes it too: it isn't data).
-- **Running**: when the hub starts an extension it puts this version's `bin/` directories at the front of `PATH` (dependencies first); in the sandbox this directory is mounted read-only (Linux `--ro-bind`, macOS allows reads), and reused programs live in system directories, which the sandbox can see anyway.
+- **Running**: when the hub starts an extension it puts this version's `bin/` directories at the front of `PATH` (dependencies first); in the sandbox this directory is mounted read-only (Linux `--ro-bind`, macOS allows reads).
   Child processes the extension runs inherit `PATH` as usual. This applies only to extensions installed from a package: nothing is installed for `dir:` during development (`extension dev`), manager.json or built-in ones.
+- **Reused programs** (#31218): the tools directory holds only the `machine-<name>` link of a reused program, not the program, so a sandboxed extension runs it only if its sandbox shows the program itself:
+  - **macOS**: its sandbox hides only the home directory, which `check` already rules out.
+  - **Linux with bubblewrap** (`extension.Registry.machineTool`): the sandbox shows only the system directories it binds (`/usr`, `/bin`, `/lib*`, `/etc`, `/opt`, `/nix/store`, minus a symlinked one pointing elsewhere, "Sandbox" above). So a program is reused only when it and its whole load chain resolve there through every symbolic link: a script's `#!` interpreter, an ELF program's interpreter (`PT_INTERP`), and the libraries it needs (`DT_NEEDED`, the first match through `DT_RPATH` / `DT_RUNPATH` with `$ORIGIN`, then the loader's default directories and `/etc/ld.so.conf`'s) (`sandbox.ToolReachable`). Its `check` must also pass under the mounts a start makes (`sandbox.ToolCheckArgs`). A program elsewhere (another user's home, `/srv`, `/data`, `/tmp`), or one whose loader or libraries are elsewhere (Homebrew on Linux under `/home/linuxbrew`), gets the tool's own copy instead, as when the machine has none. When there is no copy of its own for this machine, the machine's is still taken: an extension outside the sandbox can run it.
+  - **At every start** (`extension.Registry.CheckReusedTools`, without running anything): the hub checks that each reused program is still where its link points and still executable, and, in a Linux sandbox, that the sandbox still shows it and its load chain. A reuse recorded before this check existed is caught the same way. Otherwise the extension does not start, and its status says which command-line program is no longer usable and why (`hub-extensions.tool_gone`, `hub-extensions.tool_outside_sandbox`). Install decides on reuse once; to decide again, uninstall the extension keeping its data, then install it again. That puts the tool's own copy in place of a program the sandbox cannot run.
 - **No sudo, nothing global**: it writes only the hub's state directory; anything else the program needs (credentials, caches) goes in the extension's data directory, e.g. by pointing its config directory there with an env var.
 - `tools` in the list and details are the programs this version uses: `[{name, title?, version, reused}]`.
 
@@ -4144,25 +4154,14 @@ The sealed page's `ConsentDigest()` covers its ID, tier, allowed actions and eff
 `Digest()` still binds the entry, files and privileged backend artifact. Styling and backend fixes can therefore
 rotate a running page without expanding install permissions. Neither digest is itself a grant or revives a revoked one.
 
-The installer verifies and seals the package's declared Web files. The Hub owner starts a restricted Agent
-review before granting access to the current page. Both an exact passing receipt and an active grant are required.
-The review uses bounded evidence and refuses to authorize a review whose evidence could not be read in full.
+The installer verifies and seals the package's declared Web files. An officially signed page opens directly
+after installation. A third-party or unsigned page asks the owner once. The Hub remembers that decision
+across style and backend fixes, but never reuses the running page's grant for a replacement activation.
+Disabling a page keeps it off until the owner enables it again.
 
-The owner's status response from `GET /api/v1/extensions/{id}/-/web-bundles/{page}` can include
-`review_options`. Each option has a `label` and `provider` ID, with `model` and `effort` when set. The
-automatic reviewer carries `default: true`. Persona uses the owner's Assistant model when it can review in
-isolation, then prefers a configured direct API connection, then a supported Claude Code, Codex or Antigravity
-CLI on the trusted Assistant computer. Every reviewer receives the same sealed evidence and must return a
-verdict from a single turn without tool calls. Antigravity CLI can still declare its internal
-`manage_task` helper with the agent's tool list empty, as tracked in
-[google-antigravity/antigravity-cli#1015](https://github.com/google-antigravity/antigravity-cli/issues/1015).
-A turn that uses it is rejected.
-
-An empty `POST` to the same path with `/review` appended starts the automatic review for the current page.
-A JSON body can include a `reviewer` object with `provider` and optional `model` and `effort` overrides. Send
-the status's `page_revision` and `digest` together to fence the request to the displayed page. If the page
-has changed, the Hub returns a conflict and no review runs. An unavailable or invalid explicit selection
-requires a new choice. The review still needs a passing receipt before the owner can grant access.
+Before asking for consent, the Web client shows the verified source, page tier and allowed actions. It calls
+out actions that require confirmation or can change or delete data. Opening or enabling the page does not
+require a configured model, an Agent or a connected computer.
 
 The trusted Web host gets the entry HTML and local resources from
 `GET /api/v1/extensions/{id}/web-bundles/{page}/payload?digest=…`. It passes the HTML, linked classic scripts, and
@@ -4181,9 +4180,11 @@ The host posts to `/api/v1/extensions/{id}/web-bundles/{page}/actions/{action}` 
 revision, page digest and backend artifact digest from the running instance, plus `user_gesture`, `confirmed`
 and `payload`. The manager checks the sealed tier and action contract and the Hub checks the live authorization.
 The manager admits up to eight requests per page in ten seconds. Requests and replies are bounded to 16 KiB.
-`ui.action` receives the page ID, action and payload as `values`. The guest promise resolves with the optional
+`ui.action` receives the page ID, action and payload as `values`. As on declarative pages, the host supplies the
+client platform (Web for older requests) and the authenticated viewing device ID when available. Neither comes
+from the guest payload. The guest promise resolves with the optional
 `toast` and `state` strings from the result, or `false` on refusal. A change to the verified backend retires
-the dependent privileged grants. The new artifact needs its own review and authorization.
+the dependent privileged grants. With unchanged consent, the next open gets a fresh grant for the new artifact.
 
 ### Slot table
 
@@ -4234,12 +4235,12 @@ In the manifest:
 
 ### Packaged Web pages
 
-Extension authors can declare a `web_bundle` on a `nav_page`, `extension_page` or its legacy name `plugin_page`. The declaration is accepted for package verification. These pages are withheld from active UI contributions until there is a host that can serve approved snapshots. [#22675](https://github.com/nwverse/persona/issues/22675)
+Extension authors can declare a `web_bundle` on a `nav_page`, `extension_page` or its legacy name `plugin_page`. The Web host serves only sealed snapshots with a live grant. [#22675](https://github.com/nwverse/persona/issues/22675)
 
 - Put every asset under `web/static/<page_id>/` for `tier: "static"`, or `web/privileged/<page_id>/` for `tier: "privileged"`. A manifest whose UI consists solely of static pages can omit the backend RPC runtime. Privileged pages can include `allowed_actions`, an array of distinct action names. Its order has no effect.
 - Set `entry` to a listed `.html` or `.htm` path relative to the page directory. List every regular file in `files` by ascending `path`, with its lowercase `sha256` and integer `bytes`. Use URL-unreserved characters and slash separators. Segments ending in a dot, case aliases, links and unlisted files are rejected. The scanner rejects recognizable cross-page references in HTML, CSS and JavaScript. `personad extension pack` includes the listed files.
 - Persona scans the extracted package on install and when switching an installed package on. Executable HTML, JavaScript, WebAssembly and scripted SVG outside a declared scope cause verification to fail. This includes scripted SVG supplied as artwork. A package that runs a process program, the default `process` runtime on the hub or a `node` program on computers, may carry JavaScript (`.js`, `.mjs`, `.cjs`, or a file whose content is JavaScript) outside `web/` as that program's code: the program already runs arbitrary code under the install consent, and a browser can reach a script only through an HTML or SVG document. HTML, WebAssembly and scripted SVG stay refused there, as does every script under `web/`. Packages with only static pages or a Deno backend keep the whole-package scan, so their only script outside declared pages is the verified Deno bundle. The separately verified Deno backend artifact and the files within a declared Web Shell retain their existing host contracts. A Web Shell cannot overlap a custom page directory.
-- Findings on verified page bytes include scripts, dynamic code, external endpoints, credential fields, and a heuristic for dense, high-entropy script. A privileged bridge marker such as `persona.callAction` or `personaBridge` blocks a static page. Findings describe what the scanner recognized and feed later review.
+- Findings on verified page bytes include scripts, dynamic code, external endpoints, credential fields, and a heuristic for dense, high-entropy script. A privileged bridge marker such as `persona.callAction` or `personaBridge` blocks a static page. The owner can inspect the findings before enabling the page.
 - The manager seals verified bytes in a snapshot with exact-path lookup. Its SHA-256 page digest binds the tier, entry, ordered file records and sorted action names. Extension metadata and files outside the page do not enter the digest. A privileged page can additionally bind a verified backend artifact digest. Upgrade previews use the verified snapshots to report added, modified and removed files and added and removed action names.
 
 ### Context
@@ -6031,6 +6032,7 @@ switching one of an extension's connectors on or off restarts that extension, so
 `hub.timezone` is the user's time zone (IANA, as reported by devices), used for displayed times ("today", message timestamps). The manager uses its local zone when the setting is empty or invalid. Treat an empty or unrecognized name from an older manager as local time, not UTC.
 `hub.locale` is the user's language (`zh-Hans` / `en` / `ja`, `docs/protocol/i18n.md` ("Protocol")); extensions use it for human-facing text (status, sign-in prompts, bot replies), read at each start, defaulting to `zh-Hans` if absent.
 `hub.capabilities` (#1680) lists what this hub can do so extensions can adapt: `inbox_group` (associate batches of new connector messages with Inbox events, `docs/assistant/inbox.md` ("Event grouping")); `inbox_group_state` (a grouping connector may report the events the user read or replied to in the source, and its fallback plan may assign messages to an already handled event, which the hub accepts and reopens; `docs/assistant/inbox.md` ("Following up")); `tool_images` (a connector's `tools.call` answer may carry pictures for the model, `docs/protocol/connector-protocol.md` ("Pictures in a tool's answer"), #8484); `tool_views` (a connector's `tools.call` answer may carry out-of-band declarative views rendered inline alongside the turn without entering model context, `docs/protocol/connector-protocol.md` ("Tool views in a tool's answer"), #14730); `memory_applicability` (the hub accepts and independently validates the optional `where` / `who` / `when` memory-entry dimensions and ignores only an invalid dimension); `memory_applicability_reincluded` (the hub also accepts `where.reincluded` and its deepest-cover precedence; advertised together with the first marker because it extends that contract); `assistant_session_places` (`assistant.session_places` resolves a bounded batch of known session ids to logical roots and authoritative `main` / `space` / `project` coordinates, `assistant.read`); `style_cards` (the tone-card calls `style.resolve`, `style.current`, `style.propose` and `style.proposal`, "Tone cards (style.*)"); `appointments` (see "Owner-approved appointments"); `model_candidate_effort` (`model.complete` accepts `candidates: [{model, effort?}]`, a per-candidate reasoning level, and reports the effective level when one was requested and took effect).
+`model_cache_system` enables the optional `cache_system` flag on `model.complete`.
 `appointment_calls` advertises `appointments.ring` and `appointments.status` independently of basic `appointments` support.
 `hub.context` (`Hub.RuntimeInfo` in Go) returns the current time zone, locale and negotiated notification capabilities
 without credentials. Call it at operation boundaries to pick up settings changes or a hub reconnection after startup.
@@ -6850,7 +6852,7 @@ App-configured upstreams need no hub restart: changing settings/keys restarts th
 An extension can provide a dashboard or report as a local HTML bundle for a host-owned Web surface. The
 `web_surfaces` item names a package-relative `dir` containing `index.html`. Names are 1–40 characters and
 descriptions are at most 200 characters. Use a dedicated directory for each surface, separate from any Web Shell,
-reviewed Web Bundle or Deno backend. The shell file limits also apply here. Discovery checks the unpacked package
+sealed Web Bundle or Deno backend. The shell file limits also apply here. Discovery checks the unpacked package
 root, each directory component and every asset. It rejects symbolic links, hidden paths, and paths outside the package.
 
 `GET /api/v1/extensions/-/web-surfaces` lists enabled, locally available surface descriptors from the Extension
@@ -6863,53 +6865,45 @@ and recovery controls.
 Discovery returns an empty list when the Extension Manager has no available surfaces. A direct payload request
 for an unavailable surface returns 404.
 
-## Custom Web page review and authorization
+## Custom Web page authorization
 
-This flow serves people who choose to use a custom page in an extension. A page starts disabled. The owner's Agent
-reviews one immutable version, reports the risks it found, and leaves the decision to the owner. Existing declarative
-contributions keep their usual behavior, including other contributions in the same package.
+This flow serves people who open a custom page in an extension. The manager verifies the installed package's
+provenance against current marketplace trust. The Hub takes `official_signed`, `third_party_signed` or `unsigned`
+only from that sealed snapshot, never from a publisher label. A removed signer or failed verification cannot
+produce a usable snapshot. Existing declarative contributions keep their usual behavior.
 
-The Hub derives the state from the current snapshot, its review receipt, and its grant. `unreviewed` means no passing
-review for the current activation. `reviewed_pending_owner` means the current activation passed and needs the owner's
-approval. `enabled` requires that receipt and its active grant. A high-risk or incomplete review leaves the page
-unreviewed, including when the package was added with the development command.
+The Hub remembers consent by owner, manager, installation, extension and page. On first open, only an officially
+signed page receives a grant automatically. For third-party and unsigned pages, `reviewed_pending_owner` is the
+existing wire name for a page awaiting consent. One explicit authorization enables it. The Hub reuses consent
+only for the same provenance and capability digest. A new activation needs a fresh runtime grant. The Web client
+opens an `enabled` page only when its grant has an ID and `granted_at` and matches the current `digest` and
+`page_revision`.
 
 On a personal Hub with no enrolled subjects, a live full owner device or the Hub's own token can use the same
 personal owner subject. The Hub token follows its existing ingress policy. With enrollment enabled, a live device
 binding identifies the owner. When the administrator creates the first subject for this Hub, the personal subject's
-admissions, active leases and pending reviews are rejected. Enrolled owners review and authorize under their own
-subjects.
+admissions and active leases are rejected. Enrolled owners authorize under their own subjects.
 
 The owner can query `GET /api/v1/extensions/{id}/-/web-bundles/{page}` on the manager that owns the installation.
-The response includes a plain-text report, the verified publisher or `unsigned`, the file manifest,
-the upgrade diff, and the static scan findings. `POST` to `/review`, `/authorize`, or `/revoke` below that page with
-the opaque string `page_revision` and `digest` from the status. Each operation returns the current status, including
-`review_job_id` while a review runs. The Hub gives the selected manager a one-use proof for that exact request and
-rechecks the live credential and enrollment mode while applying the decision in the page transaction.
+The response includes the verified provenance and publisher, action contract, file manifest, upgrade diff and
+static scan findings. A disabled page has `revoked: true`. To enable or disable the page, `POST` to `/authorize`
+or `/revoke` below that path with the opaque `page_revision` and `digest` from the status. Each operation returns
+the current status. The Hub gives the selected manager a one-use proof for that exact request and rechecks the
+live credential and enrollment mode while applying the decision in the page transaction.
 Duplicate authorization returns the active grant. Revocation invalidates the grant and advances the revision so a
-delayed authorization click needs a fresh owner decision.
-
-Review follows the owner's Assistant model when it supports isolated review, then falls back to a configured direct API
-or an eligible local launcher. The status lists the available choices in `review_options` with their launcher or API
-identity and known models and reasoning efforts. For a local launcher, `machine_id` identifies the confirmed computer
-that can supply its live catalog. In `POST /review`, `reviewer` can specify `provider` and optional `model` and `effort`.
-Omit `reviewer` to use the current default. A model-only switch uses the new model's default effort.
-
-The isolated reviewer receives the files, scan, permissions, and diff as JSON evidence, in a message separate from the
-review instructions. Unsupported launchers, absent credentials, incomplete evidence, output truncation and timeouts
-leave the page gated. The runner requires complete evidence within a 256 KiB encoded limit. Only a structured
-completion correlated to the selected execution, session and run can issue a receipt.
+delayed authorization click needs a fresh owner decision. The revocation survives a restart, page removal and
+upgrade within this installation, even for official pages. Only an explicit authorization clears it. Older grants
+did not distinguish retirement from revocation. Where only revoked grants remain, migration requires a new decision.
 
 On an owner request, the manager supplies the current `PageSnapshot` directly from its package verifier. It keeps the
 package stable until the Hub binds the verified digest to the admitted owner and applies the command. The publisher
-field identifies the verified market signing key, or reports `unsigned`. The report includes changes to files and
-allowed actions. The Hub stores the manifest and available review bytes together and keeps the old receipts and grants
-as history.
+field identifies the verified market signing key, or reports `unsigned`. The Hub does not consult historical review
+jobs or receipts. Session IDs reserved for those jobs remain ineligible for owner trust after upgrade.
 
 The manager's package record gives a fresh install ID to a reinstall and advances each affected page's revision on
 upgrade or rollback. A backend-only change advances the revision of the dependent privileged page. An unchanged
 static page keeps its revision. Removal and package replacement retire stale Hub activations and close their uses.
-The development path supplies the same sealed evidence and uses the same gates.
+The development path supplies the same sealed snapshot and uses the same gates.
 
 A renderer uses the sealed bytes for its activation and binds the instance and its confirmations to
 `OpenWebBundleUse`. A lost Hub connection closes active uses. Privileged dispatch checks the lease and the dependent

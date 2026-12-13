@@ -680,6 +680,7 @@ todos.read           GET /api/v1/todos/{id}/workspace-rules
 -                    GET /api/v1/usage
 -                    GET /api/v1/usage/day
 -                    GET /api/v1/usage/days
+-                    GET /api/v1/usage/directions
 -                    GET /api/v1/usage/hours
 -                    GET /api/v1/usage/prices
 -                    GET /api/v1/usage/projects
@@ -955,7 +956,6 @@ market.refresh_own   POST /api/v1/extensions/-/self/market/refresh
 -                    POST /api/v1/extensions/{id}/-/ui/{ui}/conversation/{action}
 -                    POST /api/v1/extensions/{id}/-/upgrade
 -                    POST /api/v1/extensions/{id}/-/web-bundles/{page}/authorize
--                    POST /api/v1/extensions/{id}/-/web-bundles/{page}/review
 -                    POST /api/v1/extensions/{id}/-/web-bundles/{page}/revoke
 -                    POST /api/v1/extensions/{id}/-/widget/{ui}
 -                    POST /api/v1/extensions/{id}/web-bundles/{page}/actions/{action}

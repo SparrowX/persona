@@ -40,7 +40,7 @@ const styles = "main { padding: 1rem; } button { font-weight: 700; padding: 0.5r
 const empty = { machines: [], sessions: [], agents: [], groups: [], items: [], interactions: [], todos: [], workflows: [],
   extensions: [], conversations: [], providers: [], channels: [], personas: [], count: 0, total: 0 };
 
-async function verify(browser, width, theme, textSize) {
+async function verify(browser, width, theme, textSize, provenance) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme,
     locale: "en-US", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(({ theme, textSize }) => {
@@ -51,9 +51,11 @@ async function verify(browser, width, theme, textSize) {
     localStorage.setItem("persona.text-size", textSize);
   }, { theme, textSize });
 
-  let revision = "initial-review";
-  let phase = "unreviewed";
-  const grant = "active-grant";
+  let revision = "initial";
+  let phase = provenance === "official_signed" ? "enabled" : "reviewed_pending_owner";
+  let grant = "active-grant";
+  const decisions = [];
+  let statusReads = 0;
   const startedAt = "2026-01-01T12:00:00Z";
   const attempts = [];
   const errors = [];
@@ -63,12 +65,12 @@ async function verify(browser, width, theme, textSize) {
   const status = () => ({
     identity: { extension_id: extension, page_id: page }, extension_name: "Example extension", page_title: "Workbench",
     activation_id: activation, digest, page_revision: revision, entry: "index.html",
-    tier: "privileged", backend_artifact_digest: backend, state: phase, publisher: "unsigned",
+    tier: "privileged", backend_artifact_digest: backend, state: phase, provenance,
+    publisher: provenance !== "unsigned" ? "fixture-key" : "unsigned",
     files: [{ path: "index.html", sha256: digest, bytes: html.length }], static_scan_summary: { findings: [] },
-    action_contract: { allowed_actions: ["solve", "reset"], destructive_actions: ["reset"] },
-    ...(phase !== "unreviewed" ? { receipt: { id: "passing-review", activation_id: activation, digest,
-      created_at: startedAt, verdict: "PASS" }, risk_report: "Reviewed the workbench files and actions." } : {}),
-    ...(phase === "enabled" ? { grant: { id: grant, receipt_id: "passing-review", digest, page_revision: revision, granted_at: startedAt } } : {}),
+    action_contract: { allowed_actions: ["solve", "reset"], confirm_actions: ["reset"], destructive_actions: ["reset"] },
+    revoked: phase !== "enabled" && revision === "after-revocation",
+    ...(phase === "enabled" ? { grant: { id: grant, digest, page_revision: revision, granted_at: startedAt } } : {}),
   });
   await context.route("**/*", async (route) => {
     const request = route.request();
@@ -84,9 +86,16 @@ async function verify(browser, width, theme, textSize) {
     ] });
     if (path === `${apiPath}/-/ui/standard`) return send({ view: { title: "Standard page", sections: [{ items: [{ type: "text", text: "Standard declarative view" }] }] } });
     if (path === `${apiPath}/-/ui/${page}`) return send({ view: { sections: [] } });
-    if (path === ownerPath) return send(status());
-    if (path === `${ownerPath}/review`) { phase = "reviewed_pending_owner"; return send(status(), 202); }
-    if (path === `${ownerPath}/authorize`) { phase = "enabled"; return send(status()); }
+    if (path === ownerPath) { statusReads++; return send(status()); }
+    if (path === `${ownerPath}/authorize` || path === `${ownerPath}/revoke`) {
+      assert.deepEqual(request.postDataJSON(), { digest, page_revision: revision });
+      decisions.push(path);
+      phase = path.endsWith("/authorize") ? "enabled" : "reviewed_pending_owner";
+      if (phase === "enabled") grant = `grant-${decisions.length}`;
+      else revision = "after-revocation";
+      return send(status());
+    }
+    if (path.startsWith(`${ownerPath}/`) || path.endsWith("/models")) errors.push(path);
     if (path === `${runtimePath}/payload`) {
       bundleReads.push(phase);
       assert.equal(phase, "enabled");
@@ -122,20 +131,25 @@ async function verify(browser, width, theme, textSize) {
   const frame = view.frameLocator("[data-extension-web-sandbox] iframe");
   const risk = view.locator("[data-extension-web-risk-card]");
   const dialog = view.getByRole("dialog");
-  const name = `${engine}-${width}-${theme}-${textSize}`;
+  const name = `${engine}-${width}-${theme}-${textSize}-${provenance}`;
   const shot = async (step) => {
     assert.equal(await view.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, step);
     await view.screenshot({ path: join(directory, `${name}-${step}.png`), animations: "disabled" });
   };
   try {
     await view.goto(`${origin}${appPath}/${page}`);
-    await risk.waitFor();
-    assert.equal(bundleReads.length, 0);
-    await shot("risk");
-    await view.getByTestId("ext-web-review-btn").click();
-    await risk.getByText("Reviewed the workbench files and actions.", { exact: true }).waitFor();
-    await view.getByTestId("ext-web-authorize-btn").click();
+    if (phase !== "enabled") {
+      await risk.waitFor();
+      assert.equal(bundleReads.length, 0);
+      await shot("risk");
+      await risk.getByText(provenance === "unsigned" ? "Unsigned / Local" : "Third-party signature · fixture-key").waitFor();
+      await risk.getByText("Requires confirmation").waitFor();
+      await risk.getByText("Can change or delete data").waitFor();
+      await view.getByTestId("ext-web-authorize-btn").click();
+    }
     await frame.getByText("Offline content", { exact: true }).waitFor();
+    assert.deepEqual(decisions, provenance === "official_signed" ? [] : [`${ownerPath}/authorize`]);
+    const initialReads = statusReads;
     const solve = frame.getByRole("button", { name: "Calculate" });
     assert.equal(await solve.evaluate((el) => getComputedStyle(el).fontWeight), "700");
     await shot("sandbox");
@@ -167,19 +181,28 @@ async function verify(browser, width, theme, textSize) {
 
     await reset.click();
     await dialog.waitFor();
+    assert.equal(statusReads, initialReads, "no background status polls");
     phase = "reviewed_pending_owner";
     revision = "after-revocation";
     push({ type: "extensions.web_bundle_grant_revoked", manager: "assistant", grant_id: grant });
     await risk.waitFor();
+    assert.equal(await view.getByTestId("ext-web-authorize-btn").isEnabled(), true);
     await dialog.waitFor({ state: "hidden" });
     assert.equal(await view.locator("[data-extension-web-sandbox] iframe").count(), 0);
     assert.equal(attempts.length, 2, "revocation cancels the pending confirmation");
+    await risk.getByText("Disabled", { exact: true }).waitFor();
+    await shot("disabled");
+    await risk.getByRole("button", { name: "Enable again" }).click();
+    await frame.getByText("Offline content", { exact: true }).waitFor();
+    await view.getByTestId("ext-web-revoke-btn").click();
+    await risk.getByRole("button", { name: "Enable again" }).waitFor();
+    assert.deepEqual(decisions.slice(-2), [`${ownerPath}/authorize`, `${ownerPath}/revoke`]);
     await view.getByTestId("ext-web-fallback-btn").click();
     await view.getByText("Standard declarative view").waitFor();
     assert.equal(new URL(view.url()).pathname, `${appPath}/standard`);
     assert.deepEqual(errors, []);
     assert.deepEqual(outside, []);
-    console.log(`PASS ${name} review, sealed resources, trusted gesture, consent, revocation, fallback, and zero network egress`);
+    console.log(`PASS ${name} sealed resources, trusted gesture, consent, revocation, fallback, and zero network egress`);
   } finally {
     await context.close();
   }
@@ -189,9 +212,11 @@ const browser = await (engine === "webkit" ? webkit : chromium).launch({ ...(pro
 try {
   for (const width of [1440, 390]) {
     for (const theme of ["light", "dark"]) {
-      for (const textSize of ["standard", "large"]) await verify(browser, width, theme, textSize);
+      for (const textSize of ["standard", "large"]) await verify(browser, width, theme, textSize, "third_party_signed");
     }
   }
+  await verify(browser, 1440, "light", "standard", "official_signed");
+  await verify(browser, 390, "dark", "large", "unsigned");
 } finally {
   await browser.close();
 }

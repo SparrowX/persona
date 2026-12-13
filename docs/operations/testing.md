@@ -18,7 +18,20 @@ n=0 failed=""; for f in $(find scripts -name 'test_*.py' -not -path '*/node_modu
 
 ## Hosted CI
 
-**No workflow runs automatically for a pull request, branch push, merge queue or schedule.** Before merging a PR, run the relevant
+**Core UI Governance** runs on every PR, independently of full CI. Maintainers can also dispatch
+`.github/workflows/ui-governance.yml` with an open PR number. A depth-two checkout contains the synthetic merge and its
+parents. The job reads the merge tree as data and loads `scripts/ci/changed_ratchets.py` and its imports from the base
+parent only. It checks the event's base and head against those parents and does not build Go or web code.
+For the equivalent local check, run `python3 -I -B scripts/ci/changed_ratchets.py --ui-only --base <base> --head <head>`
+from a trusted checkout. Unrelated paths need no placement scan. Migrated hosts cannot gain raw actions. Web Core
+production sources, including pending and new hosts, cannot add or reassign `ui-placement-ok:` comments. The frozen
+inventory uses control signatures and counts, not line numbers. Remove obsolete comments and run the placement guard
+with `--update` to retire allowances. Registry mismatches and legacy defaults cannot grow. Guard edits
+are named in the log, must preserve the guard files, and trigger registry parity under the trusted rules. Python edits
+are syntax-checked, not executed. Exit 1 means a new violation; exit 2 means verification was impossible. Resolve the
+conflict or restore the missing inputs and retry. Neither result is approval.
+
+Before merging a PR, run the relevant
 commands in `docs/operations/development-workflow.md` ("Build and verify") locally, inspect required screenshots and run `scripts/privacy_check.py`. The `CI required` check is
 not a PR gate. A scheduler explicitly dispatches full CI on the latest `main`; a failure is fixed separately. Local PR verification
 and scheduled post-merge CI are both required operational checks, not substitutes for one another. The independent
@@ -372,6 +385,7 @@ repair worker may not edit baselines (`docs/operations/main-verification.md`), s
 | --- | --- | --- | --- | --- |
 | Fixed sleeps | `time.Sleep` calls per Go test file under `server/` and `sdk/go/` | `scripts/ci/sleep_baseline.json` | `scripts/ci/sleep_ratchet.py` (guards, check-fast, merge) | `--update` |
 | Web font sizes | hard-coded px font sizes per `web/src` file | `scripts/ci/web_font_baseline.json` | `scripts/ci/web_font_ratchet.py` (guards, merge) | `--update` |
+| Core UI placements | Raw actions in migrated Web hosts, legacy defaults, and inline exemptions in all Web Core production sources | `scripts/ci/ui_placement_baseline.json`, `spec/ui-governance/legacy_exemptions.json` | `scripts/ci/ui_placement_ratchet.py` (guards, merge) | `--update` |
 | Web design tokens | per `web/src` file and kind (token files exempt): hex colors, `rounded-[…]`, `shadow-[…]`, `duration-` / `delay-` / `ease-` / `animate-[…]`, and `sticky` beside `overflow-hidden` in one class list | `scripts/ci/web_token_baseline.json` | `scripts/ci/web_token_ratchet.py` (guards) | `--update` |
 | Web e2e waits | `networkidle` per browser end-to-end script (`scripts/test/*_e2e.py`, `web/e2e/`) | `scripts/ci/web_e2e_wait_baseline.json` | `scripts/ci/web_e2e_wait_ratchet.py` (guards) | `--update` |
 | Prompt language | CJK prompt templates without language handling | `scripts/ci/prompt_language_baseline.json` | `scripts/ci/prompt_language_ratchet.py` (guards) | `--update` |

@@ -303,6 +303,8 @@ class InboxDataOwner @Inject constructor(
         override suspend fun saveDraft(target: ReplyTarget, draft: ReplyDraft) = use { it.inbox.saveDraft(target, draft) }
         override suspend fun reply(target: ReplyTarget, request: ReplyRequest) = use { it.inbox.reply(target, request) }
         override suspend fun downloadFile(file: LarkPart.File) = use { it.inbox.downloadFile(file) }
+        override suspend fun sendLarkAttachment(feedId: String, upload: LarkAttachmentUpload) =
+            use { it.inbox.sendLarkAttachment(feedId, upload) }
         override suspend fun replyStatus(target: ReplyTarget, clientId: String) = use { it.inbox.replyStatus(target, clientId) }
         override suspend fun verifyReply(target: ReplyTarget, clientId: String) = use { it.inbox.verifyReply(target, clientId) }
         override suspend fun askPersona(itemId: String, action: InboxAiAction) = use { it.inbox.askPersona(itemId, action) }
@@ -400,6 +402,14 @@ class InboxDataOwner @Inject constructor(
         override suspend fun refresh() = use { it.assistant.refresh() }
         override suspend fun updateRecentTaskChats(value: Boolean?) = use { it.assistant.updateRecentTaskChats(value) }
         override suspend fun recentTaskChatsUpdater() = use { it.assistant.recentTaskChatsUpdater() }
+        override suspend fun updateConversationOrder(value: List<String>?) = use { it.assistant.updateConversationOrder(value) }
+        override suspend fun conversationOrderUpdater() = use { it.assistant.conversationOrderUpdater() }
+        override suspend fun updateConversationTagFilters(value: persona.core.contracts.api.ConversationTagFilters) =
+            use { it.assistant.updateConversationTagFilters(value) }
+        override suspend fun conversationTagFiltersUpdater() = use { it.assistant.conversationTagFiltersUpdater() }
+        override suspend fun conversationPinsUpdater() = use { it.assistant.conversationPinsUpdater() }
+        override suspend fun applyAssistantConfig(owner: String, config: persona.core.contracts.api.AssistantConfig) =
+            use { it.assistant.applyAssistantConfig(owner, config) }
         override suspend fun beginConversationArchive(session: SessionKey, archived: Boolean) =
             use { it.assistant.beginConversationArchive(session, archived) }
         override suspend fun mainConversationOf(manager: String) = use { it.assistant.mainConversationOf(manager) }

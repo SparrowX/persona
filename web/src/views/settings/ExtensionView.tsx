@@ -1,4 +1,4 @@
-// An extension's View (docs/extensions/extensions.md "Declarative UI" "UI slots" "Navigation"), loaded and carried out: an extension page in
+// An extension's View (docs/extensions/extensions.md "Declarative UI" "UI slots" "Page navigation"), loaded and carried out: an extension page in
 // Settings › Extensions or from the sidebar, a section on a launcher's or a machine's page, a card on "Overview", an inbox item's body.
 // How the items look is views/extensions/ViewBody.tsx. Here: a button's confirm asks first, submit sends the fields'
 // values, a segmented acts when chosen, and what the press answers (a new view, a word, a link, a page pushed or popped)
@@ -227,7 +227,6 @@ export function ExtensionUI({ client, manager, webBundlePlace, onFullViewport, .
             navIconUrl={webBundlePlace.nav_icon_url}
             onFullViewport={onFullViewport}
             onSwitchToFallback={(page) => navigate(pageHref(props.extension, page))}
-            onOpenReviewSession={(sid, mid) => { if (mid) navigate({ name: "session", mid, sid }); }}
           />
         </Suspense>
       </PageBoundary>

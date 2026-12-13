@@ -120,6 +120,15 @@ This optional capability describes the default, not proof of installation. User 
 precedence, and the second runtime gets a link only when the managed copy is present. Without the capability, a
 Manager cannot assume the Node selects the built-in on omission. The Node protocol floor is unchanged.
 
+### Custom Web page authorization (#31301)
+
+| Pair | Behavior |
+| --- | --- |
+| New Hub and older manager | The Hub omits `assistantwire.Hello.web_bundle_review_selection`. Older managers see no reviewer selection support. The Hub no longer routes review requests or accepts completion messages. |
+| Older Hub and new manager | The manager ignores the old selection bit and exposes no review handler. Upgrade the Hub before enabling pages without receipts. |
+| Older manager and new node | Node protocol 2 retires `web_bundle_review_models` and the review RPC. An old call gets an unknown-method error. Both protocol minimums remain 1 and the required capabilities are unchanged. |
+| New manager and older node | The manager ignores the old capability and never requests a review. Historical review session IDs remain reserved. |
+
 ### Single-session existence probes
 
 `session_exists_v1` is additive and does not raise the node protocol floor. A node announcing it answers
@@ -499,9 +508,13 @@ Nothing is stored: tokens live in each process's memory, so a restarted manager 
 The hub removes any client-supplied `X-Persona-Conversation-Pins` and sets it to `1` on full-device profile
 requests it proxies when it routes all three operations. A new manager advertises `conversation_pins_supported`
 only with that trusted signal and a revision-aware store. A previous hub supplies no signal; a previous manager
-omits the capability. Check the selected manager's current profile, not the hub version, another manager or a
-cached success. No probe or separate preference is needed. If a hub rolls back, a stale `end-and-pin` request
-can fail but cannot reach `end`, which old managers execute regardless of the body. Never emulate it with two calls.
+omits the capability. In either case, web, Apple, Android and HarmonyOS hide ordinary Pin, Unpin and conversion
+actions but keep existing direction management. Only `true` in the selected manager's current profile enables
+the new actions. Neither a cached list nor another manager's support authorizes writes. There is no Labs switch
+or route probe.
+
+On rollback, a stale `end-and-pin` request fails without ending the direction. Never retry it as `end` with a
+body flag (older managers ignore the body) or as separate end and pin calls.
 
 Older clients retain their existing direction actions. Promotion removes an ordinary pin; ending a direction
 does not restore it. An ordinary chat remains available under the older client's normal filters, not necessarily

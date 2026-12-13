@@ -83,6 +83,11 @@ private class SelectedGroupAssistantSettings(
     override suspend fun launcherModels(machineId: String, launcher: String) = api().launcherModels(machineId, launcher)
     override suspend fun launcherModels(machineId: String, launcher: String, refresh: Boolean) = api().launcherModels(machineId, launcher, refresh)
     override suspend fun endConversation(session: SessionKey) = api().endConversation(session)
+    override suspend fun makeDirection(session: SessionKey) = api().makeDirection(session)
+    override suspend fun endDirection(session: SessionKey) = api().endDirection(session)
+    override suspend fun pinConversation(session: SessionKey) = api().pinConversation(session)
+    override suspend fun unpinConversation(session: SessionKey) = api().unpinConversation(session)
+    override suspend fun endDirectionAndPin(session: SessionKey) = api().endDirectionAndPin(session)
     override suspend fun tasks() = api().tasks()
     override suspend fun saveTask(task: ScheduledTask) = api().saveTask(task)
     override suspend fun deleteTask(id: String) = api().deleteTask(id)
@@ -98,6 +103,10 @@ private class SelectedGroupAssistantSettings(
     override suspend fun undoMemoryDream(id: String) = api().undoMemoryDream(id)
     override suspend fun saveMemory(name: String, content: String) = api().saveMemory(name, content)
     override suspend fun deleteMemory(name: String) = api().deleteMemory(name)
+    override suspend fun watches() = api().watches()
+    override suspend fun pauseWatch(id: String) = api().pauseWatch(id)
+    override suspend fun resumeWatch(id: String) = api().resumeWatch(id)
+    override suspend fun deleteWatch(id: String) = api().deleteWatch(id)
 }
 
 /** Selected-group fallback [CapabilitiesCatalogApi] for standalone Settings entries outside [persona.android.ui.PersonaShell]. */
