@@ -1446,9 +1446,21 @@ applies to both groups. `idle_minutes` and `context_tokens` carry the task agent
 the receiving node. An older manager's policy without these two fields uses the regular idle thresholds. An older
 node reads the policy fields it supports.
 
-After a failed attempt the node waits 5 minutes before retrying. The delay doubles after each consecutive failure,
+After an ordinary transient failure the node waits 5 minutes before retrying. The delay doubles after each consecutive failure,
 up to 4 hours. Sessions the runtime reports as permanently unreadable wait for new activity or for context to fall
 below the threshold. Those events also clear the failure count and cooldown.
+
+When Antigravity refuses an automatic compact for lack of quota, the node pauses automatic compaction for that
+launcher or profile across conversations (#19409). Messages still go through and explicit commands keep their
+normal behavior. The first pause lasts 15 minutes. A single eligible conversation then probes for recovery, even
+if Antigravity estimated a much later reset. The user may already have replenished the account. Each unsuccessful
+probe doubles the pause up to two hours. A checkpoint lets input through, but only a successful final result
+reopens automatic compaction.
+
+The successful probe counts toward two starts per rolling hour, at least ten minutes apart. After an hour without a
+start, normal scheduling resumes. These limits apply alongside the idle-age and concurrency checks above. The
+manager saves cooldowns, probe leases and recent starts in Postgres independently of session updates. A crashed
+probe can be retried after its lease expires.
 
 ### Post-turn idle automatic compaction for the main conversation (#14686)
 

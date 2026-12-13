@@ -443,6 +443,7 @@ type Node struct {
 	agyIdlePolicyLoaded bool
 	agyIdleSessions     map[string]*agyIdleState
 	agyIdleInFlight     int
+	agyQuota            agyIdleQuotaGate
 	agyAttemptSeq       uint64
 	pendingIxSessions   map[string]bool
 	// recoveries: a conversation's bounded model-failure recovery, surviving the process replaced by a model switch.
@@ -1038,13 +1039,15 @@ func (n *Node) fetchState(ctx context.Context) bool {
 	loadCtx, cancel := context.WithTimeout(ctx, stateLoadTimeout)
 	defer cancel()
 	var res struct {
-		Sessions    map[string]sessionState `json:"sessions"`
-		OlderStarts []string                `json:"older_persona_starts"`
+		Sessions      map[string]sessionState   `json:"sessions"`
+		OlderStarts   []string                  `json:"older_persona_starts"`
+		AgyIdleQuotas *devicewire.AgyIdleQuotas `json:"agy_idle_quotas"`
 	}
-	if err := n.peer.Call(loadCtx, "state.load", map[string]any{}, &res); err != nil {
+	if err := n.peer.Call(loadCtx, "state.load", map[string]any{"agy_idle_quotas": true}, &res); err != nil {
 		n.logger.Printf("load state from hub: %v", err)
 		return false
 	}
+	n.agyQuota.restore(res.AgyIdleQuotas)
 	n.restoreBackendOrcaStarts(res.Sessions)
 	n.state.merge(res.Sessions)
 	n.state.rememberOlderStarts(res.OlderStarts)
