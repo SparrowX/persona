@@ -1,9 +1,27 @@
 # Lessons: hub / node and networking
 
-## Deduplicate at the boundary of the question (#12936)
+## Identity a node reports must not outrank trust the owner gives (2026-12-13, #31251)
+
+The manager merged hub.json entries by the `machine_uid` their nodes report, and never looked at which entries still
+waited to be confirmed. A computer added from a phone that the hub already had under an older id was merged into that
+entry the moment it connected: its unconfirmed link carried the confirmed computer's calls, its card left the apps'
+list so nothing could ask "Is it yours?", and a day later the pending entry expired and took the only working
+credentials with it.
+
+- Two rules written at different times each read "the same computer" their own way. When one keys on something the
+  other side reports about itself, check it against every rule that keys on what the owner decided.
+- A pending entry is a computer of its own until confirmed. The manager holds the whole rule (`waits`): it does not
+  group the entry on its uid, and it leaves the uid off the entry's card, because the hub lists one card a uid
+  (`dedupeMachinesByUID`). Fixing the grouping alone still hid the card. The rule stays where the grouping is decided,
+  so an older hub shows the card too and the hub's root package does not grow.
+- Assert such a state after the uids are known. Right after a first connection the entries are separate anyway, so a
+  test that only waits for "two machines" passes without the fix; start merged, mark one pending, and wait for the
+  split.
+
+## Deduplicate shared requests within each task (#12936)
 
 A node batch can contain a session and its fork for two different tasks. Dropping shared requests across the
-whole batch poisons the second session's cache. Reading the same sessions separately can then double the
+whole batch leaves the second session's cache incomplete. Reading the same sessions separately can then double the
 count for a task linking both. Preserve independent snapshots and match request identities only within the
 task being measured. Test both batch orders, separate cold reads, a refresh of just one fork and restart offline.
 
