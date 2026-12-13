@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/sysmon"
 )
 
 // The Health module (internal/modules/health, docs/architecture/core-and-modules.md "Health"): Health intake, the water
@@ -181,6 +182,8 @@ func (s *Service) healthStrengthAtlasChanged(ctx context.Context) {
 }
 
 func (h healthHost) CatalogDirectory() string { return h.s.healthCatalogDir }
+
+func (h healthHost) FreeBytes(dir string) (int64, bool) { return sysmon.AvailableBytes(dir) }
 
 func (h healthHost) RunCtx() context.Context { return h.s.runCtx() }
 

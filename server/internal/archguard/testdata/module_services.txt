@@ -18,6 +18,9 @@ imessage (test) internal/subscriptions
 # The Health module's water import runs its acceptance on the real SQL of the health_intake table too
 # (health_water_import_test.go, TestHealthWaterImportDatabase), which stays in internal/db.
 health (test) internal/db
+# Its offline exercise library's page test fits each page with the core's extension.Fit at UI versions 5, 13, 14 and
+# 15, the views older apps get (offline_catalog_test.go, TestOfflineCatalogPageAndMedia).
+health (test) internal/extension
 #
 # Meeting recording's writers are the module's own behind the storage port (recordingwire.Core, #13407). What it
 # still names of internal/kb is the handle the core hands it (kb.Engine, with RecordingCore, RecordingWriters and the

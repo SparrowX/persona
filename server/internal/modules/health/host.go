@@ -53,6 +53,7 @@ type Host interface {
 	IntakeStore() healthIntakeStore
 	StrengthAtlasEnabled(context.Context) bool
 	CatalogDirectory() string
+	FreeBytes(dir string) (int64, bool)
 	RunCtx() context.Context
 	StrengthStore() strengthStore
 	CardShown(context.Context, assistantwire.StrengthCard)
@@ -88,6 +89,7 @@ func New(h Host) *Service {
 	s := &Service{h: h}
 	if dir := h.CatalogDirectory(); dir != "" {
 		s.catalog = newOfflineCatalog(dir)
+		s.catalog.freeBytes = h.FreeBytes
 	}
 	return s
 }

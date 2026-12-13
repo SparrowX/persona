@@ -114,6 +114,8 @@ type Host interface {
 	IntakeStore() IntakeStore
 	StrengthAtlasEnabled(context.Context) bool
 	CatalogDirectory() string
+	// FreeBytes is the space left to the manager on the filesystem holding dir; false when it cannot be read.
+	FreeBytes(dir string) (int64, bool)
 	RunCtx() context.Context
 	StrengthStore() StrengthStore
 	CardShown(context.Context, assistantwire.StrengthCard)

@@ -209,6 +209,33 @@ func TestOfflineCatalogInstallCancelUpdateAndRestart(t *testing.T) {
 	}
 }
 
+// The space the core reports (Host.FreeBytes) for where the library unpacks decides before any download: too little
+// fails the install as low disk and fetches nothing.
+func TestOfflineCatalogRefusesADiskWithoutRoom(t *testing.T) {
+	version := strings.Repeat("c", 40)
+	archive, _ := catalogTestArchive(t, version, "")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write(archive)
+	}))
+	defer server.Close()
+	c := newOfflineCatalog(filepath.Join(t.TempDir(), "catalog"))
+	c.release = catalogTestRelease(version, server.URL+"/pack", archive)
+	var asked atomic.Value
+	c.freeBytes = func(dir string) (int64, bool) {
+		asked.Store(dir)
+		return c.release.downloadBytes + c.release.unpackedLimit - 1, true
+	}
+	events := make(chan struct{}, 8)
+	c.start(t.Context(), func(context.Context) bool { return true }, func() { events <- struct{}{} })
+	awaitCatalog(t, events, c, catalogFailed)
+	dir, _ := asked.Load().(string)
+	if _, _, lowDisk := c.state(); !lowDisk || requests.Load() != 0 || !strings.HasPrefix(dir, c.dir) {
+		t.Fatalf("low disk %v after %d requests, space read for %q: want the low-disk failure before any download", lowDisk, requests.Load(), dir)
+	}
+}
+
 type offlinePageHost struct {
 	Host
 	ctx     context.Context
