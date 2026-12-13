@@ -35,12 +35,12 @@ func protected(key string) bool {
 // Only classify Labs advertised by the assistant profile. Browser preferences stay local.
 func labGroup(key string) string {
 	switch key {
-	case "focused_directions", "task_detail_tabs":
+	case "focused_directions", "task_detail_tabs", "rpg_role_icons":
 		return "UI"
 	case "visual_answers_density", "intelligent_ui_v1", "visual_answers_lane2b":
 		return "Visual answers"
 	case "work_guide", "agents_highlights", "timeline_highlights", "readable_work_rows", "collaboration_roles",
-		"worktree_build_cache", "health_strength_atlas", "sidebar_derived_nav":
+		"covered_by_task", "worktree_build_cache", "health_strength_atlas", "sidebar_derived_nav":
 		return "Assistant"
 	case "tasks_kernel", "settings_v2", "todos_v2", "integrations_v2":
 		return "Graduated"
@@ -56,7 +56,7 @@ func access(key string, v any) string {
 		return "read-only"
 	}
 	switch key {
-	case "manager", "cwd", "notes_effective", "conversation_groups_conditional", "workspace_naming_version",
+	case "manager", "cwd", "notes_effective", "conversation_groups_conditional", "conversation_pins_supported", "pinned_conversations", "workspace_naming_version",
 		"background_supervisor", "background_supervisor_announced", "background_supervisor_at", "background_supervisor_machine_id",
 		"chat_reply_hinted", "dictation_transcription_ready", "meeting_transcription_ready", "former_main", "limit_fallbacks_off",
 		"machine_handoffs", "main_machine_id", "main_rotated_from", "orchestration_policy_notice", "settings_revision":

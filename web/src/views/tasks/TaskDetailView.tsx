@@ -1529,6 +1529,17 @@ export function TaskDetailView({
     return items;
   }, [tabbed, tools, taskTerminal, detail?.decisions, detailPlacement.moreHeader, canWrite, task, canHandOffInHeader, busyAction, runDoneCheck, toggleQuiet, reload]);
 
+  const [unlinkRef, setUnlinkRef] = useState<string>();
+  useEffect(() => setUnlinkRef(undefined), [paneTaskKey, tabbed]);
+  const unlinkAgent = canWrite && tabbed && unlinkRef ? task?.agents?.find(a => agentRefOf(a) === unlinkRef) : undefined;
+  const unlink = (ag: TodoAgent) => runAction(`ub:${agentRefOf(ag)}`, async () => {
+    await unbindTaskAgent(task!.id, ag.machine_id, ag.session_id, targetManager);
+    setUnlinkRef(undefined);
+    toast(t("tasks-core.agent_unlinked"), "ok");
+    onMutated?.();
+    reload();
+  });
+
   const renderLinkedAgentRow = (
     ag: TodoAgent,
     { active, pillTone, pillLabel }: { active: boolean; pillTone: LinkedAgentTone; pillLabel: string },
@@ -1598,14 +1609,7 @@ export function TaskDetailView({
             size="sm"
             title={tabbed ? t("tasks-core.agent_unbind") : undefined}
             busy={busyAction === `ub:${ag.machine_id}/${ag.session_id}`}
-            onClick={() =>
-              void runAction(`ub:${ag.machine_id}/${ag.session_id}`, async () => {
-                await unbindTaskAgent(task!.id, ag.machine_id, ag.session_id, targetManager);
-                toast(t("tasks-core.agent_unlinked"), "ok");
-                onMutated?.();
-                reload();
-              })
-            }
+            onClick={() => tabbed ? setUnlinkRef(agentRefOf(ag)) : void unlink(ag)}
           >
             {tabbed ? <><Icon name="x" size={13} /><span className="sr-only">{t("tasks-core.agent_unbind")}</span></> : t("tasks-core.agent_unbind")}
           </Button>
@@ -1690,6 +1694,7 @@ export function TaskDetailView({
         detail={detailNode}
         session={
           <TaskSessionPane
+            tabbed={tabbed}
             panes={panes}
             task={task ? { id: task.id, title: task.title, manager: task.manager || targetManager } : undefined}
             agent={paneAgent}
@@ -2438,7 +2443,10 @@ export function TaskDetailView({
                   sessionTitle={(machine, session) => agentLookup(machine, session)?.title} onProgress={tabbed ? setProgress : undefined} />
               </Suspense>
             )}
-            wait={waitReasonText && (!repeatedWait || task.wait?.until) && !(waitKey === "dependency" && activeGates.length > 0) && (
+
+            <TaskCoveredByBanner taskId={task.id} manager={targetManager} onOpen={handleSlotOpenTask} />
+
+            {waitReasonText && (!repeatedWait || task.wait?.until) && !(waitKey === "dependency" && activeGates.length > 0) && (
               <div
                 className={tabbed ? "flex flex-wrap items-center gap-2 text-meta text-ink-2" : "task-detail-wait-banner"}
                 data-tone={tone}
@@ -3461,7 +3469,6 @@ export function TaskDetailView({
                 <div className="tasks-core-section-heading">
                   <span className="inline-flex items-center gap-2">
                     <span>{t("tasks-core.section_notes")}</span>
-                    {tabbed && notesToggle}
                     {(savingNotes || notesSaved) && (
                       <span
                         data-testid="task-notes-status"
@@ -3560,7 +3567,7 @@ export function TaskDetailView({
                         <div className="task-detail-notes-fade" aria-hidden="true" />
                       )}
                     </div>
-                    {!tabbed && notesToggle}
+                    {notesToggle}
                   </div>
                 ) : canWrite ? (
                   // ui-placement-ok: empty-state click-to-edit trigger for task notes
@@ -3686,6 +3693,21 @@ export function TaskDetailView({
           />
         </div>
 
+        {unlinkAgent && (
+          <Dialog open onClose={() => setUnlinkRef(undefined)} title={t("tasks-core.agent_unbind_prompt")}
+            footer={<div className="flex justify-end gap-2">
+              {/* ui-placement-ok: dismiss the unlink confirmation */}
+              <Button tone="secondary" onClick={() => setUnlinkRef(undefined)}>{t("tasks-core.cancel")}</Button>
+              {/* ui-placement-ok: confirm unlinking this task's Agent */}
+              <Button tone="danger" testId="task-confirm-unlink" busy={busyAction === `ub:${unlinkRef}`}
+                onClick={() => void unlink(unlinkAgent)}>{t("tasks-core.agent_unbind")}</Button>
+            </div>}>
+            <p className="text-meta text-ink-2 [overflow-wrap:anywhere]">
+              {unlinkAgent.title?.trim() || agentLookup(unlinkAgent.machine_id, unlinkAgent.session_id)?.title || t("todo-timeline.agent")}
+            </p>
+          </Dialog>
+        )}
+
         {/* Confirmation Dialog for permanent deletion (never window.confirm) */}
         <Dialog
           open={deleteDialogOpen}
@@ -3712,4 +3734,30 @@ export function TaskDetailView({
     </TaskDetailHeaderContext.Provider>
   );
   return withPanes(detailNode);
+}
+
+// TaskCoveredByBanner renders the #31238 forward covered-by relation on the Core task detail. It reads the live
+// todo list for the target title; the server also projects covered_by_title when available.
+function TaskCoveredByBanner({ taskId, manager, onOpen }: { taskId: string; manager?: string; onOpen: (id: string) => void }) {
+  const todos = useStore((s) => s.todos);
+  const todo = todos.find((item) => item.id === taskId);
+  const targetId = todo?.covered_by;
+  if (!targetId) return null;
+  const target = todos.find((item) => item.id === targetId);
+  const title = todo?.covered_by_title || target?.title || "";
+  return (
+    <div className="task-detail-wait-banner" data-tone="info" data-testid="task-detail-covered-by">
+      <Icon name="link" size={14} stroke={2.2} className="task-detail-wait-icon" />
+      <span className="min-w-0 flex-1 font-medium text-ink [overflow-wrap:anywhere]">
+        {title ? t("todos.covered_by_task_line", { title }) : t("todos.covered_by_other")}
+      </span>
+      <button
+        type="button"
+        className="shrink-0 text-accent-ink underline-offset-2 hover:underline"
+        onClick={() => onOpen(targetId)}
+      >
+        {t("todos.open_covering_todo")}
+      </button>
+    </div>
+  );
 }

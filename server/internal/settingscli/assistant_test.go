@@ -45,6 +45,14 @@ func fixture(t *testing.T, handle http.HandlerFunc) func(...string) (string, err
 	}
 }
 
+func TestConversationPinProjectionsAreReadOnly(t *testing.T) {
+	for _, key := range []string{"conversation_pins_supported", "pinned_conversations"} {
+		if access(key, true) != "read-only" || labGroup(key) != "" {
+			t.Errorf("%s is not a writable preference", key)
+		}
+	}
+}
+
 func TestProtectedSettings(t *testing.T) {
 	run := fixture(t, func(http.ResponseWriter, *http.Request) { t.Error("protected write contacted hub") })
 	for _, key := range strings.Fields(`internal_fleet_autonomy orchestration_policy confirm_autonomous auto_approve_reversible_settings
@@ -98,6 +106,7 @@ func TestSettingsInspectionAndPreview(t *testing.T) {
 func TestSettingsApply(t *testing.T) {
 	for _, tc := range []struct{ args, initial, patch, saved, wantError string }{
 		{"enable labs.work_guide", `"work_guide":false`, `{"expected_work_guide":false,"work_guide":true}`, `{"work_guide":true}`, ""},
+		{"enable labs.rpg_role_icons", `"rpg_role_icons":null`, `{"expected_ui_labs":{"rpg_role_icons":null},"rpg_role_icons":true}`, `{"rpg_role_icons":true}`, ""},
 		{"enable labs.focused_directions", `"focused_directions":null`, `{"expected_ui_labs":{"focused_directions":null},"focused_directions":true}`, `{"focused_directions":true}`, ""},
 		{"unset focused_directions", `"focused_directions":true`, `{"expected_ui_labs":{"focused_directions":true},"focused_directions":null}`, `{"focused_directions":null}`, ""},
 		{"unset focused_directions", `"focused_directions":true`, `{"expected_ui_labs":{"focused_directions":true},"focused_directions":null}`, `{}`, "mismatch"},

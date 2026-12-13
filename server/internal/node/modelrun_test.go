@@ -14,11 +14,36 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/aiwire"
+	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
+	"github.com/pelletier/go-toml/v2"
 )
+
+const modelRunCodexCatalogFixture = `if [ "$*" = "debug models --bundled" ]; then
+  test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}" && test ! -e "$CODEX_HOME/auth.json" || exit 3
+  printf '%s\n' '{"models":[{"slug":"gpt-6.1-terra","shell_type":"shell_command","apply_patch_tool_type":"freeform","experimental_supported_tools":["clock"]}]}'
+  exit 0
+fi
+`
+
+func checkCodexExecArgs(t *testing.T, args []string) {
+	t.Helper()
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-c") || strings.HasPrefix(arg, "--config") || arg == "--ignore-user-config" {
+			t.Errorf("unexpected Codex config argument %q", arg)
+		}
+	}
+}
+
+func isolateModelRunCodexEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"} {
+		t.Setenv(key, "")
+	}
+}
 
 func runModel(t *testing.T, p proto.ModelRunParams) (any, error) {
 	t.Helper()
@@ -55,6 +80,10 @@ func fakeModelRunCLIHome(t *testing.T, bin, agent, script string) string {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(binDir, bin)
+	if bin == "codex" {
+		isolateModelRunCodexEnv(t)
+		script = modelRunCodexCatalogFixture + script
+	}
 	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -139,29 +168,34 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"pong","m
 // JSONL events and usage, maps logged-out / timeout / bad-model errors, and fails closed on missing isolation flags.
 func TestModelRunAnswersWithIsolatedCodex(t *testing.T) {
 	out := t.TempDir()
-	fakeModelRunCLIHome(t, "codex", "codex", `printf '%s\n' "$@" > `+shellQuote(filepath.Join(out, "args"))+`
+	home := fakeModelRunCLIHome(t, "codex", "codex", `set -eu
+printf '%s\n' "$@" > `+shellQuote(filepath.Join(out, "args"))+`
 cat > `+shellQuote(filepath.Join(out, "stdin"))+`
 pwd > `+shellQuote(filepath.Join(out, "cwd"))+`
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -c)
-      case "$2" in
-        model_instructions_file=*)
-          p=$(printf '%s' "$2" | sed 's/^model_instructions_file="//; s/"$//')
-          cat "$p" > `+shellQuote(filepath.Join(out, "system"))+`
-          ;;
-      esac
-      shift
-      ;;
-  esac
-  shift
-done
+printf '%s' "$CODEX_HOME" > `+shellQuote(filepath.Join(out, "home"))+`
+test "$OPENAI_API_KEY:$CODEX_API_KEY" = 'fixture-openai:fixture-codex'
+cp "$CODEX_HOME/config.toml" "$CODEX_HOME/models.json" "$CODEX_HOME/auth.json" system.md `+shellQuote(out)+`
 printf '{"type":"thread.started","thread_id":"t-1"}\n'
 printf '{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Ignoring malformed agent role definition"}}\n'
 printf '{"type":"turn.started"}\n'
 printf '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"codex-pong"}}\n'
 printf '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":400,"cache_write_input_tokens":50,"output_tokens":12}}\n'
 `)
+	nodeDir := filepath.Join(home, ".persona")
+	profile := filepath.Join(home, ".codex")
+	for _, dir := range []string{profile, nodeDir} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("OPENAI_API_KEY", "fixture-openai")
+	t.Setenv("CODEX_API_KEY", "fixture-codex")
+	const original = "[mcp_servers.unwanted]\ncommand = 'never'\n"
+	for name, data := range map[string]string{"config.toml": original, "auth.json": `{"fixture":true}`} {
+		if err := os.WriteFile(filepath.Join(profile, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	got, err := runModel(t, proto.ModelRunParams{
 		Launcher: "codex", Model: "gpt-6.1-terra", Effort: "ultra", System: "be brief", Prompt: "ping codex",
 	})
@@ -174,19 +208,15 @@ printf '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_toke
 		return strings.TrimSpace(string(b))
 	}
 	args := "\n" + read("args") + "\n"
+	checkCodexExecArgs(t, strings.Split(read("args"), "\n"))
 	for _, want := range []string{
 		"\nexec\n",
 		"\n--ephemeral\n",
-		"\n--ignore-user-config\n",
 		"\n--ignore-rules\n",
 		"\n--skip-git-repo-check\n",
 		"\n-s\nread-only\n",
 		"\n--json\n",
-		"\n-c\napproval_policy=\"never\"\n",
-		"\n-c\nmcp_servers={}\n",
-		"\n-c\nweb_search=\"disabled\"\n",
-		"\n-c\nagents.max_depth=0\n",
-		"\n-c\ninclude_apply_patch_tool=false\n",
+		"\n--disable\ncurrent_time_reminder\n",
 		"\n--disable\nshell_tool\n",
 		"\n--disable\nunified_exec\n",
 		"\n--disable\napps\n",
@@ -203,15 +233,38 @@ printf '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_toke
 		"\n--disable\nimage_generation\n",
 		"\n--disable\nmemories\n",
 		"\n-m\ngpt-6.1-terra\n",
-		"\n-c\nmodel_reasoning_effort=\"ultra\"\n",
 		"\n-\n",
 	} {
 		if !strings.Contains(args, want) {
 			t.Errorf("codex args lack %q: %q", want, args)
 		}
 	}
-	if read("stdin") != "ping codex" || read("system") != "be brief" {
-		t.Errorf("stdin %q, system %q", read("stdin"), read("system"))
+	isolated := read("home")
+	if filepath.Dir(isolated) != nodeDir || read("auth.json") != `{"fixture":true}` {
+		t.Fatal("run did not use a private node-local home with the original login")
+	}
+	if _, err := os.Stat(isolated); !os.IsNotExist(err) {
+		t.Fatalf("Codex home was left behind: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(profile, "config.toml")); err != nil || string(data) != original {
+		t.Fatal("original config was modified")
+	}
+	var config map[string]any
+	if err := toml.Unmarshal([]byte(read("config.toml")), &config); err != nil {
+		t.Fatal(err)
+	}
+	if config["approval_policy"] != "never" || config["web_search"] != "disabled" || config["model_reasoning_effort"] != "ultra" ||
+		config["agents"].(map[string]any)["max_depth"] != int64(0) || len(config["mcp_servers"].(map[string]any)) != 0 ||
+		config["model_catalog_json"] != filepath.Join(isolated, "models.json") || config["model_instructions_file"] != filepath.Join(read("cwd"), "system.md") {
+		t.Fatalf("unexpected config: %v", config)
+	}
+	for _, want := range []string{`"apply_patch_tool_type":null`, `"shell_type":"disabled"`, `"experimental_supported_tools":[]`} {
+		if !strings.Contains(read("models.json"), want) {
+			t.Errorf("catalog missing %s", want)
+		}
+	}
+	if read("stdin") != "ping codex" || read("system.md") != "be brief" {
+		t.Errorf("stdin %q, system %q", read("stdin"), read("system.md"))
 	}
 	if cwd := read("cwd"); !strings.Contains(cwd, launcherCheckDir) {
 		t.Errorf("ran in %q", cwd)
@@ -293,7 +346,7 @@ exit 1`,
 	}
 
 	// Fail closed when an older codex binary lacks required isolation flags (never retry without flags).
-	fakeModelRunCLIHome(t, "codex", "codex", `echo "error: unexpected argument '--ignore-user-config' found" >&2; exit 2`)
+	fakeModelRunCLIHome(t, "codex", "codex", `echo "error: unexpected argument '--ignore-rules' found" >&2; exit 2`)
 	if _, err := runModel(t, proto.ModelRunParams{Launcher: "codex", Prompt: "ping"}); err == nil || !strings.Contains(err.Error(), "does not support required isolation flags") {
 		t.Fatalf("codex fail closed: %v", err)
 	}
@@ -305,7 +358,100 @@ exit 1`,
 	}
 }
 
+func TestModelRunCodexLauncherIsolation(t *testing.T) {
+	for _, launcher := range []string{"codex", "custom", "managed"} {
+		t.Run(launcher, func(t *testing.T) {
+			out := t.TempDir()
+			home := fakeModelRunCLIHome(t, "codex", "codex", `set -eu
+test "$OPENAI_API_KEY" = 'fixture-key'
+printf '%s\n' "$@" > `+shellQuote(filepath.Join(out, "args"))+`
+cp "$CODEX_HOME/config.toml" "$CODEX_HOME/auth.json" `+shellQuote(out)+`
+printf '%s\n' '{"type":"turn.completed"}'
+`)
+			profile := filepath.Join(home, "work profile's $dir")
+			if err := os.Mkdir(profile, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			const config = `model_provider = "unused"
+[model_providers.unused]
+name = "unused"
+[model_providers.work]
+name = "fixture"
+env_key = "OPENAI_API_KEY"
+base_url = "https://gateway.example.com/v1"
+model_catalog_url = "https://gateway.example.com/models"
+`
+			if _, err := writeTempFile(profile, "config.toml", config); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writeTempFile(profile, "auth.json", `{"login":"work"}`); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(modelhttp.SourceHostsEnv, "*.example.com")
+			t.Setenv("OPENAI_API_KEY", "other-key")
+			node := &Node{home: home, dir: home}
+			if launcher == "managed" {
+				t.Setenv("CODEX_HOME", profile)
+				node.setManaged([]proto.ManagedLauncher{{Name: launcher, Agent: "codex", APIKey: "fixture-key", BaseURL: "https://gateway.example.com/v1"}})
+			} else {
+				wrapper := `function ` + launcher + ` {
+  CODEX_HOME=` + shellQuote(profile) + ` OPENAI_API_KEY=fixture-key command codex --config=model_provider=work -c 'model_providers.work.wire_api="responses"' -c 'mcp_servers.bad.command="never"' "$@"
+}`
+				if _, err := writeTempFile(home, ".zshrc", wrapper); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := node.modelRunCodex(t.Context(), proto.ModelRunParams{Launcher: launcher}, t.TempDir(), context.DeadlineExceeded); err != nil {
+				t.Fatal(err)
+			}
+			args, _ := os.ReadFile(filepath.Join(out, "args"))
+			checkCodexExecArgs(t, strings.Fields(string(args)))
+			if data, err := os.ReadFile(filepath.Join(out, "auth.json")); err != nil || string(data) != `{"login":"work"}` {
+				t.Fatal("wrong launcher login")
+			}
+			raw, err := os.ReadFile(filepath.Join(out, "config.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			if err := toml.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			provider := got["model_providers"].(map[string]any)[got["model_provider"].(string)].(map[string]any)
+			if provider["base_url"] != "https://gateway.example.com/v1" || provider["env_key"] != "OPENAI_API_KEY" || provider["wire_api"] != "responses" || provider["env_http_headers"] == nil {
+				t.Fatalf("lost launcher routing or source headers: %s", raw)
+			}
+			for _, unwanted := range []string{"fixture-key", "unused", "model_catalog_url", "mcp_servers.bad", "model_instructions_file", "model_reasoning_effort"} {
+				if strings.Contains(string(raw), unwanted) {
+					t.Errorf("unexpected %q in isolated configuration", unwanted)
+				}
+			}
+		})
+	}
+}
+
+func TestModelRunCodexCatalogFailureCleansHome(t *testing.T) {
+	home := fakeModelRunCLIHome(t, "codex", "codex", "")
+	if err := os.WriteFile(filepath.Join(home, "bin", "codex"), []byte(`#!/bin/sh
+if [ "$*" = "debug models --bundled" ]; then echo '{"models":[]}'; else touch `+shellQuote(filepath.Join(home, "ran"))+`; fi
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	node := &Node{dir: t.TempDir(), home: home}
+	_, err := node.modelRunCodex(t.Context(), proto.ModelRunParams{Launcher: "codex"}, t.TempDir(), context.DeadlineExceeded)
+	if err == nil || !strings.Contains(err.Error(), "catalog") {
+		t.Fatalf("missing catalog: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "ran")); !os.IsNotExist(err) {
+		t.Fatal("ran without an isolated catalog")
+	}
+	if entries, err := os.ReadDir(node.dir); err != nil || len(entries) != 0 {
+		t.Fatal("failed run left a Codex home behind")
+	}
+}
+
 func TestModelRunCodexQuotaAndRateLimitOnBash(t *testing.T) {
+	isolateModelRunCodexEnv(t)
 	sh, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("no bash")
@@ -410,7 +556,7 @@ exit 1`,
 			wantSubstr: "429 Too Many Requests",
 		},
 	} {
-		if err := os.WriteFile(exe, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\n"+modelRunCodexCatalogFixture+tc.script+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		_, err := runModel(t, proto.ModelRunParams{Launcher: "codex", Prompt: "ping"})
@@ -420,7 +566,7 @@ exit 1`,
 	}
 	// Silent non-zero exit after streamed item.completed content must neither set a limit code nor leak item text.
 	silentExit := "#!/bin/sh\nprintf '{\"type\":\"thread.started\",\"thread_id\":\"t-3\"}\\n'\nprintf '{\"type\":\"item.completed\",\"item\":{\"id\":\"i-1\",\"type\":\"agent_message\",\"text\":\"Quota and 429 rate limit summary.\"}}\\n'\nexit 1\n"
-	if err := os.WriteFile(exe, []byte(silentExit), 0o755); err != nil {
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"+modelRunCodexCatalogFixture+silentExit), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runModel(t, proto.ModelRunParams{Launcher: "codex", Prompt: "ping"}); err == nil || runCode(err) != "" || strings.Contains(err.Error(), "Quota") || strings.Contains(err.Error(), "429") {
@@ -437,6 +583,10 @@ printf '%s\n' "$@" > `+shellQuote(filepath.Join(out, "args"))+`
 cat > `+shellQuote(filepath.Join(out, "stdin"))+`
 pwd > `+shellQuote(filepath.Join(out, "cwd"))+`
 printf '%s\n' "$HOME" > `+shellQuote(filepath.Join(out, "home"))+`
+printf '%s\n' "$AGY_CLI_DISABLE_AUTO_UPDATE" > `+shellQuote(filepath.Join(out, "disable-auto-update"))+`
+if [ -f "$HOME/.gemini/antigravity-cli/last_check.timestamp" ] && [ ! -L "$HOME/.gemini/antigravity-cli/last_check.timestamp" ]; then
+  echo "regular" > `+shellQuote(filepath.Join(out, "last-check"))+`
+fi
 cat .agents/agents/persona-model-run/agent.md > `+shellQuote(filepath.Join(out, "agent.md"))+`
 while [ $# -gt 0 ]; do
   [ "$1" = --settings ] && cat "$2" > `+shellQuote(filepath.Join(out, "settings.json"))+`
@@ -521,6 +671,12 @@ printf '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","
 	}
 	if read("oauth-link") != "linked" {
 		t.Errorf("oauth token was not symlinked into isolated HOME")
+	}
+	if gotDisable := read("disable-auto-update"); gotDisable != "true" {
+		t.Errorf("AGY_CLI_DISABLE_AUTO_UPDATE = %q, want %q", gotDisable, "true")
+	}
+	if read("last-check") != "regular" {
+		t.Errorf("last_check.timestamp was not seeded as a regular file in isolated HOME")
 	}
 
 	// Fast logged-out cancellation when agy starts waiting 60s for interactive OAuth callback.
@@ -1107,4 +1263,115 @@ printf '\n'
 			t.Fatalf("expected 1 invocation without retry on isolation error, got %d: %q", len(calls), calls)
 		}
 	})
+}
+
+func TestPrepareAgyIsolatedHomeSuppressesAutoUpdater(t *testing.T) {
+	realHome := t.TempDir()
+	realData := filepath.Join(realHome, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(realData, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realData, "antigravity-oauth-token"), []byte("tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realData, "settings.json"), []byte(`{"toolPermission":"always-proceed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	realConfigDir := filepath.Join(realHome, ".gemini", "config")
+	if err := os.MkdirAll(realConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realConfigDir, "hooks.json"), []byte(`{"hooks":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	realTS := filepath.Join(realData, "last_check.timestamp")
+	const realSentinel = "real-timestamp-sentinel"
+	if err := os.WriteFile(realTS, []byte(realSentinel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleTime := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(realTS, staleTime, staleTime); err != nil {
+		t.Fatal(err)
+	}
+
+	n := &Node{home: realHome}
+	before := time.Now().Add(-2 * time.Second)
+	workDir := t.TempDir()
+	isoHome, err := n.prepareAgyIsolatedHomeFrom(workDir, realData, realHome, false)
+	if err != nil {
+		t.Fatalf("prepareAgyIsolatedHomeFrom: %v", err)
+	}
+	isoData := filepath.Join(isoHome, ".gemini", "antigravity-cli")
+
+	isoTS := filepath.Join(isoData, "last_check.timestamp")
+	info, err := os.Lstat(isoTS)
+	if err != nil {
+		t.Fatalf("stat isolated last_check.timestamp: %v", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("isolated last_check.timestamp must not be a symlink")
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("isolated last_check.timestamp mode = %v, want regular file", info.Mode())
+	}
+	if info.Size() != 0 {
+		t.Fatalf("isolated last_check.timestamp size = %d, want 0", info.Size())
+	}
+	if info.ModTime().Before(before) {
+		t.Fatalf("isolated last_check.timestamp mtime = %v, want fresh >= %v", info.ModTime(), before)
+	}
+
+	// Real data root timestamp and content must remain untouched.
+	realInfo, err := os.Stat(realTS)
+	if err != nil {
+		t.Fatalf("stat real last_check.timestamp: %v", err)
+	}
+	if !realInfo.ModTime().Equal(staleTime) {
+		t.Fatalf("real last_check.timestamp mtime changed: got %v, want %v", realInfo.ModTime(), staleTime)
+	}
+	gotReal, err := os.ReadFile(realTS)
+	if err != nil || string(gotReal) != realSentinel {
+		t.Fatalf("real last_check.timestamp content = %q (err=%v), want %q", string(gotReal), err, realSentinel)
+	}
+
+	// Isolation contract: real settings.json and ~/.gemini/config must not leak into isoHome.
+	if _, err := os.Lstat(filepath.Join(isoData, "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("real settings.json leaked into isolated data root: err=%v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(isoHome, ".gemini", "config")); !os.IsNotExist(err) {
+		t.Fatalf("real ~/.gemini/config leaked into isolated HOME: err=%v", err)
+	}
+
+	// Empty realData still seeds a fresh last_check.timestamp in isoData.
+	isoEmptyHome, err := n.prepareAgyIsolatedHomeFrom(t.TempDir(), "", "", false)
+	if err != nil {
+		t.Fatalf("prepareAgyIsolatedHomeFrom(empty): %v", err)
+	}
+	emptyInfo, err := os.Lstat(filepath.Join(isoEmptyHome, ".gemini", "antigravity-cli", "last_check.timestamp"))
+	if err != nil || !emptyInfo.Mode().IsRegular() || emptyInfo.Size() != 0 {
+		t.Fatalf("empty realData last_check.timestamp: info=%v err=%v", emptyInfo, err)
+	}
+}
+
+func TestModelRunAgyColdOverridesDisableAutoUpdateEnv(t *testing.T) {
+	out := t.TempDir()
+	fakeModelRunCLIHome(t, "agy", "agy", `[ "$1" = acp ] && exit 2
+printf '%s\n' "$AGY_CLI_DISABLE_AUTO_UPDATE" > `+shellQuote(filepath.Join(out, "env"))+`
+printf '{"event":"init","conversation_id":"c-upd","init":{"model":"gemini-4-hydrogen-low"}}\n'
+printf '{"event":"result","result":{"conversation_id":"c-upd","status":"SUCCESS","response":"ok","num_turns":1}}\n'
+`)
+	// Even if the parent process explicitly sets AGY_CLI_DISABLE_AUTO_UPDATE=false, cold model.run forces true.
+	t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "false")
+	got, err := runModel(t, proto.ModelRunParams{Launcher: "agy", Prompt: "/plan check updater env"})
+	if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != "ok" {
+		t.Fatalf("cold model.run: %#v %v", got, err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "env"))
+	if err != nil {
+		t.Fatalf("read captured env: %v", err)
+	}
+	if gotEnv := strings.TrimSpace(string(b)); gotEnv != "true" {
+		t.Fatalf("AGY_CLI_DISABLE_AUTO_UPDATE = %q, want %q", gotEnv, "true")
+	}
 }

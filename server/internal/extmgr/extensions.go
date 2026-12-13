@@ -162,6 +162,7 @@ type hubExtension struct {
 	contributions    map[string][]extension.ExportedContribution
 	invalid          invalidations
 	modelChannel     modelChannelDebouncer
+	memChangedWarned atomic.Bool
 	webBundleActions checkLimiter
 	reviewTickets    sync.Map
 
@@ -253,6 +254,8 @@ type extensions struct {
 	runtimeLocks map[string]*runtimeApplyLock
 	// messaging coalesces the messaging sources' changes before they reach the apps (extension_messaging.go).
 	messaging messagingChanges
+	// memory tracks per-source memory.changed invalidations and targeted single-source refreshes (memory_sources.go).
+	memory memorySourcesTracker
 	// dropLogs folds repeated contribution-mismatch drop lines per (extension, gate, target)
 	// (drop_log_ratelimit.go); it only aggregates log output, the drop gates themselves are unchanged.
 	dropLogs dropLogLimiter
@@ -483,7 +486,6 @@ func (ps *extensions) summaryView(ctx context.Context, p *extension.Extension) E
 	if ps.h != nil {
 		ps.speechProviderView(ctx, p, &v)
 		ps.voiceView(ctx, p, &v)    // runs, but no conversation starts without an upstream (voice_extension.go)
-		ps.volcView(ctx, p, &v)     // runs, but nothing transcribes or reads aloud without a key (volc_extension.go)
 		ps.imessageView(ctx, p, &v) // no connector until its one Mac is picked (imessage_extension.go)
 	}
 	if m.NodeProgram() != nil {
@@ -658,7 +660,6 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 		}
 	}
 	h.addVoiceExtension(ctx, reg, store) // `personad voice`, taking hub.json's entry of it over (voice_extension.go)
-	h.addVolcExtension(ctx, reg, store)  // `personad volc`, off until the owner turns it on (volc_extension.go)
 	// The rows of a module an installed extension may supply wait unread while nothing may serve them: a built-in's
 	// row on a build without it, or any row of a module the modules setting switched off (module_providers.go).
 	for _, m := range modapi.ExtensionModules() {
@@ -745,7 +746,7 @@ func (ps *extensions) changed(c extension.Change) {
 		}
 		ps.h.webBundleInstallationChanged(ctx, c.ID, prune)
 	}
-	memorySourcesChanged()                                               // the memory sources are read again at the next assembly (memory_sources.go)
+	ps.memorySourcesConfigChanged(c)                                     // the memory sources are read again at the next assembly (memory_sources.go)
 	go ps.refreshLeaseReadiness(ps.runtimeContext(context.Background())) // read the readiness again off the lease round's path
 	if ps.h != nil && ps.h.opts.TranscriptionChanged != nil {
 		defer ps.h.opts.TranscriptionChanged()
@@ -1673,6 +1674,10 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		}
 		if event == extwire.EventModelChannelChanged {
 			ps.modelChannelChangedEvent(hp, p, params)
+			return
+		}
+		if event == extwire.EventMemoryChanged {
+			ps.memoryChanged(hp, p, params)
 			return
 		}
 		if rest, ok := strings.CutPrefix(event, serve.Namespace+"."); ok {

@@ -65,7 +65,8 @@ import { MentionDraftChips, MentionHistorySources } from './MentionReferences';
 import { MentionMenuOverlay } from './MentionMenuOverlay';
 import { computeContextUsage } from '../core/ContextUsage';
 import type { UnifiedContextUsage } from '../core/ContextUsage';
-import { ContextUsagePill } from './ContextUsageGauge';
+import { ContextUsagePill, contextLocations } from './ContextUsageGauge';
+import type { ContextLine } from './ContextUsageGauge';
 import { InPlaceEditBubble } from './InPlaceEditBubble';
 import {
   classifyClaudeTakeoverError,
@@ -128,6 +129,8 @@ import { Disclosure, DisclosureChevron } from './Disclosure';
 import { InlinePasteOffer, resolveInlinePasteOffer } from '../core/ComposerPastePrompt';
 import { clipboardOfferWatcher, NativeClipboardOfferWatcher } from '../platform/NativeClipboardOffer';
 import { refusalDividerReason } from '../core/ModelFallback';
+import { ReplyModelLabel } from './ReplyModelLabel';
+import { contextMeter } from '../core/ModelDisplay';
 import { ReplyCostSheet } from './ReplyCostSheet';
 import { ConversationComposerPasteSlot } from './ConversationComposerPasteSlot';
 import { ConversationSpaceCategoriesStrip } from './ConversationSpaceCategoriesStrip';
@@ -3146,7 +3149,8 @@ export struct Conversation {
         if (meta) candidates[i].refusalFallback = meta;
       }
     }
-    const marks = markModelChanges(candidates);
+    // Ordinary switches are attributed to the next reply, never to a separate timeline row.
+    const marks = markModelChanges(candidates).filter((point: ModelChangePoint) => point.hasRefusal);
     if (!marks.length) return lines;
     const mergedNoticeIds = new Set<string>();
     for (let m = 0; m < marks.length; m++) {
@@ -4092,6 +4096,19 @@ export struct Conversation {
         .accessibilityText(this.timeHint(message)).onClick(() => this.toggleMessageTime(message)).id('chat.attachmentTime.' + message.id)
     }
   }
+  @Computed get replySession(): JsonObject | undefined {
+    if (this.viewingHistory || !this.model.connected) return undefined;
+    return this.model.revisionSessionRow().data() as Object as JsonObject;
+  }
+
+  @Builder replyAttribution(entry: RepeatItem<ConversationLine>) {
+    // Repeat retains a row while an earlier page or a live update can replace its message.
+    if (entry.item.message!.replySource && entry.item.message!.ownerTarget === this.model.target()) {
+      ReplyModelLabel({ source: entry.item.message!.replySource!, identity: entry.item.message!.id,
+        session: entry.item.message!.historical ? undefined : this.replySession })
+    }
+  }
+
   @Builder workBody(entry: RepeatItem<ConversationLine>) {
     ConversationWork({ work: entry.item.message!.work!, ownerTarget: entry.item.message!.ownerTarget,
           beautifulStyle: this.model.style === 'beautiful',
@@ -4107,6 +4124,7 @@ export struct Conversation {
             } else this.closedSoloGroups = this.closedSoloGroups.concat([message.id]);
           },
           onLoad: () => { if (this.active) this.model.expandWork(entry.item.message!); } })
+    if (!entry.item.joinsNext && entry.item.message!.replySource) this.replyAttribution(entry)
   }
   private canUseCollaboration(message: ChatMessage | undefined): boolean {
     return this.sendCurrent() && message?.ownerTarget === this.model.target() && this.model.chatCollaborationRolesEnabled();
@@ -4959,6 +4977,10 @@ export struct Conversation {
           .accessibilityText(tr('starred_badge')).id('chat.starred.badge.' + (entry.item.message!.itemId || entry.item.message!.id))
       }
       if (entry.item.message!.role === 'user' && entry.item.message!.at > 0) this.messageTime(entry.item.message!)
+      if (entry.item.message!.role === 'assistant' && entry.item.message!.replySource &&
+        !hidesBotmuxSentinel(entry.item.message!.text, entry.item.message!.role, this.model.botmuxDisplayMode)) {
+        this.replyAttribution(entry)
+      }
       if (!hidesBotmuxSentinel(entry.item.message!.text, entry.item.message!.role, this.model.botmuxDisplayMode) &&
         (this.messageFooterIDs(entry.item.message!).length > 0 ||
           this.isTranslationCandidate(entry.item.message!) && this.messagePlacements.visibility.get('core/message.translate') !== 'hidden')) {
@@ -5195,7 +5217,20 @@ export struct Conversation {
 
   @Computed get sessionDiagnostics(): SessionContextDiagnostic | null {
     const source = this.liveSelectedRow();
-    return source ? extractSessionContextDiagnostic(source.data()) : null;
+    if (!source || Wire.bool(source.data(), 'usage_unknown')) return null;
+    const result = extractSessionContextDiagnostic(source.data());
+    // The composer already owns the context meter. Preserve cache diagnostics without repeating its counts.
+    if (!result || this.viewingHistory) return result;
+    return result.cacheHitPercent !== null || result.cacheExpired ? result : null;
+  }
+
+  private sessionDiagnosticText(): string {
+    const data = this.sessionDiagnostics;
+    if (!data) return '';
+    const context = this.viewingHistory ? contextMeter(data.contextTokens, data.contextWindow, tr) : '';
+    const cache = data.cacheHitPercent !== null ? tr('context_cache_hit').replace('{rate}', String(data.cacheHitPercent)) :
+      (data.cacheExpired ? tr('context_cache_expired') : '');
+    return [context, cache].filter((part: string) => !!part).join(' · ');
   }
 
   private diagnosticLines(): DiagnosticLineLike[] {
@@ -5342,7 +5377,7 @@ export struct Conversation {
       if (this.sessionDiagnostics !== null || this.userTurnCount >= 2 || (this.handoffComputer && !this.viewingHistory)) {
         Row({ space: Tokens.spaceS }) {
           if (this.sessionDiagnostics !== null) {
-            Text(this.sessionDiagnostics?.compactLabel ?? '')
+            Text(this.sessionDiagnosticText())
               .fontSize(Tokens.typeSize('label', this.environment.isCompactSlab)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
               .fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Medium)
               .fontColor(this.sessionDiagnostics?.tier === 'danger' ? Colors.danger : this.sessionDiagnostics?.tier === 'warn' ? Colors.working : Colors.secondary)
@@ -6187,6 +6222,13 @@ export struct Conversation {
     const session = this.model.sessions.find((item: ResourceRow) => item.machine === row.machine && (item.session || item.id) === row.session);
     return session ? computeContextUsage(session.data() as Object as JsonObject) : null;
   }
+  @Computed get contextWithoutWindow(): string {
+    if (this.unifiedContextUsage) return '';
+    const row = this.model.selected;
+    const data = row.data(), session = this.model.revisionSessionRow().data();
+    if (Wire.bool(data, 'usage_unknown') || Wire.bool(session, 'usage_unknown')) return '';
+    return contextMeter(Wire.number(data, 'context_tokens') || Wire.number(session, 'context_tokens'), 0, tr);
+  }
   @Builder identityOptions() {
     Row({space:Tokens.fine}) {
       if (this.sessionIdentity.effort) Text(this.sessionIdentity.effort).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
@@ -6212,15 +6254,20 @@ export struct Conversation {
           .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
       } else { Blank().layoutWeight(1) }
       if (this.sessionIdentity.effort || this.sessionIdentity.speed) this.identityOptions()
-      if (this.unifiedContextUsage !== null) ContextUsagePill({
-        usage: this.unifiedContextUsage,
-        language: this.displayLanguage(),
-        reduceMotion: this.environment.reduceMotion
-      })
+      if (this.unifiedContextUsage || this.contextWithoutWindow) {
+        ContextUsagePill({
+          model: this.model, active: this.active && !this.viewingHistory, usage: this.unifiedContextUsage,
+          fallback: this.contextWithoutWindow, language: this.displayLanguage(), reduceMotion: this.environment.reduceMotion,
+          onLocations: (): Map<string, string> => contextLocations(this.model, this.lines.map((line: ConversationLine): ContextLine => {
+            return { id: line.id, message: line.message, workBatch: line.workBatch };
+          }), this.hiddenProcessAnchors),
+          onLocate: (id: string): void => this.jumpToCardLine(id)
+        })
+      }
     }.width('100%').alignItems(VerticalAlign.Center).padding({left:Tokens.gap,right:Tokens.gap})
-      .accessibilityGroup(this.unifiedContextUsage === null).accessibilityText([this.sessionIdentity.agent, this.sessionIdentity.model,
+      .accessibilityGroup(this.unifiedContextUsage === null && !this.contextWithoutWindow).accessibilityText([this.sessionIdentity.agent, this.sessionIdentity.model,
         this.sessionIdentity.effort ? tr('effort') + ' ' + this.sessionIdentity.effort : '',
-        this.sessionIdentity.speed ? tr('composer_speed') + ' ' + this.sessionIdentity.speed : ''].filter(s => !!s).join(', '))
+        this.sessionIdentity.speed ? tr('composer_speed') + ' ' + this.sessionIdentity.speed : '', this.contextWithoutWindow].filter(s => !!s).join(', '))
       .id('chat.composer.identity')
   }
 
@@ -6709,7 +6756,7 @@ export struct Conversation {
             }
           })
         }
-        if (!this.viewingHistory && (this.unifiedContextUsage !== null || (this.model.canCompose() && this.sessionIdentity.agent))) this.composerIdentity()
+        if (!this.viewingHistory && (this.unifiedContextUsage !== null || !!this.contextWithoutWindow || (this.model.canCompose() && this.sessionIdentity.agent))) this.composerIdentity()
         if (this.viewingHistory) {
           this.branchReadOnlyComposer()
         } else if (this.model.canCompose() && !this.model.decision) {

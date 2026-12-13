@@ -1,6 +1,6 @@
 # Phone data tools
 
-`apple/Persona/PhoneTools/`: wraps iPhone capabilities as MCP tools so Claude on a computer can operate phone data. Toggles and authorization are under Settings › Connectors › This iPhone (called "Phone data" before 2026-11-01).
+`apple/Persona/PhoneTools/`: wraps iPhone capabilities as MCP tools so Claude on a computer can operate phone data. Toggles and authorization are under Settings › Devices & Persona Server › This iPhone (called "Phone data" before 2026-11-01).
 
 Route: Claude calls a `phone_*` tool → `personad mcp` → node.sock → hub → an online device (iPhone, Android, or Mac, WebSocket `tool_call`; which one: "Which device takes a call" below) →
 the app queries/writes locally → `tool_result` returns along the same route.
@@ -90,7 +90,7 @@ lost flag no longer drops them silently (#18121).
 
 The table above is for iOS (Mac uses the same code). **Android** uses `PhoneToolRegistry.kt` in `android/platform/phonetools/`, also with `all`, `enabledSpecs()`, and `call(…)`; all calls pass through this single gate:
 
-- **Toggles** are under Settings › Phone data (Android has no "Connectors" group), one per data source (contacts / calendar / location / health / photos / clipboard / device information / notifications / calls, no reminders). All default to off and are stored separately per pairing (`PhoneToolSettings`).
+- **Toggles** are on the Phone data page, opened from Settings › Integrations & Extensions › **This phone** (the Settings home lists both Phone data and Connectors only in search), one per data source (contacts / calendar / location / health / photos / clipboard / device information / notifications / calls, no reminders). All default to off and are stored separately per pairing (`PhoneToolSettings`).
 - **Foreground restrictions** are declared in the tool catalog: `PhoneToolCatalog.kt` marks `phone_location_current`, the two clipboard tools and `phone_call_start` with `foreground = true`. When the app is not in the foreground, `enabledSpecs()` omits them and calls are rejected, telling the model to ask the user to open Persona and retry. Moving to the background before execution also interrupts the call.
   - **iOS** has the same rule for the two clipboard tools (#4192): iOS gives an app in the background no clipboard, so a write
     woken by a silent push was dropped while the tool answered ok, and a read came back empty. `ClipboardTool` refuses both
@@ -102,7 +102,7 @@ The table above is for iOS (Mac uses the same code). **Android** uses `PhoneTool
 - **Hub registration** is handled by `PhoneToolsRuntime.kt`: send `register_phone` after connecting. When toggles, foreground/background state, or the persistent service change (permissions are also rechecked on every return to the foreground), recalculate `enabledSpecs()` and resend only if it changed. Send an empty list on disconnect or unpairing. Tools are offered only while the app is in the foreground or the persistent service is enabled; with neither, none are offered.
 - Before execution, check toggles, permissions, foreground state, and online status in order; writes requiring confirmation (calendar and contact changes, and calls) recheck after the user taps Allow. Duplicate delivery of the same `call_id` returns the previous result without executing again.
 
-See `docs/android/android.md` ("App shell and direct page navigation," the Settings › Phone data item; "Phone data tools aligned with iOS (2026-11-02)") and `android/platform/phonetools/README.md` for wiring and details.
+See `docs/android/android.md` ("App shell and direct page entry," the Integrations & Extensions › This phone item; "Phone data tools: iOS parity (2026-11-02)") and `android/platform/phonetools/README.md` for wiring and details.
 
 ## Tool catalog
 
@@ -165,7 +165,7 @@ Coordinates are WGS-84 everywhere, mainland China included: Core Location, MapKi
 
 ### Reminders imported as to-dos (#4009)
 
-Under Settings › Phone data, once Reminders is on, **Import into To-dos** (off by default) sends the incomplete
+Under Settings › Devices & Persona Server › This iPhone, once Reminders is on, **Import into To-dos** (off by default) sends the incomplete
 reminders of the lists the user leaves on (all of them at first) to the hub, which makes to-dos of them, one way
 (`RemindersImport`, `RemindersImporter`; `docs/assistant/todos.md`, "Imported from Reminders"). It runs on launch, on
 return to the foreground and when the Reminders database changes while the app is in front, and sends nothing when the
@@ -526,7 +526,7 @@ push-woken read usually fails. With Always it works (#13200, `apple/Persona/Phon
   nothing records where the user goes, then Allow and Not Now. Only Allow calls `requestAlwaysAuthorization()`, and iOS
   shows its own Keep Only While Using / Change to Always Allow, once ever. Nothing asks at launch, and a first use still
   asks for When In Use (no provisional Always, whose second dialog iOS times).
-- **Settings › Connectors › This iPhone**, under Location while it is on: "Only while Persona is open" with **Allow
+- **Settings › Devices & Persona Server › This iPhone**, under Location while it is on: "Only while Persona is open" with **Allow
   Always** while iOS can still ask, **Open Settings** after; "Also when Persona isn't open" with **Open Settings**. Not
   asked yet and refused show no line: the switch says those, as for every source. No new switch.
 - **The Always session**: from iOS 18 Always is effective only while the app holds `CLServiceSession(authorization:
