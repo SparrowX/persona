@@ -14,6 +14,7 @@ import { stateName } from "../lib/state-labels";
 import { useStore } from "../lib/store";
 import type { Session } from "../lib/types";
 import { cx } from "../ui/atoms";
+import { useRpgRoleIcons } from "../ui/RpgRoleIcon";
 import { StatusMark } from "../ui/StatusMark";
 import type { GoFn, RegFn } from "./SidebarParts";
 import { SidebarFooterLink } from "./SidebarRows";
@@ -44,6 +45,7 @@ const SidebarDirectionFiled = memo(function SidebarDirectionFiled({
   go,
 }: SidebarDirectionFiledProps) {
   const conversations = useStore((s) => s.assistant?.conversations ?? NO_CONVERSATIONS);
+  const rpgIcons = useRpgRoleIcons();
   const liveByKey = useMemo(
     () => new Map(agentSessions.map((s) => [`${s.machine_id}/${s.session_id}`, s])),
     [agentSessions],
@@ -82,6 +84,7 @@ const SidebarDirectionFiled = memo(function SidebarDirectionFiled({
                 aria-label={word ? `${title}, ${word}` : title}
                 className="relative z-10 flex min-h-[var(--sidebar-row)] items-center gap-2 rounded-control py-1 sidebar-branch-start sidebar-direction-end text-tree-row text-ink transition-colors focus-visible:outline-2 focus-visible:outline-accent"
               >
+                {rpgIcons && <rpgIcons.RpgRoleIcon role={rpgIcons.sessionRpgRole(live)} size={18} />}
                 <StatusMark state={standing.dot} size="sm" label={false} />
                 <span className="min-w-0 flex-1 truncate">{title}</span>
                 {word && (
@@ -110,14 +113,18 @@ const SidebarDirectionFiled = memo(function SidebarDirectionFiled({
   );
 });
 
-export default function SidebarDirectionContents({ node, mode, agentSessions, showDetailLink, showDirectionDetails = true, reg, hover, go, onNavigate }: Pick<SidebarDirectionFiledProps, "agentSessions" | "reg" | "hover" | "go"> & { node: Direction; mode: "pinned" | "main" | "conversation"; showDetailLink: boolean; showDirectionDetails?: boolean; onNavigate?: () => void }) {
+export default function SidebarDirectionContents({ node, mode, agentSessions, showDetailLink, showDirectionDetails = true, isHiddenFiledSession, reg, hover, go, onNavigate }: Pick<SidebarDirectionFiledProps, "agentSessions" | "reg" | "hover" | "go"> & { node: Direction; mode: "pinned" | "main" | "conversation"; showDetailLink: boolean; showDirectionDetails?: boolean; isHiddenFiledSession?: (filed: Pick<DirectionFiledSession, "machine_id" | "session_id" | "assistant">) => boolean; onNavigate?: () => void }) {
+  const visibleSessions = useMemo(() => {
+    const list = node.sessions ?? [];
+    return isHiddenFiledSession ? list.filter((s) => !isHiddenFiledSession(s)) : list;
+  }, [node.sessions, isHiddenFiledSession]);
   const { todos, direct } = useMemo(() => {
     const sessions = new Map(agentSessions.map((s) => [`${s.machine_id}/${s.session_id}`, s]));
     const placed = new Set<string>();
     const todos = (node.tasks ?? []).map((td) => directionTaskNode(td, sessions, placed, { keyPrefix: "direction:task:", folded: true, standIns: true }));
-    const direct = mode === "pinned" ? [] : directionAgentNodes(orderFiledSessions(node.sessions ?? []), sessions, placed, true);
+    const direct = mode === "pinned" ? [] : directionAgentNodes(orderFiledSessions(visibleSessions), sessions, placed, true);
     return { todos, direct };
-  }, [agentSessions, mode, node.sessions, node.tasks]);
+  }, [agentSessions, mode, node.tasks, visibleSessions]);
   const row = { keyPrefix: `d:${node.id}:`, reg, hover, go };
   return <>
     {todos.map((td) => mode === "conversation" && td.sessions.length === 1 && td.todoId ? (
@@ -126,6 +133,6 @@ export default function SidebarDirectionContents({ node, mode, agentSessions, sh
       <TreeTodoRows key={td.key} td={td} alignDirectionEnd={mode === "pinned"} activeKey="" onNavigate={onNavigate} {...row} />
     ))}
     {direct.map(({ key, session }) => <ConversationAgentRow key={key} session={session} {...row} />)}
-    {showDetailLink && <SidebarDirectionFiled directionId={node.id} hasTasks={todos.length > 0} showDirectionDetails={showDirectionDetails} sessions={node.sessions ?? []} agentSessions={agentSessions} reg={reg} hover={hover} go={go} />}
+    {showDetailLink && <SidebarDirectionFiled directionId={node.id} hasTasks={todos.length > 0} showDirectionDetails={showDirectionDetails} sessions={visibleSessions} agentSessions={agentSessions} reg={reg} hover={hover} go={go} />}
   </>;
 }

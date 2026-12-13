@@ -2295,7 +2295,7 @@ The way out is a shorter data directory (`PERSONA_HOME`) or manager directory (`
 
 **Linux**: `bwrap` (bubblewrap) + `systemd-run --user --scope` (`server/internal/extension/sandbox`):
 
-- New user, PID, network, IPC and UTS namespaces; system directories (`/usr`, `/bin`, `/lib*`, `/etc`, `/opt`) are read-only, the sandbox's own root is read-only too, `/tmp` is a private empty directory, and **the home directory is invisible** (its path can't be written to either);
+- New user, PID, network, IPC and UTS namespaces; system directories (`/usr`, `/bin`, `/lib*`, `/etc`, `/opt`) are read-only (one that is a symbolic link is bound only when it points into another system directory, as merged-usr's `/bin -> usr/bin` does; a link elsewhere, such as `/opt -> /data` on a data disk that also holds home directories, is left out and the hub logs it once, #31217), the sandbox's own root is read-only too, `/tmp` is a private empty directory, and **the home directory is invisible** (its path can't be written to either);
   the package directory is read-only, while its own data directory (`PERSONA_EXTENSION_DATA`, also `HOME`) and run directory (`~/.persona/extensions/run/<id>/`: its HTTP socket, the proxy socket, and with `agent_runtimes` the socket that leads to the node's `runtime.sock`) are writable.
 - The network namespace has only loopback: the sandbox's first process is `personad __sandbox-run` (personad mounted read-only at `/run/persona/personad`), which forwards `127.0.0.1:3128` on the sandbox's own loopback to the proxy's
   unix socket, then runs the extension's program (stdin / stdout / stderr as-is, signals forwarded, exit code passed through). So any language's HTTP client works as long as it honors `HTTP(S)_PROXY` (Node's native `fetch` and `WebSocket` through `NODE_USE_ENV_PROXY`, set by the hub), with no SDK changes; only to reach local services on the hub machine you write `host.persona.internal`, not a loopback address ("Egress" above).
@@ -3006,6 +3006,13 @@ Postgres retains the complete envelope and payload string, not a regenerated ind
 Release integration fixes the official key id at `3cce0f471911a1cf` and the final source address at `https://github.com/nwverse/persona-extensions`. Embedding signatures does not rotate that key. Publishing private keys stay outside repository files, logs and tests and are available only to the signing step. Repository cutover, package publication and visibility changes are separate release gates; a passing fixture is not final-key or production verification.
 
 ### Private market keys
+
+`Record.VerifiedProvenance` and `Preview.VerifiedProvenance` check the package's verified signer against the
+current marketplace record. Only the compiled-in pin at the official source yields `official_signed`. A private
+signer must still be trusted (`third_party_signed`), even if a different trusted key now signs the catalog.
+An unverified package from a keyless market, a local upload or a development directory is `unsigned`. A removed
+key or a failed check is invalid, not unsigned. Removing the last key does not let automatic upgrades replace
+signed code with unsigned code. These checks do not change the owner's sandbox settings.
 
 A nonofficial marketplace the owner publishes (a private repository, a site of their own) can be given one or more Ed25519 public keys, at most 8, so that rotation can overlap (`market add --key`, `market key add|remove`, `POST /markets` `keys`, `POST|DELETE /markets/{id}/keys`, or the admin UI's **Signing keys**). They are stored per marketplace in `plugin_markets.trusted_keys` (a JSON array; empty for every marketplace that existed before, so an upgraded manager changes nothing) and shown whole, since they are public.
 
@@ -4053,8 +4060,12 @@ Integrations and catalog cards.
 `launcher` is `{name, base_url, query_id}`: only for `launcher_section`; the extension uses `query_id` to call the hub's `gateway.http` (like `quota.http` in "Usage quota":
 `${launcher_key}` is filled in by the side holding the key, sent only to this gateway, at most 16 requests per call), invalid once drawing is done. Other slots that need to read a launcher's gateway use `gateway.open` ("Usage quota", "Outside the launcher page").
 
-**View**: `{title?, sections: [{title?, footer?, items: [item], more?}], state?, refresh_after?, search?, filter?}`. `state` belongs to the extension (which page, which tab); the app sends it back as-is on the next draw and on button taps, at most 16 KB.
+**View**: `{title?, sections: [{title?, footer?, items: [item], more?}], state?, no_cache?, refresh_after?, search?, filter?}`. `state` belongs to the extension (which page, which tab); the app sends it back as-is on the next draw and on button taps, at most 16 KB.
 `refresh_after`: see "UI slots", "Refresh"; `search`, `filter`, `more`: see "UI version 3" below.
+
+Set `View.no_cache` to `true` on every render or action view that contains sensitive data, even in a plain `row.value`.
+Clients must not persist the snapshot or its `state` in a local cache. Web also removes earlier copies of that extension
+page for the current sign-in. Omit the flag or set it to `false` for normal caching. Older clients may ignore it.
 
 | Item `type` | Fields | Drawn as |
 | --- | --- | --- |
@@ -4122,6 +4133,16 @@ original contribution ID. An extension with only static custom pages can declare
 On Web, a declarative extension page can push its own discovered custom subpage by setting `push.ui` to that
 page's ID. An `extension_page` stays out of the sidebar. Browser Back returns to the previous page, and the
 standard-view button follows the manifest's `fallback_ui`.
+
+Before installation, the owner sees each page's ID, whether it can call the extension, and which actions
+ask for confirmation. The permission digest binds those declarations, not the files. A new privileged page,
+an added action or a weaker confirmation requirement needs approval. Removing actions or requiring stronger
+confirmation does not. Automatic upgrades compare all other permissions against the saved digest, using the
+installed page contracts (or the older format without pages) after checking for expansion.
+
+The sealed page's `ConsentDigest()` covers its ID, tier, allowed actions and effective metadata. Its execution
+`Digest()` still binds the entry, files and privileged backend artifact. Styling and backend fixes can therefore
+rotate a running page without expanding install permissions. Neither digest is itself a grant or revives a revoked one.
 
 The installer verifies and seals the package's declared Web files. The Hub owner starts a restricted Agent
 review before granting access to the current page. Both an exact passing receipt and an active grant are required.
@@ -5361,7 +5382,7 @@ In the `MOCK_EXTENSIONS=1` mock hub, `example-gateway` has a `today` widget (fiv
 ## Personal Agent sources
 
 Each `agent_sources` entry is a personal Agent source on the Agents page (the hub has no sources of its own; all Agents-page sources come from extensions); no app changes needed:
-the endpoints remain `/api/v1/agents*` (`docs/protocol/protocol.md` ("Personal Agents")), session ids are `<contribution id>:<sessionKey>`, grouped and named by `provider`.
+the endpoints remain `/api/v1/agents*` (`docs/protocol/protocol.md` ("Personal Agent source status")), session ids are `<contribution id>:<sessionKey>`, grouped and named by `provider`.
 Used to connect directly to a personal Agent service (e.g. one with real-time push, avoiding the once-a-minute polling used by the Lark gateway).
 
 - **id**: cannot duplicate another extension's. Session ids are `<id>:<sessionKey>`, so keeping the id across upgrades preserves app sessions, unread state and cache. The source appears on the Agents page when the extension is enabled and running, and is removed first on disable, uninstall or upgrade
@@ -6637,15 +6658,11 @@ Example manifest fragment for a local RPC program with an HTTP socket:
   for full devices and the manager-only transcription socket described under “Transcription”. The declaration adds no
   RPC for retrieving secrets or arbitrary recordings, and no new socket permission for Deno source extensions.
 
-**W1-08 handoff (#30994).** Move the existing `volc` manifest, translations and program into a default-off standard registration
-with the same extension ID, contribution IDs, `key`, settings and storage identity. Keep the existing host allowlist. Replace
-only the synthetic `meetings` property with the binding above. Preserve the recording installation pin and test upgrade,
-rollback and official handoff with saved keys. A new named permission requires explicit consent; do not substitute old
-full access or silently grant it. Once the standard registration owns the program, remove `extmgr/volc_extension.go` and
-the special cases in registration, detail, save and Assistant settings. Update setup, integration reads and the separate
-Voice upstream together: keep the existing trusted built-in or verified predecessor check, never trust an ID alone or
-share credentials with arbitrary providers. Remove `builtinext.Volc`, `ProvideVolc` and `VolcSpeech` (seven exports to four).
-The separate Voice recording experience does not move with this contract.
+**Volcengine speech (#30994).** The [Volcengine extension](volcengine-speech.md) uses this contract both as
+`personad volc` and as the standalone `volc` executable. It starts off. A legacy installation must approve
+`speech.provide` before the program can use the existing sealed `key`. Approval preserves preferences, storage identity
+and the `volc/volc` recording pin. The setup offer and the separate built-in Voice upstream recognize only the built-in
+or its verified official successor, never an unrelated provider with the same ID.
 
 ## Built-in voice extension (`personad voice`)
 

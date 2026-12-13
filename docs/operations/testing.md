@@ -679,6 +679,70 @@ binary even when it passes its own `-gcflags`: pass `-ldflags=` on its command l
 value comes from `go env -w`: Go then reads that one. The PR watcher does not pass the switch on: to keep DWARF there,
 give it a `GOFLAGS` with its own `-gcflags` or `-ldflags` (`-ldflags=`, for example).
 
+## Test steps without go test's vet
+
+`go test` runs a subset of `go vet`'s checks on each package it tests (`-vet` in `go help testflag`). It starts when
+the package has compiled, and the package's tests wait for it. For `internal/assistant` that is on the test build's
+critical path. The runs below also run a full `go vet` over the same packages, and no such run passes unless that vet
+passed. There, `scripts/ci/server-shards.py --vetted` adds `-vet=off` to the `go test` commands of those packages:
+the warm, listing and test runs.
+
+Where it applies:
+
+- `scripts/ci/affected.sh`: the affected Go tests. 'Go vet (affected packages, Linux)' vets the same `packages.txt`
+  beside them, and its failure fails the script. The repo-wide guard packages outside `packages.txt` keep go test's
+  vet.
+- `scripts/ci/server.sh` with every lane (no argument, or `all`): the node, managers and other shards. 'Server vet'
+  (`go vet ./...` in `server/`) runs before them in the same run, and its failure ends the run.
+- `scripts/ci/full.sh`: the same three shards, when the server-build lane is in the same run. That lane runs
+  'Server vet', and its failure fails the run. full.sh tells the shard lanes with `PERSONA_CI_SERVER_VETTED=1`.
+
+Where it does not:
+
+- Each hosted server job (`.github/workflows/server-test.yml`) runs one lane, and only the build lane runs
+  'Server vet'. A `full.sh` run without server-build (`PERSONA_CI_FULL_INCLUDE`, `PERSONA_CI_FULL_EXCLUDE`) is the
+  same.
+- The core-only shards and the steps with a build tag (`persona_core_only`, `persona_without_*`, `build-tags.txt`)
+  compile files their tag selects, which the untagged vet has not read. `--race` keeps it for the same reason: the
+  race tag adds the `race_test.go` files.
+- `scripts/check-fast.sh`, `scripts/test/test-server.sh`, the `sdk/go` and sample extension tests, and every other
+  `go test` in the CI scripts.
+
+Nothing is checked less:
+
+- go test's checks are all in `go vet`'s default set, which runs every analyzer `go tool vet help` lists. With Go
+  1.27, go test runs atomic, bools, buildtag, directive, errorsas, ifaceassert, nilfunc, printf, slog, stdversion,
+  stringintconv and tests (`defaultVetFlags` in `cmd/go/internal/test/test.go`).
+- `go vet` checks each package with its test files, as go test does.
+- The assistant root package's shard tags only leave test files out ("Shard tags for the assistant root package's
+  tests" above). In each tag group, every package of the root's test build compiles some of the files it compiles with
+  no tag, and no other package comes in.
+
+Measured on one machine (32 CPUs) with CI's test flags (`scripts/test/go_trimpath.sh --test`), interleaved, each
+build recompiling only the test builds it names, with their dependencies cached:
+
+- `go test -c` of `./internal/assistant` with no tag, the build `go test ./internal/assistant` makes, four builds each
+  way: wall time 40.0-40.6 s became 36.6-37.0 s (mean 40.4 to 36.8 s, 9% less) and user CPU 200-210 s became
+  182-190 s (mean 204 to 186 s, 9% less). Peak memory stayed at 9.8-10.6 GiB. No go test that passes `-vet=off` here
+  makes this build.
+- The same package with each of its six tag groups' tags, two builds each way per group: the builds those make.
+  A shard that tests this package, and `affected.sh` when it does, builds the six groups one after another while it
+  lists their tests. Each group's mean wall time fell by 0.65-1.3 s (4-6%) and its user CPU by 9-11%. Summed over
+  the six groups, the mean wall time went from 127.70 s to 121.55 s (6.15 s, 5% less) and the mean user CPU from
+  629 s to 568 s (10% less). Peak memory stayed at 4.2-5.8 GiB.
+- One `go test -c` of the 352 other packages under `internal/assistant/` that have tests, three builds with vet and
+  four without: user CPU 683-692 s became 636-660 s (mean 688 to 646 s, 6% less). Wall time 29.5-32.2 s became
+  27.4-30.0 s; the two ranges overlap. A fourth build with vet, the first of the series (37.7 s, 813 s user), is left
+  out.
+
+To keep go test's vet, set `PERSONA_GO_TEST_VET=1` (any value but empty or `0`):
+
+```sh
+PERSONA_GO_TEST_VET=1 bash scripts/ci/affected.sh
+PERSONA_GO_TEST_VET=1 bash scripts/ci/server.sh
+PERSONA_GO_TEST_VET=1 bash scripts/ci/full.sh
+```
+
 ## Heavy build slots
 
 Many worktrees share one machine, and xcodebuild, Gradle or a large `go test` started together slow each other down
@@ -1473,7 +1537,7 @@ xcrun simctl launch --terminate-running-process $SIM <bundle id> \
   Run both styles in actual light/dark; `TEST_RUNNER_PERSONA_SHOTS=<directory>` saves images, `TEST_RUNNER_PERSONA_FILE_LINK_APPEARANCE` only names them.
 - Video preview: synthesize 120-second >2 MiB H.264/AAC MP4 (e.g. `ffmpeg -f lavfi -i testsrc2=size=640x360:rate=30 -f lavfi -i sine=frequency=440:sample_rate=44100 -t 120 -c:v libx264 -b:v 3M -g 30 -pix_fmt yuv420p -c:a aac -movflags +faststart /tmp/preview.mp4`); `ffmpeg -i /tmp/preview.mp4 -c copy /tmp/preview-tail.mp4` creates tail-index version. `MOCK_FILES=1 MOCK_VIDEO_FILE=/tmp/preview.mp4`, optionally `MOCK_VIDEO_DELAY=0.01` per 32 KiB network chunk. `GET /mock/video-reads` reports Range starts/ends, bytes sent, active/cancelled; `?reset=1` clears. Mock correctly returns 206, Content-Range, ETag, If-Match 412, never counts a full response as Range success.
   `VideoFileUITests` checks chat-file open/close/reopen in same process; `TEST_RUNNER_PERSONA_VIDEO_HUB` dedicated mock. Switch actual `xcrun simctl ui <udid> appearance light|dark`; both styles × both appearances, inspect screenshots; `TEST_RUNNER_PERSONA_VIDEO_APPEARANCE` only names them. `TEST_RUNNER_PERSONA_VIDEO_FIXTURE=/tmp/preview.mp4` enables `VideoFileTests/nativeVideoPlaysSeeksAndCleansUp`: starts without full download, seeks to 90 seconds/resumes, reads only needed later ranges, cleans temporary cache; repeat tail-index version. `ffprobe -select_streams v:0 -show_packets -show_entries packet=pts_time,pos,flags -of json` finds 90-second keyframe `pos`; pass `TEST_RUNNER_PERSONA_VIDEO_SEEK_BYTE` to verify exact byte coverage. Without fixture integration test skips, not passes. `VideoFileResourceTests` covers direct middle/tail reads, chunk reuse, boundaries, version/length errors, cancellation cleanup; `VideoFileHTTPTests` covers auth/Range, ignored ranges, short chunks, old node errors; adding `TEST_RUNNER_PERSONA_VIDEO_HUB` runs real HTTP middle/tail/412 regressions. node/hub `TestDownload*` verifies bounded large-file reads, Range, old nodes, invalid ranges, changed files, cancellation.
-- Sending video (#981, docs/protocol/protocol.md ("Sending video")): AVAssetWriter synthesizes a 6-second H.264 MOV (no ffmpeg required, gradient with sweeping bar, no real video); `xcrun simctl addmedia <udid> <file>` adds to Photos.
+- Sending video (#981, docs/protocol/protocol.md ("Sending videos")): AVAssetWriter synthesizes a 6-second H.264 MOV (no ffmpeg required, gradient with sweeping bar, no real video); `xcrun simctl addmedia <udid> <file>` adds to Photos.
   Give another to `MOCK_SENT_VIDEO=<file>` (chat card sent by "another device", file only on computer); uploaded videos are stored by mock and downloadable.
   `VideoSendTests` uses real PHPicker: pick video in Agent and new assistant chats, inspect upload progress/card, check `<persona-file>` in `/mock/sent`, open system player from card;
   another test opens computer-only card, downloading first. `TEST_RUNNER_PERSONA_VIDEO_SEND_HUB`, style via `TEST_RUNNER_PERSONA_UI_STYLE=beautiful`,
@@ -1493,7 +1557,7 @@ xcrun simctl launch --terminate-running-process $SIM <bundle id> \
 - Terminal disconnect: `MOCK_SCREEN_FAIL_AFTER=3:14` returns 503 after 3 seconds of terminal reads, recovers 14 seconds later;
   `-openSession macbook/a1f3c2d4-0000-4000-8000-000000000001 -openPane terminal`; red "Last updated N seconds ago · Retry" should appear, then disappear on recovery.
   Timing starts at first request, not mock startup; if old App polls during build, start App before mock.
-- Gap healing (`docs/protocol/protocol.md` ("Item continuity")): `MOCK_GAP=1`, uninstall/reinstall App, `-openSession macbook/a1f3c2d4-0000-4000-8000-000000000001`.
+- Gap healing (`docs/protocol/protocol.md` ("Continuity of items")): `MOCK_GAP=1`, uninstall/reinstall App, `-openSession macbook/a1f3c2d4-0000-4000-8000-000000000001`.
   Starts with 8 rows; writes 6 more after 2 seconds but pushes only last 2 (`from_seq` 12); log should show `items after_seq=8` about 1.5 seconds later,
   work shows "Tool 5". Use timeout-bounded waits, not success-only `until grep`.
 - Hand-off write-back card (#5932): `MOCK_TASKS=1 MOCK_HANDOFF_CARD=1` puts an item handed to the main conversation, with that conversation's reply suggestion, into the Inbox and its write-back card into the main conversation's feed, so the chat draws the card and "Wrap up: 示例客户" over the composer; confirming the card files the item as replied. `MOCK_HANDOFF_CARD=sent` starts with the reply sent.

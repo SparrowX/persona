@@ -15,6 +15,13 @@ import {
   parseAgentsDisplaySettings
 } from '../core/BotmuxSettings';
 import {
+  conversationPinsSupported,
+  pinnedConversationIds,
+  readConversationPins,
+  removeConversationFromSidebarConfig,
+  serializeConversationPins
+} from '../core/ConversationPins';
+import {
   CONVERSATION_ORDER_UNSUPPORTED,
   ConversationOrderCoordinator,
   afterConversationMove,
@@ -64,7 +71,7 @@ import { i18n } from '@kit.LocalizationKit';
 import { DemoRepository } from './DemoRepository';
 import { NavigationContext } from './NavigationContext';
 import { utf8Bytes } from '../core/TranscriptCache';
-import { decodeSessionSnapshot } from '../core/SessionSnapshot';
+import { decodeSessionSnapshot, sanitizeSnapshotSidebarConfig } from '../core/SessionSnapshot';
 import { ChatDraftStore, ChatDraft, ChatOutboxEntry, DraftForwardImage, draftForwardRows } from './ChatDraftStore';
 import { clearImagePreviews } from '../platform/NativePreview';
 import { forwardPrefix, forwardOrigin, forwardGroups } from '../core/ChatForwardWire';
@@ -170,6 +177,7 @@ import { ConversationPlanReplay } from '../core/ConversationPlan';
 import type { ConversationPlan } from '../core/ConversationPlan';
 import { isAgentInput, recordedDuration } from '../core/AgentEvents';
 import { collaborationCall } from '../core/CollaborationTranscript';
+import type { ReplySource } from '../core/ReplyModels';
 import { scopeKey, sessionCapabilities, projectToolTurn, TranscriptReducer, projectTranscriptRows, transcriptRecord, displayQuestionReply } from '../core/Domain';
 import type { TranscriptProjectionMemory, TranscriptDisplayRow, SessionCapabilityInput, EffectiveSessionCapabilities, TranscriptItem, TranscriptSnapshot, JsonObject, ToolTurnProjection, WorkInspectionStep } from '../core/Domain';
 import { extractPublishedModules, isRecordingModuleAllowed, parseStoredHubModules, serializeStoredHubModules } from '../core/XiaoYiActions';
@@ -1243,6 +1251,9 @@ export class ClientModel {
     payload['leaders'] = Wire.strings(assistant, 'leaders');
     payload['background_supervisor'] = Wire.text(assistant, 'background_supervisor');
     payload['recent_task_chats'] = Wire.bool(assistant, 'recent_task_chats');
+    const pins = readConversationPins(assistant);
+    payload['conversation_pins_supported'] = pins.supported;
+    payload['pinned_conversations'] = serializeConversationPins(pins.pins);
     for (const navKey of ['pages', 'hidden', 'hidden_pages', 'start', 'overview']) {
       if (Wire.has(assistant, navKey)) payload[navKey] = assistant[navKey];
     }
@@ -1257,8 +1268,16 @@ export class ClientModel {
     if (confirmedEdit && parent && parent.scope() === this.scope() && parent.profile.hubId === this.profile.hubId) {
       const current = Wire.parse(parent.sidebarConfig);
       current['recent_task_chats'] = Wire.bool(assistant,'recent_task_chats');
+      current['conversation_pins_supported'] = pins.supported;
+      current['pinned_conversations'] = serializeConversationPins(pins.pins);
       parent.sidebarConfig = JSON.stringify(current);
     }
+  }
+  conversationPinsSupported(): boolean {
+    return (this.demo && !!this.demoRepository) || conversationPinsSupported(Wire.parse(this.sidebarConfig));
+  }
+  pinnedConversationIds(): string[] {
+    return pinnedConversationIds(Wire.parse(this.sidebarConfig));
   }
   applyNavigationConfig(data: Record<string, Object>, fromServer: boolean = true): void {
     const pending = fromServer && (this.navPendingUpload || this.navigationSaving);
@@ -2978,7 +2997,8 @@ export class ClientModel {
       owner.heldReceipts = restored;
       this.sessionsReady = Wire.has(snapshot, 'sessions');
       this.sessions = Wire.rows(snapshot, 'sessions').map((data: Record<string, Object>) => this.cachedRow(data, 'session')).filter((row: ResourceRow) => !Wire.bool(row.data(), 'deleted'));
-      this.sidebarConfig = Wire.text(snapshot, 'sidebarConfig');
+      const restoredSidebar = sanitizeSnapshotSidebarConfig(Wire.text(snapshot, 'sidebarConfig')) || '';
+      this.sidebarConfig = restoredSidebar;
       if (this.sidebarConfig) {
         const config=Wire.parse(this.sidebarConfig);
         this.mainId=Wire.text(config,'main'); this.mainMachineId=Wire.text(config,'main_machine_id');
@@ -3414,6 +3434,10 @@ export class ClientModel {
             this.conversationTrayRevision++;
             this.conversations = this.conversations.filter((row: ResourceRow) => (row.session || row.id) !== convId);
             this.sessions = this.sessions.filter((row: ResourceRow) => !(Wire.bool(row.data(), 'assistant') && (row.session || row.id) === convId));
+            if (this.sidebarConfig) {
+              const cleaned = JSON.stringify(removeConversationFromSidebarConfig(Wire.parse(this.sidebarConfig), convId));
+              if (cleaned !== this.sidebarConfig) this.sidebarConfig = cleaned;
+            }
             this.publishDirectory();
           }
           this.queueRefresh(true);
@@ -4672,6 +4696,13 @@ export class ClientModel {
     const result = await repo.call(path, 'GET', {}, '', undefined, false, undefined, false, undefined, managerHeaderMap(manager));
     acceptTotal(result);
     if (!this.owns(generation, scope) || this.repository !== repo || rev !== this.assistantSettingsReadRev) return {};
+    const resultManager = Wire.text(result, 'manager');
+    if (manager && resultManager && resultManager !== manager) return {};
+    if (Wire.has(result, 'main') || Wire.has(result, 'leaders') || Wire.has(result, 'pinned_conversations') ||
+      Wire.has(result, 'conversation_pins_supported') || Wire.has(result, 'background_supervisor') ||
+      Wire.has(result, 'recent_task_chats') || Wire.has(result, 'conversations')) {
+      this.acceptSidebarConfig(result);
+    }
     this.acceptAssistantSettings(result, false, true);
     this.assistantSettingsRevision++;
     this.todosV2Error = '';
@@ -5842,10 +5873,11 @@ export class ClientModel {
       this.projectedMessages = new WeakMap<TranscriptDisplayRow, ChatMessage>();
     }
     const mapped = historical ? undefined : this.projectedMessages;
+    const replySources = new Map<string, ReplySource>();
     const messages = projectTranscriptRows(visibleInputItems, !historical && (running || !!this.transcript?.liveActive), historical ? undefined : this.transcript?.liveTools, agent,
       (action: string): string => tr('next_step_' + action),
       (): number => !historical && this.connected ? this.transcript?.turnStartedBefore(visibleInputItems[0]?.seq ?? 0) ?? 0 : 0,
-      historical ? undefined : this.exchangeProjection, collaborationRoles).map((row, index, rows): ChatMessage => {
+      historical ? undefined : this.exchangeProjection, collaborationRoles, replySources).map((row, index, rows): ChatMessage => {
       // Image grouping mutates the anchor, and expanding clipped inputs can supply
       // attachments without a wire item change. Rebuild those rows even in old turns.
       let reusable = row.kind !== 'image';
@@ -5855,10 +5887,12 @@ export class ClientModel {
           before !== 'image' && before !== 'input' && after !== 'image' && after !== 'input';
       }
       const cached = reusable ? mapped?.get(row) : undefined;
-      if (cached) return cached;
+      const source = replySources.get(row.id);
+      if (cached && cached.replySource === source) return cached;
       if (row.kind === 'work') {
         const summary = new ChatMessage(row.id, 'work');
         summary.historical = historical;
+        summary.replySource = source;
         summary.work = row.work; summary.turnChanges = turnChangesFromWork(row.work, cwd); summary.ownerTarget = target;
         summary.at = row.work.userMessages.length ? this.itemTime(row.work.userMessages[0]) : 0;
         summary.running = row.work.running; summary.toolCount = row.work.toolCount; summary.thoughtCount = row.work.thoughtCount;
@@ -5985,6 +6019,7 @@ export class ClientModel {
           message.filePaths = extractAssistantReplyFiles(message.text);
         }
         message.textLang = typeof item.text_lang === 'string' ? item.text_lang.trim() : '';
+        message.replySource = source;
         message.replyModel = typeof item['model'] === 'string' ? (item['model'] as string).trim() : '';
         message.replySeq = typeof item.seq === 'number' ? item.seq : 0;
         const milliseconds = transcriptRecord(row.duration?.turn_duration)?.duration_ms;
@@ -7780,8 +7815,11 @@ export class ClientModel {
     const demo = this.demoRepository; if (!this.demo || !demo) return;
     const roster = demo.roster(); this.features = roster.features; this.mainId = roster.mainId;
     this.sessions = roster.sessions; this.sessionsReady = true; this.machines = roster.machines; this.conversations = roster.conversations; this.mainMachineId = roster.conversations.find((row: ResourceRow) => row.id === roster.mainId)?.machine || '';
-    if (roster.leaders.length > 0 || this.sidebarConfig !== '') {
-      this.acceptSidebarConfig(Wire.payload(['main', 'main_machine_id', 'leaders'], [roster.mainId, this.mainMachineId, roster.leaders]));
+    if (roster.leaders.length > 0 || roster.pinnedConversations.length > 0 || this.sidebarConfig !== '') {
+      this.acceptSidebarConfig(Wire.payload(
+        ['main', 'main_machine_id', 'leaders', 'pinned_conversations', 'conversation_pins_supported'],
+        [roster.mainId, this.mainMachineId, roster.leaders, roster.pinnedConversations, roster.conversationPinsSupported]
+      ));
     }
     this.todos = roster.todos; this.knowledge = roster.knowledge; this.inbox = roster.inbox;
     this.indexDirectoryArchive();

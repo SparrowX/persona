@@ -639,7 +639,7 @@ type TaskRun struct {
 func RenderTaskRun(t TaskRun) string { return render("assistant/task_run", t) }
 
 // BriefFacts and the briefing prompt types are defined in the pure contract package internal/modapi and aliased here
-// so both prompts and internal/modules/briefing share them without importing each other.
+// so both prompts and the briefing adapter share them without importing each other.
 type (
 	BriefFacts           = modapi.BriefFacts
 	BriefDay             = modapi.BriefDay
@@ -984,6 +984,8 @@ type SuperviseEntry struct {
 	ExternalInfo *NeedsUserExternalInfo
 	// ParentCloseout: localized closeout guidance when all part_of children of an open parent to-do are done (#13100).
 	ParentCloseout string
+	// CoveredByDone: localized look-back guidance when the task covering this one reached a terminal state (#31238).
+	CoveredByDone string
 	// OutageRecovery: localized coalesced recovery summary after a provider-wide outage held interrupted/unjudged signals (#13158).
 	OutageRecovery string
 	// AgentSendIncomplete marks a reply batch with targets that settled without a reply.

@@ -584,14 +584,25 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   of its earlier ones too, newest first (`earlier_transcripts`, [runtimes.md](runtimes.md)), so the node lists none of them as a session
   not running beside the thread and the manager shows no archive record under them (#26214). A thread whose latest provider thread is not
   Claude's still names none, earlier ones included.
+- **A thread's Codex conversation** (`node/t3codebridge_transcripts.go`, #31322): a thread on a Codex provider runs Codex through T3
+  Code's own app-server, so its conversation is also a Codex rollout on this computer, which the node used to list a second time as
+  Codex history (read-only, not running) and archived on its own once it idled out. The same state database names that Codex thread
+  (the `codex` driver's native thread), and a thread whose latest provider thread is Codex's names it on its row (`codex_thread`, as
+  Paseo's rows do, [runtimes.md](runtimes.md)): the thread is listed once and the Codex thread's own sub-Agents hang off it. Its
+  content, sending and Resume stay the bridge's (`/mcp` and `t3 thread send`); the history row only ever offered reading, so nothing
+  sent to its id is redirected. Only the latest Codex thread is named: one of an earlier, replaced Codex provider thread is still listed as
+  history. Archive records the history rows got before this stay in Archived.
 - **T3 Code's sender note** (`transcript/t3code.go`): in front of a message an agent or a tool sent rather than a person typed,
   T3 Code writes a line for the model and a blank line (`[T3 Code: this message came through T3 Code's tools, not from the user
   typing in this chat.]`, or that another thread's agent or a scheduled task sent it). Every message the node sends with
   `t3 thread send` comes with it, so in the thread's Claude transcript Persona's provenance block was no longer the message's leading
   block: an A2A request's relay id went unread, and its task stayed `working` after the thread had answered; a relayed message read
   as the owner's words. The node's transcript reader drops the note on lines T3 Code wrote (entrypoint `t3-code`) where a Persona
-  context block follows it, and on reads, so transcripts written before this read the same way. Anywhere else the note stays: before
-  another agent's own words it is the only sign that the owner did not write them.
+  context block follows it, and on reads, so transcripts written before this read the same way. The note also kept the line of a
+  message sent from the app from fitting what was sent, so the line was tied to no send (no `client_msg_id`) and the owner saw the
+  note in front of their own words (#31309). The node's echo matching reads a line's words without the note, and the line it ties to
+  a send Persona made is served without it: the send's record says who sent it (the owner, or its `message_source`). The transcript
+  keeps the note. Anywhere else the note stays: before another agent's own words it is the only sign that the owner did not write them.
 - **Waiting on the user**: a run that asks a question or wants an approval keeps running in T3 Code, and its thread's status says only
   `running`; T3 Code's `waiting` means background work the run still holds. So for each live thread the bridge reads `pendingRequestCount`
   (`t3_thread_read`, as T3 Code's own command line does), and a thread with one or more is Needs you; `waiting` with none is working. A server
@@ -1105,7 +1116,7 @@ hubs and logs (`docs/protocol/rolling-upgrade-compatibility.md`, "Orca refusals 
 | `orca_not_registered`, `orca_workspace_unavailable` | | a start Orca could not place: no project open, or the chosen workspace gone (`node/orcahost/launch.go`) |
 | `runtime_session` | | a resume of a session another app's runtime owns, an Orca chat's (`node/control.go`) |
 | `codex_launch_preferences` | `unreadable`, `custom`, `shell`, `quoting` | Orca's Codex launch settings a stock Codex start cannot follow (`node/codex_orca_launch_defaults.go`) |
-| `engine_missing` | `not_running`, `not_installed`, `incompatible`, `unavailable`, `start_failed`, `resume_unavailable`, `not_enabled`, `none` | the engine could not take the start or resume; `engine` names it, except for `none` (no engine turned on) |
+| `engine_missing` | `not_running`, `not_installed`, `incompatible`, `unavailable`, `start_failed`, `resume_unavailable`, `not_enabled`, `none` | the engine could not take the start or resume; `engine` names it, except for `none` (no engine turned on). For `unavailable` and `start_failed` of a start, `available` lists the other engines the computer was found to have (node.info's `engines`), and the words name them and where to switch (Settings › Computers › this computer › Engine) instead of only installing the missing one (`node/control.go` workspaceFor, #31300) |
 | `not_running` | `engine`, `directory_gone`, `resume_timeout`, `agent_exited` | a message to a session that is not running (`node/sendsafe.go`, `node/pi.go`) |
 | `not_delivered` | `terminal_refused`, `terminal_finished`, `screen_unreadable` | nothing was typed |
 | `agent_busy` | `terminal_changed` | a Close of a stopped Agent whose terminal changed (`node/orca_terminal_close.go`); for a herdr terminal that holds something else, `occupant` (`agent`, `command`, `shell`) with `program`, `title`, `folder`, `working` and a `close_token` the user's confirmation sends back as `terminal_token` (`node/close_occupant.go`, #22965) |

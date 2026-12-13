@@ -21,7 +21,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | [scheduled-run-outcomes](#scheduled-run-outcomes) | `P1` | `sync-fix` | `experiment` | `experiment` | `gap` | `gap` | `gap` |
 | [scheduled-task-tags](#scheduled-task-tags) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
-| [progressive-context-inspector](#progressive-context-inspector) | `P2` | `feature` | `gap` | `experiment` | `gap` | `gap` | `gap` |
+| [progressive-context-inspector](#progressive-context-inspector) | `P2` | `feature` | `gap` | `experiment` | `gap` | `gap` | `experiment` |
 | [persona-chat-total](#persona-chat-total) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
 | [subscription-quota-account-label](#subscription-quota-account-label) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
 | [quiet-relay-deliver-now](#quiet-relay-deliver-now) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
@@ -59,7 +59,7 @@
 | [machine-remove](#machine-remove) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [assistant-conversation-delete](#assistant-conversation-delete) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [extension-hosted-connectors](#extension-hosted-connectors) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
-| [model-names-and-reply-model](#model-names-and-reply-model) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
+| [model-names-and-reply-model](#model-names-and-reply-model) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `experiment` |
 | [model-inheritance-catalog](#model-inheritance-catalog) | `P2` | `api-migration` | `shipped` | `shipped` | `shipped` | `shipped` | `n/a` |
 | [model-override-reset-restore](#model-override-reset-restore) | `P2` | `api-migration` | `shipped` | `gap` | `shipped` | `shipped` | `n/a` |
 | [model-switch-all](#model-switch-all) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `n/a` |
@@ -124,17 +124,17 @@
    - Attribute only loaded transcript data; private runtime prompts, schemas and cache boundaries remain unavailable.
    - Bound previews and support message navigation when the client provides a locator.
 2. **Impact**: People can inspect large visible calls and injected context before compacting a conversation.
-3. **Rollout**: Web presentation only; no wire changes. Not deployed.
+3. **Rollout**: Web and HarmonyOS presentation over loaded items. No wire changes or deployment.
 4. **Client status**:
    - **Server** (`gap`): Does not expose private runtime payloads, schema catalogs or cache and delta boundaries.
    - **Web** (`experiment`): Three-layer inspector over loaded messages with explicit estimates and bounded previews.
    - **iOS** (`gap`): Progressive context inspection is not implemented.
    - **Android** (`gap`): Progressive context inspection is not implemented.
-   - **Harmony** (`gap`): Progressive context inspection is not implemented.
-5. **Exit bar**: Verify Web; add authoritative runtime attribution and native client inspection in follow-up work.
+   - **Harmony** (`experiment`): Inspect loaded context from the usage meter, preview bounded text and jump to a visible chat row.
+5. **Exit bar**: Verify Web and HarmonyOS. Add runtime attribution and inspection on iOS and Android.
 6. **Evidence**:
-   - Issues: [#28760](https://github.com/nwverse/persona/issues/28760)
-   - Paths: `web/src/lib/context-inspector.ts`, `web/src/views/chat/ContextInspector.tsx`, `web/src/views/chat/SessionInsightsPopover.tsx`
+   - Issues: [#28760](https://github.com/nwverse/persona/issues/28760), [#31280](https://github.com/nwverse/persona/issues/31280)
+   - Paths: `web/src/lib/context-inspector.ts`, `web/src/views/chat/ContextInspector.tsx`, `web/src/views/chat/SessionInsightsPopover.tsx`, `harmony/entry/src/main/ets/core/ContextInspector.ts`, `harmony/entry/src/main/ets/components/ContextInspectorSheet.ets`, `harmony/entry/src/main/ets/components/Conversation.ets`, `harmony/tests/context-inspector.test.mjs`
 
 ### persona-chat-total
 
@@ -906,11 +906,11 @@
    - **Web** (`shipped`): Composer button, picker rows, reply model label and detail, mismatch note, switch marker, kept effort, one context format and Session info's model chain.
    - **iOS** (`gap`): `SessionModes.modelName` keeps its own formatter and the composer names the echoed model; no reply model label or `model_switch` handling yet.
    - **Android** (`gap`): Tracked in #26575.
-   - **Harmony** (`gap`): Tracked in #26576.
+   - **Harmony** (`experiment`): Shared model names, picked and answering models, switch and fallback attribution, effort, context usage and session details (#26576).
 5. **Exit bar**: Every client passes the shared model-names fixture, names the picked model on its composer, labels each reply with the model that answered (loud when it differs from the pick), and draws a switch as a marker on the next reply.
 6. **Evidence**:
    - Issues: [#26534](https://github.com/nwverse/persona/issues/26534), [#26575](https://github.com/nwverse/persona/issues/26575), [#26576](https://github.com/nwverse/persona/issues/26576)
-   - Paths: `spec/fixtures/model-names/names.json`, `server/internal/modelname/modelname.go`, `server/internal/transcript/user_text.go`, `server/internal/devices/sharing.go`, `web/src/lib/model-display.ts`, `web/src/views/chat/ReplyModel.tsx`, `docs/assistant/model-config.md`
+   - Paths: `harmony/entry/src/main/ets/core/ModelDisplay.ts`, `harmony/entry/src/main/ets/core/ReplyModels.ts`, `harmony/entry/src/main/ets/components/ReplyModelLabel.ets`, `harmony/entry/src/main/ets/components/AssistantModelSheet.ets`, `harmony/tests/reply-model.test.mjs`, `spec/fixtures/model-names/names.json`, `server/internal/modelname/modelname.go`, `server/internal/transcript/user_text.go`, `server/internal/devices/sharing.go`, `web/src/lib/model-display.ts`, `web/src/views/chat/ReplyModel.tsx`, `docs/assistant/model-config.md`
 
 ### model-inheritance-catalog
 

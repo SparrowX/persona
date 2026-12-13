@@ -115,7 +115,7 @@ missing quietly.
 | `hub_routes` | Yes | `Host.AddHubRoute(pattern, handler)`: the assistant serves the declared `METHOD /api/v1/…` route only while the module is loaded |
 | `mcp_tools` | Yes | `Host.AddMCPTool(modapi.MCPTool)`: the assistant lists and dispatches the declared tool only while the module is loaded ("Assistant tools" below). A module whose tools run through its own provider seam instead passes the manifest names to that seam's `Provide` and lists them through the seam's switch-aware `Tools` (the knowledge-history module's `kb_history_*` via `knowledgeuihost.Tools`) |
 | `background_jobs` | Yes | `Host.AddBackgroundJob(name, run)`: all jobs of one module share a child context of `Service.Run`. When a module is unloaded, the manager withdraws its contributions, cancels the jobs, and waits for them to exit before it can start that owner again |
-| `schedules`: `facts` | Yes | `Host.AddScheduleFacts(modapi.ScheduleFacts)`: the wait rules and `ScheduleFactsRunner` for scheduled routines with facts or reports, using narrow `Host` ports (`Tasks`, `Todos`, `Inbox`, `Later`, `Schedule`, `Feed`, `Delivery`, `DayRecap`, `Prompts`) |
+| `schedules`: `facts` | No | The daily briefing is a standard extension. The existing scheduler supplies occurrences, not a module registration. |
 | `schedules` (others), `prompt_sections`, `db_migrations`, `i18n_namespaces`, `node_programs`, `channel_kinds`, `frame_handlers`, `push_categories`, `shell_places`, `chat_card_kinds`, `composer_actions`, `chat_accessories` | Not yet | Declared but not served: each gets a `Host` method when its first module moves (#13408 remaining work, #13400 to #13403) |
 
 Extensions get the same-purpose capabilities as extension points rather than module slots: an extension declares `schedules` jobs (armed and paused with the extension by the extension manager, #13402) and `notification_categories` alert kinds (#13402), while the `schedules` and `push_categories` module slots in the table stay unserved for built-in modules.
@@ -262,7 +262,7 @@ What switched off means, by seam (each port follows `Set.On`; a build without th
 | `server/internal/extmgr/githubport` | `github` | No built-in GitHub connector: not registered, listed or polled; `/api/v1/connectors/github/auth` answers 404 |
 | `server/internal/extmgr/imessageport` | `imessage` | No Messages connector or built-in `imessage` extension; `/api/v1/imessage` answers that it is not configured. An installed official `imessage` package row is held dormant by the same switch (not listed, no connector or node program, no `module.imessage` flag); its config, `imessage.ai`, Inbox items and knowledge-base data stay |
 | `server/internal/extmgr/mailport` | `mail` | Mail is not opened: the mail routes answer 404, no `mail_*` tool or mail connector, no `mail.accounts` setting |
-| `server/internal/builtinext` (`ProvideVolc`, `ProvideVoice`) | `volc`, `voice` | The built-in extension is not registered or started; no meeting transcribes with it |
+| `server/internal/builtinext` (`RegisterStandard`, `ProvideVoice`) | `volc`, `voice` | The built-in extension is not registered or started; no meeting transcribes with it |
 | `server/internal/builtinext` (`AddProgram`) | `volc`, `voice` | The extension host starts no `personad volc` / `personad voice`, a `hub.json` entry's included (`ProgramOff`: it fails as the unknown subcommand would). The subcommand stays in the binary |
 | `server/internal/botport` | `lark` | No bot client is made: the bot cannot be bound, registered or started |
 | `server/internal/cliport` | `lark` | `lark.cli` is not read (logged at start), the extension host's lark-cli integration is off and the knowledge base's Lark import (`kb.lark_minutes`) logs that and skips its runs |
@@ -310,7 +310,7 @@ Persona Core is a product on its own: a hub built without any module starts, ser
   One module left out: `-tags persona_without_<id>`.
 - **Run**: the core-only `persona-hub run` (or `personad hub run`) with a `hub.json` as for any hub (docs/operations/config.md);
   keep `persona-manager` beside `persona-hub` and the hub starts it. The manager's log says `modules: loaded none`
-  (a default build: `modules: loaded briefing, voice, volc`, …).
+  (a default build: `modules: loaded task-workspace, voice, volc`, …).
 - **Install**: a release has the core alone as install packages beside the full ones (the core edition:
   `core-latest.json`, `core-personad-<os>-<arch>.gz`, …), `install.sh --core` installs them, and an install keeps its
   edition through every update. [core-install.md](../operations/core-install.md) is the document;
@@ -373,22 +373,14 @@ marketplace successor dormant at startup. `EnabledByDefault` defaults to false a
 has made a choice. Official handoff is allowed unless `DisableBuiltinHandoff` is true. A verified official package with the same
 ID can take over the installation and roll back without changing its settings, storage key or installation time.
 
-Some modules are not code the manager runs but a built-in extension's program: `volc` is `personad volc` and `voice`
-is `personad voice`, which the extension host (`internal/extmgr`) starts and which reach the hub only through its API. The core needs two things of
-such a module, and it declares them in `server/internal/builtinext` in its own terms, never as the module's types:
+The extension host launches `personad volc` and `personad voice` as separate programs. The composition root in
+`server/internal/modules/all` registers each under its build constraint. `volc` uses `builtinext.RegisterStandard`:
+the same manifest, translations and program run as a built-in and as an independent package. The module declaration
+keeps the default-on feature and its Settings target, not a second copy of the provider. The extension itself starts off.
+`voice` still supplies its program and settings adapter through `builtinext.AddProgram` and `builtinext.ProvideVoice`.
 
-- the program a subcommand runs (`builtinext.AddProgram`, `LookupProgram`; `personad`'s usage lists the programs the
-  build has);
-- what the extension host needs of the extension: for `volc` its ids and its form's choices (`builtinext.Volc`); for
-  `voice` its transcription contribution's id and how its settings merge, which the host reads to say what the
-  extension lacks (`builtinext.Voice`).
-
-The module's file in `server/internal/modules/all` provides them in its `init`, under the module's build constraint.
-With the module left out nothing is provided: the subcommand is unknown and the extension host registers no such
-extension, exactly as before the extension existed (`TestNoVolcWithoutItsModule`, `TestNoVoiceWithoutItsModule`). Such a module registers nothing
-with the kernel yet; its `module.json` declares no slot. `scripts/ci/server.sh build` builds and tests the binaries,
-`builtinext`, the modules, the guards, the extension host's tests of them and the manager's end-to-end meeting
-transcription tests with `persona_core_only`, `persona_without_volc` and `persona_without_voice`.
+With a module left out, its subcommand is unknown and the host registers no such built-in
+(`TestNoVolcWithoutItsModule`, `TestNoVoiceWithoutItsModule`). `scripts/ci/server.sh build` checks the reduced builds.
 
 Mail (`server/internal/modules/mail`, #13936) is the other kind: a service the extension manager runs in process
 (the `/api/v1/mail/` routes, the `mail_*` tools and the mail connector, the Inbox's mail, the `mail.accounts` setting).
@@ -570,8 +562,7 @@ platform compiles cannot hide a violation (`TestModuleGuardsSeeEveryBuild` prove
   roots listed in `testdata/module_roots.txt`, which import only a list: `internal/modules/all` (the manager's) or
   `internal/modules/all/node` (the node's, imported by `internal/nodecmd`). A core package's tests may
   import `internal/modules/all` to run as the manager does (`internal/assistant/modules_link_test.go`), and a module's
-  stand-in, `internal/modules/<id>/<id>test`, a fake of the outside service the module's program talks to (the
-  extension host's tests run `personad volc` against `volctest`); nothing else of `internal/modules`. Known violations would go into `testdata/module_imports_baseline.txt`, which only shrinks
+  stand-in, `internal/modules/<id>/<id>test`, a fake of the outside service the module's program talks to; nothing else of `internal/modules`. Known violations would go into `testdata/module_imports_baseline.txt`, which only shrinks
   (a stale line fails); it is empty.
 - **`TestModulesUseOnlyTheSPI`**: every file of a module, tests included, imports only the standard library, third-party
   packages, `modapi` and the other contract packages (pure, so nothing more comes with them), the leaf libraries, its
@@ -599,31 +590,28 @@ platform compiles cannot hide a violation (`TestModuleGuardsSeeEveryBuild` prove
 
 ### The briefing pilot
 
-The daily briefing is a built-in module (#13430, decision 3; #13845). The scheduler calls its runner through
-`modapi`. The runner prepares the facts, feed item and paginated message cards for delivery.
+The daily briefing is a default-on standard extension (#30994). `server/extensions/briefing` and
+`server/cmd/briefing` ship the same manifest and program. The legacy switch selects the active installation,
+including an official market replacement. The old module is not registered alongside it.
 
-- **The module owns** (`server/internal/modules/briefing`): the `assistant.briefing_waits` setting (its type, defaults,
-  validation and card text), the wait rules of the briefing's per-direction rows, routine fact gathering (`FactsAt`,
-  Inbox follow-up filtering, in-progress sorting, per-run retention and schedule lifecycle hooks), the evening day
-  recording summary (`Day`, `BoundDay`), the `brief` feed item body and writer, the model-failure fallback lifecycle,
-  card rendering and pagination, and the `POST /api/v1/later/{id}/handled` feed action registered through `AddHubRoute`.
-- **The core keeps** the stored value (the `briefing_waits` field of the assistant's settings, byte for byte as before),
-  the setting's description in `persona_settings`, the ledgers behind the narrow `modapi.Ports` adapters
-  (`server/internal/assistant/modules_ports.go`), transport retries and the shared `POST /api/v1/todos/{id}/accept`
-  action used by ordinary to-do reviews and decisions.
-- **With the module absent** a routine with facts on opens with no facts and keeps no briefing run, so its answer goes
-  out as a routine with facts off does (no brief item, no briefing rows on the Lark card); a daily report gets the north
-  star's lines alone; the acceptance reminders wait for no briefing; `assistant.briefing_waits` is hidden from
-  `persona_settings` but stays stored. The later-item action returns 404. Conversation history still serves stored
-  brief items and the shared to-do acceptance action stays available. `server/internal/assistant/modules_test.go` covers each of these.
+- **Facts.** `server/internal/assistant/briefingadapt` reads the existing bounded sources once per run. The program
+  receives only counts, timestamps and flags, never conversation text, task identifiers, credentials or a hub grant.
+  It selects the summary sections and model row limits, decides whether a quiet skip is possible and returns a
+  digest checkpoint decision. An incomplete read cannot silently advance the digest. Cards, prompts and pushes
+  render the same retained snapshot, including the owner's private rows and localized text.
+- **Trigger and delivery.** The original routine still owns the schedule, manual runs, leases, retries and targets.
+  There is no second timer. Feed writes, card and push claims and failure notifications keep the routine ID and
+  UTC due instant as their identity. Disabling the extension stops new work without dropping an admitted delivery.
+- **Settings and history.** `assistant.briefing_waits` keeps its stored value, validation and approval flow. When the
+  extension is absent or off, the setting is hidden, facts runs have no briefing, reports keep their north star lines
+  and acceptance reminders do not wait. Stored brief items and the actions on historical cards remain available.
 
 ### Volcengine speech
 
-`volc` (`server/internal/modules/volc`, #13431) is the Volcengine speech provider module, apart from voice (#13430
-section 2): the program `personad volc` and its stand-in service `volctest` (docs/extensions/volcengine-speech.md). The
-extension host keeps the extension's manifest, its meetings switch and its settings text (`internal/extmgr/volc_extension.go`),
-from what the module provides through `builtinext`; its catalog strings (`hub-volc_extension.*`, `volc-*`) stay in the
-hub's locales. `volc` is also the first id of `modapi.ExtensionModules` ("Modules from extensions" below): once the
+The [Volcengine speech extension](../extensions/volcengine-speech.md) owns its manifest, form, voices, models, status
+page and service client in `server/extensions/volc`. `server/cmd/volc` runs that same program independently. The host
+binds the standard speech provider's meeting switch to Recording settings. Only the setup offer (`hub-volc_extension.setup_*`)
+stays in the hub's catalogs. Voice remains a separate extension. `volc` is also the first id of `modapi.ExtensionModules` ("Modules from extensions" below): once the
 official market's `volc` package is installed (handed off from the built-in, or on a build without the module), that
 package decides `module.volc`, on while it is enabled with both `transcription/volc` and `speech/volc` on; until
 then the built-in module's flag stands as before.

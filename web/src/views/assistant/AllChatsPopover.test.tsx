@@ -6,10 +6,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
-import { togglePinnedConversation, unpinAllConversations } from "../../lib/conversation-pins";
 import { getState } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { AllChatsPopover } from "./AllChatsPopover";
+import { POPOVER_POINTER_LEAVE_MS } from "./usePopoverPointerLeave";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -36,7 +36,6 @@ beforeEach(() => {
 afterEach(async () => {
   act(() => root.unmount());
   getState().assistant = assistantBefore;
-  unpinAllConversations();
   host.remove();
   side.remove();
   await initI18n("zh-Hans");
@@ -54,8 +53,13 @@ function search(value: string) {
   });
 }
 
-function draw(open: boolean, onClose = vi.fn(), chats: Session[] = []) {
-  act(() => root.render(<AllChatsPopover open={open} onClose={onClose} anchor={open ? row : null} chats={chats} activeKey="" routeOf={() => ({ name: "history" })} />));
+function draw(
+  open: boolean,
+  onClose = vi.fn(),
+  chats: Session[] = [],
+  extra: Partial<React.ComponentProps<typeof AllChatsPopover>> = {},
+) {
+  act(() => root.render(<AllChatsPopover open={open} onClose={onClose} anchor={open ? row : null} chats={chats} activeKey="" routeOf={() => ({ name: "history" })} {...extra} />));
   return onClose;
 }
 
@@ -102,10 +106,15 @@ describe("All Persona chats beside the sidebar", () => {
     expect([...rows].map((r) => r.querySelector("[data-origin-mark]")?.getAttribute("data-origin-mark"))).toEqual(["lark_agent", "task", undefined]);
   });
 
-  it("uses sidebar pin order ahead of date groups without duplicating chats", () => {
-    getState().assistant = { leaders: ["a", "b"] } as NonNullable<ReturnType<typeof getState>["assistant"]>;
-    togglePinnedConversation("c");
-    togglePinnedConversation("a");
+  it("separates server directions and pinned chats ahead of date groups without duplicating chats", () => {
+    getState().assistant = {
+      machine_id: "m1",
+      leaders: ["a", "b"],
+      pinned_conversations: [
+        { conversation_id: "c", machine_id: "m1" },
+        { conversation_id: "a", machine_id: "m1" },
+      ],
+    } as NonNullable<ReturnType<typeof getState>["assistant"]>;
     draw(true, vi.fn(), [
       chat("new", "Release notes", { updated_at: "2026-12-08T10:00:00Z" }),
       chat("b", "Build updates", { updated_at: "2026-12-07T10:00:00Z" }),
@@ -113,9 +122,13 @@ describe("All Persona chats beside the sidebar", () => {
       chat("c", "Reading list"),
     ]);
     const groups = panel()!.querySelectorAll<HTMLElement>('[role="group"]');
-    expect(groups[0].getAttribute("aria-label")).toBe(t("sidebar.pinned"));
+    expect(groups[0].getAttribute("aria-label")).toBe(t("sidebar.directions"));
     expect(options(groups[0]).map((row) => row.textContent)).toEqual([
-      expect.stringContaining("Release checklist"), expect.stringContaining("Build updates"), expect.stringContaining("Reading list"),
+      expect.stringContaining("Release checklist"), expect.stringContaining("Build updates"),
+    ]);
+    expect(groups[1].getAttribute("aria-label")).toBe(t("sidebar.pinned_section"));
+    expect(options(groups[1]).map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Reading list"),
     ]);
     expect(options()).toHaveLength(4);
     expect(options().at(-1)?.textContent).toContain("Release notes");
@@ -125,20 +138,31 @@ describe("All Persona chats beside the sidebar", () => {
     expect(options()[0].textContent).toContain("Release checklist");
     expect(options()[1].textContent).toContain("Release notes");
     search("notes");
-    expect(panel()!.querySelector('[role="group"]')?.getAttribute("aria-label")).not.toBe(t("sidebar.pinned"));
+    expect(panel()!.querySelector('[role="group"]')?.getAttribute("aria-label")).not.toBe(t("sidebar.directions"));
+    expect(panel()!.querySelector('[role="group"]')?.getAttribute("aria-label")).not.toBe(t("sidebar.pinned_section"));
   });
 
   it.each([
-    ["en", "Search titles or last messages", "Clear search", "Pinned"],
-    ["zh-Hans", "搜索标题或最新消息", "清除搜索", "已置顶"],
-    ["ja", "タイトルや最後のメッセージを検索", "検索をクリア", "ピン留め済み"],
-  ])("localizes the %s search and pinned group and keeps focus when clearing", async (lang, placeholder, clear, pinned) => {
+    ["en", "Search titles or last messages", "Clear search", "Directions", "Pinned"],
+    ["zh-Hans", "搜索标题或最新消息", "清除搜索", "方向", "置顶"],
+    ["ja", "タイトルや最後のメッセージを検索", "検索をクリア", "方向", "ピン留め"],
+  ])("localizes the %s search, directions, and pinned groups and keeps focus when clearing", async (lang, placeholder, clear, directions, pinned) => {
     await initI18n(lang);
-    togglePinnedConversation("a");
-    const onClose = draw(true, vi.fn(), [chat("a", "Planning", { last_text: "Draft schedule" }), chat("b", "Reviews")]);
+    getState().assistant = {
+      machine_id: "m1",
+      leaders: ["d"],
+      pinned_conversations: [{ conversation_id: "a", machine_id: "m1" }],
+    } as NonNullable<ReturnType<typeof getState>["assistant"]>;
+    const onClose = draw(true, vi.fn(), [
+      chat("d", "Roadmap"),
+      chat("a", "Planning", { last_text: "Draft schedule" }),
+      chat("b", "Reviews"),
+    ]);
     expect(input().placeholder).toBe(placeholder);
     const clearButton = () => panel()!.querySelector<HTMLButtonElement>(`button[aria-label="${clear}"]`);
     expect(clearButton()).toBeNull();
+    const initialGroups = [...panel()!.querySelectorAll<HTMLElement>('[role="group"]')].map((g) => g.getAttribute("aria-label"));
+    expect(initialGroups.slice(0, 2)).toEqual([directions, pinned]);
     search("DRAFT");
     expect(options()).toHaveLength(1);
     expect(panel()!.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe(pinned);
@@ -150,7 +174,7 @@ describe("All Persona chats beside the sidebar", () => {
     expect(input().value).toBe("");
     expect(document.activeElement).toBe(input());
     expect(clearButton()).toBeNull();
-    expect(options()).toHaveLength(2);
+    expect(options()).toHaveLength(3);
     expect(onClose).not.toHaveBeenCalled();
   });
 
@@ -188,5 +212,155 @@ describe("All Persona chats beside the sidebar", () => {
       delete (Element.prototype as { animate?: unknown }).animate;
       vi.unstubAllGlobals();
     }
+  });
+
+  describe("closeOnPointerLeave", () => {
+    const pointer = (el: EventTarget, type: string, pointerType = "mouse", relatedTarget: EventTarget | null = null) =>
+      act(() => {
+        el.dispatchEvent(new PointerEvent(type, { pointerType, bubbles: type === "pointermove", relatedTarget }));
+      });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("stays open on mouse leave by default (classic sidebar behavior)", () => {
+      const onClose = draw(true);
+      pointer(row, "pointerleave", "mouse");
+      pointer(panel()!, "pointerleave", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("auto-closes after debounce when mouse leaves anchor without entering panel even though search is auto-focused", () => {
+      const onClose = draw(true, vi.fn(), [chat("a", "Planning")], { closeOnPointerLeave: true });
+      expect(document.activeElement).toBe(input());
+
+      pointer(row, "pointerleave", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS - 10); });
+      expect(onClose).not.toHaveBeenCalled();
+
+      act(() => { vi.advanceTimersByTime(20); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("bridges the gap from anchor to panel, stays open during internal filter clicks, and closes after leaving panel", () => {
+      const onClose = draw(true, vi.fn(), [chat("a", "Planning"), chat("b", "Scheduled", { origin: "task" })], {
+        closeOnPointerLeave: true,
+        originFilters: true,
+      });
+
+      pointer(row, "pointerleave", "mouse");
+      act(() => { vi.advanceTimersByTime(Math.floor(POPOVER_POINTER_LEAVE_MS / 2)); });
+      pointer(panel()!, "pointerenter", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+
+      const chips = [...panel()!.querySelectorAll<HTMLButtonElement>('[role="group"] button')];
+      expect(chips.length).toBeGreaterThan(1);
+      act(() => { chips[1].click(); });
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+
+      pointer(panel()!, "pointerleave", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS - 10); });
+      expect(onClose).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(20); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps open when leaving panel back into anchor within the debounce window", () => {
+      const onClose = draw(true, vi.fn(), [chat("a", "Planning")], { closeOnPointerLeave: true });
+      pointer(panel()!, "pointerenter", "mouse");
+      pointer(panel()!, "pointerleave", "mouse");
+      act(() => { vi.advanceTimersByTime(50); });
+      pointer(row, "pointerenter", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("guards against accidental close while search query is non-empty and restores close-on-leave once cleared", () => {
+      const onClose = draw(true, vi.fn(), [chat("a", "Planning"), chat("b", "Reviews")], { closeOnPointerLeave: true });
+
+      // Start leaving, then begin typing before debounce fires: timer must cancel.
+      pointer(row, "pointerleave", "mouse");
+      act(() => { vi.advanceTimersByTime(50); });
+      search("Plan");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Leaving panel while query is non-empty must not close.
+      pointer(panel()!, "pointerleave", "mouse");
+      pointer(document.body, "pointermove", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Clearing search via the clear button keeps open while inside, then restores auto-close on leave.
+      pointer(panel()!, "pointerenter", "mouse");
+      const clearBtn = panel()!.querySelector<HTMLButtonElement>(`button[aria-label="${t("assistant-history.clear_search")}"]`)!;
+      act(() => { clearBtn.click(); });
+      expect(input().value).toBe("");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+
+      pointer(panel()!, "pointerleave", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not close during active IME composition", () => {
+      const onClose = draw(true, vi.fn(), [chat("a", "Planning")], { closeOnPointerLeave: true });
+      act(() => { input().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+      pointer(panel()!, "pointerleave", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+
+      act(() => { input().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); });
+      pointer(panel()!, "pointerleave", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["touch", "pen"])("ignores %s pointer events", (pointerType) => {
+      const onClose = draw(true, vi.fn(), [chat("a", "Planning")], { closeOnPointerLeave: true });
+      pointer(row, "pointerleave", pointerType);
+      pointer(panel()!, "pointerleave", pointerType);
+      pointer(document.body, "pointermove", pointerType);
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("does not close on stray outside pointermove when openedByKeyboard is true until pointer enters and leaves", () => {
+      const onClose = draw(true, vi.fn(), [chat("a", "Planning")], { closeOnPointerLeave: true, openedByKeyboard: true });
+      pointer(document.body, "pointermove", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+
+      pointer(panel()!, "pointerenter", "mouse");
+      pointer(panel()!, "pointerleave", "mouse");
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("closes when mouse already left before lazy mount unless pointer enters panel in time", () => {
+      const onClose = draw(true, vi.fn(), [chat("a", "Planning")], { closeOnPointerLeave: true, initialPointerOutside: true });
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS - 10); });
+      expect(onClose).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(20); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("cancels pending close timer on unmount without leaking", () => {
+      const onClose = draw(true, vi.fn(), [chat("a", "Planning")], { closeOnPointerLeave: true });
+      pointer(row, "pointerleave", "mouse");
+      act(() => root.unmount());
+      root = createRoot(host);
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(onClose).not.toHaveBeenCalled();
+    });
   });
 });
