@@ -31,7 +31,6 @@ export function TaskUsagePrices({ target, models }: { target: UsageTarget; model
   if (!table) {
     if (!failed) return <Spinner />;
     return (
-      // ui-placement-ok: retries the price table read after an error
       <Button icon="retry" className="pointer-coarse:min-h-11" size="sm" onClick={() => { setFailed(false); reload(attempt + 1); }}>{t("tasks-core.retry")}</Button>
     );
   }

@@ -1,11 +1,14 @@
+import { Suspense } from "react";
 import { useTaskUsageDetail, useTaskUsageRow, type UsageTarget } from "../../features/tasks/usage";
 import { t } from "../../i18n";
 import type { TodoUsageSummary, TodoUsageTotal } from "../../lib/todo-usage-wire";
 import { formatTokens } from "../../lib/tokens";
 import { formatCost } from "../../lib/turn-cost";
-import { Button } from "../../ui/atoms";
+import { lazyPage } from "../../lib/lazy-page";
+import { Button, Spinner } from "../../ui/atoms";
 import { DisclosureSection } from "../../ui/DisclosureSection";
-import { TaskUsagePrices } from "./TaskUsagePrices";
+
+const TaskUsagePrices = lazyPage(() => import("./TaskUsagePrices").then((m) => m.TaskUsagePrices), { listed: false });
 
 function amount(usage: TodoUsageTotal) {
   const usd = usage.usd;
@@ -80,7 +83,6 @@ export function TaskUsage({ canWrite, ...target }: UsageTarget & { canWrite: boo
     return failed ? (
       <div className="flex flex-wrap items-center gap-2 text-submeta text-ink-2">
         {t("task-usage.unavailable")}
-        {/* ui-placement-ok: retries the independent task usage read */}
         <Button size="sm" className="pointer-coarse:min-h-11" icon="retry" onClick={result.retry}>{t("tasks-core.retry")}</Button>
       </div>
     ) : null;
@@ -128,7 +130,9 @@ export function TaskUsage({ canWrite, ...target }: UsageTarget & { canWrite: boo
       {canWrite && (
         <DisclosureSection lazy header={t("task-usage.edit")} className="border-t border-line pt-2"
           headerClassName="flex w-full min-w-0 items-center gap-2 pointer-coarse:min-h-11" bodyClassName="mt-2">
-          <TaskUsagePrices target={target} models={value.models} />
+          <Suspense fallback={<Spinner />}>
+            <TaskUsagePrices target={target} models={value.models} />
+          </Suspense>
         </DisclosureSection>
       )}
     </DisclosureSection>
