@@ -209,8 +209,8 @@ func TestOfflineCatalogInstallCancelUpdateAndRestart(t *testing.T) {
 	}
 }
 
-// The space the core reports (Host.FreeBytes) for where the library unpacks decides before any download: too little
-// fails the install as low disk and fetches nothing.
+// The free space New's reading reports where the library unpacks decides before any download: too little fails the
+// install as low disk and fetches nothing.
 func TestOfflineCatalogRefusesADiskWithoutRoom(t *testing.T) {
 	version := strings.Repeat("c", 40)
 	archive, _ := catalogTestArchive(t, version, "")

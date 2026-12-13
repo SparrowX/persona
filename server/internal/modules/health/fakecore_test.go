@@ -93,7 +93,7 @@ type fakeCore struct {
 	strengthAtlas bool
 }
 
-func newService(o Options) *Service { return New(&fakeCore{o: o}) }
+func newService(o Options) *Service { return New(&fakeCore{o: o}, unknownFreeBytes) }
 
 // newServiceOn is the module on a fake core with hub f and store st.
 func newServiceOn(t testing.TB, f *fakeHub, st Store) *Service {
@@ -191,9 +191,11 @@ func (c *fakeCore) Notify(ctx context.Context, n Notification) (NotifyResult, er
 // FitPage leaves the view as the module drew it: fitting for older apps is the core's (extension.Fit), tested there.
 func (c *fakeCore) FitPage(*wire.View, int, i18n.Lang) error { return nil }
 
-func (c *fakeCore) CatalogDirectory() string       { return "" }
-func (c *fakeCore) FreeBytes(string) (int64, bool) { return 0, false }
-func (c *fakeCore) RunCtx() context.Context        { return context.Background() }
+func (c *fakeCore) CatalogDirectory() string { return "" }
+func (c *fakeCore) RunCtx() context.Context  { return context.Background() }
+
+// unknownFreeBytes is New's disk reading on a platform without statfs.
+func unknownFreeBytes(string) (int64, bool) { return 0, false }
 
 func (c *fakeCore) StrengthAtlasEnabled(context.Context) bool { return c.strengthAtlas }
 

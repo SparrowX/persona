@@ -40,7 +40,7 @@ type offlineCatalog struct {
 	dir     string
 	release catalogRelease
 	client  *http.Client
-	// freeBytes reads the space left where the library unpacks (Host.FreeBytes); unknown until New sets it.
+	// freeBytes reads the space left where the library unpacks (New's freeBytes); unknown until New sets it.
 	freeBytes func(string) (int64, bool)
 
 	mu        sync.Mutex
