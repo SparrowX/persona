@@ -56,6 +56,7 @@ class HttpAssistantManagement private constructor(
             manager?.let { setQueryParameter(ManagerQuery, it) }
         }.build().withRequestManager()
         val payload = body?.toString()?.toRequestBody("application/json".toMediaType())
+            ?: if (method == "POST") ByteArray(0).toRequestBody(null) else null
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
             .apply { manager?.takeIf(String::isNotBlank)?.let { header(ManagerHeader, it) } }
             .method(method, payload).build()
@@ -425,6 +426,24 @@ class HttpAssistantManagement private constructor(
         require(session.sessionId.isNotBlank())
         assistant("POST", "directions", session.sessionId, "end", body = buildJsonObject { })
     }
+    override suspend fun pinConversation(session: SessionKey): ConversationPinReceipt {
+        require(session.sessionId.isNotBlank())
+        return JsonCodec.decodeFromJsonElement(
+            pinRefusals { assistant("POST", "conversations", session.sessionId, "pin") },
+        )
+    }
+    override suspend fun unpinConversation(session: SessionKey): ConversationPinReceipt {
+        require(session.sessionId.isNotBlank())
+        return JsonCodec.decodeFromJsonElement(
+            pinRefusals { assistant("DELETE", "conversations", session.sessionId, "pin") },
+        )
+    }
+    override suspend fun endDirectionAndPin(session: SessionKey): EndAndPinReceipt {
+        require(session.sessionId.isNotBlank())
+        return JsonCodec.decodeFromJsonElement(
+            pinRefusals { assistant("POST", "directions", session.sessionId, "end-and-pin") },
+        )
+    }
     override suspend fun newMainConversation(carrySummary: Boolean, expect: String?): NewMainResult {
         val body = buildJsonObject {
             put("carry", if (carrySummary) "summary" else "none")
@@ -443,6 +462,14 @@ class HttpAssistantManagement private constructor(
     private inline fun <T> refusals(block: () -> T): T = try { block() } catch (failure: HubFailure) {
         val code = failure.code
         if (failure.status == 409 && !code.isNullOrBlank()) throw AssistantRefused(code, failure.message)
+        throw failure
+    }
+    /** Pin and conversion routes refuse conflicts (409) and tombstones (410) with stable error codes. */
+    private inline fun <T> pinRefusals(block: () -> T): T = try { block() } catch (failure: HubFailure) {
+        val code = failure.code
+        if ((failure.status == 409 || failure.status == 410) && !code.isNullOrBlank()) {
+            throw AssistantRefused(code, failure.message)
+        }
         throw failure
     }
     override suspend fun tasks(): List<ScheduledTask> = assistant("GET", "tasks").list("tasks")
@@ -472,6 +499,33 @@ class HttpAssistantManagement private constructor(
     override suspend fun revokeTaskStartGrant(id: String, kind: String?): ScheduledTask {
         val body = kind?.trim()?.takeIf(String::isNotEmpty)?.let { buildJsonObject { put("kind", it) } }
         return assistant("DELETE", "tasks", taskId(id), "start-grant", body = body).task()
+    }
+    override suspend fun skipNextTask(id: String, at: String): ScheduledTask {
+        require(at.isNotBlank())
+        return skipNextRequest {
+            assistant("POST", "tasks", taskId(id), "skip-next", body = buildJsonObject { put("at", at) }).task()
+        }
+    }
+    override suspend fun clearSkipNextTask(id: String, at: String, token: String): ScheduledTask {
+        require(at.isNotBlank() && token.isNotBlank())
+        return skipNextRequest {
+            request(
+                method = "DELETE",
+                segments = listOf("api", "v1", "assistant", "tasks", taskId(id), "skip-next"),
+                query = mapOf("at" to at, "token" to token),
+            ).task()
+        }
+    }
+    private inline fun <T> skipNextRequest(block: () -> T): T = try {
+        block()
+    } catch (failure: HubFailure) {
+        when {
+            failure.status == 404 || failure.status == 405 || failure.status == 501 ->
+                throw ScheduleSkipUnsupportedException(failure.message)
+            failure.status == 409 || failure.code == "schedule_skip_changed" ->
+                throw ScheduleSkipConflictException(failure.message)
+            else -> throw failure
+        }
     }
     override suspend fun runs(): List<Run> = assistant("GET", "runs").list("runs")
     override suspend fun notes(): AssistantNotes = JsonCodec.decodeFromJsonElement(assistant())
