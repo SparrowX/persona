@@ -3089,7 +3089,11 @@ describe("Task usage estimates", () => {
     await flush();
     expect(writes[1]).toEqual(table.prices);
     expect(reads).toBe(3);
-    expect(managers).toEqual([manager, manager, manager]);
+    click(t("task-usage.undo"));
+    await flush();
+    expect(writes[2]).toEqual(writes[0]);
+    expect(reads).toBe(4);
+    expect(managers).toEqual([manager, manager, manager, manager]);
   });
 
   it("does not request usage from an older hub", async () => {

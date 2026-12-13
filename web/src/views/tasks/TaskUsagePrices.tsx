@@ -13,6 +13,7 @@ export function TaskUsagePrices({ target, models }: { target: UsageTarget; model
   const [table, setTable] = useState<TodoUsagePriceTable>();
   const [model, choose] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [undo, setUndo] = useState<{ model?: string; previous?: TodoUsageRate }>();
   const [failed, setFailed] = useState(false);
   const [attempt, reload] = useState(0);
 
@@ -40,7 +41,7 @@ export function TaskUsagePrices({ target, models }: { target: UsageTarget; model
   const configured = model ? (Object.hasOwn(overrides, model) ? overrides[model] : undefined) : prices.default;
   const shown = configured ?? prices.default ?? table.builtin_default;
   const choices = new Set([...models.filter((m) => !m.fast).map((m) => m.model), ...Object.keys(overrides)]);
-  async function save(rate?: TodoUsageRate) {
+  async function save(rate?: TodoUsageRate, undoing = false) {
     if (busy || owner !== credentialOwner()) return;
     const next: TodoUsagePrices = { ...prices };
     if (model) {
@@ -53,7 +54,10 @@ export function TaskUsagePrices({ target, models }: { target: UsageTarget; model
     setFailed(false);
     try {
       const value = await saveUsagePrices(target, next);
-      if (owner === credentialOwner()) setTable(value);
+      if (owner === credentialOwner()) {
+        setTable(value);
+        setUndo(undoing ? undefined : { model, previous: configured });
+      }
     } catch {
       setFailed(true);
     } finally {
@@ -92,11 +96,14 @@ export function TaskUsagePrices({ target, models }: { target: UsageTarget; model
           </label>
         ))}
         <div className="col-span-2 flex flex-wrap gap-2">
-          {/* ui-placement-ok: saves the edited per-million token rates */}
           <Button type="submit" className="pointer-coarse:min-h-11" size="sm" tone="primary" busy={busy}>{t("task-usage.save")}</Button>
           {configured && (
-            // ui-placement-ok: removes only the selected rate override
             <Button size="sm" className="pointer-coarse:min-h-11" disabled={busy} onClick={() => void save()}>{t("task-usage.reset")}</Button>
+          )}
+          {undo && undo.model === model && (
+            <Button size="sm" className="pointer-coarse:min-h-11" disabled={busy} onClick={() => void save(undo.previous, true)}>
+              {t("task-usage.undo")}
+            </Button>
           )}
         </div>
       </form>

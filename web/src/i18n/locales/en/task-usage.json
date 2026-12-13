@@ -25,5 +25,6 @@
   "long_rate": "One-hour write (optional)",
   "save": "Save rates",
   "reset": "Restore rates",
-  "save_failed": "Couldn’t save rates. Check the amounts and try again."
+  "save_failed": "Couldn’t save rates. Check the amounts and try again.",
+  "undo": "Undo"
 }
