@@ -15,9 +15,12 @@ internal class SwitchAllFakeHub(var revision: String = "rev-1") : ModelConfigura
     var restoreAnswer: ModelRestoreOutcome = ModelRestoreOutcome.Restored
     /** Null: an older hub without direction pins or conversation picks (Unsupported). */
     var pins: MutableList<ModelDirectionPin>? = null
-    var leads: List<ModelDirectionLead> = emptyList()
+    /** Every direction lead; null as an older hub leaves the list out. */
+    var leads: List<ModelDirectionLead>? = null
     var picks: List<ModelConversationPick>? = null
     val pinCalls = mutableListOf<String>()
+    /** Every PUT body, as sent. */
+    val pinRequests = mutableListOf<ModelDirectionPinRequest>()
     /**
      * Each pin read waits two frames first, as a network call does, so a screen recomposes in the middle of a save.
      * Only for calls made from a composition's scope, which has the frame clock.
@@ -41,6 +44,7 @@ internal class SwitchAllFakeHub(var revision: String = "rev-1") : ModelConfigura
     }
     override suspend fun putDirectionPin(direction: String, request: ModelDirectionPinRequest): ModelDirectionPin {
         pinCalls += "PUT $direction ${request.provider} ${request.model}"
+        pinRequests += request
         val pin = ModelDirectionPin(SessionID(direction), request.provider, request.model, request.effort)
         val list = pins ?: throw ModelConfigurationUnsupported()
         list.removeAll { it.directionId.raw == direction }
@@ -62,7 +66,8 @@ internal class SwitchAllFakeHub(var revision: String = "rev-1") : ModelConfigura
     override suspend fun purpose(id: String): ModelPurposeDetail = throw ModelPurposeNotFound(id)
     override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft) = ModelPurposeSave.Conflict
     override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?): ProviderModels? = null
-    override suspend fun switchSources() = switchSourcesFixture
+    var balancedSourcesSupported: Boolean = true
+    override suspend fun switchSources() = switchSourcesFixture.copy(balanced = balancedSourcesSupported)
     override suspend fun switchAll(request: ModelSwitchAllRequest): ModelSwitchAllOutcome {
         requests += request
         return switchAnswer(request)
@@ -81,7 +86,7 @@ internal val switchSourcesFixture = ModelSwitchSources(listOf(
         health = ModelSwitchSourceHealth.Limited, healthNote = "Quota 12% left", models = listOf(ModelSwitchSourceModel("codex-model"))),
     ModelSwitchSource("api.fixture", "Fixture API", ModelSwitchSourceGroup.API, health = ModelSwitchSourceHealth.Down,
         models = listOf(ModelSwitchSourceModel("api-model"))),
-))
+), balanced = true)
 
 internal fun switchResult(dryRun: Boolean) = ModelSwitchAllResult(
     dryRun = dryRun, applied = !dryRun, revision = "rev-after",
@@ -102,11 +107,11 @@ internal fun switchResult(dryRun: Boolean) = ModelSwitchAllResult(
 /** The conversations a preview with follow_defaults lists: the main one, a supervisor handed off, one on a new launcher. */
 internal val followingPicks = listOf(
     ModelConversationPick(SessionID("main-1"), MachineID("pro"), "Persona", ModelSwitchBinding("launcher.claude", "Claude Code", "claude-small"),
-        ModelConversationRole.Main, pickedAt = "2026-12-01T08:00:00Z"),
+        ModelConversationRole.Main, source = ModelPickSource.App, pickedAt = "2026-12-01T08:00:00Z"),
     ModelConversationPick(SessionID("lead-1"), MachineID("pro"), "Release lead", ModelSwitchBinding("launcher.codex", "Codex", "codex-model"),
-        ModelConversationRole.Supervisor, otherEngine = true),
+        ModelConversationRole.Supervisor, source = ModelPickSource.Tier, otherEngine = true),
     ModelConversationPick(SessionID("chat-1"), MachineID("pro"), "Notes", ModelSwitchBinding("launcher.claude-work", "Claude Code (work)", "claude-small"),
-        ModelConversationRole.Other, launcherChange = true),
+        ModelConversationRole.Other, pickedAt = "2026-12-01T09:00:00Z", launcherChange = true),
 )
 
 internal fun conversationPick(id: String, title: String, pinned: Boolean, role: ModelConversationRole = ModelConversationRole.Other) =

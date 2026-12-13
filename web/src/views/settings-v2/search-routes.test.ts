@@ -30,7 +30,7 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
     "inbox-twin", "routines", "watches", "park-watch-auto-approve", "quiet-tasks", "background-folded", "follow-up-behavior", "relay-replies",
     "recent-task-chats", "next-suggestions", "dashboards", "start-requested", "workspace-preference", "workspace-cleanup-retention", "workspace-naming", "task-trust", "task-attention",
     "agents", "wait-until", "inbox-todo-forward", "advanced-automation", "main-supervises", "auto-supervision-mode", "supervision-triage",
-    "supervision-digest", "delivery-gate", "orchestration-policy", "prompt-runtime-slim", "prompt-context-dedup", "prompt-worker-slim", "schedule-conclusion-relay",
+    "supervision-digest", "delivery-gate", "orchestration-policy", "prompt-runtime-slim", "prompt-context-dedup", "prompt-worker-slim", "schedule-conclusion-relay", "schedule-launcher-fallback",
     "claude-interactive", "main-auto-rotate", "auto-fresh-segment", "triage", "triage-decide",
     "triage-auto-continue", "triage-wake", "triage-tool-loop", "triage-closeout", "triage-closeout-ask", "triage-reply-reminder",
     "stale-todo-enabled", "stale-todo-after-minutes", "stale-todo-brief-after-minutes", "stale-todo-owner-after-minutes",
@@ -45,7 +45,7 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
   ["persona", { category: "assistant" }, ["runs-on", "runs-on-machine", "runs-on-cwd"]],
   ["avatar", { category: "assistant" }, ["avatar"]],
   ["hub", { category: "hub" }, [
-    "agent-group", "hub-recovery", "hub-version", "hub-channel", "hub-update", "hub-auto-update", "hub-dev-backup", "hub-sharing-site", "workflow-board",
+    "agent-group", "hub-recovery", "hub-version", "hub-channel", "hub-update", "hub-auto-update", "hub-hide-update-notice", "hub-dev-backup", "hub-sharing-site", "workflow-board",
   ]],
   ["models", { category: "models" }, [
     "settings-providers", "settings-model-config", "settings-runtimes", "settings-execution-channels", "settings-model-groups", "model-profiles",
@@ -67,7 +67,7 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
     "shortcuts-all", "shortcuts-terminal", ...[...SHORTCUTS, ...LOCAL_SHORTCUTS].map((shortcut) => `shortcut-${shortcut.id}`),
   ]],
   ["labs", { category: "labs" }, [
-    "labs", "todo-detail-layout-lab", "verify-drawer-lab", "review-report-lab", "readable-work-rows-lab", "session-insights-lab",
+    "labs", "health-workspace-lab", "todo-detail-layout-lab", "verify-drawer-lab", "review-report-lab", "readable-work-rows-lab", "session-insights-lab",
     "configuration-assistant-timeline-highlights-timeline_highlights",
     "configuration-assistant-collaboration-roles-collaboration_roles",
     "configuration-assistant-agents-highlights-agents_highlights",

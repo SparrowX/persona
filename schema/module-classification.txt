@@ -53,7 +53,8 @@ module task-workspace
 module second-opinion
 module web-publishing
 
-# Module roots: each directory below them is the module of that name.
+# Module roots and independently packaged standard extensions.
+go server/extensions/weekly-review weekly-review
 go server/internal/modules/*/... *
 go server/internal/modules/all core
 go server/internal/modules/all/node core
@@ -73,6 +74,7 @@ go server/cmd/persona-manager core
 go server/cmd/persona-node core
 go server/cmd/persona-projects core
 go server/cmd/personad core
+go server/cmd/weekly-review weekly-review
 go server/internal/acceptloop core
 go server/internal/agentprompt core
 go server/internal/agentref core
@@ -95,6 +97,8 @@ go server/internal/assistant/a2ahop core
 go server/internal/assistant/acceptgap core
 go server/internal/assistant/activityread core
 go server/internal/assistant/admissionapi core
+go server/internal/assistant/acceptexpiry core
+go server/internal/assistant/acceptexpiry/integration core
 go server/internal/assistant/admissionline core
 go server/internal/assistant/admissionline/integration core
 go server/internal/assistant/agentdays core
@@ -122,6 +126,7 @@ go server/internal/assistant/asktimeout core
 go server/internal/assistant/askround core
 go server/internal/assistant/askround/askroundwire core
 go server/internal/assistant/askround/integration core
+go server/internal/assistant/attachments core
 go server/internal/assistant/attentionmetrics core
 go server/internal/assistant/attentionmetrics/integration core
 go server/internal/assistant/authrelay core
@@ -158,7 +163,10 @@ go server/internal/assistant/conversationtopics/conversationtopicsadapt core
 go server/internal/assistant/conversationtopics/topicprogress core
 go server/internal/assistant/convinturn core
 go server/internal/assistant/convswitch core
+go server/internal/assistant/convswitch/integration core
 go server/internal/assistant/convtags core
+go server/internal/assistant/convtags/grouptest core
+go server/internal/assistant/convtags/integration core
 go server/internal/assistant/convwork core
 go server/internal/assistant/convwork/convworkadapt core
 go server/internal/assistant/convwork/convworkapply core
@@ -166,6 +174,7 @@ go server/internal/assistant/custody core
 go server/internal/assistant/custody/custodyadapt core
 go server/internal/assistant/dbpools core
 go server/internal/assistant/dbpools/pooltest core
+go server/internal/assistant/decisionbrief core
 go server/internal/assistant/decisionformat core
 go server/internal/assistant/delivered core
 go server/internal/assistant/deliveryverify core
@@ -204,6 +213,7 @@ go server/internal/assistant/fleetstate core
 go server/internal/assistant/fleetview core
 go server/internal/assistant/foldadapt core
 go server/internal/assistant/githubdiag core
+go server/internal/assistant/gitlabhost core
 go server/internal/assistant/idleness core
 go server/internal/assistant/handoffstats core
 go server/internal/assistant/healthtell core
@@ -420,6 +430,7 @@ go server/internal/assistant/tonecard core
 go server/internal/assistant/tonecard/tonecardadapt core
 go server/internal/assistant/tonecardstore core
 go server/internal/assistant/tonecards core
+go server/internal/assistant/toolnodewait core
 go server/internal/assistant/tooltelemetry core
 go server/internal/assistant/topics core
 go server/internal/assistant/topicsnapshot core
@@ -431,6 +442,7 @@ go server/internal/assistant/traytell core
 go server/internal/assistant/turnchanges core
 go server/internal/assistant/turnread core
 go server/internal/assistant/turnrecovery core
+go server/internal/assistant/turnrecovery/integration core
 go server/internal/assistant/uiplacements core
 go server/internal/assistant/uiplacements/uiplacementsadapt core
 go server/internal/assistant/uiplacements/uiplacementshttp core
@@ -526,6 +538,9 @@ go server/internal/herdr core
 go server/internal/herdrcore core
 go server/internal/host core
 go server/internal/hub core
+go server/internal/hub/clientop core
+go server/internal/hub/clientop/clientoptest core
+go server/internal/hub/transcripttext core
 go server/internal/hubcli core
 go server/internal/hubclient core
 go server/internal/hubedge core
@@ -573,6 +588,7 @@ go server/internal/node core
 go server/internal/node/clipshare core
 go server/internal/node/diskmap core
 go server/internal/node/engineport core
+go server/internal/node/hubwatch core
 go server/internal/node/imessageport core
 go server/internal/node/iphoneport core
 go server/internal/node/larkgateport core
@@ -580,6 +596,7 @@ go server/internal/node/machdiag core
 go server/internal/node/managedworkspace core
 go server/internal/node/nodekit core
 go server/internal/node/readonlyguard core
+go server/internal/node/runtimeextras core
 go server/internal/node/screenport core
 go server/internal/node/transcripttail core
 go server/internal/nodeclient core

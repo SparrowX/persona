@@ -26,10 +26,14 @@ func (s *Service) deliveryGateForMode(ctx context.Context, mode assistantwire.Co
 
 // reviewDelivery identifies the delivery inputs used outside the closure transaction.
 type reviewDelivery struct {
-	Gate           string                       `json:"gate,omitempty"`
-	RepoRevision   *int64                       `json:"repo_revision,omitempty"`
-	Stage          *db.TodoReviewStage          `json:"stage,omitempty"`
-	CompletionMode assistantwire.CompletionMode `json:"completion_mode,omitempty"`
+	Gate             string                       `json:"gate,omitempty"`
+	RepoRevision     *int64                       `json:"repo_revision,omitempty"`
+	Stage            *db.TodoReviewStage          `json:"stage,omitempty"`
+	CompletionMode   assistantwire.CompletionMode `json:"completion_mode,omitempty"`
+	DeliverySnapshot bool                         `json:"delivery_snapshot,omitempty"`
+	DeliveryPRs      []string                     `json:"delivery_prs,omitempty"`
+	DeliveryIssues   []string                     `json:"delivery_issues,omitempty"`
+	PRHeads          map[string]string            `json:"pr_heads,omitempty"`
 }
 
 func (p *reviewDelivery) guard(g db.TodoReviewGuard) db.TodoReviewGuard {
@@ -60,13 +64,40 @@ func (p *reviewDelivery) checkCompletion(row db.TaskBriefRow, raw json.RawMessag
 	return nil
 }
 
-func (s *Service) deliveryProof(ctx context.Context, t Todo, mode assistantwire.CompletionMode, revision *int64) (*reviewDelivery, error) {
+func observedDeliveryPRHeads(t Todo, prs []string) map[string]string {
+	var heads map[string]string
+	for _, pr := range prs {
+		key := normalizePRKey(pr)
+		if key == "" {
+			continue
+		}
+		if f, ok := todoObservedPRState(t, pr); ok {
+			if head := strings.TrimSpace(f.HeadOID); head != "" {
+				if heads == nil {
+					heads = map[string]string{}
+				}
+				heads[key] = head
+			}
+		}
+	}
+	return heads
+}
+
+func (s *Service) deliveryProof(ctx context.Context, t Todo, mode assistantwire.CompletionMode, revision *int64, prs, issues []string) (*reviewDelivery, error) {
 	profile, ok := s.prefs.profile.Reload(ctx, s.store, withProfileDigest, s.logf)
 	if !ok {
 		return nil, errors.New("delivery settings could not be read; retry the review")
 	}
-	return &reviewDelivery{Gate: taskapp.EffectiveDeliveryGate(deliveryGateOf(profile.Value()), mode), CompletionMode: mode,
-		RepoRevision: revision, Stage: &db.TodoReviewStage{PR: t.PRURL, PRs: slices.Clone(t.PRs)}}, nil
+	return &reviewDelivery{
+		Gate:             taskapp.EffectiveDeliveryGate(deliveryGateOf(profile.Value()), mode),
+		CompletionMode:   mode,
+		RepoRevision:     revision,
+		Stage:            &db.TodoReviewStage{PR: t.PRURL, PRs: slices.Clone(t.PRs)},
+		DeliverySnapshot: true,
+		DeliveryPRs:      taskapp.DeliverySnapshotKeys(prs, normalizePRKey),
+		DeliveryIssues:   taskapp.DeliverySnapshotKeys(issues, strings.ToLower),
+		PRHeads:          observedDeliveryPRHeads(t, prs),
+	}, nil
 }
 
 func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery, error) {
@@ -76,7 +107,8 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 	if err != nil {
 		return nil, err
 	}
-	proof, err := s.deliveryProof(ctx, t, mode, revision)
+	prs := deliveryPRURLs(t, links, excluded)
+	proof, err := s.deliveryProof(ctx, t, mode, revision, prs, issues)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +135,6 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 			return s.qualifyDelivery(ctx, current)
 		}
 	}
-	prs := deliveryPRURLs(t, links, excluded)
 	if taskapp.RequiresDeliveryPR(mode) && len(prs) == 0 {
 		return nil, fmt.Errorf("task %s requires a delivery PR for %s; bind the actual delivery and retry task_review", t.ID, mode)
 	}
@@ -139,18 +170,26 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 type deliveryLookupError struct {
 	error
 	cause error
+	owner error
 }
 
 func (err *deliveryLookupError) Unwrap() error { return err.cause }
 
 func (s *Service) deliveryUnavailable(ctx context.Context, id, url string, cause error) error {
+	var reason string
 	if errors.Is(cause, errGitHubUnconfigured) || errors.Is(cause, errGitLabTokenUnreadable) || repository.IsHostNotConnectedError(cause) {
-		recordFollowupWatchHint(ctx, url, repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonHostNotConnected)
+		reason = repository.PRFollowupReasonHostNotConnected
 	} else if errors.Is(cause, errReviewUnsupported) {
-		recordFollowupWatchHint(ctx, url, repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonUnsupportedHost)
+		reason = repository.PRFollowupReasonUnsupportedHost
 	}
-	return &deliveryLookupError{errors.New(i18n.T(s.lang(ctx), "assistant-reports.delivery_verification_unavailable",
-		i18n.Args{"task": id, "pr": url, "reason": cause.Error()})), cause}
+	lang := s.lang(ctx)
+	args := i18n.Args{"task": id, "pr": url, "reason": cause.Error()}
+	if reason != "" {
+		recordFollowupWatchHint(ctx, url, repository.PRFollowupWatchHostNotConnected, reason)
+		args["guidance"] = i18n.Localize(errAcceptDeliveryHost, lang)
+		return &deliveryLookupError{errors.New(i18n.T(lang, "assistant-reports.delivery_host_unavailable", args)), cause, errAcceptDeliveryHost}
+	}
+	return &deliveryLookupError{errors.New(i18n.T(lang, "assistant-reports.delivery_verification_unavailable", args)), cause, errAcceptDeliveryQuery}
 }
 
 func (s *Service) verifyDeliveryPR(ctx context.Context, id, pr, gate string, mode assistantwire.CompletionMode) error {
@@ -171,8 +210,11 @@ func (s *Service) verifyDeliveryPR(ctx context.Context, id, pr, gate string, mod
 				}
 				return nil
 			}
-			if result.State != deployUnverified || result.Merge != "" {
+			if result.State != deployUnverified {
 				return taskapp.NotLiveError(id, pr, result.State, nil)
+			}
+			if result.Merge != "" {
+				return taskapp.CheckPRWithoutDeploymentTarget(id, pr, gate, mode, true)
 			}
 		}
 		number, _ := strconv.Atoi(match[2])
@@ -180,16 +222,7 @@ func (s *Service) verifyDeliveryPR(ctx context.Context, id, pr, gate string, mod
 		if err != nil {
 			return s.deliveryUnavailable(ctx, id, pr, err)
 		}
-		if !merged {
-			if gate == deliveryGateLive {
-				return taskapp.NotLiveError(id, pr, deployUnmerged, nil)
-			}
-			return taskapp.NotMergedError(id, pr)
-		}
-		if gate == deliveryGateLive {
-			return taskapp.NotLiveError(id, pr, deployUnverified, nil)
-		}
-		return nil
+		return taskapp.CheckPRWithoutDeploymentTarget(id, pr, gate, mode, merged)
 	}
 	ctx = s.withTaskRepoMachine(ctx, id)
 	if !ciPRURL.MatchString(pr) {
@@ -214,7 +247,7 @@ func (s *Service) tryForgetNonPR(ctx context.Context, t Todo, cause error) (*Tod
 	pr := t.PRURL
 	match := ciPRURL.FindStringSubmatch(pr)
 	var unavailable *deliveryLookupError
-	if match == nil || !errors.As(cause, &unavailable) || errors.Is(cause, errGitHubUnconfigured) {
+	if match == nil || !errors.As(cause, &unavailable) || unavailable.owner == errAcceptDeliveryHost {
 		return nil, nil
 	}
 	number, _ := strconv.Atoi(match[2])
@@ -256,14 +289,14 @@ func (s *Service) deliveryIssueState(ctx context.Context, url string) (string, e
 	}
 	host, ok := repository.RemoteHost(url)
 	if !ok || s.repoExt == nil || slices.Contains(repository.BuiltinHosts, host) {
-		return "", errors.New("no issue reader is configured for this host")
+		return "", errReviewUnsupported
 	}
 	ctx, cancel := providerCall(withProviderBudget(ctx))
 	defer cancel()
 	s.awaitProviders(ctx)
 	info, ok := s.repoExt.RepositoryProviderForHost(host)
 	if !ok || info.State != repository.ProviderAvailable {
-		return "", errors.New("connect the repository provider and retry")
+		return "", &repository.ProviderError{Code: "no_provider", Provider: host}
 	}
 	description, err := s.repoExt.RepositoryDescribe(ctx, info.ID, url)
 	return description.State, err

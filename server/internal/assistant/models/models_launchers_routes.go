@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -762,10 +763,12 @@ func (c *Component) MachineLauncherRoutes() {
 			return
 		}
 		models := c.WithCustomModels(ctx, mid, r.PathValue("name"), res)
+		limits, pending := c.LauncherModelQuotaView(ctx, mid, r.PathValue("name"), models)
 		apierr.WriteJSON(w, struct {
 			proto.LauncherModels
-			UnavailableModels map[string]*time.Time `json:"unavailable_models,omitempty"`
-		}{models, c.LauncherModelQuotaView(ctx, mid, r.PathValue("name"), models)})
+			UnavailableModels  map[string]*time.Time `json:"unavailable_models,omitempty"`
+			PendingQuotaModels []string              `json:"pending_quota_models,omitempty"`
+		}{models, limits, pending})
 	})
 	c.customModelRoutes()
 	c.host.Handle("GET /api/v1/launchers/presets", func(w http.ResponseWriter, r *http.Request) {
@@ -872,7 +875,31 @@ func writeLauncherModelsErr(w http.ResponseWriter, err error) {
 		apierr.WriteCode(w, http.StatusNotFound, proto.CodeNodeOutdated, i18n.Err("assistant-models_launchers.err_node_outdated"))
 		return
 	}
+	var re *rpc.Error
+	if errors.As(err, &re) && (re.Code == "internal" || re.Code == "") {
+		if msg := launcherModelHint(i18n.OfWriter(w), re.Message); msg != "" {
+			body := apierr.CallStatusBody(w, http.StatusBadGateway, err)
+			body["user_message"] = msg
+			apierr.WriteBody(w, http.StatusBadGateway, body)
+			return
+		}
+	}
 	apierr.Call(w, err)
+}
+
+// Older companions report these failures as text. Keep arbitrary CLI output out of the picker.
+func launcherModelHint(lang i18n.Lang, message string) string {
+	switch message {
+	case "agy uses a Gemini API key provider but GEMINI_API_KEY is not set for the Persona companion",
+		"GEMINI_API_KEY is not set. Set it on the managed agy launcher or companion.":
+		return i18n.T(lang, "assistant-models_launchers.err_gemini_key")
+	}
+	if status, ok := strings.CutPrefix(message, "Gemini provider model list answered HTTP "); ok {
+		if code, err := strconv.Atoi(status); err == nil && code >= 400 && code <= 599 && len(status) == 3 {
+			return i18n.T(lang, "assistant-models_launchers.err_gemini_http", i18n.Args{"status": status})
+		}
+	}
+	return ""
 }
 
 const claudeSettingsReadTimeout = 2 * time.Second

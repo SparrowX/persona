@@ -1434,9 +1434,9 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   embeds `platform.Base` and declares only what it needs of the *other parts* on top of it. The root's adapter for a
   component's `Host` (`knowledgeHost` in `knowledge_wire.go`) holds the `*Service` in a field `s` and as its
   `platform.Base`, and its other methods call `h.s`. It does not embed `*Service`, which would make the compiler write
-  it a wrapper for each of the Service's thousands of methods: about 13,700 symbols per adapter (#23973). Only
+  it a wrapper for each of the Service's thousands of methods: about 13,700 symbols per adapter (#23973).
   `borrowHost` (`conversations.go`), the `spaceborrow` host for a private space's one-time read-only borrow (#29609),
-  still embeds it.
+  holds it in `s` too and forwards `Call` and `Lang`, which its `Host` declares rather than embedding `platform.Base`.
   The platform's testkit, `platform/platformtest`, is `MemStore` and `FakeBase` (with the calls, events, pushes and
   log lines it recorded), so a component's tests need no fake of the root package. The root keeps
   `type Store = platform.Store` in `aliases_platform.go`, whose alias list only shrinks: nothing new goes there, and a
@@ -1600,8 +1600,8 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   source, the hub's ring), so no root type is in its signatures; `BusHub.CallRing` stays in the wire file as a method
   of the root's hub client. The owner's "what counts as urgent" list in `persona_settings` stays in
   `urgent_call_rules.go`, because it is built from the settings tool's own types. The review meeting's call words the
-  calls share (its why, its review, how long it may last) moved into the component; `modules_weekly_review_call.go`
-  names them from there. The root's integration tests stay in the root while they ring through a `Service`, and run
+  calls share (its why, its review, how long it may last) moved into the component; the appointments adapter
+  uses them there. The root's integration tests stay in the root while they ring through a `Service`, and run
   the loop's due steps, start from the default settings and count the day's matters through `hooks.go`; the live
   judge's cases and checks (`urgentcall/testdata/judge/urgent_call.json`) and the owner-quote table, which need no
   root production code, are the component's own. No file of #19908's lane changed.
@@ -2428,6 +2428,48 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   stopped turn on a whole `Service` and reads a member hub's computer's kind through `hooks.go`, and
   `TestOptionalDeviceCapabilitiesAreAskedOfThePhysicalDevices` reads the package too; the printed link's check, the
   link's source, what the card says and the notice are the component's own tests, on a `platformtest.FakeBase`.
+- **Built-in GitLab** is `assistant/gitlabhost` (#7891, `docs/assistant/managers.md`): the code host that reads a
+  task's merge request on gitlab.com and on the self-hosted instances `manager.json` names, with that instance's
+  `token_file`, and the reader of `manager.json`'s repository sections, which the root's repository check uses too.
+  `code_host_gitlab.go` moved with the codemod (`server/scripts/assistant_extract/gitlabhost.map` has the replay
+  command, which runs after the commit that took the `Service` out of the file, and the hand edits), and the root
+  keeps no file for it. It is a leaf of functions with no `Host`, no component and no `Service` field: `codeHostFor`
+  (`code_host.go`) calls `gitlabhost.For` with `manager.json`'s path and a func that reads the `Service`'s test reader
+  `gitlabReview` when a review runs, and `checkRepository` (`repositories.go`) calls `RepositoryChecker` with that
+  path; the records `manager.json` is read into stay unexported. The root keeps `errGitLabTokenUnreadable` in
+  `code_host.go`, a forwarder of `ErrTokenUnreadable` for `pr_followup.go` and `supervise_review_delivery.go`. The
+  root's `code_host_gitlab_test.go` drives the review gate and the status sweep on a whole `Service`; reading the
+  configuration, choosing the host, reading the token and asking for the reader at each review, and the refusals are
+  the package's own tests.
+- **The tool node bounds** are `assistant/toolnodewait` (#7891), a library with no `Host`: a model's tool call comes
+  with no deadline, so the node calls it makes are bounded per method (an agent's transcript read, a send, an
+  interrupt, a close, an archive, a rename) unless the tool's own code chose a deadline, and a call that ran out of
+  its bound ends in an error that names the computer, the wait, when its node last reported and what that leaves (a
+  transcript not read, or a change not known to be done), which unwraps to the call's own error.
+  `tool_node_wait.go` moved with the codemod (`server/scripts/assistant_extract/toolnodewait.map` has the replay
+  command, which runs after the commit that gave the bound and the error their inputs as arguments, and the hand
+  edits). The root keeps `tool_node_wait.go` for the `Service`'s side: `toolNodeContext` and `nodeSilent`, which
+  `service.go`'s `call` calls, hand the package the tests' own waits (the field `toolNodeWait`), the computer's name
+  and the time since its node's last resource sample; `errNodeSilent` and `nodeSilentError` are the package's
+  `ErrNodeSilent` and `SilentError` under the names `service.go` and `tools.go` read. `logical_authority.go` marks a
+  tool call with the package's `AsToolCall` itself. The root's tests of a silent node stay in the root (they run tool
+  calls on a whole `Service` through a hub whose node never answers, and read the devices' resource samples); the
+  bound, the tests' waits and the error's text are the package's own tests.
+- **The attachments** are `assistant/attachments` (#7891, #2437, `docs/assistant/unified-entry.md` "Attachments"): which
+  paths on the assistant's computer an agent may be handed as the user's attachments (the conversation's pictures, the
+  node's uploads, or a path a message of the user's carries), the paths a text names that count too, and the hand-off:
+  the same paths on the same computer, copies read with `file.chunk` and uploaded into the agent's `uploads/terminal` on
+  another one, with the text naming the copies. `attachments.go` moved with the codemod
+  (`server/scripts/assistant_extract/attachments.map` has the replay command and the hand edits), and the root keeps no
+  file for it. It holds no state, so the root makes it at each use through `s.attachments()` and the `Service` gains no
+  field; the accessor, the `Host` adapter and the forwarders are in `file_transfer.go`, the root side of the files moved
+  between the user's computers. Its `Host` is `platform.Base` and methods for a computer's home and data directory (not
+  the root's `fleetMachine`), whether two ids name one computer, and an upload into a node's directory. The forwarders
+  (`cleanAttachments`, `checkAttachments`, `mentionedAttachments`, `handAttachments` with the root's
+  `handedAttachments`, `withAttachments`, `readAttachment`, `sanitizeAttachmentName`) keep `tools.go`, the task
+  cluster's files and `visual_evidence.go` unchanged. The root's `attachments_*test.go` hand attachments through a whole
+  `Service`, and one of them reads the most an attachment may weigh through `hooks.go`. The path rules, the computer
+  and messages the rules read, and the hand-off are the component's own tests, on a `platformtest.FakeBase`.
 
 - **The ratchet**: `TestAssistantRootOnlyShrinks` (`server/internal/archguard/assistant_root_test.go`) counts the root
   package from its source, every file whatever its build constraints, against

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -42,7 +43,7 @@ func (c *Component) switchAllConversation(ctx context.Context, machine, sid stri
 		if !role.Valid() {
 			role = assistantwire.ModelConversationRoleOther
 		}
-		return cmp.Or(title, textfmt.Short(sid)), role, cmp.Or(purpose, "assistant")
+		return cmp.Or(strings.TrimSpace(title), textfmt.Short(sid)), role, cmp.Or(purpose, "assistant")
 	}
 	return textfmt.Short(sid), assistantwire.ModelConversationRoleOther, "assistant"
 }
@@ -65,17 +66,27 @@ func (c *Component) conversationPicks(e modelEvaluator, providers []ModelProvide
 		pick := picks[sid]
 		title, role, purpose := c.switchAllConversation(ctx, pick.MachineID, sid)
 		row := assistantwire.ModelConversationPick{
-			SessionID: wireids.SessionID(sid), MachineID: wireids.MachineID(pick.MachineID), Title: title, Role: role, PickedAt: pick.At, Pinned: pinned[sid],
+			SessionID: wireids.SessionID(sid), MachineID: wireids.MachineID(pick.MachineID), Title: title, Role: role, Source: pick.Source, PickedAt: pick.At, Pinned: pinned[sid],
 			Current: assistantwire.ModelSwitchBinding{
 				Provider: LauncherProvider(pick.Launcher), ProviderName: name(LauncherProvider(pick.Launcher)), Model: pick.Model, Effort: pick.Effort,
 			},
 		}
+		execMachine := c.host.LogicalExecutionMachine(ctx, pick.MachineID, sid)
 		if binding, err := e.resolve(purpose, nil); err == nil {
 			launcher, isLauncher := strings.CutPrefix(binding.Provider, "launcher.")
+			targetKind := AssistantKind(c.LauncherAgent(ctx, execMachine, launcher))
+			currentKind := AssistantKind(c.LauncherAgent(ctx, execMachine, pick.Launcher))
+			if currentKind == "" && pick.Source == assistantwire.ModelPickSourceSwitch {
+				if lc, err := c.host.LogicalPickConversation(ctx, pick.MachineID, sid); err == nil && lc != nil {
+					if a, ok := lc.Active(); ok {
+						currentKind = AssistantKind(proto.AssistantEngineKind(a.Engine))
+					}
+				}
+			}
 			switch {
 			case !isLauncher || launcher == "":
 				row.OtherEngine = true
-			case AssistantKind(c.LauncherAgent(ctx, pick.MachineID, launcher)) != AssistantKind(c.LauncherAgent(ctx, pick.MachineID, pick.Launcher)):
+			case targetKind != currentKind:
 				row.OtherEngine = true
 			case launcher != pick.Launcher:
 				row.LauncherChange = true
@@ -102,7 +113,8 @@ func (s *switchAllPlan) planFollow(pinned map[string]bool) []assistantwire.Model
 			s.skip(assistantwire.ModelSwitchTargetKindConversation, string(pick.SessionID), pick.Title, assistantwire.ModelSwitchSkipCodePinnedConversation, "")
 			continue
 		}
-		if pick.OtherEngine && !s.plan.next.c.followAcrossAgents(s.plan.live.ctx) {
+		curLauncher := strings.TrimPrefix(pick.Current.Provider, "launcher.")
+		if pick.OtherEngine && (!s.plan.next.c.followAcrossAgents(s.plan.live.ctx) || proto.IsExternalLauncher(curLauncher)) {
 			s.skip(assistantwire.ModelSwitchTargetKindConversation, string(pick.SessionID), pick.Title, assistantwire.ModelSwitchSkipCodeKeepsItsAgent, "")
 			continue
 		}
@@ -112,13 +124,23 @@ func (s *switchAllPlan) planFollow(pinned map[string]bool) []assistantwire.Model
 	return follow
 }
 
+type followDefaultsResetKey struct{}
+
+// FollowDefaultsReset reports whether ctx is clearing a conversation's pick on behalf of Switch all models'
+// follow_defaults option.
+func FollowDefaultsReset(ctx context.Context) bool {
+	v, _ := ctx.Value(followDefaultsResetKey{}).(bool)
+	return v
+}
+
 // followDefaults drops each listed conversation's own model, so its next turn runs on the defaults. A conversation the
 // drop is refused for (another agent after all, or its pick book unreadable) moves to skipped.
 func (c *Component) followDefaults(ctx context.Context, out *assistantwire.ModelSwitchAllResult, follow []assistantwire.ModelConversationPick) {
 	lang := c.RequestCtxLang(ctx)
+	resetCtx := context.WithValue(ctx, followDefaultsResetKey{}, true)
 	kept := out.Conversations[:0]
 	for _, pick := range follow {
-		if err := c.SetModelPick(ctx, string(pick.SessionID), nil); err != nil {
+		if err := c.SetModelPick(resetCtx, string(pick.SessionID), nil); err != nil {
 			c.host.Logf("switch all: follow the defaults in %s: %v", textfmt.Short(string(pick.SessionID)), err)
 			out.Skipped = append(out.Skipped, assistantwire.ModelSwitchSkipped{
 				Kind: assistantwire.ModelSwitchTargetKindConversation, ID: string(pick.SessionID), Name: pick.Title,

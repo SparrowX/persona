@@ -1158,7 +1158,7 @@ generic `Agent execution terminated due to error.`, the text is the native short
 as it is (a picture in the history it cannot decode, an invalid argument): a Continue sends it again, so it is published
 as `turn_error_kind: "user"` (#11742). The one exception is the service's bare generic 400 with nothing naming a cause (no
 reason, no field violation, the generic provider message): it is `turn_error_kind: "transient"` with `turn_error_code:
-"upstream_invalid_argument"`, which no tier continues by itself (`docs/assistant/agent-work.md`, "Upstream invalid
+"upstream_invalid_argument"`, which the default tier never continues by itself and only the autonomous tier recovers within a bounded 1+1 budget (`docs/assistant/agent-work.md`, "Upstream invalid
 argument"). New input clears the session's `turn_error` while the error stays in the
 history; a rewind drops recovered errors past its cut. Rejected ACP prompts also publish their failure through the session's error state.
 agy can also stream a failed model request as the turn's only message text, `⚠ FAILED_PRECONDITION (code 400): …`, end
@@ -1171,10 +1171,18 @@ The history token includes the error format so connected clients refresh items c
 **Gemini API key provider** (#13762). agy can run on a Gemini API key (`"modelProvider": "gemini"` in agy's `settings.json`, with
 `GEMINI_API_KEY` and, for a self-hosted gateway, `GOOGLE_GEMINI_BASE_URL`) instead of a Google sign-in. The companion is in this mode when
 `PERSONA_AGY_MODEL_PROVIDER=gemini` is in its environment, or, when that is unset, when `<agy config>/settings.json` says `modelProvider: gemini`
-(`PERSONA_AGY_MODEL_PROVIDER=oauth` forces the sign-in). The key and address come from the companion's environment, which
-the node fills from a Persona-managed Antigravity launcher that carries a key (`docs/integrations/launchers.md`; the first such launcher by name
-when there are several, because one companion serves every agy session on the computer): the node starts the companion with that launcher's
-`GOOGLE_GEMINI_BASE_URL` / `GEMINI_API_KEY` plus `PERSONA_AGY_MODEL_PROVIDER=gemini` and restarts it when the launcher's provider changes.
+(`PERSONA_AGY_MODEL_PROVIDER=oauth` forces the sign-in).
+
+For a Persona-managed Antigravity launcher, set the key and gateway address on that launcher and select it for both
+model discovery and sessions. The node sends its settings to the local companion for each request. Each channel has
+its own model catalog and ACP pool (see `server/internal/node/agybridge.go` and `docs/integrations/launchers.md`).
+
+If a session starts but listing models reports `GEMINI_API_KEY is not set`, check where the key is set (#30782).
+An `--agy-bin` wrapper can export the key for the CLI it starts. The companion itself calls the gateway, so it cannot
+see exports made in that child process. When starting the companion yourself, put `GEMINI_API_KEY` and any
+`GOOGLE_GEMINI_BASE_URL` in its environment and point `--agy-bin` at the CLI. Both processes then inherit the same
+configuration. Keep secrets out of command arguments and logs.
+
 In this mode:
 
 - Every `agy acp` process is authenticated with the ACP method `gemini-api-key` right after `initialize` (when agy offers it), which reads the key from
@@ -1186,7 +1194,7 @@ In this mode:
   reached or has none of agy's ids is an error in the model list, never the built-in catalog.
 - There are no account quota windows: the native quota read is skipped, and one line (`agy usage windows: not available with a Gemini API key provider`)
   is logged.
-- The key is passed in the environment of the agy child only; log lines (the companion's own and agy's stderr) have it replaced by `***`, and
+- The companion passes the key to agy through its environment. Log lines (the companion's own and agy's stderr) have it replaced by `***`, and
   provider errors carry neither the key nor the address. It is in no item, in no `runtime.hello` and in no file the companion writes.
 
 The CLI companion runs the **Antigravity CLI (`agy`)**. When `personad node`
@@ -1221,7 +1229,7 @@ When run from that store without `--no-update`, the companion reports `persona-a
 installs the version `personad` carries as the new `current` ("Auto-update (optional)" above), waits for active ACP turns,
 availability probes, rewinds, phone permission cards and finite background work to finish, then stops `agy acp` and exits so
 its supervisor restarts it on the new code; direct launches outside the store leave self-update off. Finite background work
-is what the node's drain counts above, found in every session an `agy acp` process has loaded (`acpFiniteBackground`): a
+is what the node's drain counts above, found in every session an `agy acp` process has loaded; the companion's own check for this wait is `acpProtected(acp, true)` in `integrations/antigravity/lib/runtime.js` (the node-side `agyFiniteBackground` in `server/internal/node/agybridge.go` only reads the session rows the companion reports): a
 command matched to its call, a workflow, a subagent, never a `schedule`, and only tasks started after that process did
 (#17138), since stopping the process stops them all; an unreadable summary database counts as work, as in the
 stalled-prompt recovery. `updateDrainMaxMs` (10 minutes by default) still bounds that wait. The same work keeps the

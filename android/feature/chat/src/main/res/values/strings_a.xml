@@ -7,6 +7,8 @@
     <string name="chat_connection_local_network">Needs local network access</string>
     <string name="chat_connection_certificate">The hub\'s certificate changed</string>
     <string name="chat_connection_revoked">Pairing is no longer valid</string>
+    <string name="chat_connection_app_too_old">App update required</string>
+    <string name="chat_connection_hub_too_old">Hub update required</string>
     <string name="chat_action_renamed">Renamed</string>
     <string name="chat_action_info_unavailable">Session info isn\'t connected yet</string>
     <string name="chat_action_interrupt_sent">Interrupt sent, waiting for the computer to confirm</string>
@@ -527,6 +529,15 @@
     <string name="chat_review_rework">Rework round %1$d</string>
     <string name="chat_review_needs_user">Needs your call</string>
     <string name="chat_review_user_check">Awaiting your verification</string>
+    <string name="chat_review_recheck_waiting">Returned to supervisor</string>
+    <string name="chat_review_recheck_returned">Returned to supervisor: %1$s</string>
+    <string name="chat_review_recheck_reason_repository">Delivery associations changed</string>
+    <string name="chat_review_recheck_reason_links">Delivery links changed</string>
+    <string name="chat_review_recheck_reason_completion">Completion requirements changed</string>
+    <string name="chat_review_recheck_reason_delivery">Delivery changed</string>
+    <string name="chat_review_recheck_loading">Checking the review request status…</string>
+    <string name="chat_review_recheck_queued">The review request is queued for your supervisor. Pass will be available after a fresh review.</string>
+    <string name="chat_review_recheck_retrying">The request is waiting to send and will retry automatically. Pass will be available after a fresh review.</string>
     <string name="chat_review_accepted">Accepted</string>
     <string name="chat_review_cancelled">Cancelled</string>
     <string name="chat_review_line">Review</string>

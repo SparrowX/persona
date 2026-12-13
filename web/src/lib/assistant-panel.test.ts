@@ -621,7 +621,7 @@ it("projects hub model quota metadata without disabling AGY", () => {
   const info = { launchers: [{ name: "agy", agent: "agy" }], unavailable: [], def: { provider: "agy" } } as AssistantLaunchers;
   const result = assistantPanel({ provider: "agy", source: "own" }, info, () => ({ list: {
     agent: "agy", models: [{ id: "gemini-4-carbon", name: "Carbon" }, { id: "gemini-4-neon-high", name: "Neon" }],
-    unavailable_models: { "gemini-4-carbon": "2026-12-03T06:58:00Z" },
+    unavailable_models: { "gemini-4-carbon": new Date(Date.now() + 3600_000).toISOString() },
   } }));
   expect(result.providers[0].unavailable).toBeUndefined();
   expect(result.providers[0].models?.[0].unavailable).toContain(t("ui-modelpanel.quota_exhausted"));
@@ -694,4 +694,16 @@ it("resolves a legacy misaligned agy variant pick (medium + xhigh) in assistantS
     model: "Gemini Test Neon",
     effort: "xhigh",
   });
+});
+
+it("keeps High disabled while its quota awaits verification", () => {
+  const info = { launchers: [{ name: "agy", agent: "agy" }], unavailable: [], def: { provider: "agy" } } as AssistantLaunchers;
+  const result = assistantPanel({ provider: "agy", source: "own" }, info, () => ({ list: {
+    agent: "agy", models: [{ id: "gemini-4-neon-high", name: "High" }, { id: "other", name: "Other" }],
+    unavailable_models: { "gemini-4-neon-high": "2026-12-03T06:58:00Z", other: null },
+    pending_quota_models: ["gemini-4-neon-high"],
+  } }));
+  const rows = result.providers[0].models;
+  expect(rows?.[0].unavailable).toBe(t("ui-modelpanel.quota_pending"));
+  expect(rows?.[1].unavailable).toBe(t("ui-modelpanel.quota_exhausted"));
 });

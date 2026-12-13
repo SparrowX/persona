@@ -8,7 +8,7 @@ import { usePromptCacheExpired } from "../../lib/prompt-cache";
 import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { api, ApiError, errorText, sessionPath } from "../../lib/api";
 import type { TextAnchor } from "../../lib/comments";
-import { attentionReason, externalLink, failureReason, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, sessionDisplayTab, sessionHasRenameTitle, sessionMenuActions, sourceSubtitle, sessionTitle, sessionTitleDetail, shortPath, activityOf, stateOf, tabLabel, uuid, viewOf } from "../../lib/format";
+import { attentionReason, copyableSessionId, externalLink, failureReason, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, sessionDisplayTab, sessionHasRenameTitle, sessionMenuActions, sourceSubtitle, sessionTitle, sessionTitleDetail, shortPath, activityOf, stateOf, tabLabel, uuid, viewOf } from "../../lib/format";
 import { useHerdrTabName } from "../../lib/agents-display";
 import { conversationPage } from "../../lib/conversation-page";
 import { navigate, subscribeRoute, syncRouteAfterReplace, type SessionView } from "../../lib/router";
@@ -86,7 +86,7 @@ const PutInTerminal = lazy(() => import("./PutInTerminal").then((m) => ({ defaul
 import { scrollBehavior } from "../../ui/stream/motion";
 import { segmentChanges, shiftAbove, type SizeChange } from "./offscreen";
 import type { GlideOptions } from "./glide";
-import { AGENT_COMMANDS, Composer, type Outgoing } from "./Composer";
+import { AGENT_COMMANDS, Composer, StopButton, type Outgoing } from "./Composer";
 import { CollapsibleComposer } from "./CollapsibleComposer";
 import { CollapsedComposerModel } from "./CollapsedComposerModel";
 import { agentCommands, canClearTerminalSession, canRequestTerminalClear, openPickerCommand } from "../../lib/composer-commands";
@@ -234,7 +234,7 @@ import { AssistantActionBar, DayLine, FeedLineView, QuickResultCard, RouteChip }
 import type { DecisionScroll } from "../assistant/decision-scroll";
 import { groupAssistantLines, HandoffFeedRun, HandoffGroupStateContext, InboxForwardFeedRun } from "../assistant/Handoff";
 import { decisionKey, taskDecisionCards, type DecisionCard } from "../../lib/decision-pager";
-import { isConversationReplyCard } from "../../lib/decision-details";
+import { isConversationReplyCard } from "../../lib/conversation-reply-card";
 import { currentLanguage, t } from "../../i18n";
 import { lazyDialog, lazyOverlay } from "../LazyOverlay";
 import type { ReviewDraftInput } from "../../sharing/ReviewShareDialog";
@@ -3938,7 +3938,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // one-line layout.
   const [barShown, setBarShown] = useState(false);
   const inBarRow = barShown && !short;
-  // centred on the row where there is room for them between two equal halves (from `sm` up, as the bar's Interrupt);
+  // centred on the row where there is room for them between two equal halves (from `sm` up);
   // a narrow row keeps them at its start, clear of the time's card
   const wideRow = useMedia("(min-width: 640px)");
   const centrePills = inBarRow && wideRow;
@@ -3953,7 +3953,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         wait={wait} subtasks={subtasks} command={command}
         hideForegroundVerb={assistantSpeedShown ? true : Boolean(dockTurnClock && clocks > 0)}
         backgroundRound={canStopBackgroundRound}
-        onStop={(!isAssistantMode && canStopForeground) || canStopBackgroundRound ? interrupt : undefined}
+        onStop={canStopBackgroundRound ? interrupt : undefined}
         stopping={stopping} onShown={setBarShown} />
     </Suspense>
   ) : null;
@@ -4384,8 +4384,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     setScrollTop(sc, sc.scrollHeight);
   }, [setScrollTop]);
   const stageHost = useMemo(
-    () => ({ host: stageEl, visible: view === "chat", compact: stageCompact, syncScroll: syncStageScroll }),
-    [stageEl, view, stageCompact, syncStageScroll],
+    () => ({ host: stageEl, visible: view === "chat", compact: stageCompact, narrow: compactDock, syncScroll: syncStageScroll }),
+    [stageEl, view, stageCompact, compactDock, syncStageScroll],
   );
 
   const page = (
@@ -4467,6 +4467,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       <div data-chat-pane className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <ChatStageContext.Provider value={stageHost}>
       <ViewLayer bare={!switchable} on={view === "chat"} from="start">
+      {/* the conversation, and beside it the column a module's stage may take (a live call's avatar, Side by side); over
+          it the stage's cover, under which only the dock stays (styles.css [data-chat-call]) */}
+      <div data-chat-call className="relative flex min-h-0 min-w-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* what a stopped agent said of its own work, above the transcript and not part of it (#3612) */}
       {closeoutShown && session && (
         <Suspense fallback={null}>
@@ -4945,9 +4949,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           disabled={composerDisabled}
           top={short ? undefined : queue}
           hideTopWhenCollapsed={!hasQueue}
+          collapsedAction={!isAssistantMode && foregroundWorking && canStopForeground
+            ? <StopButton stopping={stopping} onStop={interrupt} /> : undefined}
           modelSummary={session ? <CollapsedComposerModel session={session} isAssistantChat={isAssistantChat} /> : undefined}
         >
-          {({ autoFocus, top }) => (
+          {({ autoFocus, top, collapsed }) => (
             <Composer
               draftKey={draftKey}
               commentImagesRef={commentImagesRef}
@@ -4964,10 +4970,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               onEditLastMessage={onEditLastMessage}
               loadingDraft={editingLast}
               // Persona's conversations too, the main one included (#1467): the node stops their turn like an agent's
-              onStop={canStopForeground ? interrupt : undefined}
-              // the status bar above already offers Interrupt (Esc) while it shows: the box keeps its own stop only where
-              // the bar has none (Persona's conversations, a narrow screen)
-              stopInBar={Boolean(dockBarShown && running && canStopForeground && runningWorking)}
+              onStop={canStopForeground && !collapsed ? interrupt : undefined}
               stopping={stopping}
               commands={commands}
               suggestion={session?.suggestion}
@@ -4995,6 +4998,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         )}
         </ComposerLayout.Provider>
         </div>
+      </div>
+      </div>
+      <div data-chat-stage-side className="flex min-h-0 shrink-0 empty:hidden" />
+      <div data-chat-stage-cover className="absolute inset-0 z-20 empty:hidden" />
       </div>
       </ViewLayer>
       </ChatStageContext.Provider>
@@ -5674,7 +5681,7 @@ export const Header = memo(function Header({
       menuKey: "sid",
       label: t("chat-chatview.copy_session_id"),
       icon: "copy",
-      onSelect: () => { void copyText(session.session_id); },
+      onSelect: () => { void copyText(copyableSessionId(session)); },
     });
   }
   if (session && !archived && offerSessionDelete(session, features)) {

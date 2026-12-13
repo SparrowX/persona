@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,7 +17,9 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -44,7 +47,7 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 				path != "/api/v1/assistant/health/tell" && path != "/api/v1/assistant/health/workouts"
 		})
 	}
-	if !s.moduleRuntime.Current().Kernel().Loaded("weekly-review") {
+	if _, bundled := builtinext.LookupProgram("weekly-review"); !bundled {
 		want = slices.DeleteFunc(want, func(r string) bool {
 			return strings.Contains(r, " /api/v1/weekly-review") && r != assistantwire.WeeklyReviewsRoute && r != assistantwire.WeeklyReviewRoute
 		})
@@ -91,6 +94,28 @@ func TestBusErrorKinds(t *testing.T) {
 	}
 	if busError(nil) != nil {
 		t.Error("nil")
+	}
+}
+
+// The hub's refusal of a machine another manager owns says so in its data: the read failure is then one that stays until
+// the machine changes hands, while a bare no_device (a machine the hub does not know yet) and an offline machine stay
+// transient.
+func TestBusErrorKeepsTheOtherManagerReason(t *testing.T) {
+	other := json.RawMessage(`{"reason":"` + devicewire.RefusalOtherManager + `"}`)
+	refused := busError(&rpc.Error{Code: assistantwire.CodeNoDevice, Message: "another manager's", Data: other})
+	if !errors.Is(refused, ErrNoDevice) {
+		t.Fatalf("lost its kind: %v", refused)
+	}
+	if class, key := conversationhistory.ClassifyReadFailure(fmt.Errorf("read: %w", refused)); class != conversationhistory.ReadFailurePermanent || key != devicewire.RefusalOtherManager {
+		t.Fatalf("another manager's machine: class %d key %q", class, key)
+	}
+	for _, err := range []error{
+		&rpc.Error{Code: assistantwire.CodeNoDevice, Message: "no such machine"},
+		&rpc.Error{Code: assistantwire.CodeMachineOffline, Message: "offline", Data: other},
+	} {
+		if class, _ := conversationhistory.ClassifyReadFailure(busError(err)); class != conversationhistory.ReadFailureTransient {
+			t.Fatalf("%v: class %d, want transient", err, class)
+		}
 	}
 }
 
