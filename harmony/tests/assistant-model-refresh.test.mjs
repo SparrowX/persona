@@ -499,3 +499,84 @@ test('a remote reset during refresh wins over the submitted effort', async () =>
   assert.equal(c.selectedModelIdFor('claude'),'m-5');
   assert.equal(c.currentEffortForSheet(),'');
 });
+
+test('hiding changed files keeps the attribution on a finished work-only reply', async () => {
+  const {ChatMessage} = await import('../entry/src/main/ets/models/Wire.ets');
+  const {projectTranscriptRows} = await import('../entry/src/main/ets/core/Domain.ts');
+  const {turnChangesFromWork} = await import('../entry/src/main/ets/core/WorkPresentation.ts');
+  const {canShowTurnChangesCard} = await import('../entry/src/main/ets/core/TurnChanges.ts');
+  const {replyLabel} = await import('../entry/src/main/ets/core/ReplyModels.ts');
+  const sources = new Map();
+  const rows = projectTranscriptRows([
+    {id:'question',kind:'text',role:'user',seq:1,text:'Add a note'},
+    {id:'write-note',kind:'tool_use',tool_name:'Write',tool_use_id:'call',role:'assistant',seq:2,
+      model:'route/seed-lite',tool_input:{file_path:'notes.md',content:'Water'}},
+    {id:'saved',kind:'tool_result',role:'user',seq:3,tool_use_id:'call',text:'ok'}
+  ],false,[],'claude',undefined,undefined,undefined,true,sources);
+  assert.deepEqual(rows.map(r=>r.kind),['input','work']);
+  const msg = new ChatMessage(rows[1].id,'work');
+  msg.ownerTarget='box:chat';
+  msg.work=rows[1].work;
+  msg.turnChanges=turnChangesFromWork(msg.work);
+  msg.replySource=sources.get(msg.id);
+  assert.equal(msg.turnChanges.files[0].path,'notes.md');
+  assert.equal(msg.replySource.answered,'route/seed-lite');
+  for (const args of [[true,false,'conversation',true],[false,false,'session',false],[true,true,'session',false]]) {
+    assert.equal(canShowTurnChangesCard(...args,'','chat'),false);
+    const copy=msg.withoutTurnChanges();
+    assert.equal(copy.turnChanges,undefined);
+    assert.equal(copy.work,msg.work);
+    assert.equal(copy.ownerTarget,msg.ownerTarget);
+    assert.equal(copy.replySource,msg.replySource);
+    assert.equal(replyLabel(copy.replySource,{requested_model:'other'}).mismatch,true);
+    assert.equal(msg.turnChanges.files.length,1);
+  }
+});
+
+test('a concrete default model stays selectable by its exact ID beside the launcher default', async () => {
+  const {controller:c,client,repo}=setup();
+  const current=row(), real='gpt-6.2-sol';
+  current.raw=JSON.stringify({launcher:'claude',requested_model:real,model:'proxy/echo'});
+  const original=repo.call.bind(repo), sent=[];
+  repo.call=async (path,method,body)=>{
+    if (path.includes('/models?')) return {agent:'claude',models:[
+      {id:'default',resolved:real,default:true,efforts:['low']},
+      {id:real,default:true,efforts:['medium','high']}
+    ]};
+    if (method==='PUT') {sent.push(body); return {model_pick:body};}
+    return original(path,method);
+  };
+  await c.load(client,current);
+  assert.deepEqual(c.visibleModels.map(m=>[m.id,m.isDefault]),[['default',true],[real,false]]);
+  assert.equal(c.selectedModelIdFor('claude'),real);
+  assert.deepEqual(c.effortChoices(),['','medium','high']);
+  const choose = item => c.chooseModelOrStageSwitch(client,current,'claude',item.isDefault ? '' : item.id);
+  assert.equal(await choose(c.visibleModels[0]),true);
+  assert.equal(c.selectedModelIdFor('claude'),'');
+  assert.equal('model' in sent[0],false);
+  assert.equal(await choose(c.visibleModels[1]),true);
+  assert.equal(sent[1].model,real);
+  assert.equal(c.selectedModelIdFor('claude'),real);
+});
+
+test('a locked launcher still shows its concrete model but accepts no model override', async () => {
+  const {controller:c,client,repo}=setup();
+  const current=row(), real='gpt-6.2-sol', sent=[];
+  current.raw=JSON.stringify({launcher:'claude',requested_model:''});
+  const original=repo.call.bind(repo);
+  repo.call=async (path,method,body)=>{
+    if (path.includes('/models?')) return {agent:'claude',locked:'fixed',models:[
+      {id:real,default:true,efforts:['high']},{id:'not-allowed'}
+    ]};
+    if (method==='PUT') {sent.push(body);return {model_pick:body};}
+    return original(path,method);
+  };
+  await c.load(client,current);
+  assert.deepEqual(c.visibleModels.map(m=>[m.id,m.isDefault]),[[real,false]]);
+  assert.equal(c.selectedModelIdFor('claude'),real);
+  assert.equal(await c.chooseModelOrStageSwitch(client,current,'claude','not-allowed'),false);
+  assert.equal(await c.chooseEffort(client,current,'high'),true);
+  assert.equal(sent.length,1);
+  assert.equal('model' in sent[0],false);
+  assert.equal(sent[0].effort,'high');
+});

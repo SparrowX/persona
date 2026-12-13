@@ -89,7 +89,7 @@ function parseLauncherCatalog(raw: Record<string, Object>): AssistantLauncherCat
   };
 }
 
-function parseModelOption(raw: Record<string, Object>, isLivePiCatalog: boolean = false): AssistantModelOption {
+function parseModelOption(raw: Record<string, Object>): AssistantModelOption {
   const id = Wire.text(raw, 'id').trim();
   const unavailObj = Wire.text(raw, 'unavailable_until');
   return {
@@ -97,9 +97,9 @@ function parseModelOption(raw: Record<string, Object>, isLivePiCatalog: boolean 
     name: Wire.text(raw, 'name', id).trim(),
     description: Wire.text(raw, 'description').trim(),
     resolved: Wire.text(raw, 'resolved').trim(),
-    // Live Pi marks the currently active model with `default: true` alongside `id: "<provider>/<model>"`;
-    // only unset placeholders (`id === 'default'`) or non-Pi defaults collapse to empty model ID picks.
-    isDefault: id === 'default' || (!isLivePiCatalog && Wire.bool(raw, 'default')),
+    // A concrete ID can be the recommended model. Only the sentinel follows the launcher.
+    isDefault: id === 'default',
+    launcherDefault: Wire.bool(raw, 'default'),
     disabled: Wire.bool(raw, 'disabled'),
     unavailableUntil: unavailObj,
     efforts: Wire.strings(raw, 'efforts'),
@@ -527,7 +527,7 @@ export class AssistantModelSwitchController {
           const mid = Wire.text(m, 'id').trim();
           return !!mid && mid !== 'default';
         });
-      const rawModels = rawRows.map((m: Record<string, Object>) => parseModelOption(m, isLivePiCatalog))
+      const rawModels = rawRows.map(parseModelOption)
         .filter((m: AssistantModelOption) => !!m.id);
       this.models = rawModels;
       this.visibleModels = visibleLauncherModels(rawModels, this.modelsLocked);
@@ -562,7 +562,11 @@ export class AssistantModelSwitchController {
   }
 
   selectedModelIdFor(launcherName: string): string | undefined {
-    return selectedModelForLauncher(this.effectiveSetup, launcherName, this.aliases);
+    const id = selectedModelForLauncher(this.effectiveSetup, launcherName, this.aliases);
+    if (id === '' && this.modelsLocked && this.visibleModels.length === 1 && !this.visibleModels[0].isDefault) {
+      return this.visibleModels[0].id;
+    }
+    return id;
   }
 
   private isInspectedLauncherPi(): boolean {
@@ -716,6 +720,11 @@ export class AssistantModelSwitchController {
     }
     // Omission means a model change. An explicit empty effort is a deliberate reset.
     const effort = chosenEffort === undefined ? this.carriedEffort(modelId, row) : explicitEffort(chosenEffort);
+    // A locked launcher rejects any explicit override, even its own concrete default ID.
+    if (this.modelsLocked && modelId) {
+      if (!this.visibleModels.some((item: AssistantModelOption) => item.id === modelId && item.launcherDefault === true)) return false;
+      modelId = '';
+    }
     const snap = sessionSnapshotFromRow(row);
     const crossComputer = this.isCrossComputerSwitch(row, client);
     if (option && (switchNeeded(snap, option) || crossComputer)) {

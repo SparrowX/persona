@@ -461,6 +461,7 @@ export class ChatMessage {
     copy.unread = this.unread;
     copy.replyUsage = this.replyUsage;
     copy.engineSwitch = this.engineSwitch;
+    copy.replySource = this.replySource;
     copy.replyModel = this.replyModel;
     copy.replySeq = this.replySeq;
     copy.raw = this.raw;

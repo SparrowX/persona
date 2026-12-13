@@ -105,7 +105,8 @@ test('AssistantModelSwitch & Sheet handle live Pi active default: true, tab-scop
   const modelSheet = readEts('components/AssistantModelSheet.ets');
 
   assert.ok(switchModel.includes('isLivePiCatalog'));
-  assert.ok(switchModel.includes("isDefault: id === 'default' || (!isLivePiCatalog && Wire.bool(raw, 'default'))"));
+  assert.match(switchModel, /isDefault: id === 'default',/);
+  assert.match(switchModel, /launcherDefault: Wire.bool\(raw, 'default'\)/);
   assert.ok(switchModel.includes('isInspectedLauncherPi()'));
   assert.ok(switchModel.includes('findSelectedModelOption()'));
   assert.ok(switchModel.includes('activeEffortsForSheet()'));

@@ -60,6 +60,7 @@ export interface AssistantModelOption {
   description: string;
   resolved: string;
   isDefault: boolean;
+  launcherDefault?: boolean;
   disabled: boolean;
   unavailableUntil: string;
   efforts: string[];
@@ -381,7 +382,11 @@ export function selectedModelForLauncher(
 }
 
 export function visibleLauncherModels(models: readonly AssistantModelOption[], locked: boolean): AssistantModelOption[] {
-  return models.filter((item: AssistantModelOption) => !item.disabled && (!locked || item.isDefault));
+  const enabled = models.filter((item: AssistantModelOption) => !item.disabled);
+  if (!locked) return enabled;
+  const placeholder = enabled.find((item: AssistantModelOption) => item.isDefault);
+  if (placeholder) return [placeholder];
+  return enabled.filter((item: AssistantModelOption) => item.launcherDefault === true);
 }
 
 export function configuredFallback(
