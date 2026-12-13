@@ -1888,10 +1888,10 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	if err != nil {
 		return "", err
 	}
-	if err := decisionbrief.CheckAskUser(args, a.DecisionScope, a.OwnerAction); err != nil {
-		return "", err
-	}
 	if err := s.maybeRedirectTaskAcceptanceAsk(ctx, sessionID, args); err != nil {
+		return "", err // a task acceptance belongs in task_review: say so before asking for the owner brief
+	}
+	if err := decisionbrief.CheckAskUser(args, a.DecisionScope, a.OwnerAction); err != nil {
 		return "", err
 	}
 	if a.DecisionScope == "internal" && s.justMeNow(machine, sessionID) {
