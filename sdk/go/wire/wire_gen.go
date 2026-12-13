@@ -8468,6 +8468,18 @@ type KBPutSpeakerTurnsResult struct {
 	Changed bool `json:"changed"`
 }
 
+// KBAckRecordingAudioParams: permanently close and delete all staged audio for a day recording. Requires the named
+// kb.ack_recording_audio grant. Echo the complete held snapshot from the last read after consuming it. If spans
+// changed, read again before acknowledging.
+type KBAckRecordingAudioParams struct {
+	ID   KBRecordingID `json:"id"`
+	Held [][]float64   `json:"held"`
+}
+
+type KBAckRecordingAudioResult struct {
+	ID KBRecordingID `json:"id"`
+}
+
 // KBReadRecordingAudioParams: kb.read_recording_audio (permission kb.read_recording_audio, granted by name only):
 // read the audio the hub holds for one recording. The id is a recording UUID; there is no path, chunk name or host
 // file parameter. from_seconds is a recording-time offset (default 0), rounded to the nearest PCM sample. max_bytes
@@ -13132,7 +13144,8 @@ type StyleProposalStatus struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// AppointmentRef: the program's reference, private to this installation.
+// AppointmentRef: the program's reference, private to this installation. Keep it across moves and use a fresh one
+// after cancellation.
 type AppointmentRef string
 
 // String returns the ID as it is on the wire.
@@ -13144,7 +13157,7 @@ type AppointmentBinding string
 // String returns the ID as it is on the wire.
 func (v AppointmentBinding) String() string { return string(v) }
 
-// AppointmentApprovalID: the owner's confirmation card for this exact request.
+// AppointmentApprovalID: the owner's confirmation card or a single-use host authorization for this exact request.
 type AppointmentApprovalID string
 
 // String returns the ID as it is on the wire.
@@ -13209,7 +13222,9 @@ type AppointmentBookParams struct {
 // AppointmentOccurrence: act only on this occurrence. Refresh availability after a conflict; moving the real to-do
 // invalidates a stale request.
 type AppointmentOccurrence struct {
-	ExternalRef   AppointmentRef     `json:"external_ref"`
+	ExternalRef AppointmentRef `json:"external_ref"`
+	// Optional navigation target within the program. Never grants access to an appointment.
+	NavigationRef AppointmentRef     `json:"navigation_ref,omitempty"`
 	Binding       AppointmentBinding `json:"binding"`
 	ExpectedDueAt time.Time          `json:"expected_due_at"`
 }
@@ -13288,9 +13303,9 @@ func (v AppointmentCallState) Valid() bool {
 	return false
 }
 
-// AppointmentRingParams: for review calls use the ISO week as the appointment reference. Automatic admission is once
-// in [due, due + 10 minutes). Manual requests require a fresh owner decision: repeat with the returned approval_id.
-// The optional conversation brief is never attributed to the owner.
+// AppointmentRingParams: automatic admission is once in [due, due + 10 minutes). Manual requests require a fresh
+// owner decision: repeat with the returned approval_id. The optional conversation brief is never attributed to the
+// owner.
 type AppointmentRingParams struct {
 	Occurrence AppointmentOccurrence `json:"occurrence"`
 	Mode       AppointmentRingMode   `json:"mode"`
@@ -13319,10 +13334,11 @@ type AppointmentCallStatus struct {
 // AppointmentBooking: book returns pending with approval_id until approved. booked carries binding and due_at. A
 // deleted or no longer timed personal to-do is cancelled.
 type AppointmentBooking struct {
-	State      AppointmentState      `json:"state"`
-	ApprovalID AppointmentApprovalID `json:"approval_id,omitempty"`
-	Binding    AppointmentBinding    `json:"binding,omitempty"`
-	DueAt      time.Time             `json:"due_at,omitzero"`
+	State       AppointmentState      `json:"state"`
+	ExternalRef AppointmentRef        `json:"external_ref,omitempty"`
+	ApprovalID  AppointmentApprovalID `json:"approval_id,omitempty"`
+	Binding     AppointmentBinding    `json:"binding,omitempty"`
+	DueAt       time.Time             `json:"due_at,omitzero"`
 }
 
 // requiredJSONComponent preserves required fields only inside stream payloads.
@@ -14499,6 +14515,8 @@ var newDef = map[string]func() any{
 	"KBUpdateResult":                  func() any { return new(KBUpdateResult) },
 	"KBPutSpeakerTurnsParams":         func() any { return new(KBPutSpeakerTurnsParams) },
 	"KBPutSpeakerTurnsResult":         func() any { return new(KBPutSpeakerTurnsResult) },
+	"KBAckRecordingAudioParams":       func() any { return new(KBAckRecordingAudioParams) },
+	"KBAckRecordingAudioResult":       func() any { return new(KBAckRecordingAudioResult) },
 	"KBReadRecordingAudioParams":      func() any { return new(KBReadRecordingAudioParams) },
 	"KBReadRecordingAudioResult":      func() any { return new(KBReadRecordingAudioResult) },
 	"KBRegenerateRecapParams":         func() any { return new(KBRegenerateRecapParams) },
@@ -14866,6 +14884,7 @@ var Calls = map[string]Call{
 	"kb.put_recording":                 {Name: "kb.put_recording", From: "program", Params: "KBPutRecordingParams", Result: "KBPutRecordingResult"},
 	"kb.put_doc":                       {Name: "kb.put_doc", From: "program", Params: "KBPutDocParams", Result: "KBPutDocResult"},
 	"kb.put_speaker_turns":             {Name: "kb.put_speaker_turns", From: "program", Params: "KBPutSpeakerTurnsParams", Result: "KBPutSpeakerTurnsResult"},
+	"kb.ack_recording_audio":           {Name: "kb.ack_recording_audio", From: "program", Params: "KBAckRecordingAudioParams", Result: "KBAckRecordingAudioResult"},
 	"kb.read_recording_audio":          {Name: "kb.read_recording_audio", From: "program", Params: "KBReadRecordingAudioParams", Result: "KBReadRecordingAudioResult"},
 	"kb.regenerate_recap":              {Name: "kb.regenerate_recap", From: "program", Params: "KBRegenerateRecapParams", Result: "KBRegenerateRecapResult"},
 	"event.kb.changed":                 {Name: "event.kb.changed", From: "hub", Params: "KBChangedEvent", Result: "", Event: true},

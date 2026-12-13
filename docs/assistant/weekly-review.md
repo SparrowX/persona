@@ -4,10 +4,16 @@ Persona looks back over the owner's last seven days without being asked: what go
 work went and when the owner was active. Who it serves: someone running several things at once, with Agents doing much
 of the work. It lives in Assistant and speaks plainly; directories and tokens never lead a page.
 
-It is the `weekly-review` feature module (`server/internal/modules/weekly-review`, flag `module.weekly-review`), built in
-three steps: the review and its presenter (#19125), booking the review meeting as a timed to-do on Persona's own
-calendar (#19126), and Persona calling at that time to walk through it (#19127). This page describes what is built;
-#19127's server part is built, and the iPhone's walk through the review on the call and the web's follow.
+The `weekly-review` standard built-in extension (`server/extensions/weekly-review`) prepares the review, books a
+meeting on Persona's calendar and can call at the booked time. Existing apps use the same `module.weekly-review`
+flag and open the same saved reviews during the compatibility window (#30273).
+
+The program binds its HTTP socket before answering `initialize`. It reads the current time zone and language
+for each scheduling pass and each operation that needs them, without restarting or changing an operation already
+in progress. The zone is the one the manager names: the owner's, or the manager machine's own while the owner's is
+unset or invalid (`Manager.userLocation`). A name that does not load, or none from an older manager, reads UTC.
+The appointment's availability supplies the time zone for quiet hours. Booking identity compares instants, not the
+displayed UTC offset.
 
 ## What a review is
 
@@ -70,33 +76,34 @@ sensitive with no category), and a project or meeting linked to such an item, a 
 among them. The last four are read only through the day digests. With the knowledge base switched off, `chats` and
 `knowledge` read as empty.
 
-The module reads them through the core's port (`modapi.WeeklyReviewPort`, `server/internal/modapi/weekly_review.go`),
-implemented in `server/internal/assistant/modules_weekly_review.go`; it reaches the core no other way.
+The extension reads to-dos through the public API and activity through `activity.read`. The manager filters
+private sources before returning activity to the extension (`server/internal/assistant/activityread`).
 
 ## Preparing
 
 - **On request.** `POST /api/v1/weekly-reviews` answers 202 at once with the review as `preparing` (the same one when
   this week's is already being prepared); the pages follow in the background. A client shows "Preparing" from that
   answer and reads the review again until it is `ready` or `failed`.
-- **On schedule.** With `enabled` on, the module's loop (`weekly-review`, every 30 seconds) prepares the review once a
+- **On schedule.** With `enabled` on, the extension checks every 30 seconds and prepares the review once a
   week at the set weekday and local time, its window ending at that moment. If the manager was down then, it still
   starts within 12 hours; later, that week has no scheduled review. A review the owner prepared by hand after that
   moment stands as the week's.
 - One review is prepared at a time. A review left `preparing` when the manager stopped is prepared when it starts again.
-  When the owner asks again while a version is being put together, that version is dropped and the newer one prepared.
+  A manual request and a scheduled run for the same week share the in-progress version.
 
 ## Day digests
 
-Each day's sources are condensed once, not re-read by every review (`server/internal/modules/weekly-review/digest.go`).
-For one local date the module reads what the four content sources switched on give (bounded: 200 messages, 150 Agent
+Each day's sources are condensed once, not re-read by every review (`server/extensions/weekly-review/digest.go`).
+For one local date the extension reads what the four content sources switched on give (bounded: 200 messages, 150 Agent
 turns, 24 KiB of chat lines, 100 timeline lines, 10 meetings) and asks the owner's information-processing model
 (purpose `kb`, Settings › Models) for three to eight points in the owner's language
-(`server/internal/prompts/assistant/weekly_review_digest.md`). Other people's words go to the model as quoted evidence,
+(`server/extensions/weekly-review/prompts/digest.md`). Other people's words go to the model as quoted evidence,
 never as instructions. A day with nothing to read needs no model call.
 
-- A whole day's digest is kept as `digest.<date>` with which switches it read, and dropped after 35 days; a review
-  reads the kept digest and condenses only the days it lacks, or a day read with other switches. A day not over yet
-  (a review on Friday afternoon) is condensed up to the moment and not kept.
+- A whole day's digest is kept as `digest.<date>` for up to 35 days. Reuse requires the same source switches, time
+  zone and language. A day not over yet (a review on Friday afternoon) is condensed up to the moment and not kept.
+  A truncated activity read leaves that day uncached and marks coverage incomplete instead of counting a partial
+  slice as a whole day. Other complete days remain usable.
 - While the review is scheduled (`enabled`), yesterday is digested from 03:00 each morning, so the week's review finds
   its days ready; a failed try waits an hour.
 - A day whose source cannot be read, or whose model call fails, is not kept: it is read again next time. The sources
@@ -105,14 +112,14 @@ never as instructions. A day with nothing to read needs no model call.
 ## Highlights, next steps and scripts
 
 With some day digested, the server's pages and the week's digests go to the model once more
-(`weekly_review_narrative.md`, `narrative.go`), which answers JSON: up to six highlights, up to five next steps, and a
+(`prompts/narrative.md`, `narrative.go`), which answers JSON: up to six highlights, up to five next steps, and a
 script of two or three sentences per page. The pages' numbers and items stay as the server built them; the highlights
 page goes after the summary and the next page before the sources. When no model is set up, the call fails or the answer
 is not that JSON, the review is the numbers alone.
 
 ## Meeting
 
-The newest review, once ready, offers a meeting with the owner (#19126; `modules/weekly-review/meeting.go`): two or
+The newest review, once ready, offers a meeting with the owner (#19126; `server/extensions/weekly-review/meeting.go`): two or
 three free times of 30 minutes, worked out each time the review is read so they never go stale, plus "Just the
 document" and "Skip this week". A free time starts on the hour, from an hour from now over today and the next three
 days, in the hours the owner usually writes to Persona (the last four weeks of message times when the `assistant`
@@ -128,23 +135,18 @@ timed to-do (one due within 30 minutes of it) and no part of the quiet hours of 
   offering times in every state (a booked meeting's own time left out), so the owner can move it or book after all.
 - **Clients** show the choice under the presenter's pages: the times as buttons, "Just the document" and "Skip this
   week"; once booked, the time and "Change".
-- **The push.** When the week's scheduled review is ready, the owner is pushed once ("Week 49 review is ready", the
-  assistant's own push, under the owner's push settings and quiet hours); a review prepared by hand is not pushed. The
-  push names its page: `assistantwire.Notification.Link`, an app path (`/reviews/2026-W49`) the hub passes on as
-  `link` in the phone push, the web's in-page notify and Web Push only when it is one (`PushLinkOK`: one leading "/",
-  letters, digits and "/-_.~", no "..", 200 bytes at most). A tap opens it: the web goes to that path, the iPhone hands
-  `persona://app<path>` to the modules (`PushLink`, `Modules.registry.handle`), and the weekly-review module opens
-  Settings › Weekly Review with the review presented. Rolling upgrades: a hub from before the field drops it and an
-  app from before ignores it, and either way the tap opens what it did before (the app; the field is optional
-  everywhere).
+- **The push.** Only a scheduled review sends a ready alert. The extension names the ISO week, never an arbitrary
+  link. The hub projects it to `/reviews/2026-W49`; on an older hub the manager sends that same link through
+  `notify.request` instead. Meeting alerts use the booked instant in UTC in their occurrence keys. A retry after
+  an unanswered request uses the same identity. Acceptance does not mean the owner's device displayed the alert.
 - A time not offered now (taken meanwhile) is refused with 409; the client reads the review again.
 
 ## The call
 
 At the booked time Persona calls the owner's iPhone and walks them through the review (#19127;
-`modules/weekly-review/call.go`, the owner's decisions of 2026-12-02). Booking a time is the owner's consent to the
+`server/extensions/weekly-review/call.go`, the owner's decisions of 2026-12-02). Booking a time is the owner's consent to the
 call: an owner who never books is never called, and nothing else needs to be switched on. The meeting's clock is a
-loop of its own (`weekly-review-meeting`, every 15 seconds), so a review being prepared never makes a call late. It
+separate loop in the extension (every 15 seconds), so a review being prepared never makes a call late. It
 looks only at the newest review's booked meeting, at the time its to-do says now.
 
 - **Five minutes before**, a quiet push (P2): "Persona calls in 5 minutes: week 49 review" (with notifications only, "In
@@ -159,7 +161,7 @@ looks only at the newest review's booked meeting, at the time its to-do says now
   minutes late (the manager was down) pushes instead of ringing, and after the meeting's 30 minutes sends nothing.
 - **On the call** the phone walks the review a page at a time from each page's script, for at most 10 minutes. What the
   owner asks goes to the call's own conversation, named for the meeting: it starts with the review as its first
-  message (`prompts/assistant/weekly_review_meeting.md`, marked as the review's, never the owner's words), answers in a
+  message (`server/extensions/weekly-review/prompts/meeting.md`, marked as the review's, never the owner's words), answers in a
   sentence or three Persona can say aloud, and reads any change back for a spoken "confirm" before making it. Every
   call about the same review talks in the same conversation, and its transcript is kept there as the call's row. No
   audio is recorded.
@@ -231,12 +233,8 @@ to `ReviewMeetingCall`), which opens `/reviews/<id>/call/<call id>` and walks th
 (Monday) to 7 (Sunday), `time` `"HH:MM"`, `call` `"ring"` (Persona calls at the booked time) or `"notify"` (a push
 only). Off by default, Friday 17:00, every source, ring. Within `sources` a client that knows fewer switches sends only
 those (the others keep their stored value) and a switch this hub does not know is ignored; a client that does not send
-`call` keeps the stored one. The value is stored with the assistant's settings, so it stays while the module is off; a
-stored value this module cannot read counts as the defaults.
-
-Rolling upgrades (#19127): `GET` always answers `call`, and a client offers the switch only when it is there (a module
-from before refuses a `PUT` with a field it does not know). `"ring"` is stored by leaving `call` out, so a module from
-before still reads the stored value after a rollback.
+`call` keeps the stored one. The installation keeps preferences while the extension is off. `GET` always returns
+`call`. Setting `assistant.weekly_review` to `null` through the assistant previews a reset to the defaults.
 
 ## API
 
@@ -250,7 +248,9 @@ before still reads the stored value after a rollback.
 | `PUT /api/v1/weekly-review/settings` | the whole `WeeklyReviewSettings`; 400 for anything else, 403 for a read-only device |
 
 The types come from `schema/wire/weekly-review.schema.json` (Go, TypeScript and Swift; samples in
-`spec/fixtures/weekly-review`). The routes are relayed for full credentials only; extension tokens never reach them.
+`spec/fixtures/weekly-review`). The program requires exactly one trusted caller role. `full` can read and write;
+`answer` can only read through the compatibility bridge (GET and HEAD). Settings previews require `full` too.
+An extension's permission to call the program does not grant access to these private routes.
 While the module is off, the list and detail GET routes serve retained reviews. Settings and new review or meeting
 requests are unavailable. The manager withdraws `module.weekly-review` from its advertised capabilities.
 
@@ -275,8 +275,61 @@ settings and meeting controls need the module to be active.
 
 ## Storage
 
-The module's records are settings rows in the manager's database under `weekly_review.` (the index, each review whole,
-the week the schedule last prepared one for, the day digests, and what the meeting's clock did about the newest booked
-meeting: the review and time it is about, whether it reminded, the call and what came of it), written and read only
-through the port. A review that leaves the
-index has its row cleared. Switching the module off keeps them; switching it back on finds them again.
+The installation's private storage holds settings, the index, complete reviews, digests, scheduling and notification
+markers, and the meeting clock. The manager owns the personal to-do, appointment and call receipt.
+
+### Extension cutover (#30447)
+
+People upgrading keep their reviews, preferences and booked meetings, including when using an older app. The new
+manager acquires the writer lease after the previous writer drains. Only the standard program produces reviews and
+rings meetings; there is no second scheduler or dual write.
+
+- Before activation the registry runs `WeeklyBootstrap` for the trusted slot with the manager's writer epoch
+  and time zone. A missing preference is not evidence of a fresh install.
+  Existing managers keep the default-on module unless disabled; a fresh install with no prior choice stays off.
+  The separate automatic preparation preference still defaults to off.
+- Under the manager writer lease, the first import rebuilds the newest 26 index entries from live weekly records,
+  stores large reviews as complete key-bound blobs, and adopts open personal appointments and their calls in place,
+  including bookings retained while regenerating a `preparing` review.
+  The installation, activation, storage and `migrations.weekly_review.v1` commit together. The marker outlives purge;
+  a later install starts empty. A failed import leaves the source untouched and the slot unavailable until a retry
+  on registry load. An existing installation wins without replaying the old settings.
+- A Manager downgrade is different from a package rollback. Under the same writer lease and transaction, move
+  the original weekly keys and the nested preference to `extension_import_sources` for recovery, including any
+  records that did not fit the import budget. Do this even for an existing trusted installation. The previous
+  Manager cannot read those originals as live history or run its old clock: its saved module stays disabled.
+  The current Manager projects the installation's actual switch instead. Returning to it resumes the same
+  installation, preferences and appointments, without a second business write path.
+- Retire the N-1 adapters together under #30273. `BindWeekly` forwards only the six existing routes to the
+  exact installation. Disabled history reads its stored index and pages without starting the program or showing
+  meeting controls. No request reads the old settings rows after migration. `Setting` and `PrepareSetting` keep
+  `assistant.weekly_review` in `persona_settings`: the extension previews the effective change (including reset),
+  and an approved write must still match the installation and storage revision. `Project` and `Switch` use the
+  trusted capability alias for `module.weekly-review` and `/api/v1/assistant/modules`, not a second saved switch.
+  Notification taps keep the Hub-validated review destination `/reviews/<id>`; the guest cannot choose a URL.
+
+## Marketplace package
+
+The compiled program and the standalone executable both call `weeklyreview.Run`. To stage a package for the current
+platform, run these commands from `server/`:
+
+```sh
+bundle=$(mktemp -d)
+go build -o "$bundle/weekly-review" ./cmd/weekly-review
+"$bundle/weekly-review" manifest > "$bundle/persona-extension.json"
+mkdir "$bundle/locales"
+cp extensions/weekly-review/locales/*.json "$bundle/locales/"
+(cd "$bundle" && zip -r weekly-review.zip persona-extension.json locales weekly-review)
+```
+
+The binary embeds the prompts and message catalogs. The signed catalog binds the manifest to the archive's platform,
+size and SHA-256. A local build or upload cannot replace the built-in. With `PERSONA_TEST_DATABASE_URL` pointing to
+a disposable PostgreSQL database, `go test -race ./internal/assistant/reviews -run TestWeeklyMarket` builds the same
+sources in an offline module and exercises a test-only signing key and a local HTTPS package server.
+
+Rollback and disable preserve the installation. To remove an installed package after rollback, first switch the
+disabled built-in back to the verified package; handoff does not enable it. Uninstall revokes appointment bindings
+without deleting personal to-dos. A verified reinstall needs an explicit owner restore to use retained business data.
+Only the owner can request `discard_retained=1` for a fresh install, including a verified handoff from the empty
+built-in shell after uninstall. It cannot discard a live installation. Purge and explicit discard remove the
+original import sources as well as the relevant storage spaces, but never clear the migration marker.

@@ -1,5 +1,32 @@
 # Lessons: extension settings lifecycle
 
+- A migration marker only stops readers that know about it (#30447). Test a writer handoff to the previous
+  Manager after editing and after purge. Its archive and scheduler must not see old settings, even when the
+  current installation is enabled. Test private reads again with the program disabled or absent: those requests
+  do not pass through the program's caller checks.
+
+- An RPC initialization reply does not prove that a program's HTTP listener has bound its socket (#30447).
+  Call `ext.BindHTTP` before starting RPC, then run the returned serve function. Test a single dial on the
+  first `initialize` reply, not a loop that eventually sees the socket.
+  For an installation request, allow the first health interval for a missing or refusing Unix socket to appear.
+  Retry only the dial, never a request that might already have reached the program.
+
+- A successful POST does not prove that an older hub understood a new field (#30447). Negotiate before sending,
+  not after a timeout. Test a lost reply followed by a hub upgrade: a stable key alone is insufficient when the
+  two transports look in different receipt tables.
+
+- Revoke appointment bindings on deletion of the exact installation, not on disable or a change of provider
+  (#30447). The binding owns the call receipts, not the personal to-do or call history. A check that only tries
+  to access an old binding from a fresh installation misses orphaned rows: count them immediately after uninstall.
+
+- Test a cutover with an already booked meeting while a review is being regenerated (#30447). A `preparing`
+  review can still own a live appointment. Adopt it before activation just like a ready review, or the resumed
+  clock will miss the call. Run the real binary too: its build version must not override the manifest version.
+
+- Exercise the first forwarded request immediately after enabling a program (#30447). `BeginHTTP` admits the
+  request but waits only for on-demand programs. A startup program can still be initializing, with no socket yet.
+  Wait for readiness inside the admitted request and keep the installation pinned through the response.
+
 - A fresh built-in row is not a package reinstall (#30447). After a keep-data uninstall, restart the host and
   check both providers: the compiled program starts with its own defaults and fresh storage, and only a verified
   package handoff can claim retained preferences. Settings the owner saved on the replacement built-in take priority.

@@ -341,7 +341,7 @@ func (h larkHost) ListsModel(res proto.LauncherModels, model string) bool {
 }
 
 func (h larkHost) PickModel(ctx context.Context, main, machine string, pick proto.ModelPick, l i18n.Lang) error {
-	_, err := h.s.models().PickModel(models.WithLauncherPurpose(ctx, "assistant"), main, machine, pick, l)
+	_, err := h.s.models().PickModelWithSource(models.WithLauncherPurpose(ctx, "assistant"), main, machine, pick, l, assistantwire.ModelPickSourceChat)
 	return err
 }
 
@@ -450,7 +450,7 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 	if note := inDoubtNote(l, err); note != "" { // it may be with the agent already: look before pressing again
 		return "error", note
 	}
-	if errors.Is(err, errFindingDropOwnerRequired) {
+	if errors.Is(err, errFindingDropOwnerRequired) || errors.Is(err, errAcceptDeliveryHost) || errors.Is(err, errAcceptDeliveryQuery) {
 		return "error", i18n.Localize(err, l)
 	}
 	if err != nil { // another delivery failure: not taken, nothing recorded, the button works again

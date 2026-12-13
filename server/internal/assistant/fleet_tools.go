@@ -68,7 +68,7 @@ func (s *Service) mcpCatalog(ctx context.Context, assistant bool) ([]proto.Tool,
 	if assistant {
 		tools = append(tools, s.Tools(ctx)...)
 		tools = append(tools, assistantOnly...)
-		tools = s.borrowArgs(ctx, tools) // conversation_read's borrow_space, while it is on (conversations.go)
+		tools = s.borrow().Args(ctx, tools) // conversation_read's borrow_space, while it is on (spaceborrow; the switch is borrowHost.Enabled)
 		if s.externalRunSupervisionEnabled(ctx) {
 			tools = withClubAgentTodoArgs(tools) // todo_id / todo_title on club_agent_start and club_agent_send (club_agent_runs.go)
 		}
@@ -249,6 +249,9 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 				return nil, err
 			}
 		}
+		if assistant && ctx.Value(asideCallerKey{}) == nil && s.agentCallerSpace(ctx, machine, session) == "" && !s.isBackgroundSession(ctx, session) {
+			ctx = connector.WithWorkspaceDiscovery(ctx, machine, session)
+		}
 		tools := s.mcpTools(ctx, assistant)
 		if !assistant {
 			if s.waitUntilAvailable(ctx, machine, session) {
@@ -419,7 +422,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	// Attach the conversation's caller-space/guest policy to the dispatch context. The manager enforces it against
 	// its own atomic offer resolution (extmgr/serve.go), so the assistant's discovery-time lookup and the manager's
 	// dispatch are not two independent authorization decisions a registry rebind can race.
-	_, callerGuest, _ := s.guestOf(ctx, machine, session)
+	_, callerGuest, guestErr := s.guestOf(ctx, machine, session)
 	ctx = connector.WithToolCallScope(ctx, callerSpace == "" && !callerGuest, callerGuest)
 	extTool, extResult, extRefused := exttools.BeforeCall(s.ext, assistant, name, callerSpace)
 	if extRefused {
@@ -429,14 +432,8 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if s.ext != nil { // the connectors', Cua's, ego's: ctx is the node's call (its caller going away withdraws a card)
 		if s.ext.ConnectorTool(name) || extTool { // a connector or an extension mcp_tools call is told where it comes from (connector_context.go)
 			cc := s.connectorCallContext(ctx, session)
-			ownerCaller := false
-			if assistant && machine != "" && session != "" && !s.isRoom(session) {
-				if _, guest, err := s.guestOf(ctx, machine, session); err == nil && !guest {
-					ownerCaller = true
-				}
-			}
-			if ownerCaller {
-				if !s.isBackgroundSession(ctx, session) {
+			if assistant && machine != "" && session != "" && !s.isRoom(session) && guestErr == nil && !callerGuest {
+				if !s.isBackgroundSession(ctx, session) && (ctx.Value(asideCallerKey{}) == nil || connector.WorkspaceOperation(name) == "") {
 					cc.ConversationID = session
 				}
 				ctx = connector.WithOwnerCaller(ctx)

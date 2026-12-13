@@ -17,11 +17,12 @@ class HubNoticeTest {
         assertEquals(HubCompat.Ok, HubCompat.of(protocolVersion = 1, minAppBuild = 0, appBuild = 10, connected = true))
         assertEquals(HubCompat.Ok, HubCompat.of(protocolVersion = 2, minAppBuild = 10, appBuild = 10, connected = true))
         assertEquals(HubCompat.Ok, HubCompat.of(protocolVersion = 1, minAppBuild = 0, appBuild = 10, connected = true, minClientProtocol = 1))
+        assertEquals(HubCompat.Ok, HubCompat.of(protocolVersion = 1, minAppBuild = 0, appBuild = 10, connected = true, minClientProtocol = 2))
 
         // App too old takes precedence (both min_client_protocol and min_app_build), including after disconnect
         assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 0, minAppBuild = 20, appBuild = 10))
         assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 100, appBuild = 99))
-        assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 0, appBuild = 10, connected = false, minClientProtocol = 2))
+        assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 0, appBuild = 10, connected = false, minClientProtocol = 3))
         assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 200, appBuild = 150, connected = false))
 
         // Hub too old when protocol is less than MinHubProtocol (1) or absent on a legacy connected hub
@@ -42,7 +43,7 @@ class HubNoticeTest {
         assertEquals(HubCompat.Ok, HubCompat.of(Hello(protocol = 1, minClientProtocol = 0, minAppBuild = 0), appBuild = 10))
         assertEquals(HubCompat.HubTooOld, HubCompat.of(Hello(protocol = null), appBuild = 10))
         assertEquals(HubCompat.AppTooOld, HubCompat.of(Hello(protocol = 1, minAppBuild = 20), appBuild = 10))
-        assertEquals(HubCompat.AppTooOld, HubCompat.of(Hello(protocol = 1, minClientProtocol = 2, minAppBuild = 0), appBuild = 10, connected = false))
+        assertEquals(HubCompat.AppTooOld, HubCompat.of(Hello(protocol = 1, minClientProtocol = 3, minAppBuild = 0), appBuild = 10, connected = false))
     }
 
     @Test
@@ -137,6 +138,49 @@ class HubNoticeTest {
         val availableStatus = base.copy(autoNotice = false, auto = false)
         val dismissedNotice = HubNotice.of(availableStatus, HubCompat.Ok, dismissed = setOf("build:110"))
         assertNull(dismissedNotice)
+    }
+
+    @Test
+    fun hideUpdateNoticeSuppressesRoutineNoticesButPreservesBlockingAndActiveAlerts() {
+        val newer = HubRelease(version = "1.1.0", build = 110, newer = true)
+        val base = HubUpdateStatus(
+            version = "1.0.0",
+            build = 100,
+            channel = "release",
+            canUpdate = true,
+            auto = false,
+            autoNotice = true,
+            hideUpdateNotice = true,
+            latest = newer,
+        )
+
+        // Routine notices are hidden: AutoOn, Available, NewImage, AutoPaused
+        assertNull(HubNotice.of(base))
+        assertNull(HubNotice.of(base.copy(autoNotice = false)))
+        assertNull(HubNotice.of(base.copy(channel = "docker", autoNotice = false)))
+        assertNull(
+            HubNotice.of(
+                base.copy(
+                    auto = true,
+                    autoNotice = false,
+                    upgrade = HubUpgradeStatus(
+                        epoch = HubUpgradeEpoch("11111111111111111111111111111111"),
+                        revision = 1,
+                        risk = HubUpgradeRisk.ClientCompatWarning,
+                        newlyIncompatibleCount = 1,
+                    ),
+                ),
+            ),
+        )
+
+        // Blocking compat alerts, active updates, and rollback notices still show
+        assertEquals(HubNotice.AppTooOld, HubNotice.of(base, HubCompat.AppTooOld))
+        assertEquals(HubNotice.HubTooOld, HubNotice.of(base, HubCompat.HubTooOld))
+        assertTrue(HubNotice.of(base.copy(state = "downloading")) is HubNotice.Updating)
+        assertEquals(
+            HubNotice.RolledBack("failed to boot", 110),
+            HubNotice.of(base.copy(state = "rolled_back", error = "failed to boot")),
+        )
     }
 
     @Test

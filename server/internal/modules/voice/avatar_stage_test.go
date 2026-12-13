@@ -26,10 +26,14 @@ type fakeAvatar struct {
 	mu        sync.Mutex
 	fail      error
 	block     chan struct{}
+	video     avatarVideoSize // the size its sessions say they send (zero: they do not say)
 	dials     int
 	cancelled int // dials whose context ended while they waited (block)
 	sessions  chan *fakeAvatarSession
 	pl        *Plugin // whose calls dial it (attach)
+	// wrap, when set, is the session the call gets in place of the plain one (one that takes controls,
+	// avatar_controls_test.go).
+	wrap func(*fakeAvatarSession) avatarLink
 }
 
 func newFakeAvatar() *fakeAvatar { return &fakeAvatar{sessions: make(chan *fakeAvatarSession, 8)} }
@@ -43,7 +47,7 @@ func (f *fakeAvatar) attach(pl *Plugin) {
 func (f *fakeAvatar) dial(ctx context.Context, ep AvatarEndpoint, rate int, ev avatarEvents, _ func(string, ...any)) (avatarLink, error) {
 	f.mu.Lock()
 	f.dials++
-	fail, block := f.fail, f.block
+	fail, block, video := f.fail, f.block, f.video
 	f.mu.Unlock()
 	if block != nil {
 		select {
@@ -58,8 +62,11 @@ func (f *fakeAvatar) dial(ctx context.Context, ep AvatarEndpoint, rate int, ev a
 	if fail != nil {
 		return nil, fail
 	}
-	s := &fakeAvatarSession{ev: ev, rate: rate, ep: ep, ops: make(chan fakeOp, 8192)}
+	s := &fakeAvatarSession{ev: ev, rate: rate, ep: ep, video: video, ops: make(chan fakeOp, 8192)}
 	f.sessions <- s
+	if f.wrap != nil {
+		return f.wrap(s), nil
+	}
 	return s, nil
 }
 
@@ -122,6 +129,7 @@ type fakeAvatarSession struct {
 	ev      avatarEvents
 	rate    int
 	ep      AvatarEndpoint
+	video   avatarVideoSize
 	ops     chan fakeOp
 	mu      sync.Mutex
 	streams int
@@ -190,6 +198,8 @@ func (s *fakeAvatarSession) answer(t *testing.T, ok bool) {
 }
 
 func (s *fakeAvatarSession) requestKeyframe() { s.ops <- fakeOp{kind: "key", at: time.Now()} }
+
+func (s *fakeAvatarSession) videoSize() avatarVideoSize { return s.video }
 
 func (s *fakeAvatarSession) close() { s.ops <- fakeOp{kind: "close", at: time.Now()} }
 

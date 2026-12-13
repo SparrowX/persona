@@ -39795,6 +39795,30 @@
       },
       "extractionState": "manual"
     },
+    "Avatar Display [Call Control]": {
+      "comment": "The switch for how a call shows its talking-head avatar (#30533).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avatar Display"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アバターの表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数字人显示方式"
+          }
+        }
+      }
+    },
     "Avatar Drawn": {
       "localizations": {
         "en": {
@@ -96724,6 +96748,30 @@
       },
       "extractionState": "manual"
     },
+    "Full Screen [Avatar Mode]": {
+      "comment": "A call's talking-head avatar display mode (#30533): the video fills the call page. The web's words.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full Screen"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全画面"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全屏"
+          }
+        }
+      }
+    },
     "FYI": {
       "localizations": {
         "en": {
@@ -137459,6 +137507,30 @@
         }
       }
     },
+    "Side by Side [Avatar Mode]": {
+      "comment": "A call's talking-head avatar display mode (#30533): the video beside the call's words. The web's words.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Side by Side"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "並べて表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "边看边聊"
+          }
+        }
+      }
+    },
     "Something Else [Task Blockers]": {
       "extractionState": "manual",
       "localizations": {
@@ -138294,6 +138366,30 @@
           "stringUnit": {
             "state": "translated",
             "value": "访客留言"
+          }
+        }
+      }
+    },
+    "Voice Only [Avatar Mode]": {
+      "comment": "A call's talking-head avatar display mode (#30533): no video. The web's words.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice Only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声のみ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只语音"
           }
         }
       }
@@ -215606,29 +215702,6 @@
         }
       }
     },
-    "Show Avatar [Call Control]": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show Avatar"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "アバターを表示"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示数字人"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "Show Calendar View [Home Widgets]": {
       "extractionState": "manual",
       "localizations": {
@@ -217641,29 +217714,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示需要你的 Agents"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "Shows the assistant's talking avatar during calls": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Shows the assistant's talking avatar during calls"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通話中にアシスタントの話すアバターを表示します"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通话时显示助手会说话的数字人形象"
           }
         }
       },
@@ -318399,6 +318449,1873 @@
           "stringUnit": {
             "state": "translated",
             "value": "升级兼容性检查"
+          }
+        }
+      }
+    },
+    "Checking the review request status… [Acceptance Recheck]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking the review request status…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再確認の依頼状況を確認中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在获取主管复核状态…"
+          }
+        }
+      }
+    },
+    "Completion requirements changed [Acceptance Recheck]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completion requirements changed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完了条件が変更されました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成要求有变化"
+          }
+        }
+      }
+    },
+    "Delivery associations changed [Acceptance Recheck]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delivery associations changed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成果物の関連情報が変更されました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交付关联信息有变化"
+          }
+        }
+      }
+    },
+    "Delivery changed [Acceptance Recheck]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delivery changed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成果物が変更されました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交付内容有变化"
+          }
+        }
+      }
+    },
+    "Delivery links changed [Acceptance Recheck]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delivery links changed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成果物のリンクが変更されました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交付链接有变化"
+          }
+        }
+      }
+    },
+    "Returned to supervisor [Acceptance Recheck]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Returned to supervisor"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "監督者の再確認待ち"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退回主管复核"
+          }
+        }
+      }
+    },
+    "Returned to supervisor: %@ [Acceptance Recheck]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Returned to supervisor: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "監督者の再確認待ち：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退回主管复核：%@"
+          }
+        }
+      }
+    },
+    "The request is waiting to send and will retry automatically. Pass will be available after a fresh review. [Acceptance Recheck]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The request is waiting to send and will retry automatically. Pass will be available after a fresh review."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依頼の送信待ちです。自動的に再試行し、再確認後に承認できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复核请求正在等待发送，会自动重试。主管复核后可再次通过。"
+          }
+        }
+      }
+    },
+    "The review request is queued for your supervisor. Pass will be available after a fresh review. [Acceptance Recheck]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The review request is queued for your supervisor. Pass will be available after a fresh review."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再確認の依頼は監督者への通知待ちです。再確認後に承認できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复核请求已进入主管通知队列。主管复核后可再次通过。"
+          }
+        }
+      }
+    },
+    "Hide server update notices": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide server update notices"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバー更新の通知を隠す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏服务器更新提示"
+          }
+        }
+      }
+    },
+    "Hides routine update and new-image banners across clients. Compatibility alerts, active updates, and rollback notices still appear.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hides routine update and new-image banners across clients. Compatibility alerts, active updates, and rollback notices still appear."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "各クライアントで通常の新バージョン・新しいイメージ・自動更新の通知バナーを非表示にします。互換性の警告、進行中の更新、ロールバック通知は引き続き表示されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在各端隐藏常规的新版本、新镜像及自动更新提示横幅。兼容性警告、进行中的更新和回滚提示仍会显示。"
+          }
+        }
+      }
+    },
+    "Discussion [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discussion"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ディスカッション"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "协作讨论"
+          }
+        }
+      }
+    },
+    "Open full conversation [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open full conversation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全画面で開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全屏查看讨论"
+          }
+        }
+      }
+    },
+    "Message draft [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message draft"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージの下書き"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "讨论草稿"
+          }
+        }
+      }
+    },
+    "Write your question or notes… [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write your question or notes…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聞きたいことやメモを入力…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写下你的想法或问题…"
+          }
+        }
+      }
+    },
+    "Draft stays saved while you remain on this page. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draft stays saved while you remain on this page."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このページにいる間、下書きは保持されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停留在当前页面期间草稿会自动保留。"
+          }
+        }
+      }
+    },
+    "Draft saved locally; sending isn't connected yet. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draft saved locally; sending isn't connected yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書きはローカルに一時保存されています（送信機能は準備中です）。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿已暂存本地，暂未接入发送。"
+          }
+        }
+      }
+    },
+    "Draft kept safely here. Sending from this panel isn't connected yet. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draft kept safely here. Sending from this panel isn't connected yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書きは一時保存されています。この画面からの送信はまだ接続されていません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿已暂存，当前视图暂未接入发送，消息尚未发出。"
+          }
+        }
+      }
+    },
+    "This action isn't connected in this view yet. Your draft remains saved. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This action isn't connected in this view yet. Your draft remains saved."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この画面ではまだこの操作を利用できません。下書きは保持されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前视图暂未接入此操作，你的草稿仍会保留。"
+          }
+        }
+      }
+    },
+    "Couldn't complete that right now. Your draft is still saved—please try again. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't complete that right now. Your draft is still saved—please try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在は操作を完了できませんでした。下書きは保持されています。もう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法完成操作，你的草稿已保留，请稍后重试。"
+          }
+        }
+      }
+    },
+    "Couldn't load this discussion [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't load this discussion"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この会話を読み込めませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法加载此讨论"
+          }
+        }
+      }
+    },
+    "Discussion context [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discussion context"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話の参照範囲"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "讨论上下文范围"
+          }
+        }
+      }
+    },
+    "Only accesses selected content [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only accesses selected content"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択中の内容のみを参照"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅访问当前所选内容"
+          }
+        }
+      }
+    },
+    "Shared here [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shared here"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有される内容"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前可访问"
+          }
+        }
+      }
+    },
+    "Selected content from this page [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected content from this page"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このページで選択した内容"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前页面所选内容"
+          }
+        }
+      }
+    },
+    "Not shared [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not shared"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有されない内容"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不会访问"
+          }
+        }
+      }
+    },
+    "Other pages and unselected notes [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other pages and unselected notes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ほかのページや未選択のメモ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他页面与未选择的个人笔记"
+          }
+        }
+      }
+    },
+    "Closing this panel keeps your page unchanged and never sends anything automatically. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Closing this panel keeps your page unchanged and never sends anything automatically."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パネルを閉じても元のページは変更されず、自動で送信されることもありません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭此面板不会改动原页面，也不会自动发送任何消息。"
+          }
+        }
+      }
+    },
+    "Start a discussion about this content [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start a discussion about this content"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この内容について相談を始める"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "围绕当前内容开始讨论"
+          }
+        }
+      }
+    },
+    "Write a question or describe what you'd like to refine. Nothing is sent until you choose to send it. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write a question or describe what you'd like to refine. Nothing is sent until you choose to send it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "質問や改善したい点を入力してください。送信するまでメッセージは送られず、元のページも変更されません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写下你的问题或希望完善的方向。在你主动发送前，不会发出任何消息，也不会改动原页面。"
+          }
+        }
+      }
+    },
+    "Suggested starter [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggested starter"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "おすすめの質問"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建议开场"
+          }
+        }
+      }
+    },
+    "Use in draft [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use in draft"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書きに入れる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "填入草稿"
+          }
+        }
+      }
+    },
+    "Your draft is preserved below. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your draft is preserved below."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書きはそのまま下に保持されています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的草稿已完整保留在下方。"
+          }
+        }
+      }
+    },
+    "This discussion is archived. You can continue reading its history. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This discussion is archived. You can continue reading its history."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この会話はアーカイブ済みです。履歴は引き続き閲覧できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这段讨论已归档，你仍可继续浏览历史记录。"
+          }
+        }
+      }
+    },
+    "Start new discussion [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start new discussion"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しい会話を始める"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始新讨论"
+          }
+        }
+      }
+    },
+    "Discussion link needs an update [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discussion link needs an update"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話の関連付けが更新されました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原讨论关联已更新"
+          }
+        }
+      }
+    },
+    "This item changed or the previous link expired. Your draft is safely kept below. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This item changed or the previous link expired. Your draft is safely kept below."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容が更新されたか、以前の関連付けが無効になりました。下書きは保持されたまま、関連付け直すか新しい会話を始められます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前内容已变动或原有链接已失效。你的草稿仍完整保留，可直接重新关联或开始新讨论。"
+          }
+        }
+      }
+    },
+    "Reconnect [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "関連付け直す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新关联"
+          }
+        }
+      }
+    },
+    "Live discussion isn't available here yet [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live discussion isn't available here yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ここではまだ会話を開始できません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前暂不支持直接发起讨论"
+          }
+        }
+      }
+    },
+    "Draft only. You can't send messages here yet. Leaving this page clears the draft. [Extension Collaboration]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draft only. You can't send messages here yet. Leaving this page clears the draft."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ここではまだ送信できません。このページを離れると下書きは消えます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里只能写草稿，暂时无法发送。离开此页会清除草稿。"
+          }
+        }
+      }
+    },
+    "All extension data and backups will be permanently deleted and cannot be recovered.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All extension data and backups will be permanently deleted and cannot be recovered."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この拡張機能のすべてのデータとバックアップは完全に削除され、復元できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该扩展的所有数据和备份将被永久删除，且无法恢复。"
+          }
+        }
+      }
+    },
+    "All retained data and backups for this extension will be permanently deleted on the hub. This cannot be undone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All retained data and backups for this extension will be permanently deleted on the Persona server. This cannot be undone."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この拡張機能の Persona サーバー上のすべての残存データとバックアップは完全に削除され、元に戻せません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该扩展在 Persona 服务器上的所有保留数据和备份都将被永久删除，且无法恢复。"
+          }
+        }
+      }
+    },
+    "Delete Data & Backups": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Data & Backups"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "データとバックアップを完全に削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久删除数据与备份"
+          }
+        }
+      }
+    },
+    "Delete Data & Uninstall": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Data & Uninstall"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "データを削除してアンインストール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除数据并卸载"
+          }
+        }
+      }
+    },
+    "Delete Retained Data": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Retained Data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残存データを削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除保留数据"
+          }
+        }
+      }
+    },
+    "Delete Retained Data Only": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Retained Data Only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残存データのみを完全に削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅彻底删除保留数据"
+          }
+        }
+      }
+    },
+    "Delete Retained Data for “%@”?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Retained Data for “%1$@”?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」の残存データを削除しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除「%1$@」的保留数据？"
+          }
+        }
+      }
+    },
+    "Delete extension, data and backups": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete extension, data and backups"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拡張機能・データ・バックアップを完全に削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "彻底删除扩展、数据与备份"
+          }
+        }
+      }
+    },
+    "Discard Retained Data & Install": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard Retained Data & Install"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残存データを破棄して新規インストール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放弃保留数据并全新安装"
+          }
+        }
+      }
+    },
+    "Extension Data": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extension Data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拡張機能データ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展数据"
+          }
+        }
+      }
+    },
+    "Incompatible retained data blocks this install.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incompatible retained data blocks this install."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "互換性のない残存データがあるため、インストールできません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存在不兼容的保留数据，已阻止本次安装。"
+          }
+        }
+      }
+    },
+    "Keep Data": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "データを残す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留数据"
+          }
+        }
+      }
+    },
+    "Keep your work and safe preferences for a compatible reinstall.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep your work and safe preferences for a compatible reinstall."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "互換性のあるバージョンで再利用できるよう、データと機密情報を含まない設定を残します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留你的数据和非敏感偏好，重装兼容版本后可继续使用。"
+          }
+        }
+      }
+    },
+    "Members: %@. Pack Only keeps them. Everything also uninstalls them and permanently deletes their data and backups.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Members: %1$@. Pack Only keeps them. Everything also uninstalls them and permanently deletes their data and backups."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メンバー：%1$@。「パックのみ」ではメンバーは残ります。「メンバーも」ではメンバーも一緒にアンインストールし、データとバックアップを完全に削除します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员：%1$@。「只卸载合集」会保留这些成员；「也卸载成员」会把它们一起卸载，并永久删除它们的数据和备份。"
+          }
+        }
+      }
+    },
+    "Members: %@. Pack Only keeps them. Everything also uninstalls them while keeping data and safe preferences for a compatible reinstall.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Members: %1$@. Pack Only keeps them. Everything also uninstalls them while keeping data and safe preferences for a compatible reinstall."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メンバー：%1$@。「パックのみ」ではメンバーは残ります。「メンバーも」ではメンバーも一緒にアンインストールしますが、互換性のある再インストールのためデータと機密情報を含まない設定は残ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员：%1$@。「只卸载合集」会保留这些成员；「也卸载成员」会把它们一起卸载，同时保留数据和非敏感偏好以便重装兼容版本。"
+          }
+        }
+      }
+    },
+    "No retained data was found for this extension.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No retained data was found for this extension."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この拡張機能の残存データは見つかりませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到该扩展的保留数据。"
+          }
+        }
+      }
+    },
+    "Pack Only keeps its members. Everything also uninstalls them and permanently deletes their data and backups.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pack Only keeps its members. Everything also uninstalls them and permanently deletes their data and backups."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「パックのみ」ではメンバーは残ります。「メンバーも」ではメンバーも一緒にアンインストールし、データとバックアップを完全に削除します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「只卸载合集」会保留这些成员；「也卸载成员」会把它们一起卸载，并永久删除它们的数据和备份。"
+          }
+        }
+      }
+    },
+    "Pack Only keeps its members. Everything also uninstalls them while keeping data and safe preferences for a compatible reinstall.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pack Only keeps its members. Everything also uninstalls them while keeping data and safe preferences for a compatible reinstall."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「パックのみ」ではメンバーは残ります。「メンバーも」ではメンバーも一緒にアンインストールしますが、互換性のある再インストールのためデータと機密情報を含まない設定は残ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「只卸载合集」会保留这些成员；「也卸载成员」会把它们一起卸载，同时保留数据和非敏感偏好以便重装兼容版本。"
+          }
+        }
+      }
+    },
+    "Pack and %lld members uninstalled; data deleted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Pack and %1$lld member uninstalled; data deleted"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Pack and %1$lld members uninstalled; data deleted"
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パックとメンバー%1$lld件をアンインストールし、データを削除しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合集及 %1$lld 个成员已卸载，数据已删除"
+          }
+        }
+      }
+    },
+    "Pack uninstalled and data deleted; no result came back for its members": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pack uninstalled and data deleted; no result came back for its members"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パックをアンインストールしデータを削除しましたが、メンバーの結果は返りませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合集已卸载并已删除数据；未返回成员的卸载结果"
+          }
+        }
+      }
+    },
+    "Permanently delete all extension data and backups. This cannot be undone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permanently delete all extension data and backups. This cannot be undone."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拡張機能のすべてのデータとバックアップを完全に削除します。元に戻せません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久删除该扩展的所有数据和备份，且无法恢复。"
+          }
+        }
+      }
+    },
+    "Permanently delete retained data and backups without installing right now.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permanently delete retained data and backups without installing right now."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今すぐインストールせず、残存データとバックアップだけを完全に削除します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久删除保留数据和备份，暂不安装此扩展。"
+          }
+        }
+      }
+    },
+    "Permanently delete the incompatible retained data and backups, then install this version fresh.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permanently delete the incompatible retained data and backups, then install this version fresh."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "互換性のない残存データとバックアップを完全に削除し、このバージョンを新規インストールします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久删除不兼容的保留数据和备份，然后全新安装当前版本。"
+          }
+        }
+      }
+    },
+    "Previous data from “%@” is incompatible with this package. Persona kept the retained data safe and did not install.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous data from “%1$@” is incompatible with this package. Persona kept the retained data safe and did not install."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」の以前の残存データはこのパッケージと互換性がありません。Persona は残存データを保護し、インストールを中止しました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」此前保留的数据与当前安装包不兼容。Persona 已保护保留数据并中止本次安装。"
+          }
+        }
+      }
+    },
+    "Recovery Actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recovery Actions"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復旧操作"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复操作"
+          }
+        }
+      }
+    },
+    "Remove extension": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove extension"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拡張機能を削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除扩展"
+          }
+        }
+      }
+    },
+    "Remove extension and keep data": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove extension and keep data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拡張機能を削除してデータを残す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除扩展并保留数据"
+          }
+        }
+      }
+    },
+    "Resolve Retained Data": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resolve Retained Data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残存データを処理"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "处理保留数据"
+          }
+        }
+      }
+    },
+    "Retained Data Conflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retained Data Conflict"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残存データの競合"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留数据冲突"
+          }
+        }
+      }
+    },
+    "Retained data deleted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retained data deleted"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残存データを削除しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除保留数据"
+          }
+        }
+      }
+    },
+    "The hub is stopping it and permanently deleting its data and backups. You can leave this page and come back to it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Persona server is stopping it and permanently deleting its data and backups. You can leave this page and come back to it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona サーバーが拡張機能を停止し、データとバックアップを完全に削除しています。このページを離れても、戻れば確認できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 服务器正在停止它，并永久删除其数据和备份。你可以先离开此页，稍后回来查看。"
+          }
+        }
+      }
+    },
+    "The hub is stopping it and removing the extension while keeping its data and safe preferences. You can leave this page and come back to it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Persona server is stopping it and removing the extension while keeping its data and safe preferences. You can leave this page and come back to it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona サーバーが拡張機能を停止・削除しています（データと機密情報を含まない設定は残ります）。このページを離れても、戻れば確認できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 服务器正在停止并移除此扩展，同时保留其数据和非敏感偏好。你可以先离开此页，稍后回来查看。"
+          }
+        }
+      }
+    },
+    "The install preview expired. Delete the retained data below, or close and preview the extension again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The install preview expired. Delete the retained data below, or close and preview the extension again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストールプレビューの有効期限が切れました。下で残存データを削除するか、閉じてから拡張機能をもう一度プレビューしてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装预览已过期。你可以先在下方删除保留数据，或关闭后重新预览该扩展。"
+          }
+        }
+      }
+    },
+    "The install preview expired. Preview the extension again before discarding retained data.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The install preview expired. Preview the extension again before discarding retained data."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストールプレビューの有効期限が切れました。残存データを破棄する前に、もう一度拡張機能をプレビューしてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装预览已过期。放弃保留数据前，请先重新预览该扩展。"
+          }
+        }
+      }
+    },
+    "These actions permanently delete retained data and backups on the hub and cannot be undone. Only the hub owner can confirm them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These actions permanently delete retained data and backups on the Persona server and cannot be undone. Only the Persona server owner can confirm them."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "これらの操作は Persona サーバー上の残存データとバックアップを完全に削除し、元に戻せません。サーバーの所有者のみが確定できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以上操作会永久删除 Persona 服务器上的保留数据和备份，且无法恢复，仅限机主确认执行。"
+          }
+        }
+      }
+    },
+    "Uninstall stops this extension and deletes its secrets. You can choose whether to keep its data or permanently delete it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall stops this extension and deletes its secrets. You can choose whether to keep its data or permanently delete it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アンインストールすると拡張機能が停止し、シークレットが削除されます。確認時にデータを残すか完全に削除するかを選べます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载会停止此扩展并删除密钥。你可以在确认时选择保留数据或永久删除数据。"
+          }
+        }
+      }
+    },
+    "Uninstall “%@”": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall “%1$@”"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%1$@」をアンインストール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载「%1$@」"
+          }
+        }
+      }
+    },
+    "Uninstalled and deleted data": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstalled and deleted data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アンインストールしてデータを削除しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已卸载并删除数据"
+          }
+        }
+      }
+    },
+    "Uninstalling stops the extension, removes its connectors, revokes its permissions, and deletes its secrets.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstalling stops the extension, removes its connectors, revokes its permissions, and deletes its secrets."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アンインストールすると、拡張機能が停止し、コネクタが削除され、権限が取り消されてシークレットが削除されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载将停止扩展运行，移除它提供的连接器，撤销权限并删除密钥。"
+          }
+        }
+      }
+    },
+    "Uninstalling stops the extension, revokes its permissions, and deletes its secrets. All extension data and backups will be permanently deleted and cannot be recovered.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstalling stops the extension, revokes its permissions, and deletes its secrets. All extension data and backups will be permanently deleted and cannot be recovered."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アンインストールすると拡張機能が停止し、権限が取り消されてシークレットが削除されます。拡張機能のすべてのデータとバックアップは完全に削除され、復元できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载将停止扩展运行、撤销权限并删除密钥。所有扩展数据和备份将被永久删除，且无法恢复。"
+          }
+        }
+      }
+    },
+    "Uninstalling stops the extension, revokes its permissions, and deletes its secrets. Your data and safe preferences stay on the hub for a compatible reinstall.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstalling stops the extension, revokes its permissions, and deletes its secrets. Your data and safe preferences stay on the Persona server for a compatible reinstall."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アンインストールすると拡張機能が停止し、権限が取り消されてシークレットが削除されます。データと機密情報を含まない設定は互換性のある再インストールのため Persona サーバーに残ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载将停止扩展运行、撤销权限并删除密钥。你的数据和非敏感偏好会保留在 Persona 服务器上，重装兼容版本后可继续使用。"
+          }
+        }
+      }
+    },
+    "Your data and safe preferences stay on the hub for a compatible reinstall.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your data and safe preferences stay on the Persona server for a compatible reinstall."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "互換性のあるバージョンで再利用できるよう、データと機密情報を含まない設定は Persona サーバーに残ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的数据和非敏感偏好会保留在 Persona 服务器上，重装兼容版本后可继续使用。"
           }
         }
       }

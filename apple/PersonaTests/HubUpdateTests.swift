@@ -468,6 +468,38 @@ struct HubUpdateTests {
         var bad = avail
         bad.latest?.bad = true
         #expect(HubNotice.of(bad, compat: .ok, dismissed: []) == nil) // went back before: not offered again
+
+        // Hiding routine update notices suppresses available, newImage, and autoOn, while keeping compat, updating, and rolledBack.
+        var hiddenAvail = avail
+        hiddenAvail.hideUpdateNotice = true
+        #expect(HubNotice.of(hiddenAvail, compat: .ok, dismissed: []) == nil)
+        #expect(HubNotice.of(hiddenAvail, compat: .appTooOld, dismissed: []) == .appTooOld)
+        #expect(HubNotice.of(hiddenAvail, compat: .hubTooOld, dismissed: []) == .hubTooOld)
+        var hiddenAutoOn = auto
+        hiddenAutoOn.hideUpdateNotice = true
+        #expect(HubNotice.of(hiddenAutoOn, compat: .ok, dismissed: []) == nil)
+        var hiddenWaiting = waiting
+        hiddenWaiting.hideUpdateNotice = true
+        #expect(HubNotice.of(hiddenWaiting, compat: .ok, dismissed: []) == .updating("等 1 个在忙的结束"))
+        var hiddenBack = back
+        hiddenBack.hideUpdateNotice = true
+        #expect(HubNotice.of(hiddenBack, compat: .ok, dismissed: []) == wentBack)
+    }
+
+    @Test func hideUpdateNoticeRoundTripsAndSaves() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/hub/update", json: #"{"version":"v1","build":1,"channel":"release","can_update":true,"state":"idle","busy":[],"auto":false,"auto_notice":false,"hide_update_notice":false,"confirmed":true}"#)
+        hub.on("GET", "/api/v1/hub/update/history", json: #"{"history":[]}"#)
+        hub.on("PUT", "/api/v1/hub/update/settings", json: #"{"version":"v1","build":1,"channel":"release","can_update":true,"state":"idle","busy":[],"auto":false,"auto_notice":false,"hide_update_notice":true,"confirmed":true}"#)
+        let m = model(hub)
+        await m.load()
+        #expect(m.status?.hideUpdateNotice == false)
+        await m.setHideUpdateNotice(true)
+        let sent = try #require(hub.sent("PUT", "/api/v1/hub/update/settings").first)
+        let data = try #require(sent.body)
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["hide_update_notice"] as? Bool == true)
+        #expect(m.status?.hideUpdateNotice == true)
     }
 
     /// A release auto-update holds back says why (its code may not contain the hub's commit), and so does the history.
@@ -490,6 +522,9 @@ struct HubUpdateTests {
         var current = docker
         current.latest?.newer = false
         #expect(HubNotice.of(current, compat: .ok, dismissed: []) == nil)
+        var hidden = docker
+        hidden.hideUpdateNotice = true
+        #expect(HubNotice.of(hidden, compat: .ok, dismissed: []) == nil)
     }
 
     static let docker = #"{"version":"0.3.0","build":0,"channel":"docker","can_update":false,"why_not":"Docker 里的 hub 由新镜像更新","latest":{"version":"0.4.0","build":0,"newer":true,"bad":false},"state":"available","busy":[],"auto":false,"auto_notice":false,"confirmed":true,"image":{"name":"ghcr.io/owner/persona","tag":"0.3.0","pinned":true}}"#
@@ -771,7 +806,27 @@ struct HubUpdateTests {
             Issue.record("expected 6-field diagnostic hello"); return
         }
         #expect(diagnostic.build == 99 && diagnostic.protocolVersion == 2 && diagnostic.minClientProtocol == 2 && diagnostic.minAppBuild == 0)
+        #expect(HubCompat.of(diagnostic, appBuild: 100) == .ok)
         #expect(HubCompat.of(diagnostic, appBuild: 100, clientProtocol: 1) == .appTooOld)
+
+        // 6-field diagnostic hello with positive min_app_build rejects appBuild == 0 directly as .appTooOld.
+        let buildRejection = HubHello(protocolVersion: 2, minAppBuild: 120, minClientProtocol: 1)
+        #expect(HubCompat.diagnosticRejection(for: buildRejection, appBuild: 0, clientProtocol: 1, minHubProtocol: 1) == .appTooOld)
+        #expect(HubCompat.diagnosticRejection(for: HubHello(protocolVersion: 1, minAppBuild: 120, minClientProtocol: 1),
+                                              appBuild: 0, clientProtocol: 1, minHubProtocol: 2) == .appTooOld)
+        #expect(HubCompat.diagnosticRejection(for: HubHello(protocolVersion: 1, minAppBuild: 0, minClientProtocol: 1),
+                                              appBuild: 0, clientProtocol: 1, minHubProtocol: 1) == nil)
+        #expect(HubCompat.diagnosticRejection(for: HubHello(protocolVersion: 1, minAppBuild: 0, minClientProtocol: 0),
+                                              appBuild: 100, clientProtocol: 2, minHubProtocol: 2) == .hubTooOld)
+        #expect(HubCompat.diagnosticRejection(for: HubHello(), appBuild: 100, clientProtocol: 1, minHubProtocol: 1) == nil)
+        // Normal authenticated hellos (carrying hubID or features) keep appBuild == 0 tolerant.
+        let authedBoth = HubHello(features: ["counts_view"], hubID: "hub-1", protocolVersion: 1, minAppBuild: 120, minClientProtocol: 1)
+        let authedHubOnly = HubHello(features: [], hubID: "hub-1", protocolVersion: 1, minAppBuild: 120, minClientProtocol: 1)
+        let authedFeaturesOnly = HubHello(features: ["counts_view"], hubID: nil, protocolVersion: 1, minAppBuild: 120, minClientProtocol: 1)
+        for normal in [authedBoth, authedHubOnly, authedFeaturesOnly] {
+            #expect(HubCompat.diagnosticRejection(for: normal, appBuild: 0, clientProtocol: 1, minHubProtocol: 1) == nil)
+            #expect(HubCompat.of(normal, appBuild: 0, clientProtocol: 1, minHubProtocol: 1) == .ok)
+        }
     }
 
     @Test func affectedClientPartitionOrdersOnlineFirstAndCollapsesLongOfflineByDefault() throws {
@@ -987,6 +1042,68 @@ struct HubUpdateTests {
         // Explicit user Retry Now clears incompatibility and attempts again.
         live.reconnectNow(force: true)
         #expect(live.incompatible == .ok && socket.openCount == 2)
+    }
+
+    @Test func wsAdmissionRejectionWithZeroAppBuildClassifiesSixFieldHelloDirectlyWithoutConnecting() {
+        let socket = StubRejectionSocket()
+        let live = LiveConnection()
+        live.makeLocalForTests = { socket }
+        live.appBuild = 0
+        live.clientProtocol = 1
+        live.minHubProtocol = 1
+        var connectedCalls = 0
+        var receivedEvents: [ServerEvent] = []
+        live.onConnected = { connectedCalls += 1 }
+        live.onEvent = { receivedEvents.append($0) }
+
+        live.connect(.demo)
+        #expect(socket.openCount == 1)
+
+        // 6-field diagnostic hello with min_app_build > 0 and appBuild == 0 must not enter .connected or send client_hello.
+        socket.deliver?(Data(#"{"build":200,"min_app_build":120,"min_client_protocol":1,"protocol":2,"server_version":"2.0.0","type":"hello"}"#.utf8))
+        #expect(connectedCalls == 0 && receivedEvents.isEmpty && socket.sent.isEmpty)
+        #expect(live.state == .connecting && live.incompatible == .appTooOld && live.rejectedHello?.minAppBuild == 120)
+
+        socket.deliver?(Data(#"{"type":"error","code":"app_too_old","error":"Please update Persona to reconnect."}"#.utf8))
+        live.handleSocketFailure(URLError(.networkConnectionLost), gen: live.generation, response: nil,
+                                 closeCode: .policyViolation, closeReason: "app_too_old")
+        #expect(live.state == .failed("Please update Persona to reconnect."))
+        #expect(live.incompatible == .appTooOld && live.nextTry == nil && !live.inGrace)
+        live.ensureConnected()
+        live.reconnectNow()
+        live.reroute()
+        #expect(socket.openCount == 1)
+    }
+
+    @Test func authenticatedHelloWithZeroAppBuildConnectsNormally() {
+        let payloads = [
+            #"{"type":"hello","hub_id":"hub-1","features":["counts_view"],"build":200,"protocol":1,"min_app_build":120,"min_client_protocol":1}"#,
+            #"{"type":"hello","hub_id":"hub-1","features":[],"build":200,"protocol":1,"min_app_build":120,"min_client_protocol":1}"#,
+            #"{"type":"hello","features":["counts_view"],"build":200,"protocol":1,"min_app_build":120,"min_client_protocol":1}"#,
+        ]
+        for payload in payloads {
+            let socket = StubRejectionSocket()
+            let live = LiveConnection()
+            live.makeLocalForTests = { socket }
+            live.appBuild = 0
+            live.clientProtocol = 1
+            live.minHubProtocol = 1
+            var connectedCalls = 0
+            var receivedHello = false
+            live.onConnected = { connectedCalls += 1 }
+            live.onEvent = { event in
+                if case .hello = event { receivedHello = true }
+            }
+
+            live.connect(.demo)
+            socket.deliver?(Data(payload.utf8))
+            #expect(live.state == .connected)
+            #expect(live.incompatible == .ok)
+            #expect(live.rejectedHello == nil)
+            #expect(connectedCalls == 1)
+            #expect(receivedHello)
+            #expect(socket.sent.first?["type"] as? String == "client_hello")
+        }
     }
 
     @Test func http409AdmissionRefusalRetainsIncompatibilityAndHaltsReconnects() async {

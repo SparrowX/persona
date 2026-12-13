@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/parkconsent"
@@ -98,6 +99,8 @@ type taskReviewArgs struct {
 	Links          []visualLink    `json:"links"`
 	Link           string          `json:"link"`
 	Recommend      string          `json:"recommend"`
+	PriorDecision  string          `json:"prior_decision"`
+	NewContext     string          `json:"new_context"`
 	// needs_user's deadline and whether its recommendation can be undone (#3127, decision_deadline.go).
 	Deadline   string `json:"deadline"`
 	Reversible *bool  `json:"reversible"`
@@ -236,6 +239,9 @@ func readTaskReviewArgs(args json.RawMessage, modelLed bool, now time.Time) (tas
 			Reason:          a.Reason,
 			EvidenceDetail:  a.EvidenceDetail,
 			Recommend:       a.Recommend,
+			PriorDecision:   a.PriorDecision,
+			NewContext:      a.NewContext,
+			RequireBrief:    true,
 			CostOfWaiting:   a.CostOfWaiting,
 			Options:         options,
 			OptionFollowUps: followUps,
@@ -292,6 +298,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if err != nil {
 		return "", err
 	}
+	if rc.decided {
+		rc.decision.EvidenceDetail = decisionbrief.WithContext(s.lang(ctx), rc.decision.EvidenceDetail, rc.args.PriorDecision, rc.args.NewContext)
+	}
 	a, decision, decided, withdraw, park, deadline, recommendedHasFollowUp := rc.args, rc.decision, rc.decided, rc.withdraw, rc.park, rc.deadline, rc.recommendedHasFollowUp
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err
@@ -347,7 +356,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
 		}
 	}
-	rechecking := a.Verdict == reviewAccepted && pendingDeliveryRecheck(t.Supervision) != nil
+	rechecking := a.Verdict == reviewAccepted && a.Outcome != outcomeCannot && pendingDeliveryRecheck(t.Supervision) != nil
 	if rechecking {
 		if err := s.confirmAcceptanceRecheck(ctx, t, a.DeliveryReviewKey); err != nil {
 			return "", err
@@ -540,7 +549,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 	}
 	if verdict == reviewAccepted && a.Outcome != outcomeCannot && !withdraw && !a.UserCheck {
-		if err := s.acceptOpenDecisionError(t); err != nil {
+		if err := s.acceptOpenDecisionError(ctx, t); err != nil {
 			return "", err
 		}
 	}
@@ -1439,15 +1448,6 @@ func reviewSupersededReason(verdict, reason, note, decisionReason string, checks
 		}
 	}
 	return ""
-}
-
-// updateSupervisionWithCloseGuarded applies the current-todo admission and the live-work close guard in one write
-// boundary. The investigation guard must run before either durable write; the close guard runs again before commit.
-func (s *Service) updateSupervisionWithCloseGuarded(ctx context.Context, id string, guard func(Todo) bool, change func(*Supervision) bool, closing *taskReviewClose) (Supervision, bool, error) {
-	if closing == nil {
-		return s.updateSupervisionGuarded(ctx, id, guard, change)
-	}
-	return s.updateSupervisionWithCloseBody(ctx, id, guard, change, closing)
 }
 
 // reviewDoneTodo closes todo id after its review (done_by review or cancelled, with reason); false when it was done already. An

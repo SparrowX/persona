@@ -458,6 +458,33 @@ var movedClusters = []struct {
 	{"assistant", "assistant/authrelay", []string{"agents_auth_relay"}, []string{"authRelayer", "authRelayWait",
 		"relayNotOwnMachine", "relayUnknownSession", "relayNotInSession", "memberKind", "commandPrinted", "commandTool",
 		"containsWhole", "relayWhy"}},
+	// Built-in GitLab (#7891, #11584): the code host of a task's merge request on gitlab.com and on the instances
+	// manager.json names, and the reader of manager.json's repository sections, a leaf with no Host. The root keeps
+	// code_host.go (which "code_host_gitlab" does not match) and its tests, which the check does not read. The row
+	// lists the file's top-level names as it left (readRepositoryConfig and gitlabHostFor were Service methods until
+	// the move's preparation), but errGitLabTokenUnreadable, which the root keeps as a forwarder.
+	{"assistant", "assistant/gitlabhost", []string{"code_host_gitlab"}, []string{"repositoryManagerConfig",
+		"gitlabInstance", "errRepositoryConfig", "gitlabReviewFunc", "readRepositoryConfig", "gitlabHostFor", "gitlabHost"}},
+	// The tool node bounds (#7891, #13196): a model's tool call is marked on its context, and the node calls it makes
+	// are bounded per method unless its own code chose a deadline; a call that ran out of its bound ends in an error
+	// that names the computer and its node's last report. A library with no Host. The root keeps the file's name,
+	// tool_node_wait.go, for its side (the tests' own waits, the computer's name and its resource sample, and the
+	// forwarders errNodeSilent and nodeSilentError under the old names), so the row has no prefix. It lists the root's
+	// top-level names that left: toolCallKey, isToolCall, toolNodeWait and roundAge keep their names in the package,
+	// asToolCall is its AsToolCall, and toolNodeContext, a function only a test called, is its Bound. The rest were
+	// Service methods, which the check does not read, or names the root keeps as forwarders.
+	{"assistant", "assistant/toolnodewait", nil, []string{"toolCallKey", "asToolCall", "isToolCall", "toolNodeWait",
+		"toolNodeContext", "roundAge"}},
+	// The attachments (#7891, #2437): which paths the assistant may hand an agent as the user's attachments, and the
+	// hand-off itself, a component on platform.Base whose accessor, Host adapter and forwarders are in
+	// file_transfer.go. The root's attachments_*test.go files keep their names (the check does not read tests). The row
+	// lists the set's own top-level names that left, which the package keeps unexported (it exports Handed, which the
+	// root does not declare, and the root's handedAttachments, cleanAttachments, withAttachments and
+	// sanitizeAttachmentName are forwarders); the rest were Service methods, which the check does not read.
+	{"assistant", "assistant/attachments", []string{"attachments"}, []string{"attachmentsMost", "attachmentMostBytes",
+		"appUploadName", "textPath", "isHomeAttachmentPath", "hasUnsafeAttachmentPath", "attachmentRules",
+		"attachmentPathSlashes", "isPathLeftBoundary", "isPathRightDelim", "isPathRightBoundary", "saidContainsPath",
+		"replaceAttachmentPaths", "isPicturePath"}},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"

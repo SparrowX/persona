@@ -85,10 +85,10 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
-	// A full-profile echo from an older tab must not restore a group another device moved or renamed.
-	// Check presence, including JSON null, before applying any other setting or side effect.
 	if jsonHasKey(raw, "conversation_groups") && settings.Conditional(s.store()) {
-		writeSettingsSaveError(w, settings.ErrProfileConflict)
+		if s.tagEditor().PutLegacyGroupList(w, r, raw, s.prefs.profile.Expire) {
+			apierr.WriteJSON(w, s.view(ctx, false))
+		}
 		return
 	}
 	if in.OwnerWordsTriagePatch != nil {
@@ -614,6 +614,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.CopyBool(&v.ApprovalPlainExplain, in.ApprovalPlainExplain),
 			settings.CopyBool(&v.PromptWorkerSlim, in.PromptWorkerSlim),
 			settings.CopyBool(&v.ScheduleConclusionRelay, in.ScheduleConclusionRelay),
+			settings.CopyBool(&v.ScheduleLauncherFallback, in.ScheduleLauncherFallback),
 			settings.CopyBool(&v.ApprovalMirrorMain, in.ApprovalMirrorMain),
 			settings.CopyBool(&v.ApprovalInlinePreview, in.ApprovalInlinePreview),
 		)

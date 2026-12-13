@@ -466,7 +466,15 @@ struct ChatView: View {
     }
 
     @inline(never) private func buildSwipeablePanes() -> AnyView {
-        AnyView(swipeablePanes)
+        // An iPad's voice chat with a talking-head avatar: its column beside the conversation (#30533). It reads the call
+        // itself and takes no room without one; the iPhone's page is as it was.
+        if VoicePlatform.isPad, let voice = model.voice {
+            return AnyView(HStack(spacing: Theme.Space.flush) {
+                voice.avatarColumn(key: key, top: headerRoom)
+                swipeablePanes
+            })
+        }
+        return AnyView(swipeablePanes)
     }
 
     @inline(never) private func applyChatPageShell(_ base: AnyView) -> AnyView {
@@ -5026,16 +5034,6 @@ struct ChatView: View {
             // so the capsule stays in the middle and no narrower; the open ⋯'s square to hit. Drawn bare like ‹: the
             // bar is 40 pt, no room for the open header's 44 pt glass. The goal, the loop and background work and the
             // mode are in the open header, a tap away.
-            if canShareAgentSession {
-                Button { Haptics.tap(); sharingAgentSession = true } label: {
-                    ThemedIcon(Theme.Icon.share).font(Theme.Font.secondaryStrong).dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                        .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Share")
-                .accessibilityIdentifier("chat.compactShare")
-            }
             #if os(iOS)
             pinnedAgentShortcut(compact: true)
             #endif
@@ -5563,15 +5561,6 @@ struct ChatView: View {
     // stack for every row at once (over 250 KB), the session page's deepest path (`MainPagesStackTests`). What shows,
     // and in which order, is unchanged.
 
-    private var canShareAgentSession: Bool {
-        guard style == .dev, !model.isDemo, session?.assistant == false else { return false }
-        #if os(iOS)
-        return (headerVisibility(.share) ?? .pinned) == .pinned
-        #else
-        return true
-        #endif
-    }
-
     private var showsTitleOverview: Bool {
         #if os(iOS)
         return style != .dev || (headerVisibility(.overview) ?? .pinned) == .pinned
@@ -5612,7 +5601,7 @@ struct ChatView: View {
         conversationPlacements?.visibility(of: action.id)
     }
 
-    /// The title and Share keep their own native positions. One additional pin fits beside them.
+    /// The title keeps its native position and Share lives in the More menu. One additional pin fits beside them.
     private var pinnedAgentAction: ConversationHeaderPlacement? {
         guard style == .dev, let session, let placements = conversationPlacements else { return nil }
         return placements.entries.lazy.filter { $0.visibility == .pinned }
@@ -5664,7 +5653,7 @@ struct ChatView: View {
     #endif
 
     @inline(never) private func headerRowOne() -> AnyView {
-        // One container for the row's glass (back, share, ⋯): drawn together instead of as separate glasses.
+        // One container for the row's glass (back, ⋯): drawn together instead of as separate glasses.
         GlassGroup(spacing: Theme.Space.s) {
             HStack(spacing: Theme.Space.s) {
                 headerBack
@@ -5675,16 +5664,6 @@ struct ChatView: View {
                 // Hosted, the goal and a /loop or background work are small marks here, as in the folded bar:
                 // the header stays one row (#3255).
                 if host != nil { hostedMarks }
-                if canShareAgentSession {
-                    Button { Haptics.tap(); sharingAgentSession = true } label: {
-                        ThemedIcon(Theme.Icon.share).font(Theme.Font.heading).dynamicTypeSize(...DynamicTypeSize.xxLarge).scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                            .contentShape(.circle)
-                    }
-                    .buttonStyle(.plain)
-                    .surface(interactive: true, in: .circle)
-                    .accessibilityLabel("Share")
-                    .accessibilityIdentifier("chat.share")
-                }
                 #if os(iOS)
                 pinnedAgentShortcut(compact: false)
                 #endif
@@ -5921,10 +5900,6 @@ struct ChatView: View {
             #if os(iOS)
             if pinnedAgentAction == .rename { pinnedAgentShortcut(compact: true) }
             #endif
-            if canShareAgentSession {
-                Button { Haptics.tap(); sharingAgentSession = true } label: { Label("Share", systemImage: Theme.Icon.share) }
-                    .accessibilityIdentifier("chat.share")
-            }
             Menu { moreMenuItems } label: { Label("More", systemImage: Theme.Icon.more) }
         }
     }

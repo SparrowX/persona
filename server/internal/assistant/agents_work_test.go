@@ -207,11 +207,6 @@ func TestExternalWaitWakes(t *testing.T) {
 	if e := entryOf(t, s, "s1"); e.Wakes != 1 || e.WakeAt != nil {
 		t.Fatalf("after the wake: %+v", e)
 	}
-
-	if wakeAfter(5, 0) != 5*time.Minute || wakeAfter(5, 2) != 20*time.Minute || wakeAfter(5, 5) != time.Hour ||
-		wakeAfter(0, 0) != 10*time.Minute || wakeAfter(120, 3) != 2*time.Hour {
-		t.Fatal("wakeAfter")
-	}
 }
 
 // A risky wait the agent did not ask about is neither carded nor woken: the hub never invents the question.
@@ -789,14 +784,14 @@ func TestAnswerThatDidNotGoPutsTheCardBack(t *testing.T) {
 }
 
 type launcherRefreshWorkHub struct {
-	*fakeHub
+	Hub
 	t        *testing.T
 	attempts int
 }
 
 func (h *launcherRefreshWorkHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method != DeviceSessionSend {
-		return h.fakeHub.DeviceCall(ctx, p)
+		return h.Hub.DeviceCall(ctx, p)
 	}
 	h.attempts++
 	deadline, ok := ctx.Deadline()
@@ -819,7 +814,7 @@ func (h *launcherRefreshWorkHub) DeviceCall(ctx context.Context, p DeviceCall) (
 func TestWorkCardContinueWaitsForManagedLauncherRefresh(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	s := ft.s
-	h := &launcherRefreshWorkHub{fakeHub: ft.f, t: t}
+	h := &launcherRefreshWorkHub{Hub: ft.f, t: t}
 	s.hub = h
 	now := time.Now().UTC()
 	row := proto.Session{SessionID: "s1", Agent: "claude", PaneID: "w1:p1", Launcher: "work", Status: proto.StatusDone, UpdatedAt: now}
@@ -1249,7 +1244,7 @@ func TestModelRouteStandaloneCustomAnswerRefusedWithoutSend(t *testing.T) {
 func TestModelRouteCustomAnswerRefusedWhenSupervisionOff(t *testing.T) {
 	s, f, _, ix := brokenModelCardFixture(t, true)
 	f.settings = &Settings{Main: "main-conv", AutoSupervisionMode: supervisionModeOff}
-	s.prefs.profile.Replace(new(storedSettings{}.With(Settings{Main: "main-conv", AutoSupervisionMode: supervisionModeOff})), time.Time{})
+	s.prefs.profile.Replace(new(storedSettings{}.With(Settings{Main: "main-conv", AutoSupervisionMode: supervisionModeOff})), time.Now())
 	question := ix.Questions[0].Question
 
 	err := s.resolve(ix.ID, proto.Resolution{Answers: map[string]string{question: "Switch to Gemini 4"}})

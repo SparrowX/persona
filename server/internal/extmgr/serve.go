@@ -59,6 +59,9 @@ func (h *Manager) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer h.shutdown()
 	defer cancel()
+	if h.opts.ModuleAliasesChanged != nil {
+		defer h.opts.ModuleAliasesChanged()
+	}
 	defer close(h.stopped)
 	h.ctx = ctx
 	if ms, ok := h.store.(mailStore); ok && mailport.Factory(h.modules()) != nil {
@@ -106,7 +109,13 @@ func (h *Manager) Run(ctx context.Context) error {
 	go h.runLoop(ctx, h.larkMeetingStart) // the Lark meeting service (larkmeeting_host.go)
 	h.apiMux = http.NewServeMux()
 	h.registerRoutes(h.apiMux)
+	for _, id := range h.opts.BuiltinModuleAliases {
+		h.waitForAlias(ctx, id)
+	}
 	h.publishReady()
+	if h.opts.ModuleAliasesChanged != nil {
+		h.opts.ModuleAliasesChanged()
+	}
 	h.sendReport()
 	go h.runLoop(ctx, func(context.Context) { h.inboxManagerConnected() })
 	<-ctx.Done()
@@ -172,6 +181,8 @@ func (h *Manager) stopExtensions() {
 // Started is closed once Run has started everything.
 func (h *Manager) Started() <-chan struct{} { return h.started }
 
+func (h *Manager) Stopped() <-chan struct{} { return h.stopped }
+
 func (h *Manager) Available() bool { return h.startedNow() }
 
 func (h *Manager) runLoop(ctx context.Context, loop func(context.Context)) {
@@ -231,10 +242,6 @@ func (h *Manager) registerRoutes(api *http.ServeMux) {
 	h.mapTileRoutes(api)
 	h.larkDocsRoutes(api) // a Feishu document for the native reader, through lark-cli (lark_docs.go)
 	api.HandleFunc("POST /api/v1/error-reports", h.postErrorReports)
-	// The assistant's WebSocket routes, relayed like the extensions' (a relay stream), are the assistant's to answer.
-	for _, pattern := range assistantwire.SocketRoutes {
-		api.HandleFunc(pattern, h.assistantSocket)
-	}
 	withMachine := func(fn func(http.ResponseWriter, *http.Request, *Machine)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			m := h.localMachine(r.PathValue("mid"))
@@ -278,6 +285,15 @@ func (h *Manager) registerRoutes(api *http.ServeMux) {
 	}
 }
 
+func (h *Manager) SocketRelay(options Options) *Manager {
+	if h != nil {
+		return h
+	}
+	stopped := make(chan struct{})
+	close(stopped)
+	return &Manager{opts: options, stopped: stopped, cfg: &Config{}}
+}
+
 // assistantSocket hands one of assistantwire.SocketRoutes to the assistant in this process (Options.AssistantSocket).
 func (h *Manager) assistantSocket(w http.ResponseWriter, r *http.Request) {
 	if h.opts.AssistantSocket == nil {
@@ -290,13 +306,14 @@ func (h *Manager) assistantSocket(w http.ResponseWriter, r *http.Request) {
 // ServeHTTP serves one request the hub relayed: who asked is in the hub's headers (principalFrom); the extensions'
 // parts of the API (extension_api.go) come before the rest, as at the hub.
 func (h *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !isAssistantSocket(r) {
+	socket := isAssistantSocket(r)
+	if !socket {
 		h.serving.Add(1)
 		defer h.serving.Add(-1)
-	}
-	if !h.ready(r.Context()) {
-		writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
-		return
+		if !h.ready(r.Context()) {
+			writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+			return
+		}
 	}
 	p := principalFrom(r)
 	ctx := withPrincipal(r.Context(), p)
@@ -306,6 +323,10 @@ func (h *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 	w = &localeWriter{ResponseWriter: w, lang: h.requestLang(r)}
 	w.Header().Set("Cache-Control", "no-store")
+	if socket {
+		h.assistantSocket(w, r)
+		return
+	}
 	// The admin UI's routes are for a signed-in admin session only (the hub relays them from its admin mux and says so).
 	if strings.HasPrefix(r.URL.Path, "/api/v1/admin/") && !p.Admin {
 		writeErrCode(w, http.StatusUnauthorized, "login_required", errors.New("sign in to the admin UI"))
@@ -946,6 +967,7 @@ func (h *Manager) AgentTools(ctx context.Context, assistant bool) (agents, assis
 		assistantOnly = append(assistantOnly, extAssistantTools...)
 		// A memory extension's read tools reach the assistant's conversations around the hub's filter (memory_sources.go).
 		agents, assistantOnly = h.withoutMemoryReads(agents), h.withoutMemoryReads(assistantOnly)
+		assistantOnly = append(assistantOnly, h.workspaceTools(ctx)...)
 	}
 	for _, list := range [][]proto.Tool{agents, assistantOnly} {
 		for i, t := range list {
@@ -968,6 +990,13 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 			result, handled = proto.TextResult(errAssistantOffline.Error(), true), true
 		}
 	}()
+	if operation := connector.WorkspaceOperation(name); operation != "" {
+		main, guest, known := connector.ToolCallScopeOf(ctx)
+		if !assistant || !known || !main || guest {
+			return workspaceRefused(), true
+		}
+		return h.callWorkspace(ctx, asker{machine, session}, name, args, operation), true
+	}
 	if assistant && h.memoryWithheld(name) { // memory_sources.go
 		return memoryWithheldResult(name), true
 	}
