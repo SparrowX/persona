@@ -10,13 +10,13 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/orcart"
+	"github.com/nwverse/persona/server/internal/node/orcahost"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
-	orcaHandleToken      = "orca_terminal_handle"
-	orcaIncarnationToken = "orca_terminal_incarnation"
+	orcaHandleToken      = orcahost.HandleToken
+	orcaIncarnationToken = orcahost.IncarnationToken
 )
 
 // orcaTerminalOwner ties the session to the original terminal.create receipt
@@ -41,9 +41,7 @@ type orcaStartTerminal struct {
 // markOrcaTerminal runs only after newTab created a terminal. An adopted pane
 // and a retry in a kept pane never mint a new ownership record or task receipt.
 func (h *orcaHost) markOrcaTerminal(ctx context.Context, pane host.PaneRef, id string) {
-	h.mu.Lock()
-	t := h.made[pane.ID]
-	h.mu.Unlock()
+	t, _ := h.Created(pane.ID)
 	if t.Handle == "" || t.IncarnationID == "" || t.WorktreeID == "" || !t.AcceptedCreateEnv || t.ProcessID <= 0 {
 		return
 	}
@@ -51,24 +49,23 @@ func (h *orcaHost) markOrcaTerminal(ctx context.Context, pane host.PaneRef, id s
 	if start == "" {
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.made[pane.ID] != t {
-		return
-	}
-	owner := orcaTerminalOwner{Pane: pane.String(), Workspace: t.WorktreeID, Handle: t.Handle,
-		Incarnation: t.IncarnationID, RootPID: t.ProcessID, RootStart: start}
-	if ts := taskSpaceIn(ctx, h); ts != nil {
-		owner.TaskID = ts.task
-	}
-	if task, _ := ctx.Value(taskTerminalStartKey{}).(*taskTerminalStart); task != nil {
-		owner.TaskToken = task.token
-		task.pane = pane.String()
-	}
-	if h.agentTabs == nil {
-		h.agentTabs = map[string]orcaStartTerminal{}
-	}
-	h.agentTabs[pane.ID] = orcaStartTerminal{id: id, orcaTerminalOwner: owner}
+	h.BindCreation(pane.ID, t, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		owner := orcaTerminalOwner{Pane: pane.String(), Workspace: t.WorktreeID, Handle: t.Handle,
+			Incarnation: t.IncarnationID, RootPID: t.ProcessID, RootStart: start}
+		if ts := taskSpaceIn(ctx, h); ts != nil {
+			owner.TaskID = ts.task
+		}
+		if task, _ := ctx.Value(taskTerminalStartKey{}).(*taskTerminalStart); task != nil {
+			owner.TaskToken = task.token
+			task.pane = pane.String()
+		}
+		if h.agentTabs == nil {
+			h.agentTabs = map[string]orcaStartTerminal{}
+		}
+		h.agentTabs[pane.ID] = orcaStartTerminal{id: id, orcaTerminalOwner: owner}
+	})
 }
 
 func (h *orcaHost) claimTerminalOwner(pane, id string) *orcaTerminalOwner {
@@ -120,15 +117,13 @@ func (n *Node) closeRejectedBackendTab(ctx context.Context, launch host.Launcher
 	if adoptedPane(ctx) != nil {
 		return false
 	}
-	h.mu.Lock()
-	made := h.made[created.Pane.ID]
-	h.mu.Unlock()
+	made, _ := h.Created(created.Pane.ID)
 	pane := created.Pane.String()
 	owner := orcaTerminalOwner{Pane: pane, Workspace: made.WorktreeID, Handle: made.Handle, Incarnation: made.IncarnationID}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	t, err := h.orcaCloseTarget(ctx, pane, &owner, false)
-	return err == nil && t.Handle != "" && n.hosts.Get(host.Orca) == h && h.c.CloseVerified(ctx, t.Target()) == nil
+	return err == nil && t.Handle != "" && n.hosts.Get(host.Orca) == h && h.CloseVerified(ctx, t) == nil
 }
 
 // terminalChangedRefusal refuses a close of a stopped Agent whose terminal changed or is in use (Orca's or herdr's,
@@ -138,82 +133,12 @@ func terminalChangedRefusal() error {
 	return refusal("agent_busy", i18n.T(i18n.En, "rpc-errors.agent_busy_terminal_changed"), map[string]any{"reason": "terminal_changed"})
 }
 
-// orcaCloseTarget uses a direct inventory. A missing key is idempotent only
-// when the inventory is complete and the old handle did not move elsewhere.
-func (h *orcaHost) orcaCloseTarget(ctx context.Context, pane string, owner *orcaTerminalOwner, task bool) (orcart.Terminal, error) {
-	list, err := h.c.CloseInventory(ctx, task)
-	if err != nil {
-		return orcart.Terminal{}, orcaErr(err)
+func (h *orcaHost) orcaCloseTarget(ctx context.Context, pane string, owner *orcaTerminalOwner, task bool) (orcahost.CloseTerminal, error) {
+	var expected orcahost.CloseTerminal
+	if owner != nil && owner.Pane == pane {
+		expected = orcahost.CloseTerminal{Handle: owner.Handle, IncarnationID: owner.Incarnation, WorktreeID: owner.Workspace}
 	}
-	if list.InventoryIncomplete || owner == nil || owner.Pane != pane || owner.Handle == "" || owner.Incarnation == "" {
-		return orcart.Terminal{}, orcaTerminalRefusal()
-	}
-	key := host.ParsePane(pane).ID
-	var found orcart.Terminal
-	for _, t := range list.Terminals {
-		if t.PaneKey() != key && t.Handle != owner.Handle {
-			continue
-		}
-		if found.Handle != "" || t.Handle != owner.Handle || t.IncarnationID != owner.Incarnation ||
-			t.WorktreeID != owner.Workspace || !t.Local() || !t.Connected || t.Verdict == "unverifiable" {
-			return orcart.Terminal{}, orcaTerminalRefusal()
-		}
-		if t.Orphaned {
-			// An orphan has no tab layout to authorize task acceptance. For a
-			// stopped shell, follow only a re-key of the terminal this host made,
-			// not a user-moved pane or an unproved orphan after reconnect.
-			if task || t.PaneKey() == key || t.TabID == "" || t.LeafID == "" || !h.originalOrcaPlacement(key, t) {
-				return orcart.Terminal{}, orcaTerminalRefusal()
-			}
-		} else if t.PaneKey() != key {
-			return orcart.Terminal{}, orcaTerminalRefusal()
-		}
-		found = t
-	}
-	if task && found.Handle != "" && !orcaTaskTabInBackground(list, found) {
-		return orcart.Terminal{}, orcaTerminalRefusal()
-	}
-	return found, nil
-}
-
-// originalOrcaPlacement is the live creation record for the old pane key.
-// A close additionally compares the same identity with the durable session record.
-func (h *orcaHost) originalOrcaPlacement(key string, current orcart.Terminal) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	made, ok := h.made[key]
-	return ok && made.Handle == current.Handle && made.IncarnationID == current.IncarnationID &&
-		made.WorktreeID == current.WorktreeID
-}
-
-func orcaTaskTabInBackground(list *orcart.TerminalList, terminal orcart.Terminal) bool {
-	var target, neighbors int
-	for _, tab := range list.Tabs {
-		if tab.WorktreeID != terminal.WorktreeID {
-			continue
-		}
-		if tab.ID != terminal.TabID {
-			neighbors++
-			continue
-		}
-		if !tab.FocusKnown || tab.Active || tab.PaneCount != 1 {
-			return false
-		}
-		target++
-	}
-	if target != 1 || neighbors == 0 {
-		return false
-	}
-	panes := 0
-	for _, t := range list.Terminals {
-		if t.TabID == terminal.TabID {
-			if t.WorktreeID != terminal.WorktreeID || t.Orphaned {
-				return false
-			}
-			panes++
-		}
-	}
-	return panes == 1
+	return h.CloseTarget(ctx, pane, expected, task, orcaTerminalRefusal)
 }
 
 // stoppedOrcaShell checks local rebinding after the engine and process reads.
@@ -239,9 +164,9 @@ func (n *Node) stoppedOrcaShell(id, pane string, owner *orcaTerminalOwner) bool 
 		!n.driving[id] && n.terms[id] == nil && n.terms[panePrefix+pane] == nil
 }
 
-func (n *Node) orcaStoppedTarget(ctx context.Context, h *orcaHost, id, pane string, st sessionState) (orcart.Terminal, orcaShell, error) {
+func (n *Node) orcaStoppedTarget(ctx context.Context, h *orcaHost, id, pane string, st sessionState) (orcahost.CloseTerminal, orcaShell, error) {
 	if st.OrcaTerminal == nil || !n.stoppedOrcaShell(id, pane, st.OrcaTerminal) {
-		return orcart.Terminal{}, orcaShell{}, orcaTerminalRefusal()
+		return orcahost.CloseTerminal{}, orcaShell{}, orcaTerminalRefusal()
 	}
 	t, err := h.orcaCloseTarget(ctx, pane, st.OrcaTerminal, false)
 	if err != nil || t.Handle == "" {
@@ -249,14 +174,14 @@ func (n *Node) orcaStoppedTarget(ctx context.Context, h *orcaHost, id, pane stri
 	}
 	// Read the exact incarnation: unlike terminal display, a close must
 	// never retry inspection through a replacement pane handle.
-	process, err := h.c.InspectProcess(ctx, t.Target())
-	if err != nil || !orcaIdleShell(process) {
-		return orcart.Terminal{}, orcaShell{}, orcaTerminalRefusal()
+	pid, idle := h.IdleShellPID(ctx, t)
+	if !idle {
+		return orcahost.CloseTerminal{}, orcaShell{}, orcaTerminalRefusal()
 	}
 	shell, ok := h.inspectCloseShell(ctx, *st.OrcaTerminal, 0)
-	if !ok || !orcaShellPIDMatches(process, shell) || st.Cwd != "" && (shell.cwd == "" || filepath.Clean(shell.cwd) != filepath.Clean(st.Cwd)) ||
+	if !ok || pid <= 0 || pid != shell.pid || st.Cwd != "" && (shell.cwd == "" || filepath.Clean(shell.cwd) != filepath.Clean(st.Cwd)) ||
 		!n.stoppedOrcaShell(id, pane, st.OrcaTerminal) {
-		return orcart.Terminal{}, orcaShell{}, orcaTerminalRefusal()
+		return orcahost.CloseTerminal{}, orcaShell{}, orcaTerminalRefusal()
 	}
 	return t, shell, nil
 }
@@ -280,12 +205,12 @@ func (n *Node) closeStoppedOrca(ctx context.Context, h *orcaHost, id, pane strin
 	if shell != current || n.hosts.Get(host.Orca) != h {
 		return false, orcaTerminalRefusal()
 	}
-	err = h.c.CloseVerified(ctx, after.Target())
+	err = h.CloseVerified(ctx, after)
 	return err == nil, orcaErr(err)
 }
 
 type orcaTaskProcess struct {
-	terminal orcart.Terminal
+	terminal orcahost.CloseTerminal
 	owner    orcaTerminalOwner
 	agent    host.Agent
 	pid      int
@@ -339,9 +264,8 @@ func (n *Node) closeOrcaTaskTerminal(ctx context.Context, h *orcaHost, target de
 		n.hosts.Get(host.Orca) != h || !n.taskTerminalLocallyIdle(target, last.agent) {
 		return skipped
 	}
-	if err := h.c.CloseVerified(ctx, last.terminal.Target()); err != nil {
-		var remote *orcart.Error
-		if errors.As(err, &remote) {
+	if err := h.CloseVerified(ctx, last.terminal); err != nil {
+		if orcahost.RuntimeReplied(err) {
 			return skipped
 		}
 		return devicewire.TaskTerminalPending
@@ -354,16 +278,12 @@ func (n *Node) closeOrcaTaskTerminal(ctx context.Context, h *orcaHost, target de
 // A live task cannot have an idle shell in front. Require Orca to identify
 // the expected foreground Agent, then verify its process tree independently.
 func (h *orcaHost) inspectOrcaTaskProcess(ctx context.Context, task orcaTaskProcess) (orcaShell, bool) {
-	p, err := h.c.InspectProcess(ctx, task.terminal.Target())
-	if err != nil || !p.Known() || p.IdleShell() || orcaAgentOfCmd([]string{p.Foreground()}) != task.agent.Agent {
+	pid, foreground := h.ForegroundShellPID(ctx, task.terminal)
+	if foreground == "" || orcaAgentOfCmd([]string{foreground}) != task.agent.Agent {
 		return orcaShell{}, false
 	}
 	shell, ok := h.inspectCloseShell(ctx, task.owner, task.pid)
-	return shell, ok && orcaShellPIDMatches(p, shell)
-}
-
-func orcaShellPIDMatches(p *orcart.Process, shell orcaShell) bool {
-	return p.ShellPID() > 0 && p.ShellPID() == shell.pid
+	return shell, ok && pid > 0 && pid == shell.pid
 }
 
 // orcaShell is the shell process that started in the original terminal. The
@@ -488,7 +408,7 @@ func (n *Node) closeOrcaTaskSpace(ctx context.Context, task, workspace string) (
 		return nil, refusal(notTaskSpace, "the node has no record of this task in the Orca workspace", nil)
 	}
 	// The manager's list and the last display scan can lag a resume.
-	if _, err := h.agentProcs(0); err != nil {
+	if _, err := h.Processes(0); err != nil {
 		return nil, err
 	}
 	if err := n.refreshHosts(ctx, h); err != nil {

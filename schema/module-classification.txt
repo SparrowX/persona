@@ -638,6 +638,7 @@ go server/internal/proxyproto core
 go server/internal/publicpage core
 go server/internal/pushcrypto core
 go server/internal/quota core
+go server/internal/quotacli core
 go server/internal/readonlycmd core
 go server/internal/recordingcli core
 go server/internal/recordingwire core
@@ -684,6 +685,7 @@ go server/internal/testkit core
 go server/internal/textfmt core
 go server/internal/textlang core
 go server/internal/tmux core
+go server/internal/todocli core
 go server/internal/tokenuse core
 go server/internal/toolcli core
 go server/internal/toolfold core
@@ -718,6 +720,7 @@ go server/scripts/transcribelive voice
 go server/internal/lark lark
 go server/internal/screen core
 go server/internal/protectedapps computer-use
+go server/internal/node/orcahost/... engines-extra
 go server/internal/orcart/... engines-extra
 
 # --- Apple ------------------------------------------------------------------------------------------------------
