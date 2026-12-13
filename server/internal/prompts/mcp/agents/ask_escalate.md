@@ -1,4 +1,4 @@
-Hand routed cards to the owner only for owner-only decisions (secrets, spending, deletion, outward messages, irreversible or goal changes); otherwise use interaction_answer. Exactly one of todo_id or interaction_id. Ordinary owner decisions need reason, recommend, prior_decision (or none) and new_context; personal action, secret and form cards are exempt. Do not ask twice.{{template "shared/mcp_language" .}}
+Hand routed cards to the owner only for owner-only decisions (secrets, spending, deletion, outward messages, irreversible or goal changes); otherwise use interaction_answer. Exactly one of todo_id or interaction_id. Ordinary owner decisions need recommend, prior_decision and new_context; personal action, secret and form cards are exempt. Do not ask twice.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -33,11 +33,11 @@ Hand routed cards to the owner only for owner-only decisions (secrets, spending,
     },
     "reason": {
       "type": "string",
-      "description": "what the owner must decide"
+      "description": "what the user must decide and why, in their language"
     },
     "recommend": {
       "type": "string",
-      "description": "recommended choice; required for ordinary decisions"
+      "description": "recommended choice"
     },
     "prior_decision": {
       "type": "string",
@@ -53,7 +53,7 @@ Hand routed cards to the owner only for owner-only decisions (secrets, spending,
     },
     "p0": {
       "type": "boolean",
-      "description": "act now"
+      "description": "true if the user must act now; pushes even with push grading"
     }
   }
 }
