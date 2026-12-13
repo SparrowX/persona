@@ -171,7 +171,6 @@ export class AssistantModelSwitchController {
 
   @Trace sessionEfforts: string[] = [];
   @Trace sessionIsPi: boolean = false;
-  @Trace selectedEffort: string = '';
 
   @Trace inspectedLauncher: string = '';
   @Trace targetMachineId: string = '';
@@ -216,6 +215,7 @@ export class AssistantModelSwitchController {
   private owner: ClientModel | undefined = undefined;
   private generation: number | undefined = undefined;
   private modelRequest: number = 0;
+  private liveSession: AssistantSessionSnapshot | undefined = undefined;
   private mainCatalogCache: AssistantLauncherCatalog | undefined = undefined;
   private superviseCatalogCache: AssistantLauncherCatalog | undefined = undefined;
 
@@ -257,6 +257,7 @@ export class AssistantModelSwitchController {
     this.ownerScope = '';
     this.targetKey = '';
     this.clearModels();
+    this.liveSession = undefined;
     this.mainCatalogCache = undefined;
     this.superviseCatalogCache = undefined;
     this.launchers = [];
@@ -268,7 +269,6 @@ export class AssistantModelSwitchController {
     this.effectiveSetup = { launcher: '', model: '', effort: '', source: 'running', picked: false };
     this.sessionEfforts = [];
     this.sessionIsPi = false;
-    this.selectedEffort = '';
     this.segmentsSupported = false;
     this.segmentsEnabled = false;
     this.segmentEpoch = 1;
@@ -330,6 +330,26 @@ export class AssistantModelSwitchController {
     return this.catalogFresh && !this.loading && !this.modelsLoading && this.current(this.sequence);
   }
 
+  private showSelection(snap: AssistantSessionSnapshot): void {
+    this.effectiveSetup = effectiveAssistantSetup(snap, this.mainCatalogCache, this.defaultRule, this.superviseCatalogCache);
+    const saved = snap.pick?.launcher || '';
+    this.missingSavedLauncher = saved && !this.launchers.some((l: AssistantLauncherOption) => l.name === saved) ? saved : '';
+  }
+
+  // A roster update can change the actual pick while the catalog stays open.
+  // Keep the snapshot identity across unrelated pushes so they cannot undo a local receipt.
+  private observeSelection(row: ResourceRow): void {
+    const raw = row.data() as Object as JsonObject;
+    const efforts = parseSessionEfforts(raw);
+    if (efforts.length !== this.sessionEfforts.length ||
+      efforts.some((level: string, index: number) => this.sessionEfforts[index] !== level)) this.sessionEfforts = efforts;
+    this.sessionIsPi = isPiSessionRow(raw);
+    const snap = sessionSnapshotFromRow(row);
+    if (this.liveSession && JSON.stringify(this.liveSession) === JSON.stringify(snap)) return;
+    this.liveSession = snap;
+    this.showSelection(snap);
+  }
+
   async load(
     client: ClientModel,
     row: ResourceRow,
@@ -352,7 +372,10 @@ export class AssistantModelSwitchController {
       return;
     }
     const generation = client.connectionGeneration();
-    if (!forceRefresh && this.generation === generation) return;
+    if (!forceRefresh && this.generation === generation) {
+      this.observeSelection(row);
+      return;
+    }
     if (this.generation !== undefined && this.generation !== generation) this.invalidateConnection();
     this.generation = generation;
     this.clearPoll();
@@ -373,6 +396,7 @@ export class AssistantModelSwitchController {
     const isLeader = leaders.includes(cid);
     const rule = defaultRuleForConversation(isMain, isSupervisor, isLeader, Wire.text(data, 'origin'));
     this.defaultRule = rule;
+    this.observeSelection(row);
 
     const targetMachine = (this.targetMachineId || machineId).trim();
     const refreshSuffix = forceRefresh ? '&refresh=1' : '';
@@ -399,17 +423,7 @@ export class AssistantModelSwitchController {
       this.launchers = this.mainCatalogCache.launchers;
       this.unavailableLaunchers = this.mainCatalogCache.unavailable;
 
-      const snap = sessionSnapshotFromRow(row);
-      const rawSessionObj = data as Object as JsonObject;
-      this.sessionEfforts = parseSessionEfforts(rawSessionObj);
-      this.sessionIsPi = isPiSessionRow(rawSessionObj);
-      this.effectiveSetup = effectiveAssistantSetup(snap, this.mainCatalogCache, rule, this.superviseCatalogCache);
-      this.selectedEffort = explicitEffort(this.effectiveSetup.effort);
-
-      const savedLauncher = snap.pick?.launcher || '';
-      this.missingSavedLauncher = savedLauncher && !this.launchers.some((l: AssistantLauncherOption) => l.name === savedLauncher)
-        ? savedLauncher
-        : '';
+      if (this.liveSession) this.showSelection(this.liveSession);
 
       await this.loadSegmentsState(repo, cid, machineId, seq);
       if (!this.current(seq)) return;
@@ -585,7 +599,7 @@ export class AssistantModelSwitchController {
   }
 
   currentEffortForSheet(): string {
-    return explicitEffort(this.effectiveSetup.effort || this.selectedEffort);
+    return explicitEffort(this.effectiveSetup.effort);
   }
 
   effortChoices(): string[] {
@@ -618,9 +632,7 @@ export class AssistantModelSwitchController {
     }
     const cleanEffort = (effort || '').trim();
     const activeModel = this.selectedModelIdFor(this.inspectedLauncher) || '';
-    const saved = await this.chooseModelOrStageSwitch(client, row, this.inspectedLauncher, activeModel, cleanEffort);
-    if (saved) this.selectedEffort = cleanEffort;
-    return saved;
+    return this.chooseModelOrStageSwitch(client, row, this.inspectedLauncher, activeModel, cleanEffort);
   }
 
   isOtherEngineLauncher(row: ResourceRow, option: AssistantLauncherOption): boolean {
@@ -759,7 +771,7 @@ export class AssistantModelSwitchController {
     const routeParts = executionRouteParts(launcherName);
     const effectiveRuntime = runtime || routeParts.runtime;
     const effectiveChannel = channel || routeParts.channel;
-    const seq = this.sequence;
+    const seq = this.sequence, selection = this.liveSession;
     this.saving = true;
     this.error = '';
     this.notice = '';
@@ -769,9 +781,10 @@ export class AssistantModelSwitchController {
         '/api/v1/assistant/conversations/' + segment(cid) + '/model',
         'PUT',
         body,
-        util.generateRandomUUID()
+        util.generateRandomUUID(),
+        (): boolean => this.current(seq) && this.sameConversation(client, row) && selection === this.liveSession && this.canPickFromCatalog()
       );
-      if (!this.current(seq)) return false;
+      if (!this.current(seq) || selection !== this.liveSession) return false;
       const pick = Wire.object(resp, 'model_pick');
       const snap = sessionSnapshotFromRow(row);
       snap.pick = {
@@ -781,14 +794,12 @@ export class AssistantModelSwitchController {
         runtime: Wire.text(pick, 'runtime', effectiveRuntime),
         channel: Wire.text(pick, 'channel', effectiveChannel)
       };
-      this.effectiveSetup = effectiveAssistantSetup(snap, this.mainCatalogCache, this.defaultRule, this.superviseCatalogCache);
-      this.selectedEffort = this.effectiveSetup.effort || Wire.text(pick, 'effort', effort);
-      this.missingSavedLauncher = '';
+      this.showSelection(snap);
       this.notice = 'assistant_model_picked_notice';
       await client.refresh();
       return this.current(seq);
     } catch (e) {
-      if (!this.current(seq)) return false;
+      if (!this.current(seq) || selection !== this.liveSession) return false;
       const errObj = e as Object as Record<string, Object>;
       this.error = mapAssistantSwitchError(errObj);
       return false;
@@ -800,7 +811,7 @@ export class AssistantModelSwitchController {
   async clearPick(client: ClientModel, row: ResourceRow): Promise<boolean> {
     const cid = this.conversationId(row);
     if (!cid || this.saving || !this.sameConversation(client, row) || !this.current(this.sequence)) return false;
-    const seq = this.sequence;
+    const seq = this.sequence, selection = this.liveSession;
     this.saving = true;
     this.error = '';
     this.notice = '';
@@ -810,22 +821,20 @@ export class AssistantModelSwitchController {
         'DELETE',
         Wire.payload([], []),
         util.generateRandomUUID(),
-        undefined,
+        (): boolean => this.current(seq) && this.sameConversation(client, row) && selection === this.liveSession,
         false,
         undefined,
         true
       );
-      if (!this.current(seq)) return false;
+      if (!this.current(seq) || selection !== this.liveSession) return false;
       const snap = sessionSnapshotFromRow(row);
       snap.pick = undefined;
-      this.effectiveSetup = effectiveAssistantSetup(snap, this.mainCatalogCache, this.defaultRule, this.superviseCatalogCache);
-      this.selectedEffort = this.effectiveSetup.effort;
-      this.missingSavedLauncher = '';
+      this.showSelection(snap);
       this.notice = 'assistant_model_picked_notice';
       await client.refresh();
       return this.current(seq);
     } catch (e) {
-      if (!this.current(seq)) return false;
+      if (!this.current(seq) || selection !== this.liveSession) return false;
       const errObj = e as Object as Record<string, Object>;
       this.error = mapModelPickError(Wire.number(errObj, 'status'), Wire.text(errObj, 'code'), Wire.text(errObj, 'userMessage'));
       return false;
