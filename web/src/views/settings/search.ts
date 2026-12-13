@@ -233,6 +233,7 @@ const SHARED_INDEX: SearchGroup[] = [
     ["prompt_context_dedup", "prompt-context-dedup"],
     ["prompt_worker_slim", "prompt-worker-slim"],
     ["schedule_conclusion_relay", "schedule-conclusion-relay"],
+    ["schedule_launcher_fallback", "schedule-launcher-fallback"],
   ] as const).map(([key, anchor]): SearchGroup => ({
     tab: "persona",
     group: path(t("settings-assistantsettings.advanced_automation"), t(`settings-assistantsettings.${key}`)),
@@ -337,6 +338,7 @@ const SHARED_INDEX: SearchGroup[] = [
   // Labs: each module's settings by their names and choices (Labs.tsx; the form marks a field's row
   // configuration-<document>-<field>)
   { tab: "labs", group: t("settings-nav.tab_labs"), hint: t("settings-labs.trial"), anchor: "labs" },
+  { tab: "labs", group: path(t("settings-labs.health_workspace_area"), t("settings-labs.health_workspace_title")), anchor: "health-workspace-lab" },
   { tab: "labs", group: path(t("settings-labs.todo_detail_area"), t("settings-labs.todo_detail_title")), anchor: "todo-detail-layout-lab" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.verify_drawer_title")), anchor: "verify-drawer-lab" },
   { tab: "labs", group: path(t("settings-labs.area_task_reviews"), t("settings-labs.review_report_title")), anchor: "review-report-lab" },
@@ -357,6 +359,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "hub", group: t("settings-hubsettings.channel"), hint: words(t("settings-hubsettings.source"), t("settings-hubsettings.web_dev")), anchor: "hub-channel" },
   { tab: "hub", group: t("settings-hubsettings.update"), hint: words(t("settings-hubsettings.update_version"), t("settings-hubsettings.target_commit"), t("settings-hubsettings.backup_created_at")), anchor: "hub-update" },
   { tab: "hub", group: t("settings-hubsettings.auto_update"), hint: t("settings-hubsettings.computer_auto"), anchor: "hub-auto-update" },
+  { tab: "hub", group: t("settings-hubsettings.hide_update_notice"), anchor: "hub-hide-update-notice" },
   { tab: "hub", group: t("settings-hubsettings.dev_backup"), hint: words(t("settings-hubsettings.backup_folder"), t("settings-hubsettings.backup_retain"), t("settings-hubsettings.backup_contents")), anchor: "hub-dev-backup" },
   { tab: "agents", group: t("settings.turn_changes_card"), hint: t("settings.turn_changes_card_hint"), anchor: "turn-changes-card" },
   { tab: "agents", group: t("settings.show_botmux"), hint: t("settings.show_botmux_hint"), anchor: "botmux-display" },

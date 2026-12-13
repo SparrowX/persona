@@ -38,6 +38,10 @@ interface HubUpdates {
     /** `PUT /api/v1/hub/update/settings` with only the values given. */
     suspend fun settings(auto: Boolean? = null, noticeSeen: Boolean? = null): HubUpdateStatus
 
+    /** `PUT /api/v1/hub/update/settings` with optional [hideUpdateNotice]. */
+    suspend fun settings(auto: Boolean? = null, noticeSeen: Boolean? = null, hideUpdateNotice: Boolean?): HubUpdateStatus =
+        settings(auto, noticeSeen)
+
     /** `GET /api/v1/hub/update/history`, newest first. */
     suspend fun history(): List<HubUpdateRecord>
 }
@@ -66,6 +70,7 @@ data class HubUpdateStatus(
     val error: String? = null,
     val auto: Boolean = false,
     @SerialName("auto_notice") val autoNotice: Boolean = false,
+    @SerialName("hide_update_notice") val hideUpdateNotice: Boolean? = null,
     @SerialName("last_check") val lastCheck: String? = null,
     val confirmed: Boolean = true,
     /** A Docker hub's image. */
@@ -84,10 +89,13 @@ data class HubUpdateStatus(
     /** Doing something the page shows progress for (no buttons meanwhile). */
     val working: Boolean get() = state in WorkingStates
 
-    /** A hard block or recovery lock forbids installation and can never be confirmed away. */
+    /** A hard block, recovery lock, or unrecognized future risk value forbids installation and can never be confirmed away. */
     val isHardBlocked: Boolean
-        get() = upgrade?.risk == HubUpgradeRisk.HardBlock ||
-            upgrade?.attempt?.phase == HubUpgradePhase.RecoveryBlocked
+        get() = when (val risk = upgrade?.risk) {
+            HubUpgradeRisk.HardBlock -> true
+            is HubUpgradeRisk.Unknown -> risk.raw.isNotBlank()
+            HubUpgradeRisk.ClientCompatWarning, null -> false
+        } || upgrade?.attempt?.phase == HubUpgradePhase.RecoveryBlocked
 
     /** Candidate would disconnect incompatible apps: pauses auto-update and requires explicit manual confirmation. */
     val isClientCompatWarning: Boolean

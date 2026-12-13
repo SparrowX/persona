@@ -12,9 +12,12 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/larkhost"
@@ -71,12 +74,7 @@ func readModuleSwitchFor(ctx context.Context, st Store, mods []modapi.Module, lo
 
 // getModuleSwitch is persona_settings' read of the saved module switch.
 func (s *Service) getModuleSwitch(ctx context.Context) (string, error) {
-	sw, err := settings.ReadModuleSwitch(ctx, s.store())
-	if err != nil {
-		return "", err
-	}
-	raw, err := json.Marshal(sw)
-	return string(raw), err
+	return s.moduleChanges.JSON(ctx, s.store())
 }
 
 // loadModules seals the Core route bindings and supplies the ports once per Manager.
@@ -94,6 +92,9 @@ func (s *Service) loadModules(mods []modapi.Module, off []string) {
 				hub.PublishManagerStatus()
 			}
 		})
+	})
+	s.moduleChanges.BindAliases(s.projectModuleAliases, func(ctx context.Context, change assistantwire.ModuleSwitchUpdate, actor string) error {
+		return s.weeklyReviews().Switch(ctx, change, actor)
 	})
 }
 
@@ -126,7 +127,26 @@ func reservedCoreToolNames() map[string]bool {
 	return out
 }
 
-func (s *Service) moduleFeatures() []string { return s.moduleRuntime.Current().Features() }
+func (s *Service) weeklyReviews() reviews.WeeklyCompat {
+	host, _ := s.ext.(*extmgr.Manager)
+	return reviews.NewWeeklyCompat(host)
+}
+
+func (s *Service) projectModuleAliases(ctx context.Context, view *assistantwire.ModuleSwitchView) error {
+	host, _ := s.ext.(*extmgr.Manager)
+	return host.ProjectModuleAliases(ctx, view)
+}
+
+func (s *Service) moduleFeatures() []string {
+	features := s.moduleRuntime.Current().Features()
+	var view assistantwire.ModuleSwitchView
+	if s.projectModuleAliases(s.runCtx(), &view) == nil {
+		for _, id := range view.Loaded {
+			features = append(features, "module."+id)
+		}
+	}
+	return features
+}
 
 // moduleTools are the loaded modules' MCP definitions. Off modules and unavailable tools contribute none.
 func (s *Service) moduleTools(ctx context.Context) []proto.Tool {
@@ -163,13 +183,37 @@ func (s *Service) runModuleTool(ctx context.Context, machine, self, name string,
 
 type moduleValue = settings.ModuleValue
 
+func (s *Service) weeklyReviewSetting() ownSetting {
+	return ownSetting{Setting: settings.ManagerEntry(reviews.WeeklySetting, []string{"get", "set"}),
+		get: func(ctx context.Context) (string, error) {
+			value, err := s.weeklyReviews().Setting(ctx)
+			if err != nil {
+				return "", err
+			}
+			raw, err := json.Marshal(value)
+			return string(raw), err
+		},
+		set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+			proposal, err := s.weeklyReviews().PrepareSetting(ctx, raw)
+			if err != nil {
+				return nil, err
+			}
+			before, after := reversibleSettingJSON(proposal.Before), reversibleSettingJSON(proposal.After)
+			if proposal.Before == proposal.After {
+				return &ownChange{summary: string(before)}, nil
+			}
+			return &ownChange{cardText: proposal.CardText, apply: proposal.Apply, applyChecksProposal: true,
+				preview:        &settingChangePreview{before: redactJSONForPreview(before), after: redactJSONForPreview(after)},
+				proposalDigest: settingProposalDigest(reviews.WeeklySetting, "set", string(before), string(after)),
+				reversible:     &reversibleSetting{before: before, after: after, customSave: proposal.Apply}}, nil
+		}}
+}
+
 // moduleField locates the stored value shared by reads and writes, including while its module is off.
 func moduleField(v *Settings, key string) *moduleValue {
 	switch key {
 	case "assistant.briefing_waits":
 		return &v.BriefingWaits
-	case weeklyReviewSettingKey:
-		return &v.WeeklyReview
 	case modapi.OwnerWordsProgressAwayKey:
 		return &v.ProgressAway
 	case modapi.OwnerWordsTriageEnabledKey:

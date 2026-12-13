@@ -140,6 +140,8 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		// outbound preview; fail closed and never mint a composite one-shot grant.
 		if result, err := s.acceptTry(withoutCompositeOneShot(ctx), id, ids[card]); errors.Is(err, errAcceptStore) {
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "http-status.unavailable"))
+		} else if errors.Is(err, errAcceptDeliveryHost) || errors.Is(err, errAcceptDeliveryQuery) {
+			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.Localize(err, l))
 		} else if note := inDoubtNote(l, err); note != "" { // it may be with the agent already: look before saying it again
 			s.chat().Note(ctx, larkhost.Target{}, messageID, note)
 		} else if err != nil { // the recommendation did not reach the agent: nothing recorded, "OK" can be said again
@@ -399,7 +401,10 @@ func (s *Service) applyAcceptanceLocked(ctx context.Context, id, card string, as
 			}
 		}
 	}
-	t, todoOK := s.todoNow(id)
+	t, todoOK, loadErr := s.todo(ctx, id)
+	if loadErr != nil {
+		return acceptResult{}, fmt.Errorf("%w: %w", errAcceptStore, loadErr)
+	}
 	if todoOK && byDefault { // Hidden is not answered: no default is taken for a dismissed round
 		if dismissed, err := s.decisionDismissed(ctx, t); err != nil || dismissed {
 			return acceptResult{}, err
@@ -438,12 +443,37 @@ func (s *Service) applyAcceptanceLocked(ctx context.Context, id, card string, as
 			b.mu.Unlock()
 			return acceptResult{}, db.ErrTodoDeliveryChanged
 		}
-		delivery = review.VerifiedDelivery
-		_, tracksLinks := s.store().(todoRepositoryStore)
-		if delivery == nil || delivery.Gate == "" || delivery.Stage == nil || tracksLinks && delivery.RepoRevision == nil {
-			b.mu.Unlock()
-			return acceptResult{}, db.ErrTodoDeliveryChanged
+		askedSnapshot := a.AskedAt
+		reviewAt := review.At
+		savedDelivery := review.VerifiedDelivery
+		b.mu.Unlock()
+		resolved, resolveErr := s.resolveOwnerPassDelivery(ctx, t, savedDelivery)
+		if resolveErr != nil {
+			return acceptResult{}, resolveErr
 		}
+		t, todoOK = s.todoNow(id)
+		b.mu.Lock()
+		if !s.loadAcceptLocked(ctx) {
+			b.mu.Unlock()
+			return acceptResult{}, errAcceptStore
+		}
+		a, ok = b.asks[id]
+		resumeOwnerPass = ok && todoOK && ownerPassPending(a, t)
+		ownerCheck = todoOK && t.Supervision != nil && (t.Supervision.State == reviewUserCheck || resumeOwnerPass)
+		if !ok || !a.AskedAt.Equal(askedSnapshot) ||
+			!a.AcceptedAt.IsZero() && !resumeOwnerPass || (todoOK && acceptAskStale(a, t)) ||
+			(card != "" && card != a.MessageID && !slices.Contains(a.Messages, card)) {
+			b.mu.Unlock()
+			return acceptResult{}, nil
+		}
+		if ownerCheck && !decideAsk(a) && !a.Conclusion && t.DoneAt == nil {
+			curReview := ownerDeliveryReview(t.Supervision)
+			if curReview == nil || !curReview.At.Equal(reviewAt) || curReview.Cannot || a.Outcome == outcomeCannot || curReview.DeliveryRecheck != nil {
+				b.mu.Unlock()
+				return acceptResult{}, db.ErrTodoDeliveryChanged
+			}
+		}
+		delivery = resolved
 	}
 	if findingErr != nil && ownerCheck && !decideAsk(a) && !a.Conclusion {
 		b.mu.Unlock()

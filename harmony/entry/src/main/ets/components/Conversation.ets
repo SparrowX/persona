@@ -96,6 +96,7 @@ import { QuestionWorkspace, QuestionSheet } from '../models/QuestionWorkspace';
 import { InteractionDecisionForm } from './InteractionDecisionForm';
 import { ConversationQuestionCard } from './QuestionContextCard';
 import { AgentPendingCards } from './AgentPendingCards';
+import { ReanswerSession } from '../models/InteractionHistory';
 import { DelegatedCard, ReanswerSheet } from './DelegateViews';
 import type { DelegatedAnswer } from '../core/DelegateDecisions';
 import { AssistantFeedModel, resolveFeedPlan } from '../models/AssistantFeed';
@@ -188,9 +189,10 @@ import { ChatEdgeScrubOverlay } from './ChatEdgeScrubOverlay';
 import { ImportantTurnsSheet } from './ImportantTurnsSheet';
 import type { HighlightTurnItem } from '../core/TimelineHighlights';
 import { TimelineHighlightsStore, type HighlightJumpHost } from '../models/TimelineHighlightsStore';
+import { composerQueueRow, RelayDelivery, relayDeliveryKey } from '../models/RelayDelivery';
 import { canMutateQueueIndex, extractComposerQueue, mergeQueuedTakeBackDraft, queueKeepSwapped, queueKeepWithout } from '../core/ComposerQueue';
 import type { ComposerQueueState } from '../core/ComposerQueue';
-import { ComposerTopStrip } from './ComposerTopStrip';
+import { ComposerTopStrip, showRelayNotice } from './ComposerTopStrip';
 import { isVerifiedStarSource } from '../core/StarredMessages';
 import type { StarredSnapshot, StarredSource } from '../core/StarredMessages';
 import { starredStore, StarredStore } from '../models/StarredStore';
@@ -1509,14 +1511,13 @@ export struct Conversation {
   @Local composerFrameWidth: number = 0;
   @Local composerFrameHeight: number = 0;
   @Local private queueSendNowTarget: string = '';
+  @Local private relayDelivery: RelayDelivery = new RelayDelivery();
   @Local private starred: StarredStore = starredStore;
   @Local decisionPager: DecisionPager = new DecisionPager();
   @Local questions: QuestionWorkspace = new QuestionWorkspace();
   @Local questionInset: number = 0;
   @Local private reanswerOpen: boolean = false;
-  @Local private reanswerTarget: DelegatedAnswer | undefined = undefined;
-  @Local private reanswerBusy: boolean = false;
-  @Local private reanswerError: string = '';
+  @Local private reanswerTarget: ReanswerSession | undefined = undefined;
   private questionNodeId: string = 'chat.question.' + util.generateRandomUUID();
   private questionLayoutReady: boolean = false;
   private presentedQuestion: QuestionSheet | undefined;
@@ -2156,7 +2157,11 @@ export struct Conversation {
   }
   @Monitor('model.decision') decisionChanged(): void { this.measuredDecision = ''; this.refreshFeed(); this.scheduleReading(); }
   @Monitor('active', 'model.selected', 'model.profile', 'model.connected', 'model.personaQuestions')
-  questionsContextChanged(): void { if (this.liftOpen && !this.currentLift()) this.closeOwnedLift(); this.questions.sync(this.model, this.active); }
+  questionsContextChanged(): void {
+    if (this.reanswerOpen && (!this.active || !this.reanswerTarget?.matches(this.model))) this.reanswerOpen = false;
+    if (this.liftOpen && !this.currentLift()) this.closeOwnedLift();
+    this.questions.sync(this.model, this.active);
+  }
   @Monitor('model.personaQuestions') personaQuestionsChanged(): void {
     this.syncTimeline(); this.refreshFeed();
     this.timelinePositionChanged();
@@ -3359,6 +3364,8 @@ export struct Conversation {
   }
   aboutToDisappear(): void {
     this.highlightsStore.dispose();
+    this.relayDelivery.invalidate();
+    this.reanswerOpen = false;
     this.setComposerTextInputFocus(false, false);
     this.setComposerTextInputFocus(true, false);
     this.clipboardOffer.setInlineComposerFocus(false);
@@ -4540,8 +4547,7 @@ export struct Conversation {
                   answer: answer,
                   reanswered: this.model.reansweredFor(answer.id),
                   onChangeAnswer: () => {
-                    this.reanswerTarget = answer;
-                    this.reanswerError = '';
+                    this.reanswerTarget = new ReanswerSession(this.model, answer);
                     this.reanswerOpen = true;
                   },
                   onDismiss: () => { this.model.dropDelegated(answer.id); },
@@ -5528,34 +5534,29 @@ export struct Conversation {
     }.width('100%').height('100%').padding({ bottom: this.questionInset + Tokens.page }).id(this.questionNodeId)
       .onAreaChange(() => this.measureQuestion())
   }
-  private async submitReanswer(changed: Record<string, string>): Promise<void> {
-    if (!this.reanswerTarget || this.reanswerBusy) return;
-    this.reanswerBusy = true;
-    this.reanswerError = '';
-    const err = await this.model.reanswerDelegated(this.reanswerTarget, changed);
-    this.reanswerBusy = false;
-    if (err) {
-      this.reanswerError = err;
-      return;
-    }
+  private async submitReanswer(session: ReanswerSession, changed: Record<string, string>): Promise<void> {
+    const current = (): boolean => this.active && this.reanswerOpen && this.reanswerTarget === session &&
+      session.matches(this.model);
+    if (!await session.submit(changed, current) || !current()) return;
     this.reanswerOpen = false;
-    this.reanswerTarget = undefined;
     try {
       this.getUIContext().getPromptAction().showToast({ message: tr('delegate_sent_toast') });
     } catch (_) {}
   }
 
+  @Builder reanswerEditor(session: ReanswerSession) {
+    ReanswerSheet({
+      answer: session.answer,
+      reanswered: this.model.reansweredFor(session.answer.id),
+      busy: session.busy,
+      errorKey: session.error,
+      onSubmit: (changed: Record<string, string>) => { void this.submitReanswer(session, changed); },
+      onCancel: () => { if (this.reanswerTarget === session) this.reanswerOpen = false; }
+    })
+  }
+
   @Builder reanswerSheetContent() {
-    if (this.reanswerTarget) {
-      ReanswerSheet({
-        answer: this.reanswerTarget,
-        reanswered: this.model.reansweredFor(this.reanswerTarget.id),
-        busy: this.reanswerBusy,
-        errorKey: this.reanswerError,
-        onSubmit: (changed: Record<string, string>) => { void this.submitReanswer(changed); },
-        onCancel: () => { this.reanswerOpen = false; }
-      })
-    }
+    if (this.reanswerTarget) this.reanswerEditor(this.reanswerTarget)
   }
 
   // Shell ComposerRoundButton uses its own ink/canvas pair in every style.
@@ -5857,18 +5858,14 @@ export struct Conversation {
       .onAreaChange(() => this.measurePageSheet())
   }
   @Computed get composerQueueState(): ComposerQueueState {
-    const selected = this.model.selected;
-    if (!selected || !selected.id) return extractComposerQueue({});
-    const targetSession = selected.session || selected.id;
-    const pool = selected.kind === 'conversation' ? this.model.conversations : this.model.sessions;
-    const matched = pool.find((row: ResourceRow) =>
-      (row.session || row.id) === targetSession &&
-      (!selected.machine || row.machine === selected.machine) &&
-      (!selected.manager || row.manager === selected.manager)
-    );
-    const source = matched || selected;
-    return extractComposerQueue(source.data());
+    if (!this.model.selected.id) return extractComposerQueue({});
+    return extractComposerQueue(composerQueueRow(this.model).readData());
   }
+
+  @Computed get relayKey(): string { return this.composerAvailable() ? relayDeliveryKey(this.model) : ''; }
+  @Monitor('active', 'model', 'model.connected', 'model.selected', 'model.profile', 'model.viewerRole')
+  relayDestinationChanged(): void { this.relayDelivery.rebind(this.model, this.active); }
+
   @Computed get composerSuggestions(): ComposerSuggestionChip[] {
     if (!this.active || !this.composerAvailable() || this.model.draftLoading || !!this.model.draft.trim() ||
       this.sending || !!this.model.decision || this.model.canStop() || this.model.assistantReplyWorking()) {
@@ -6366,6 +6363,13 @@ export struct Conversation {
       if (this.composerQueueState.items.length > 0) {
         ComposerTopStrip({
           queue: this.composerQueueState,
+          relayKey: this.relayKey,
+          delivering: this.relayDelivery.busy(this.relayKey),
+          onDeliverRelays: (key: string) => {
+            const owner = this.model;
+            void this.relayDelivery.deliver(owner, key,
+              (): boolean => owner === this.model && this.sendCurrent() && !this.viewingHistory, showRelayNotice);
+          },
           busy: this.queueSendNowTarget !== '' && this.queueSendNowTarget === this.queueSendNowKey(),
           onSendNow: () => { void this.sendQueuedNow(); },
           onEditQueued: (index: number) => { void this.mutateQueued(index, 'edit'); },
@@ -6993,9 +6997,7 @@ export struct Conversation {
           height: SheetSize.LARGE,
           showClose: true,
           onDisappear: () => {
-            this.reanswerTarget = undefined;
-            this.reanswerError = '';
-            this.reanswerBusy = false;
+            if (!this.reanswerOpen) this.reanswerTarget = undefined;
           }
         })
       Column().width(0).height(0)

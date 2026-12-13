@@ -103,16 +103,16 @@ func TestAskUserOwnerDecisionSources(t *testing.T) {
 			{`"owner_action":"personal_unlock"`, cardSecretForm},
 			{`"owner_action":"login"`, cardSecretForm},
 			{`"owner_action":"spending"`, cardPlanMoney},
-			{`"why_owner":"visible_to_others"`, cardDecisionOutward},
-			{`"why_owner":"irreversible"`, cardDecisionIrreversible},
-			{`"why_owner":"priority"`, cardDecisionDirection},
-			{`"why_owner":"only_owner_knows"`, cardDecisionOwnerKnows},
+			{`"why_owner":"visible_to_others","prior_decision":"none","new_context":"new case"`, cardDecisionOutward},
+			{`"why_owner":"irreversible","prior_decision":"none","new_context":"new case"`, cardDecisionIrreversible},
+			{`"why_owner":"priority","prior_decision":"none","new_context":"new case"`, cardDecisionDirection},
+			{`"why_owner":"only_owner_knows","prior_decision":"none","new_context":"new case"`, cardDecisionOwnerKnows},
 		} {
 			t.Run(fmt.Sprintf("wait=%t/%s", wait, tc.meta), func(t *testing.T) {
 				e := newRouteEnv(t, nil, true)
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
-				args := json.RawMessage(fmt.Sprintf(`{%s,"wait":%t,"questions":[{"question":"Owner action required","options":[{"label":"Done"},{"label":"Cancel"}]}]}`, tc.meta, wait))
+				args := json.RawMessage(fmt.Sprintf(`{%s,"wait":%t,"questions":[{"question":"Owner action required","recommend":"Done","options":[{"label":"Done"},{"label":"Cancel"}]}]}`, tc.meta, wait))
 				done := make(chan error, 1)
 				go func() {
 					_, err := e.s.toolAskUser(ctx, "server", "lead1", args)
@@ -567,10 +567,10 @@ func TestExtensionOwnerOperationCannotEnterMaintenanceRoute(t *testing.T) {
 }
 
 func TestInternalQueuePersistenceFailureEndsWithoutAuthorization(t *testing.T) {
-	store := &relayWriteFailStore{fleetMem: newFleetMem()}
+	store, fail := settingWriteFail(newFleetMem(), relayKey, "synthetic relay queue write failure")
 	e := newRouteEnv(t, store, true)
-	store.fail.Store(true)
-	defer store.fail.Store(false)
+	fail.Store(true)
+	defer fail.Store(false)
 	ix := askPermission("ix_internal_queue_down", "lead1")
 	ix.MachineID = "server"
 	ix.ToolInput = json.RawMessage(`{"command":"ls /tmp | head"}`)

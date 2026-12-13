@@ -515,7 +515,25 @@ func TestDistBudget(t *testing.T) {
 	// rotate channel with its persisted native-session chain and merged transcripts in `opencode/lib/{supervision,
 	// companion}.js`, and the supervision_policy_rotates cap and context_reset passthrough in runtime-sdk) adds
 	// 2,553 B packed (460,545 B -> 463,098 B, measured by the releasecheck job on PR #30546 head 321ab734d4).
-	const budget = 463_098
+	// Reporting Antigravity's observed effective mode (`mode_info.mode`) as an additive `observed_mode` runtime row
+	// field for drift observation adds 13 B packed on clean main e4a55cdc24 (463,098 B -> 463,111 B, Go 1.27.1).
+	// Kiro per-turn credit notices and subscription usage windows (`integrations/kiro/lib/runtime.js`, `items.js`,
+	// `acp.js` and the new `usage.js`) add 2,493 B packed (463,111 B -> 465,604 B, measured on 0228ac340).
+	// Running the Persona assistant on Kiro (`integrations/kiro/lib/assistant.js`, with `runtime.js`, `identity.js` and
+	// `items.js`) adds 3,526 B packed (465,604 B -> 469,130 B, measured on 23070c4ab).
+	// Follow-ups to the #30765 and #30808 reviews and a self-review of the Kiro assistant
+	// (`integrations/kiro/lib/items.js`, `assistant.js`, `runtime.js`) adds 122 B packed (469,130 B -> 469,252 B,
+	// measured on ba8357e9a).
+	// Detecting Antigravity workflow and parallel subagent trajectories via raw_summary parent/root lineage,
+	// parent invoke_subagent/manage_subagents receipts, and cold-start transcript head fallback in
+	// `integrations/antigravity/{src/summary-db.ts,lib/{summary-db,background,runtime}.js}` adds 1,164 B packed
+	// (469,252 B -> 470,416 B, measured with Go 1.27.1 on upstream/main ce6ae5e448).
+	// Checking only the 12-byte image magic header before reading the full file in
+	// `integrations/antigravity/lib/media-guard.js` adds 157 B packed (470,416 B -> 470,573 B, measured on 1938d50c0a).
+	// Preserving prior lastText across standalone /compact post-checkpoint PLANNER_RESPONSE steps in
+	// `integrations/antigravity/lib/map.js` (#30951) adds 82 B packed (470,573 B -> 470,655 B, measured on
+	// 87ac53e553 with Go 1.27.1).
+	const budget = 470_655
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

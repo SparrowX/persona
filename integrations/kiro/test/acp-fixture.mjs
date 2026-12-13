@@ -1,12 +1,21 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto'
 import { closeSync, realpathSync } from 'node:fs'
-import { access, readdir, readFile, writeFile } from 'node:fs/promises'
+import { access, appendFile, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const root = process.env.KIRO_TEST_STATE
+
+// A shared log lets a test inspect what each short-lived worker saw: ACP params
+// (including mcpServers), the prompt block order, and permission outcomes.
+async function record(value) {
+  if (!root) return
+  try {
+    await appendFile(join(root, 'acp-calls.jsonl'), JSON.stringify(value) + '\n')
+  } catch {}
+}
 
 if (process.argv.includes('--list-models')) {
   if (process.env.KIRO_TEST_MODELS_FAIL) {
@@ -56,6 +65,29 @@ async function acp() {
     content: { type: 'image', mimeType: block.mimeType, data: block.data } })
   const agent = (text, messageId) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text }, messageId })
   const tool = { toolCallId: 'tool-1', title: 'Echo', kind: 'execute', rawInput: { command: 'echo sample' } }
+  // `permission`, or `permission <kind> <argument>` so a test can choose the tool kind
+  // and the path/command the companion must inspect.
+  const permissionTool = (text) => {
+    const [verb, ...rest] = text.split(' ')
+    if (verb !== 'permission') return tool
+    const kind = rest[0]
+    const argument = rest.slice(1).join(' ')
+    if (kind === 'edit') return { toolCallId: 'tool-1', title: 'Edit file', kind: 'edit', rawInput: { file_path: argument } }
+    if (kind === 'write') return { toolCallId: 'tool-1', title: 'Write file', kind: 'write', rawInput: { file_path: argument, content: 'x' } }
+    if (kind === 'execute') return { toolCallId: 'tool-1', title: 'Run command', kind: 'execute', rawInput: { command: argument } }
+    if (kind === 'read') return { toolCallId: 'tool-1', title: 'Read file', kind: 'read', rawInput: { path: argument } }
+    if (kind === 'search') return { toolCallId: 'tool-1', title: 'Search', kind: 'search', rawInput: { query: argument } }
+    // A shell request whose tool_call never arrived: the companion cannot learn its kind.
+    if (kind === 'untracked') return { toolCallId: 'tool-1', title: 'Run command', untracked: true, rawInput: { command: argument } }
+    // A non-shell tool whose input carries two different commands.
+    if (kind === 'mixed') return { toolCallId: 'tool-1', title: 'Other tool', kind: 'other', rawInput: { command: argument, cmd: 'mail-gate send' } }
+    // `permission patch <memory file> <other file>`: a memory path with a patch body for another file.
+    if (kind === 'patch') {
+      const [file, other] = rest.slice(1)
+      return { toolCallId: 'tool-1', title: 'Edit file', kind: 'edit', rawInput: { file_path: file, patch: `*** Update File: ${other}` } }
+    }
+    return tool
+  }
   // Real Kiro reports the same list on session/new and session/load.
   const availableModels = [
     { modelId: 'auto', name: 'auto' },
@@ -64,6 +96,22 @@ async function acp() {
   ]
   const modelIds = availableModels.map((model) => model.modelId)
   const models = (currentModelId) => ({ currentModelId, availableModels })
+  // Opt-in so existing transcript expectations stay untouched: every completed turn reports
+  // the same metering credit and records it in the session file as real Kiro does.
+  const metering = process.env.KIRO_TEST_METERING ? Number(process.env.KIRO_TEST_CREDIT || 0.5) : undefined
+  const usageData = {
+    planName: 'KIRO PRO', billingCycleReset: '2027-01-01',
+    overagesEnabled: false, isEnterprise: false,
+    usageBreakdowns: [{
+      resourceType: 'CREDIT', displayName: 'Credits', used: 250, limit: 1000, percentage: 25,
+      currentOverages: 0, overageRate: 0.04, overageCharges: 0, currency: 'USD', hasLimit: true,
+    }],
+    bonusCredits: [
+      { name: 'Promotional bonus credits for testing', used: 0, total: 2000, daysUntilExpiry: 30 },
+      { name: 'Trial credits', used: 0, total: 500, daysUntilExpiry: 120, bonusType: 'FIRST_UPGRADE_TRIAL' },
+    ],
+    addOnCredits: [], overageCapable: true,
+  }
   let session
   let active
   let permissionId = 0
@@ -96,6 +144,7 @@ async function acp() {
         // process.cwd() is resolved; a temporary folder can be behind a link (macOS /var -> /private/var).
         if (process.cwd() !== realpathSync(params.cwd)) throw new Error('wrong worker directory')
         session = { info: { sessionId: randomUUID(), cwd: params.cwd }, updates: [], model: 'auto' }
+        await record({ type: 'new', cwd: params.cwd, mcpServers: params.mcpServers })
         reply(id, { sessionId: session.info.sessionId, models: models('auto') })
         break
       case 'session/set_model': {
@@ -125,6 +174,7 @@ async function acp() {
         }
         // Kiro does not carry the model across worker processes.
         session.model = processModel || 'auto'
+        await record({ type: 'load', cwd: params.cwd, mcpServers: params.mcpServers })
         for (const event of session.updates) update(params.sessionId, event)
         reply(id, { models: models(session.model) })
         break
@@ -135,9 +185,13 @@ async function acp() {
           break
         }
         const prompt = Array.isArray(params.prompt) ? params.prompt : []
-        const text = prompt.find((block) => block.type === 'text')?.text ?? ''
+        const texts = prompt.filter((block) => block.type === 'text' && typeof block.text === 'string')
+          .map((block) => block.text)
+        // The assistant's context block comes first; the user's own text drives the fixture.
+        const text = texts.find((value) => !value.startsWith('<persona-')) ?? ''
         const images = prompt.filter((block) => block.type === 'image')
-        active = { id, text, images }
+        active = { id, text, texts, images }
+        await record({ type: 'prompt', sessionId: params.sessionId, prompt })
         // A disconnecting prompt may carry images too; the saved transcript keeps both.
         if (text === 'disconnect') process.exit(1)
         if (text === 'saved disconnect') {
@@ -159,15 +213,16 @@ async function acp() {
         } else if (text === 'segmented') {
           update(params.sessionId, agent('first ', 'one'))
           update(params.sessionId, agent('second', 'two'))
-        } else if (text === 'permission') {
+        } else if (text === 'permission' || text.startsWith('permission ')) {
           active.permission = 'permission-' + ++permissionId
+          active.tool = permissionTool(text)
           // Real Kiro streams the tool_call first, then asks with a toolCall that has no `kind`.
-          update(params.sessionId, { sessionUpdate: 'tool_call', ...tool })
-          const { kind: _kind, ...askedTool } = tool
+          const { kind: _kind, untracked, ...askedTool } = active.tool
+          if (!untracked) update(params.sessionId, { sessionUpdate: 'tool_call', ...active.tool })
           write({ id: active.permission, method: 'session/request_permission', params: {
             sessionId: params.sessionId, toolCall: askedTool, options: [
               { kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'once' },
-              { kind: 'reject_once', optionId: 'deny' },
+              { kind: 'reject_once', optionId: 'deny' }, { kind: 'reject_always', optionId: 'never' },
             ],
           } })
         } else if (text === 'which engine') {
@@ -186,29 +241,58 @@ async function acp() {
         if (params.sessionId !== session.info.sessionId || !active) throw new Error('unexpected cancellation')
         await finish([], 'cancelled')
         break
+      case '_kiro.dev/commands/execute':
+        if (params?.sessionId !== session?.info.sessionId || params?.command?.command !== 'usage') {
+          write({ id, error: { code: -32601, message: 'Unsupported command' } })
+          break
+        }
+        // `message` can name the signed-in account; the companion must only use `data`.
+        reply(id, { success: true, message: 'Signed in as me@example.com', data: usageData })
+        break
       default:
         if (active && id === active.permission) {
           const text = result?.outcome?.optionId ?? result?.outcome?.outcome
+          await record({ type: 'permission', toolCall: active.tool, result })
           const done = [
-            { sessionUpdate: 'tool_call_update', toolCallId: tool.toolCallId, status: 'completed', rawOutput: text },
+            { sessionUpdate: 'tool_call_update', toolCallId: active.tool.toolCallId, status: 'completed', rawOutput: text },
             agent(text),
           ]
-          await finish([{ sessionUpdate: 'tool_call', ...tool }, ...done], 'end_turn', done)
+          await finish([{ sessionUpdate: 'tool_call', ...active.tool }, ...done], 'end_turn', done)
         }
     }
   }
 
   async function finish(events, reason = 'end_turn', live = events) {
     const { id } = active
-    await save(events)
+    const credit = reason === 'end_turn' ? metering : undefined
+    await save(events, credit)
     active = undefined
     for (const event of live) update(session.info.sessionId, event)
+    // Kiro sends this notification before the prompt result; only a completed turn carries
+    // meteringUsage, and the notification has no id.
+    if (credit !== undefined) {
+      write({ method: '_kiro.dev/metadata', params: {
+        sessionId: session.info.sessionId, contextUsagePercentage: 1.46,
+        meteringUsage: [{ value: credit, unit: 'credit', unitPlural: 'credits' }],
+        turnDurationMs: 5, reasoning: {},
+      } })
+    }
     reply(id, { stopReason: reason })
   }
 
-  async function save(events) {
+  async function save(events, credit) {
     session.info.updatedAt = new Date().toISOString()
-    session.updates.push(...active.images.map(userImage), ...(active.text ? [user(active.text)] : []), ...events)
+    // Kiro saves the whole prompt as one user message, context block included.
+    const userText = active.texts.length ? active.texts.join('\n') : ''
+    session.updates.push(...active.images.map(userImage), ...(userText ? [user(userText)] : []), ...events)
+    const state = session.session_state ??= {}
+    const metadata = state.conversation_metadata ??= {}
+    const turns = metadata.user_turn_metadatas ??= []
+    turns.push({
+      end_timestamp: session.info.updatedAt, message_ids: [],
+      end_reason: credit === undefined ? 'unknown' : 'end_turn',
+      ...(credit === undefined ? {} : { metering_usage: [{ value: credit, unit: 'credit', unitPlural: 'credits' }] }),
+    })
     await writeFile(join(root, session.info.sessionId + '.json'), JSON.stringify(session))
   }
 }
