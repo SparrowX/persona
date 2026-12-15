@@ -598,6 +598,7 @@ go server/internal/extension/uistream core
 go server/internal/extmgr core
 go server/internal/extmgr/aggregatecursor core
 go server/internal/extmgr/hostmodule core
+go server/internal/extmgr/jobrunner core
 go server/internal/extmgr/mailhost core
 go server/internal/extmgr/storage core
 go server/internal/extwire core
@@ -686,6 +687,7 @@ go server/internal/node/nodekit core
 go server/internal/node/orcahost core
 go server/internal/node/orcahost/orcaisotest core
 go server/internal/node/peerrelaytest core
+go server/internal/node/planstarttest core
 go server/internal/node/readonlyguard core
 go server/internal/node/runtimeextras core
 go server/internal/node/screenport core
@@ -748,6 +750,8 @@ go server/internal/scriptcli core
 go server/internal/secretkey core
 go server/internal/selfprofile core
 go server/internal/sessionhistory core
+go server/internal/sessionhistory/historyread core
+go server/internal/sessionhistory/historywire core
 go server/internal/sessionhost core
 go server/internal/sessionhost/handover core
 go server/internal/sessionlist core
