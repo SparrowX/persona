@@ -8,7 +8,10 @@ import { lazyPage } from "../../lib/lazy-page";
 import { Button, Spinner } from "../../ui/atoms";
 import { DisclosureSection } from "../../ui/DisclosureSection";
 
-const TaskUsagePrices = lazyPage(() => import("./TaskUsagePrices").then((m) => m.TaskUsagePrices), { listed: false });
+const UsageRateSettings = lazyPage(
+  () => import("../settings/UsageRateSettings").then((m) => m.UsageRateSettings),
+  { listed: false },
+);
 
 function amount(usage: TodoUsageTotal) {
   const usd = usage.usd;
@@ -131,7 +134,11 @@ export function TaskUsage({ canWrite, ...target }: UsageTarget & { canWrite: boo
         <DisclosureSection lazy header={t("task-usage.edit")} className="border-t border-line pt-2"
           headerClassName="flex w-full min-w-0 items-center gap-2 pointer-coarse:min-h-11" bodyClassName="mt-2">
           <Suspense fallback={<Spinner />}>
-            <TaskUsagePrices target={target} models={value.models} />
+            <UsageRateSettings
+              owner={target.owner}
+              manager={target.manager}
+              models={value.models.filter((m) => !m.fast).map((m) => m.model)}
+            />
           </Suspense>
         </DisclosureSection>
       )}

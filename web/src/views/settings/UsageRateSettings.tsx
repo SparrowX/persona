@@ -1,18 +1,59 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { readUsagePrices, saveUsagePrices, type UsageManager } from "../../features/tasks/usage";
 import { t } from "../../i18n";
+import { credentialOwner } from "../../lib/api";
 import type { TodoUsagePrices, TodoUsagePriceTable, TodoUsageRate } from "../../lib/todo-usage-wire";
-import { Button } from "../../ui/atoms";
+import { Button, Spinner } from "../../ui/atoms";
 import { SearchableSelect } from "../../ui/SearchableSelect";
 import { settingsFieldClass } from "./SettingsParts";
 
-interface UsageRateSettingsProps {
+// The manager owns the table. A host can suggest model names but never supplies a task ID or mutates a task.
+export function UsageRateSettings({ owner, manager, models }: UsageManager & { models: readonly string[] }) {
+  const [table, setTable] = useState<TodoUsagePriceTable>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, reload] = useState(0);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    void readUsagePrices({ manager, owner }, ac.signal).then(
+      (value) => {
+        if (!ac.signal.aborted && credentialOwner() === owner) setTable(value);
+      },
+      () => { if (!ac.signal.aborted) setFailed(true); },
+    );
+    return () => ac.abort();
+  }, [manager, owner, attempt]);
+
+  function retry() {
+    setFailed(false);
+    reload((previous) => previous + 1);
+  }
+
+  async function save(prices: TodoUsagePrices) {
+    if (owner !== credentialOwner()) return false;
+    const value = await saveUsagePrices({ owner, manager }, prices);
+    if (owner !== credentialOwner()) return false;
+    setTable(value);
+    return true;
+  }
+
+  if (!table) {
+    if (!failed) return <Spinner />;
+    return (
+      <Button icon="retry" className="pointer-coarse:min-h-11" size="sm" onClick={retry}>{t("tasks-core.retry")}</Button>
+    );
+  }
+
+  return <RateForm table={table} models={models} onSave={save} />;
+}
+
+interface RateFormProps {
   table: TodoUsagePriceTable;
   models: readonly string[];
   onSave(prices: TodoUsagePrices): Promise<boolean>;
 }
 
-// Rates belong to the manager. Keep the settings form independent of the task that supplied the model suggestions.
-export function UsageRateSettings({ table, models, onSave }: UsageRateSettingsProps) {
+function RateForm({ table, models, onSave }: RateFormProps) {
   const field = useId();
   const [model, choose] = useState<string>();
   const [busy, setBusy] = useState(false);
