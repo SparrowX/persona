@@ -330,14 +330,15 @@ func (h *Hub) pushGradingForHello(ctx context.Context, id string) (bool, *assist
 	if reasons == nil {
 		reasons = []string{}
 	}
-	return true, &assistantwire.PushGradingCards{
+	cards := &assistantwire.PushGradingCards{
 		SupervisorHold:  cfg.Cards.SupervisorHold,
 		EscalateReasons: reasons,
 		HoldConclusions: cfg.Cards.HoldConclusions,
 		HoldAcceptance:  cfg.Cards.HoldAcceptance,
 		DecisionLevel:   cfg.Cards.DecisionLevel,
 		ReportLevel:     cfg.Cards.ReportLevel,
-	}, &assistantwire.PushGradingSnapshot{
+	}
+	return true, cards, &assistantwire.PushGradingSnapshot{
 		Effective: wirePushGradingEffective(cfg),
 		Base:      wirePushGradingEffective(baseCfg),
 	}
