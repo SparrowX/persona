@@ -176,7 +176,7 @@ struct ChatView: View {
     /// Keeps a tapped header in place while what it opens settles (`ChatPin`).
     @State private var pin = ChatPin()
     /// ↓'s jump to the newest end, run on the list itself (#3027).
-    @State private var jumpRun = ChatJumpRun()
+    private var jumpRun: ChatJumpRun { pin.jumps }
     /// Work lines just opened, until when their steps fade in as they appear (they arrive from the hub after the tap,
     /// `Unfolding`). Closing has no such phase: what closes goes at once (#3005).
     @State private var revealUntil: [String: Date] = [:]
@@ -460,8 +460,21 @@ struct ChatView: View {
                 canShowSubagentInChat(target)
             }
         )
-        _ = childOpener.set { childKey in
+        _ = childOpener.set { [overviewUI] childKey in
             overviewUI.openDetail(.session(childKey), fromOverview: false)
+        }
+    }
+
+    /// These row and menu actions capture the mounted chat (including its pin). Drop them when its page leaves.
+    private var releaseChatHandlers: () -> Void {
+        { [actions, overviewUI, cardSources, menu] in
+            actions.set(.init())
+            overviewUI.onOpenOutput = nil
+            overviewUI.onShowInChat = nil
+            overviewUI.canShowInChat = nil
+            cardSources.open = nil
+            menu.fork = nil
+            menu.selectable = { _ in false }
         }
     }
 
@@ -481,7 +494,7 @@ struct ChatView: View {
         // Every row's memo below (RowMemo) is this chat's: item ids repeat across chats (#372). Outermost, so the
         // sheets this page presents (a tool's detail) are inside it too.
         base
-            .background { DismissReader(holder: dismissChat) }
+            .background { DismissReader(holder: dismissChat, release: releaseChatHandlers) }
             .background { SessionReviewMenuObserver(style: style, session: session, reviewModel: sessionReview) }
             .environment(\.rowMemoScope, RowMemo.scope(shownKey))
             // A tap on a word of a message looks it up while a text_lookup extension answers (#10977).
@@ -704,11 +717,12 @@ struct ChatView: View {
         }
         // Left alone for a few seconds, the open chrome folds away by itself (the page goes back to being all chat).
         .stackSegment()
-        .task(id: style == .dev && pane == .chat) {
+        .tabActiveTask(id: style == .dev && pane == .chat) {
             guard style == .dev, pane == .chat, ChatChrome.folds else { return }
             scratch.lastActivity = .now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
                 if chrome.collapse == 0, !overviewUI.showOverview, !scratch.userDragging, !Self.somethingPresented,
                    Date.now.timeIntervalSince(scratch.lastActivity) >= Self.chromeIdleSeconds {
                     hideChrome()
@@ -717,6 +731,7 @@ struct ChatView: View {
         }
         .onChange(of: computerActivity, initial: true) { _, a in if let a { model.computerActivities[a.machine] = a } }
         .onChange(of: pane) { _, p in
+            invalidateScrollWork()
             showChrome()
             // The chat's scroll view is rebuilt when you come back to it: start at the latest message.
             if p == .chat {
@@ -957,15 +972,37 @@ struct ChatView: View {
         }
         // Going to the background is the last chance before iOS may end the app: a cold relaunch (the dev chat is
         // restored, AppModel.rememberChat) then opens at the same line, not only after leaving the chat.
-        .onChange(of: scenePhase) { _, phase in if !backgroundActivity, phase == .background { rememberReadPosition() } }
+        .onChange(of: scenePhase) { _, phase in
+            #if DEBUG
+            if !backgroundActivity, phase == .inactive { scratch.inactiveTransitions += 1 }
+            #endif
+            if !backgroundActivity, phase == .background { rememberReadPosition() }
+        }
         #if os(iOS)
         .onChange(of: questionReadRoute) { _, _ in updateQuestionReads() }
         #endif
-        .onDisappear {
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+            rememberReadPosition()
+        }
+        .onTabVisibility(sceneAware: true, appear: {
+            registerScrollCallbacks()
+            scratch.presentationActive = true
+            scratch.reading.beginVisit()
+            if entry != nil { landEntry(currentLines()) }
+        }, disappear: {
+            scratch.presentationActive = false
+            invalidateScrollWork()
+            pin.unregisterCallbacks()
+            #if DEBUG
+            if ScrollTrace.enabled { ScrollTrace.shared.stop(owner: ObjectIdentifier(pin)) }
+            #endif
+            pinRising = false
             scratch.startMendTask?.cancel()
             scratch.startMendTask = nil
             scratch.missingRowTask?.cancel()
             scratch.missingRowTask = nil
+        })
+        .onDisappear {
             ChatTrace.shared.note(shownKey, "close")
             #if DEBUG
             ShellTrace.shared.note("chat disappeared \(style == .assistant ? "assistant" : "agents")")
@@ -990,10 +1027,6 @@ struct ChatView: View {
             }
             #endif
         }, disappear: {
-            scratch.startMendTask?.cancel()
-            scratch.startMendTask = nil
-            scratch.missingRowTask?.cancel()
-            scratch.missingRowTask = nil
             if !backgroundActivity { rememberReadPosition() }
             #if os(iOS)
             updateQuestionReads(shown: false)
@@ -1089,6 +1122,9 @@ struct ChatView: View {
     }
 
     private func currentLines() -> [ChatLine] {
+        #if DEBUG || PERF_SIGNPOST
+        ChatBaseline.count("transcriptProjection")
+        #endif
         let historyActive = editBranches.viewingHistory || editBranches.activeEdit?.optimisticCutItemID != nil
         let branchView = historyActive ? branchProjection : nil
         let items = branchView?.visibleItems ?? store.items
@@ -1145,6 +1181,10 @@ struct ChatView: View {
         let engineHistoryKey = ""
         let engineHistoryVersion = 0
         #endif
+        let liveModelState = branchView?.viewingHistory != true && frozen == nil && viewing == nil
+        let askedModel = liveModelState ? ModelNames.effectiveRequestedModel(session: session) : nil
+        let replyModelAgent = liveModelState ? session?.agent : nil
+        let activeModelFallback = liveModelState ? session?.modelFallback : nil
         let key = ChatScratch.LinesKey(store: "\(shownKey.machineID)/\(shownKey.sessionID)", version: frozen == nil ? store.version : cut,
                                        first: items.first?.id, live: branchView?.viewingHistory == true ? nil : (frozen == nil ? liveTurnID : frozen?.live), open: openWork,
                                        runs: openRuns, frozen: branchView != nil ? nil : frozen, feed: ChatLines.feedKey(allFeed), feedEarliest: feedEarliest,
@@ -1161,8 +1201,11 @@ struct ChatView: View {
                                        processLayout: messageProcessLayout,
                                        botmuxMode: botmuxMode, botmuxSession: isBotmuxSession, branchStamp: branchStamp,
                                        collaborationRoles: model.collaborationRolesEnabled(for: shownKey),
-                                       engineHistoryKey: engineHistoryKey, engineHistoryVersion: engineHistoryVersion)
-        if scratch.linesKey == key { return scratch.lines }
+                                       engineHistoryKey: engineHistoryKey, engineHistoryVersion: engineHistoryVersion,
+                                       askedModel: askedModel, replyModelAgent: replyModelAgent,
+                                       activeModelFallback: activeModelFallback)
+        let scope = readingScope
+        if scratch.linesKey == key, scratch.reading.scope == scope { return scratch.lines }
         var blocks = store.blocks
         if branchView != nil {
             blocks = ChatStore.rebuild(items, settled: nil).blocks
@@ -1196,6 +1239,8 @@ struct ChatView: View {
             }
         }
         lines = ModelChanges.mark(lines)
+        lines = ModelChanges.markReplyModels(lines, asked: askedModel, replyModelAgent: replyModelAgent,
+                                             activeModelFallback: activeModelFallback, stale: !liveModelState)
         #if os(iOS)
         // An Agent's long finished answers as several rows: one row many screens tall stuttered whenever it was on
         // screen (#4970). Persona's own conversation keeps its boxed answers whole.
@@ -1257,6 +1302,7 @@ struct ChatView: View {
             scratch.revealingReply = (answer.id, .now.addingTimeInterval(Theme.Motion.revealTime))
         }
         scratch.lines = lines
+        scratch.reading.commit(lines, scope: scope, style: style, visible: scratch.visibleLines)
         scratch.planRowIDs = Dictionary(lines.compactMap { line in line.plan.map { ($0.callID, line.id) } },
                                         uniquingKeysWith: { _, newer in newer })
         scratch.liveReplyBefore = key.processLayout == nil ? nil : lines.last(where: \.liveReplyBefore)?.id
@@ -1684,7 +1730,7 @@ struct ChatView: View {
     private func debugJump(to y: CGFloat, seconds: Double?) {
         if !Self.swiftUIJumps, let list = pin.list {
             position = ScrollPosition(idType: String.self)
-            jumpRun.start(list, to: .offset(ChatJumpRun.newest(list) + y)) { _ in }
+            jumpRun.start(list, to: .offset(ChatJumpRun.newest(list) + y)) {}
             return
         }
         withAnimation(seconds.map { .easeOut(duration: $0) } ?? Theme.Motion.standard) { scrollList(to: y) }
@@ -1700,9 +1746,9 @@ struct ChatView: View {
         Haptics.tap()
         let wasOpen = run ? isRunOpen(id) : isOpen(id)
         #if DEBUG
-        UnfoldTrace.shared.begin("\(run ? "run" : "work") \(wasOpen ? "fold" : "open")", height: { [pin] in pin.contentHeight },
-                                 drawn: { Self.drawnTop(id) }) { [pin] in
-            pin.screenY(id)
+        UnfoldTrace.shared.begin("\(run ? "run" : "work") \(wasOpen ? "fold" : "open")", height: { [weak pin] in pin?.contentHeight },
+                                 drawn: { Self.drawnTop(id) }) { [weak pin] in
+            pin?.screenY(id)
         }
         #endif
         // Its steps fade in as they appear, unless the list is at its newest end: the steps come in there first and the
@@ -1721,8 +1767,8 @@ struct ChatView: View {
         let line = id.components(separatedBy: "/run-")[0] // a run's id is "<work line>/run-<first call>"
         let wasOpen = isRunOpen(id)
         #if DEBUG
-        UnfoldTrace.shared.begin("run \(wasOpen ? "fold" : "open")", height: { [pin] in pin.contentHeight },
-                                 drawn: { Self.drawnTop(id) }) { [pin] in pin.screenY(id) }
+        UnfoldTrace.shared.begin("run \(wasOpen ? "fold" : "open")", height: { [weak pin] in pin?.contentHeight },
+                                 drawn: { Self.drawnTop(id) }) { [weak pin] in pin?.screenY(id) }
         #endif
         Haptics.tap()
         if !wasOpen { revealUntil[line] = max(revealUntil[line] ?? .distantPast, .now.addingTimeInterval(Theme.Motion.revealTime)) }
@@ -1730,6 +1776,7 @@ struct ChatView: View {
     }
 
     private func changeWork(_ id: String, fromHeader: Bool, run: Bool, wasOpen: Bool) {
+        invalidateScrollWork()
         // A work line or a run of chips is a row like any other (`ChatFollow.toggledRow`, #3757). In the middle it stays
         // where it is, folded too, until the user takes the list, taps ↓ or sends: handed to the usual hold, following
         // came back 1.5 s later and took the list to the newest end (the tapped chips up by what opened under them,
@@ -1907,18 +1954,21 @@ struct ChatView: View {
             } else if r.errorCandidate != nil, let card = turnErrorCard(line, raw: r.errorCandidate?.text) {
                 card
             } else if minimalReplies, case .assistant = r {
-                rowView(r, isLatest: false, live: true)
+                rowView(r, isLatest: false, live: true, replyModel: line.replyModel)
                     .unfolding(Unfolding(revealing: scratch.revealingReply?.id == line.id
                                          && (scratch.revealingReply?.until ?? .distantPast) > .now))
             } else {
                 rowView(r, isLatest: false, live: true, showsSource: line.showsSource, hidesPrompt: line.hidesPrompt,
-                        compactSourceLabel: line.compactSourceLabel)
+                        compactSourceLabel: line.compactSourceLabel, replyModel: line.replyModel)
             }
         case .answerPart(let item, let part, let index, let count):
             VStack(alignment: .leading, spacing: 0) {
                 AssistantTextPart(item: item, part: part, index: index, count: count).equatable()
                     .chatMark(index == 0 ? "chat.answer." + item.id : "chat.answer.\(item.id).\(index)")
-                if index == count - 1 { ReplyUsageFooter(item: item) }
+                if index == count - 1 {
+                    if let replyModel = line.replyModel { ReplyModelLabel(model: replyModel, itemID: item.id).equatable() }
+                    ReplyUsageFooter(item: item)
+                }
             }
         case .feed(let item): FeedLine(item: item, group: shownKey.group)
         case .quick(let result): QuickResultCard(result: result)
@@ -1964,15 +2014,20 @@ struct ChatView: View {
             // Close to the bubble below it, like the photos on a message being sent (the list's spacing is 14).
             SentPhotos(images: items.compactMap(\.image)).padding(.bottom, -8)
         case .work(let id, let items, let live, let start, let end):
-            WorkLine(items: items, live: live, start: start, end: end, open: isOpen(id, live: live), agents: live ? agentsWorking : nil,
-                     compaction: live ? model.liveCompaction(key) : nil,
-                     retryLabel: live ? assistantRetryLabel : nil,
-                     accepting: live && items.isEmpty && sendPhase == .processing && !status.isActive,
-                     minimal: minimalReplies,
-                     openTerminal: live && style == .dev && session?.canTerminal == true ? { openTerminal() } : nil) {
-                toggleWork(id, fromHeader: true)
+            VStack(alignment: .leading, spacing: 0) {
+                WorkLine(items: items, live: live, start: start, end: end, open: isOpen(id, live: live), agents: live ? agentsWorking : nil,
+                         compaction: live ? model.liveCompaction(key) : nil,
+                         retryLabel: live ? assistantRetryLabel : nil,
+                         accepting: live && items.isEmpty && sendPhase == .processing && !status.isActive,
+                         minimal: minimalReplies,
+                         openTerminal: live && style == .dev && session?.canTerminal == true ? { openTerminal() } : nil) {
+                    toggleWork(id, fromHeader: true)
+                }
+                .equatable()
+                if !live, let replyModel = line.replyModel {
+                    ReplyModelLabel(model: replyModel, itemID: nil).equatable()
+                }
             }
-            .equatable()
             .modifier(WorkHeadReport(id: id, moved: workHeadMoved))
         case .workStep(let group, let item, let first):
             Group {
@@ -2108,7 +2163,7 @@ struct ChatView: View {
     /// `scrollTo(edge: .bottom)`, which trusts the lazy stack's estimated height and can land in unrendered space.
     /// Lands on the entry target once its line exists (the cache or the first page may not hold it yet).
     private func landEntry(_ lines: [ChatLine]) {
-        guard let target = entry, !lines.isEmpty || (store.clearFloorSeq != nil && store.backlogBuilt) else { return }
+        guard scratch.presentationActive, let target = entry, !lines.isEmpty || (store.clearFloorSeq != nil && store.backlogBuilt) else { return }
         var id: String?
         switch target {
         case .latestAnswer:
@@ -2198,15 +2253,20 @@ struct ChatView: View {
             landUnderInput(lines[i].id)
             return
         }
-        Task { @MainActor in
-            await Task.yield()
+        land {
             // Flipped: anchoring at the scroll view's bottom is the top of the screen — the line starts the page.
+            #if DEBUG || PERF_SIGNPOST
+            ChatBaseline.count("entryWrite")
+            #endif
             position.scrollTo(id: id, anchor: .bottomLeading)
-            try? await Task.sleep(for: .milliseconds(300))
+            try await Task.sleep(for: .milliseconds(300))
+            #if DEBUG || PERF_SIGNPOST
+            ChatBaseline.count("entryWrite")
+            #endif
             position.scrollTo(id: id, anchor: .bottomLeading)
-            try? await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(100))
             landed()
-            await mendBlankLanding(on: id)
+            try await mendBlankLanding(on: id)
         }
     }
 
@@ -2220,19 +2280,32 @@ struct ChatView: View {
         guard !scratch.entrySearching else { return }
         scratch.entrySearching = true
         scratch.entryPages += 1
-        let store = store, key = shownKey
+        let store = store, key = shownKey, generation = jumpRun.generation
         Task { @MainActor in
             defer { scratch.entrySearching = false }
             let deadline = ContinuousClock.now + .seconds(10)
             while store.isLoadingOlder, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
             let before = store.items.count
             let loaded = await model.loadOlder(key, turns: Self.entryPageTurns)
-            guard shownKey == key, entry != nil else { return } // another chat, or the user took the list
+            guard generation == jumpRun.generation, shownKey == key, entry != nil else { return } // another chat, or the user took the list
             guard loaded, store.items.count > before else { entry = nil; return }
             while store.isRebuilding, ContinuousClock.now < deadline + .seconds(10) { try? await Task.sleep(for: .milliseconds(20)) }
+            guard generation == jumpRun.generation else { return }
             scratch.entrySearching = false
             landEntry(currentLines())
         }
+    }
+
+    private func land(on measuredLine: String? = nil, _ action: @escaping @MainActor () async throws -> Void) {
+        guard scratch.presentationActive else { return }
+        if landing != measuredLine { landing = measuredLine }
+        jumpRun.land(action)
+    }
+
+    private func invalidateScrollWork() {
+        jumpRun.cancel()
+        if landing != nil { landing = nil }
+        if follow.mode == .landing { setFollow { $0.landed() } }
     }
 
     /// A landing is over: near the newest end it follows (a line in the last screenful lands there: what arrived after
@@ -2354,11 +2427,12 @@ struct ChatView: View {
     /// `mendMisplacedStart` a moment later, if the stack still has it so then: rows coming in or going out at the newest
     /// end are placed over a few frames.
     private func mendMisplacedStartSoon() {
-        guard startMisplaced else { return }
+        guard scratch.presentationActive, startMisplaced else { return }
         scratch.startMendTask?.cancel()
+        let generation = jumpRun.generation
         scratch.startMendTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == jumpRun.generation else { return }
             mendMisplacedStart()
         }
     }
@@ -2366,15 +2440,17 @@ struct ChatView: View {
     /// `mendMissingRow` a moment later if an interior row or the newest reply above a pending bubble stays missing from
     /// `drawnLines` once the list comes to rest (#22618).
     private func mendMissingRowSoon() {
+        guard scratch.presentationActive else { return }
         guard missingVisibleRowID() != nil else {
             scratch.missingRowTask?.cancel()
             scratch.missingRowTask = nil
             return
         }
         scratch.missingRowTask?.cancel()
+        let generation = jumpRun.generation
         scratch.missingRowTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == jumpRun.generation else { return }
             mendMissingRow()
         }
     }
@@ -2387,7 +2463,7 @@ struct ChatView: View {
     /// comes to rest. Logged (category `chat-landing`) with numbers only.
     private func mendMisplacedStart() {
         guard startMisplaced, !scratch.userDragging, entry == nil, landing == nil, !pin.holding,
-              let newest = currentLines().last else { return }
+              let newest = scratch.lines.last else { return }
         let newestOrPendingDrawn = scratch.drawnLines.contains(newest.id)
             || (scratch.beforeNewestID.map { scratch.drawnLines.contains($0) } ?? false)
         guard newestOrPendingDrawn else { return }
@@ -2453,13 +2529,13 @@ struct ChatView: View {
             position.scrollTo(edge: .top)
             return
         }
-        Task { @MainActor in
+        land {
             for _ in 0..<10 {
-                try? await Task.sleep(for: .milliseconds(30))
-                guard shownKey == key, !scratch.userDragging, entry == nil, landing == nil else { return }
+                try await Task.sleep(for: .milliseconds(30))
+                guard scratch.presentationActive, shownKey == key, !scratch.userDragging, entry == nil, landing == nil else { return }
                 if let newList = pin.list, newList !== oldList {
-                    try? await Task.sleep(for: .milliseconds(30))
-                    guard shownKey == key, pin.list === newList, !scratch.userDragging,
+                    try await Task.sleep(for: .milliseconds(30))
+                    guard scratch.presentationActive, shownKey == key, pin.list === newList, !scratch.userDragging,
                           !newList.isTracking, !newList.isDecelerating else { return }
                     if savedGap <= max(viewportHeight, ChatLines.directOffsetRestoreFloor) {
                         position = ScrollPosition(idType: String.self)
@@ -2473,7 +2549,7 @@ struct ChatView: View {
                     return
                 }
             }
-            if let anchorID, shownKey == key, !scratch.userDragging {
+            if scratch.presentationActive, let anchorID, shownKey == key, !scratch.userDragging {
                 setFollow { $0.read() }
                 position.scrollTo(id: anchorID, anchor: .center)
             }
@@ -2484,7 +2560,7 @@ struct ChatView: View {
     /// drawn anywhere, until it was closed (#1386; never on a simulator). A landing that leaves no line in the viewport
     /// builds the list again and lands once more; still nothing, it goes to the newest. Each step writes one line to the
     /// system log (category `chat-landing`) with counts and geometry only, never ids or text.
-    private func mendBlankLanding(on id: String) async {
+    private func mendBlankLanding(on id: String) async throws {
         let key = shownKey
         var pretend = false
         #if DEBUG
@@ -2492,8 +2568,9 @@ struct ChatView: View {
         if pretend, let list = pin.list { list.contentOffset.y = list.contentSize.height + 2 * list.bounds.height }
         #endif
         for attempt in 1...2 {
-            try? await Task.sleep(for: .milliseconds(150))
-            let lines = currentLines()
+            try await Task.sleep(for: .milliseconds(150))
+            guard scratch.presentationActive else { return }
+            let lines = scratch.lines
             let blank = scratch.drawnLines.isEmpty || pretend
             pretend = false
             guard shownKey == key, !lines.isEmpty, blank, !scratch.userDragging, entry == nil else {
@@ -2505,21 +2582,22 @@ struct ChatView: View {
             scratch.blankLandings += 1
             #endif
             listBuild += 1
-            try? await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(50))
+            guard scratch.presentationActive else { return }
             if attempt == 1, lines.contains(where: { $0.id == id }) {
                 setFollow { $0.land() }
                 position.scrollTo(id: id, anchor: .bottomLeading)
-                try? await Task.sleep(for: .milliseconds(300))
-                position.scrollTo(id: id, anchor: .bottomLeading)
+                try await Task.sleep(for: .milliseconds(300))
+                if scratch.presentationActive { position.scrollTo(id: id, anchor: .bottomLeading) }
                 landed()
             } else {
                 setFollow { $0.follow() }
                 position.scrollTo(edge: .top)
             }
         }
-        try? await Task.sleep(for: .milliseconds(150))
-        guard shownKey == key else { return }
-        logLanding(scratch.drawnLines.isEmpty ? "still blank" : "mended", attempt: 2, on: id, lines: currentLines())
+        try await Task.sleep(for: .milliseconds(150))
+        guard scratch.presentationActive, shownKey == key else { return }
+        logLanding(scratch.drawnLines.isEmpty ? "still blank" : "mended", attempt: 2, on: id, lines: scratch.lines)
     }
 
     private static let landingLog = Logger(subsystem: "persona", category: "chat-landing")
@@ -2564,13 +2642,11 @@ struct ChatView: View {
     /// header folds to its slim bar at once (you came to read; it would fold a moment later anyway and uncover more of
     /// your message), so the page is laid out against the slim bar.
     private func landUnderInput(_ input: String) {
-        landing = input
         scratch.landingMaxY = nil
-        Task { @MainActor in
-            await Task.yield()
+        land(on: input) {
             position.scrollTo(id: input, anchor: .bottomLeading)
             for n in 0..<8 {
-                try? await Task.sleep(for: .milliseconds(60))
+                try await Task.sleep(for: .milliseconds(60))
                 if n == 1 { hideChrome() } // once the header has measured itself
                 guard let bottom = scratch.landingMaxY, scratch.listFrame.height > 0 else { continue }
                 let want = scratch.listFrame.minY + (style == .dev ? (sideBars ? sideHeaderHeight : chrome.settledHeight) : AssistantTopBar.room(railEdge) + topExtra) + Self.inputTail
@@ -2580,7 +2656,7 @@ struct ChatView: View {
             }
             landing = nil
             landed()
-            await mendBlankLanding(on: input)
+            try await mendBlankLanding(on: input)
         }
     }
 
@@ -2594,35 +2670,41 @@ struct ChatView: View {
                                             line: saved?["line"] as? String)
     }
 
-    /// Remembers the top line on screen when leaving (nothing when at the newest: open at the newest again).
+    private var readingScope: ChatReadingCheckpoint.Scope? {
+        guard !backgroundActivity, viewing == nil, let chat = model.existingChat(shownKey) else { return nil }
+        return .current(in: chat)
+    }
+
+    /// Only the checkpoint selected by the last visible layout is needed on departure.
     private func rememberReadPosition() {
         #if DEBUG
         if streamScrollFixture != nil { return }
-        #endif
-        guard viewing == nil, !store.showingEarlierHistory else { return }
-        // Still on the way to the saved place (an older page loading): what is on screen is not where you read.
-        if case .line = entry { return }
-        if follow.near || scratch.visibleLines.isEmpty {
-            UserDefaults.standard.removeObject(forKey: readKey)
-            return
-        }
-        // Persona's conversation: a message, not the hub's lines (a task card, a day), which may come in after the
-        // transcript on the next launch and not be there yet to land on.
-        let order = currentLines().filter { line in
-            guard style == .assistant else { return true }
-            switch line.content {
-            case .feed, .day, .quick: return false
-            default: return true
+        let projections = ChatBaseline.lifecycle ? ChatBaseline.snapshot()["transcriptProjection", default: 0] : 0
+        defer {
+            if ChatBaseline.lifecycle {
+                scratch.checkpointProjections += ChatBaseline.snapshot()["transcriptProjection", default: 0] - projections
             }
-        }.map(\.id)
-        // Lines only: a failed message's bubble among them (#6023) is no place to come back to.
-        guard let top = scratch.visibleLines.filter({ order.contains($0) })
-            .min(by: { (order.firstIndex(of: $0) ?? .max) < (order.firstIndex(of: $1) ?? .max) }) else { return }
-        if store.clearFloorSeq != nil, let history = store.history {
-            UserDefaults.standard.set(["history": history, "line": top], forKey: readKey)
-        } else {
-            UserDefaults.standard.set(top, forKey: readKey)
         }
+        #endif
+        let loadingSavedLine = if case .line = entry { true } else { false }
+        guard let position = scratch.reading.leave(scope: readingScope, nearNewest: follow.near,
+                                                   landing: loadingSavedLine || follow.mode == .landing || !entered) else { return }
+        #if DEBUG || PERF_SIGNPOST
+        let boundary: StaticString
+        switch position {
+        case .newest: boundary = scenePhase == .background ? "Background clear anchor" : "View clear anchor"
+        case .line: boundary = scenePhase == .background ? "Background reading anchor" : "View reading anchor"
+        }
+        let interval = ChatBaseline.begin(boundary)
+        defer { ChatBaseline.end(boundary, interval) }
+        #endif
+        position.save(to: .standard, key: readKey)
+        #if DEBUG
+        if case .line(let id, _) = position { scratch.checkpointLine = id } else { scratch.checkpointLine = nil }
+        if scenePhase == .background {
+            if position == .newest { scratch.latestCheckpoints += 1 } else { scratch.savedCheckpoints += 1 }
+        }
+        #endif
     }
 
     private func prefetchOlder() {
@@ -2643,6 +2725,7 @@ struct ChatView: View {
 
     /// The newest message is at offset 0 of the flipped list: an exact jump, no estimate involved.
     private func scrollToEnd(animated: Bool = false) {
+        guard scratch.presentationActive else { return }
         #if DEBUG
         scratch.endJumps += 1
         #endif
@@ -2655,15 +2738,24 @@ struct ChatView: View {
             if let list = pin.list, !Self.swiftUIJumps {
                 if pin.holding { pin.release() }
                 position = ScrollPosition(idType: String.self)
-                jumpRun.start(list) { arrived in landedAtNewest(list, arrived: arrived, again: true) }
+                jumpRun.start(list) { landedAtNewest(list, again: true) }
                 return
             }
+            jumpRun.cancel()
+            let generation = jumpRun.generation
             withAnimation(Theme.Motion.standard, completionCriteria: .removed) {
+                #if DEBUG || PERF_SIGNPOST
+                ChatBaseline.count("followWrite")
+                #endif
                 position.scrollTo(edge: .top)
             } completion: {
+                guard jumpRun.generation == generation else { return }
                 reconcileNewestGeometry()
             }
         } else {
+            #if DEBUG || PERF_SIGNPOST
+            ChatBaseline.count("followWrite")
+            #endif
             position.scrollTo(edge: .top)
         }
     }
@@ -2671,7 +2763,7 @@ struct ChatView: View {
     /// Revealing held-back rows can move UIKit to the end without another SwiftUI geometry callback (#1211).
     /// Read the real final position, including an interrupted jump, rather than forcing following or near=true.
     private func reconcileNewestGeometry() {
-        guard model.isSubscribed(shownKey, by: owner), let gap = pin.measuredNewestGap else { return }
+        guard scratch.presentationActive, model.isSubscribed(shownKey, by: owner), let gap = pin.measuredNewestGap else { return }
         scratch.newestGap = gap
         scratch.atNewest = gap <= 0.5
         setFollow { $0.scrolled(gap: gap) }
@@ -2679,9 +2771,10 @@ struct ChatView: View {
 
     /// On entry / returning to the chat tab: at the newest (already the natural start of the flipped list).
     private func settleAtEnd() {
+        let generation = jumpRun.generation
         Task { @MainActor in
             await Task.yield()
-            if entry == nil && follow.follows { scrollToEnd() }
+            if generation == jumpRun.generation, entry == nil, follow.follows { scrollToEnd() }
             try? await Task.sleep(for: .milliseconds(400))
             settled = true
         }
@@ -2695,6 +2788,8 @@ struct ChatView: View {
         if pin.list?.isDecelerating == true { scratch.glideTaps += 1 }
         #endif
         Haptics.tap()
+        invalidateScrollWork()
+        entry = nil
         setFollow { $0.follow() }
         if style == .assistant, dock.canReexpandOnJumpToBottom {
             withAnimation(Theme.Motion.state) {
@@ -2713,11 +2808,11 @@ struct ChatView: View {
             scratch.endJumps += 1
             let tapped = CACurrentMediaTime()
             #endif
-            jumpRun.start(list) { arrived in
+            jumpRun.start(list) {
                 #if DEBUG
                 scratch.jumpMs = Int((CACurrentMediaTime() - tapped) * 1000)
                 #endif
-                landedAtNewest(list, arrived: arrived, again: true)
+                landedAtNewest(list, again: true)
             }
             return
         }
@@ -2730,12 +2825,13 @@ struct ChatView: View {
     /// again, as every other way there leaves it, so what streams in next keeps the list there (it is there already:
     /// nothing moves). A finger that took the list meanwhile has decided already. `again`: a moment later the list is
     /// looked at once more, and if anything took it away from the newest end while it follows, it goes there again.
-    private func landedAtNewest(_ list: UIScrollView, arrived: Bool, again: Bool) {
+    private func landedAtNewest(_ list: UIScrollView, again: Bool) {
+        guard scratch.presentationActive, pin.list === list else { return }
         reconcileNewestGeometry()
         if follow.follows { scrollToEnd() }
-        guard arrived, again else { return }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(300))
+        guard again else { return }
+        land {
+            try await Task.sleep(for: .milliseconds(300))
             guard pin.list === list, follow.follows, !jumpRun.running, !list.isTracking, !list.isDecelerating,
                   let gap = pin.measuredNewestGap, gap > ChatJump.there else { return }
             Self.jumpLog.notice("A jump to the newest landed, then the list moved \(Int(gap), privacy: .public) pt from it: again")
@@ -2743,25 +2839,80 @@ struct ChatView: View {
             scratch.jumpSlips += 1
             #endif
             position = ScrollPosition(idType: String.self)
-            jumpRun.start(list) { arrived in landedAtNewest(list, arrived: arrived, again: false) }
+            jumpRun.start(list) { landedAtNewest(list, again: false) }
         }
     }
 
     /// ↓ shows: the follow state says so, once the chat has settled on entry.
     private var arrowShows: Bool { follow.arrow && settled && !pinRising }
 
+    private func registerScrollCallbacks() {
+        pin.letGo = { [position = $position] in position.wrappedValue = ScrollPosition(idType: String.self) }
+        pin.onRising = { [rising = $pinRising] in rising.wrappedValue = $0 }
+        pin.toggled = { [weak pin, follow = $follow, landing = $landing, scratch] closing in
+            guard let pin else { return (false, false) }
+            pin.jumps.cancel()
+            if landing.wrappedValue != nil { landing.wrappedValue = nil }
+            let how = Self.setFollow(follow, pin: pin) {
+                let how = $0.toggledRow(closing: closing, atNewest: scratch.atNewest)
+                $0.landed()
+                return how
+            }
+            return (keep: how != .moment, rise: how == .rising)
+        }
+        pin.landed = { [weak pin, follow = $follow] in
+            guard let pin, follow.wrappedValue.anchored else { return }
+            Self.setFollow(follow, pin: pin) { $0.follow() }
+        }
+        #if DEBUG && (os(iOS) || os(visionOS))
+        // The page measurements move the list's scroll view themselves (`PagePerf`): tell the chat a finger is on
+        // it, as a drag does (`onScrollPhaseChange`), or it keeps following the newest end and puts its stored
+        // position back whenever rows come in, and the list never gets far (#4970).
+        PagePerf.touchers[ObjectIdentifier(pin)] = { [pin] list, down in
+            guard pin.list === list else { return }
+            if down {
+                invalidateScrollWork()
+                scratch.userDragging = true
+                scratch.lastUserScroll = .now
+                entry = nil
+                userScrolled = true
+                setFollow { $0.touched() }
+                pin.letGo?()
+                pin.release() // as a finger lets go of a kept header: it would put the list back (`ChatPin.keepHeld`)
+            } else {
+                scratch.userDragging = false
+                setFollow { $0.released() }
+                syncPlanLineShown()
+            }
+        }
+        #endif
+        #if DEBUG
+        guard ScrollTrace.enabled else { return }
+        ScrollTrace.shared.start(owner: ObjectIdentifier(pin), list: { [pin] in pin.list }) { [store, scratch, pin, follow = $follow, frozen = $frozen, position = $position] in
+            Self.traceLine(follow: follow.wrappedValue, frozen: frozen.wrappedValue, scratch: scratch, store: store,
+                           position: position.wrappedValue) + " sv \(pin.traceFrame) pin \(pin.traceHeld)"
+        }
+        #endif
+    }
+
     /// Changes the follow state; written back only if it changed (the geometry reports every frame of a scroll, and
     /// each write would evaluate the page again).
     private func setFollow(_ change: (inout ChatFollow) -> Void) {
-        var next = follow
-        change(&next)
-        guard next != follow else { return }
+        Self.setFollow($follow, pin: pin, change)
+    }
+
+    private static func setFollow<Result>(_ follow: Binding<ChatFollow>, pin: ChatPin,
+                                          _ change: (inout ChatFollow) -> Result) -> Result {
+        var next = follow.wrappedValue
+        let result = change(&next)
+        guard next != follow.wrappedValue else { return result }
         // Out of a kept hold (↓, sending, the user's scrolling, a jump to a saved place): the pin lets go of the header
         // too; into another hold (folded, another line opened), what was tapped settles first.
-        if follow.anchored, !next.anchored || next.mode == .landing {
+        if follow.wrappedValue.anchored, !next.anchored || next.mode == .landing {
             if next.mode == .holding { pin.unkeep() } else { pin.release() }
         }
-        follow = next
+        follow.wrappedValue = next
+        return result
     }
 
     /// An anchored header (`changeWork`) lost: the steps under it laid out all at once and the lazy list then measured
@@ -2770,16 +2921,16 @@ struct ChatView: View {
     /// it goes to the top, under the bar as far as `rise` let it, and the pin holds it from there.
     private func keepHeader(_ key: String, rise: CGFloat) {
         let target = riseTop
-        Task { @MainActor in
+        land {
             for _ in 0..<3 {
-                try? await Task.sleep(for: .milliseconds(300))
+                try await Task.sleep(for: .milliseconds(300))
                 guard follow.anchored, !scratch.userDragging else { return }
                 let y = scratch.workHeadY[key] ?? -.infinity
                 if y >= target - 1, y < scratch.listFrame.maxY { return }
                 pin.release()
                 // Flipped: the scroll view's bottom edge is the top of the screen.
                 position.scrollTo(id: key, anchor: .bottomLeading)
-                try? await Task.sleep(for: .milliseconds(100))
+                try await Task.sleep(for: .milliseconds(100))
                 // The rest on the list itself, as the pin moves it (`ChatPin.list`): a point asked of `ScrollPosition`
                 // was taken now as the offset, now as the offset past the content inset at the newest end (80 pt), and
                 // the header was left that much short, under the top bar (y 69 for 149, 2026-12-10), where the pin then
@@ -2790,7 +2941,7 @@ struct ChatView: View {
                     let x = list.contentOffset.x
                     list.setContentOffset(CGPoint(x: x, y: list.contentOffset.y + (target - y)), animated: false)
                 }
-                try? await Task.sleep(for: .milliseconds(100))
+                try await Task.sleep(for: .milliseconds(100))
                 pin.hold(key, slow: true, keep: true)
             }
         }
@@ -2801,12 +2952,13 @@ struct ChatView: View {
     private func holdFollow(anchored: Bool = false) {
         setFollow { $0.hold(anchored: anchored) }
         scratch.holds += 1
-        let n = scratch.holds
+        let n = scratch.holds, generation = jumpRun.generation
         if anchored { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(ChatPin.holdTime))
             guard scratch.holds == n else { return }
             setFollow { $0.endHold() }
+            guard jumpRun.generation == generation else { return }
             // Following again short of the newest (folded from an anchored open): back there.
             if follow.follows, !scratch.atNewest { scrollToEnd(animated: true) }
         }
@@ -3046,7 +3198,7 @@ struct ChatView: View {
                     partial: branchProjection.activePayload?.partial == true,
                     archivedNotice: editBranches.archivedNotice,
                     onRetry: { editBranches.retrySelectedBranch(key: shownKey, model: model) },
-                    onReturn: { editBranches.returnToCurrent() }
+                    onReturn: { invalidateScrollWork(); editBranches.returnToCurrent() }
                 )
             } else if store.shouldShowItemsLoadError {
                 ItemsLoadErrorBanner(
@@ -3126,7 +3278,12 @@ struct ChatView: View {
                 // What the footer takes of the page: the pending cards grow into the rest while the keyboard is up.
                 // Exact, like the cards' own height inside it (`PendingCards.shown`): the cards take one from the other for
                 // what the footer holds besides them, which must not move with their own height (#1580).
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerRoom.footer = $0 }
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    #if DEBUG || PERF_SIGNPOST
+                    ChatBaseline.count("footerMeasurement")
+                    #endif
+                    return geometry.size.height
+                } action: { footerRoom.footer = $0 }
                 #if DEBUG
                 // Where the foot of the conversation actually landed on the window, noted with the shell's events so
                 // a test can read the whole history after a push instead of racing it (#25538): the footer went below
@@ -3291,6 +3448,8 @@ struct ChatView: View {
     /// A released choice may not be in the two-turn tail yet. Load contiguous, folded pages only on that choice.
     /// Both the request and every wait are bounded and fenced against leaving the page or rewriting its history.
     private func jumpToInput(_ mark: EdgeMark) async {
+        invalidateScrollWork()
+        let generation = jumpRun.generation
         let key = shownKey, store = store, history = store.history
         guard let api = model.api(key.group) else { return }
         let opening = questionReadOpening
@@ -3299,12 +3458,12 @@ struct ChatView: View {
         // An older page came in for this pick: the line is far from anything laid out (#25685).
         var loadedOlder = false
         for _ in 0...Self.entryPageLimit {
-            guard !Task.isCancelled, shownKey == key, store.history == history,
+            guard jumpRun.generation == generation, !Task.isCancelled, shownKey == key, store.history == history,
                   model.api(key.group)?.config == api.config, ContinuousClock.now < deadline else { return }
             while (store.isRebuilding || store.isLoadingOlder), !Task.isCancelled, ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(20))
             }
-            guard !Task.isCancelled, shownKey == key, store.history == history, ContinuousClock.now < deadline else { return }
+            guard jumpRun.generation == generation, !Task.isCancelled, shownKey == key, store.history == history, ContinuousClock.now < deadline else { return }
             if let line = ChatUserNavigation.line(for: mark, lines: currentLines()) {
                 #if os(iOS)
                 if let receipt = line.questionRead, let (hub, conversation) = opening { hub.jump(receipt, in: conversation) }
@@ -3323,7 +3482,7 @@ struct ChatView: View {
             do {
                 let page = try await api.items(key, beforeSeq: first.seq, turns: ChatUserNavigation.initialCount)
                 store.isLoadingOlder = false
-                guard !Task.isCancelled, shownKey == key, store.history == history,
+                guard jumpRun.generation == generation, !Task.isCancelled, shownKey == key, store.history == history,
                       model.api(key.group)?.config == api.config,
                       page.history == nil || page.history == history else { return }
                 guard let earlier = page.items.first, earlier.seq < first.seq else { break }
@@ -3346,9 +3505,9 @@ struct ChatView: View {
         userScrolled = true
         entry = nil
         setFollow { $0.read() }
-        Task { @MainActor in
+        land {
             withAnimation(Theme.Motion.reduced ? nil : Theme.Motion.standard) { position.scrollTo(id: id, anchor: .center) }
-            try? await Task.sleep(for: .milliseconds(250))
+            try await Task.sleep(for: .milliseconds(250))
             quoteFlash = QuoteFlashMark(line: id)
         }
     }
@@ -3362,15 +3521,14 @@ struct ChatView: View {
         entry = nil
         setFollow { $0.read() }
         let key = shownKey
-        Task { @MainActor in
-            await Task.yield()
+        land {
             guard shownKey == key else { return }
             position.scrollTo(id: id, anchor: .center)
-            try? await Task.sleep(for: .milliseconds(300))
+            try await Task.sleep(for: .milliseconds(300))
             // A finger that took the list meanwhile has decided where it reads.
             guard shownKey == key, pin.list?.isTracking != true else { return }
             position.scrollTo(id: id, anchor: .center)
-            try? await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(100))
             guard shownKey == key else { return }
             quoteFlash = QuoteFlashMark(line: id)
         }
@@ -3411,9 +3569,9 @@ struct ChatView: View {
         }
         #endif
         let msgID = ref.msg
-        Task { @MainActor in
+        land {
             if await editBranches.openArchivedItemIfFound(key: shownKey, itemID: msgID, model: model) {
-                try? await Task.sleep(for: .milliseconds(120))
+                try await Task.sleep(for: .milliseconds(120))
                 _ = jumpToMessage(msgID, hold: hold, opening: opening)
             }
         }
@@ -3432,8 +3590,8 @@ struct ChatView: View {
         // the list measured it.
         cardSources.open = { id in
             let opening = questionReadOpening
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(400))
+            land {
+                try await Task.sleep(for: .milliseconds(400))
                 _ = jumpToMessage(id, opening: opening)
             }
         }
@@ -3474,11 +3632,11 @@ struct ChatView: View {
         guard let target else { return false }
         userScrolled = true
         setFollow { $0.read() }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(120)) // an opened work line's steps are laid out first
+        land {
+            try await Task.sleep(for: .milliseconds(120)) // an opened work line's steps are laid out first
             guard stillMatches?() != false else { return }
             withAnimation(Theme.Motion.standard) { position.scrollTo(id: target, anchor: .center) }
-            try? await Task.sleep(for: .milliseconds(250))
+            try await Task.sleep(for: .milliseconds(250))
             guard stillMatches?() != false else { return }
             quoteFlash = QuoteFlashMark(line: target, hold: hold)
         }
@@ -3597,8 +3755,8 @@ struct ChatView: View {
         userScrolled = true
         setFollow { $0.read() }
         Haptics.tap()
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(160)) // the opened work line's steps are laid out first
+        land {
+            try await Task.sleep(for: .milliseconds(160)) // the opened work line's steps are laid out first
             withAnimation(Theme.Motion.standard) { position.scrollTo(id: target, anchor: .center) }
         }
     }
@@ -3637,6 +3795,7 @@ struct ChatView: View {
                 .padding(.vertical, Theme.Space.s)
         } else if editBranches.viewingHistory {
             HistoryReadOnlyComposer {
+                invalidateScrollWork()
                 editBranches.returnToCurrent()
             }
         } else if let session, session.isArchivedAgent {
@@ -3667,7 +3826,7 @@ struct ChatView: View {
     /// screen is the list's, written as it scrolls and not observed): the chat must not go blank or move by itself.
     private var rowsProbe: some View {
         TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-            let order = currentLines().map(\.id)
+            let order = scratch.lines.map(\.id)
             let index = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
             let visible = scratch.visibleLines.filter { index[$0] != nil }.sorted { index[$0]! < index[$1]! }
             let lastShown = order.last.map { scratch.drawnLines.contains($0) } ?? false
@@ -3700,8 +3859,8 @@ struct ChatView: View {
             .screenProbe("unfold", page: style == .assistant ? "assistant" : "agents", UnfoldTrace.shared.results)
             .onAppear {
                 UnfoldTrace.shared.idle(after: 6)
-                UnfoldTrace.shared.newestGap = { [pin] in pin.measuredNewestGap }
-                UnfoldTrace.shared.riseTop = { [pin] in pin.riseTop }
+                UnfoldTrace.shared.newestGap = { [weak pin] in pin?.measuredNewestGap }
+                UnfoldTrace.shared.riseTop = { [weak pin] in pin?.riseTop }
             }
     }
     #endif
@@ -3714,12 +3873,18 @@ struct ChatView: View {
 
     private var scrollState: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-            let lines = currentLines()
+            let lines = scratch.lines
             let newest = lines.last?.id ?? ""
             let shown = Set(scratch.visibleLines)
             let lastShown = lines.lastIndex { shown.contains($0.id) }.map { lines.count - 1 - $0 } ?? -1
-            let handoff = streamScrollFixture?.handoff.summary.label ?? ""
-            Text("bottom=\(follow.near ? 1 : 0) follows=\(follow.follows ? 1 : 0) mode=\(follow.mode) frozen=\(frozen == nil ? 0 : 1) arrow=\(arrowShows ? 1 : 0) newestShown=\(shown.contains(newest) ? 1 : 0) behind=\(lastShown) items=\(store.items.count) withheld=\(store.items.count - (frozen.map { f in Self.prefixCount(store.items) { ($0.seq, $0.part) <= (f.seq, f.part) } } ?? store.items.count)) \(handoff)key=\(key.machineID)/\(key.sessionID)")
+            let detail = if ChatBaseline.lifecycle {
+                "top=\(scratch.reading.top ?? "-") checkpoint=\(scratch.checkpointLine ?? "-") restored=\(scratch.restoredLine ?? "-") "
+                    + "restoredVisible=\(scratch.restoredLine.map(scratch.drawnLines.contains) == true ? 1 : 0) projections=\(scratch.checkpointProjections) "
+                    + "inactive=\(scratch.inactiveTransitions) latest=\(scratch.latestCheckpoints) saved=\(scratch.savedCheckpoints) assistant=\(style == .assistant ? 1 : 0)"
+            } else {
+                (streamScrollFixture?.handoff.summary.label ?? "") + "key=\(key.machineID)/\(key.sessionID)"
+            }
+            Text(verbatim: "bottom=\(follow.near ? 1 : 0) follows=\(follow.follows ? 1 : 0) mode=\(follow.mode) frozen=\(frozen == nil ? 0 : 1) arrow=\(arrowShows ? 1 : 0) newestShown=\(shown.contains(newest) ? 1 : 0) behind=\(lastShown) items=\(store.items.count) withheld=\(store.items.count - (frozen.map { f in Self.prefixCount(store.items) { ($0.seq, $0.part) <= (f.seq, f.part) } } ?? store.items.count)) \(detail)")
                 .font(Theme.Font.label).opacity(Self.scrollProbeVisible ? 1 : 0.01).allowsHitTesting(false)
                 .accessibilityIdentifier("chat.scrollState")
         }
@@ -3728,7 +3893,7 @@ struct ChatView: View {
 
     /// ↓ over the list. It comes and goes with a short scale and fade, not at once (#3027).
     @ViewBuilder private var arrowLayer: some View {
-        ZStack { jumpArrow }.animation(Theme.Motion.state, value: arrowShows)
+        ZStack { jumpArrow }.animation(scratch.presentationActive ? Theme.Motion.state : nil, value: arrowShows)
     }
 
     @ViewBuilder private var jumpArrow: some View {
@@ -3931,6 +4096,7 @@ struct ChatView: View {
                                    photoMarks: model.chat(key).queuePhotoMarks,
                                    sendsNow: session?.steersQueue == true, reorders: session?.reordersQueue == true,
                                    edits: session?.canEditQueue == true,
+                                   canDeliverRelays: viewing == nil && model.canDeliverQueuedRelays(key),
                                    persona: session?.assistant == true ? model.assistantShownName : nil,
                                    agentName: session?.agentLabel ?? "Claude")
                     }
@@ -4125,6 +4291,8 @@ struct ChatView: View {
     /// Switches the chat to a subagent (nil: back to the main agent); its transcript streams like a session's.
     private func view(_ agent: Subagent?) {
         guard agent?.id != viewing?.id else { return }
+        invalidateScrollWork()
+        entry = nil
         Haptics.tap()
         if viewing != nil { model.unsubscribe(shownKey, by: owner) }
         withAnimation(Theme.Motion.standard) { viewing = agent }
@@ -4150,6 +4318,7 @@ struct ChatView: View {
                 .id(Self.bottomID)
             if !editBranches.viewingHistory, let tail = branchProjection.tailDisclosure, let firstBranch = store.tailBranches.first {
                 RewoundTailRow(count: tail.count) {
+                    invalidateScrollWork()
                     editBranches.openTailBranch(firstBranch, key: shownKey, model: model)
                 }
                 .flippedBack()
@@ -4430,7 +4599,7 @@ struct ChatView: View {
 
     private func chatScroll() -> some View {
         let store = store
-        let lines = currentLines()
+        let lines = VisibleScenePolicy.permits(scenePhase) && scratch.presentationActive ? currentLines() : scratch.lines
         let pending = shownPending
         let under = underFooter
         #if os(iOS)
@@ -4452,6 +4621,7 @@ struct ChatView: View {
         // margin instead of the screen edge (padding shifted the page 16pt sideways after landing on a row).
         .contentMargins(.horizontal, 16, for: .scrollContent)
         .onScrollTargetVisibilityChange(idType: String.self) { ids in
+            guard scratch.presentationActive else { return }
             scratch.visibleLines = ids
             // Avoid inserting/removing PlanPill in the footer mid-drag, which shifts the inverted ScrollView under
             // the user's finger; `handleScrollPhaseChange` syncs once scrolling returns to `.idle`.
@@ -4460,6 +4630,7 @@ struct ChatView: View {
         // Any part of a row on screen: `visibleLines` counts a row once half of it is, and a line taller than two
         // screens never is. None at all after a landing is a blank page (`mendBlankLanding`).
         .onScrollTargetVisibilityChange(idType: String.self, threshold: drawnThreshold) { ids in
+            guard scratch.presentationActive else { return }
             scratch.drawnLines = ids
             // The oldest dozen lines start loading the page before them: by the time you reach the top it is usually
             // there (pages with screenshots run to megabytes and take seconds). Here, not an `onAppear` on every row:
@@ -4487,6 +4658,7 @@ struct ChatView: View {
         .scrollEdgeEffectHiddenWhenSupported(true, for: .all)
         .scrollPosition($position)
         .transaction { transaction in
+            if !scratch.presentationActive { transaction.disablesAnimations = true }
             // The flipped list already has an exact edge to follow. Keeping a replaced row by its estimated
             // height lets SwiftUI offset that edge when a live reply becomes several measured transcript rows.
             if follow.follows, position.edge == .top, !pin.holding, !jumpRun.running {
@@ -4495,6 +4667,9 @@ struct ChatView: View {
         }
         // The part over the footer: what the page shows of the list, as the follow, the landings and the navigator take it.
         .onGeometryChange(for: ListFrame.self, of: { g in
+            #if DEBUG || PERF_SIGNPOST
+            ChatBaseline.count("transcriptMeasurement")
+            #endif
             let whole = g.frame(in: .global)
             var f = whole
             f.size.height = max(0, f.height - under)
@@ -4502,8 +4677,10 @@ struct ChatView: View {
         }) { frame in
             let rect = frame.shown
             let old = scratch.listFrame, oldEdge = scratch.listEdge
+            // SwiftUI may deliver this frame before the scene becomes active and keep it on activation.
             scratch.listFrame = rect
             scratch.listEdge = frame.edge
+            guard scratch.presentationActive else { return }
             pin.riseTop = riseTop
             // Drawn upside down from its bottom edge, the list moves everything on it when that edge moves: what sits
             // under it came or went (the queue strip taken as the next turn started moved the rows the user had open
@@ -4528,6 +4705,7 @@ struct ChatView: View {
                        shown: $0.containerSize.height + $0.contentInsets.top + $0.contentInsets.bottom - under,
                        farthest: $0.contentSize.height - $0.containerSize.height - $0.contentInsets.top)
         }) { old, new in
+            guard scratch.presentationActive else { return }
             #if os(iOS)
             scratch.observeQuestionReads(questionLayout)
             #endif
@@ -4558,11 +4736,12 @@ struct ChatView: View {
                 // Built again, the list goes to its newest end, and SwiftUI did not always report that last move: the
                 // page kept the offset from before (49 pt short) and took the chat for one not at its newest. Read from
                 // the list.
+                let generation = jumpRun.generation
                 Task { @MainActor in
                     for _ in 0..<12 where (pin.measuredNewestGap ?? .infinity) > 0.5 {
                         try? await Task.sleep(for: .milliseconds(50))
                     }
-                    reconcileNewestGeometry()
+                    if generation == jumpRun.generation { reconcileNewestGeometry() }
                 }
             }
             scratch.atNewest = new.offset <= -new.top + 0.5
@@ -4574,7 +4753,9 @@ struct ChatView: View {
             if old.height != new.height { return }
             scrolled(by: new.offset - old.offset)
         }
-        .onScrollPhaseChange { old, phase in handleScrollPhaseChange(from: old, to: phase) }
+        .onScrollPhaseChange { old, phase in
+            if scratch.presentationActive || phase == .idle { handleScrollPhaseChange(from: old, to: phase) }
+        }
         // In parts: as one expression Xcode 26.0 could not type-check it in time (#2571), and Xcode 26.3 not even in two (#2963).
         let base = list
         .environment(menu)
@@ -4587,52 +4768,9 @@ struct ChatView: View {
         }
         #endif
         let hooked = base
-        .onAppear {
-            pin.letGo = { [position = $position] in position.wrappedValue = ScrollPosition(idType: String.self) }
-            pin.onRising = { [rising = $pinRising] in rising.wrappedValue = $0 }
-            pin.toggled = { [follow = $follow, scratch] closing in
-                var next = follow.wrappedValue
-                let how = next.toggledRow(closing: closing, atNewest: scratch.atNewest)
-                if next != follow.wrappedValue { follow.wrappedValue = next }
-                return (keep: how != .moment, rise: how == .rising)
-            }
-            pin.landed = { [follow = $follow, pin] in
-                var next = follow.wrappedValue
-                guard next.anchored else { return }
-                next.follow()
-                follow.wrappedValue = next
-                pin.release()
-            }
-            #if DEBUG && (os(iOS) || os(visionOS))
-            // The page measurements move the list's scroll view themselves (`PagePerf`): tell the chat a finger is on
-            // it, as a drag does (`onScrollPhaseChange`), or it keeps following the newest end and puts its stored
-            // position back whenever rows come in, and the list never gets far (#4970).
-            PagePerf.touchers[ObjectIdentifier(pin)] = { [pin] list, down in
-                guard pin.list === list else { return }
-                if down {
-                    scratch.userDragging = true
-                    scratch.lastUserScroll = .now
-                    entry = nil
-                    userScrolled = true
-                    setFollow { $0.touched() }
-                    pin.letGo()
-                    pin.release() // as a finger lets go of a kept header: it would put the list back (`ChatPin.keepHeld`)
-                } else {
-                    scratch.userDragging = false
-                    setFollow { $0.released() }
-                    syncPlanLineShown()
-                }
-            }
-            #endif
-        }
         #if DEBUG
         .onAppear {
             if let fixture = streamScrollFixture { startHandoffTrace(fixture) }
-            guard ScrollTrace.enabled else { return }
-            ScrollTrace.shared.start(list: { [pin] in pin.list }) { [store, scratch, pin, follow = $follow, frozen = $frozen, position = $position] in
-                Self.traceLine(follow: follow.wrappedValue, frozen: frozen.wrappedValue, scratch: scratch, store: store,
-                               position: position.wrappedValue) + " sv \(pin.traceFrame) pin \(pin.traceHeld)"
-            }
         }
         .onDisappear { streamScrollFixture?.handoff.stop() }
         #endif
@@ -4674,6 +4812,7 @@ struct ChatView: View {
         let tailed = presented
         // New content while following: back to offset 0 (exact; nothing to estimate).
         .onChange(of: store.clearGeneration) { _, _ in
+            invalidateScrollWork()
             if case .line = entry { entry = nil }
             userInputIndex = nil
             navigationJump = nil
@@ -4695,7 +4834,11 @@ struct ChatView: View {
             position = ScrollPosition(idType: String.self)
             settleAtEnd()
         }
+        .onChange(of: store.history) { old, _ in
+            if old != nil { invalidateScrollWork() }
+        }
         .onChange(of: store.showingEarlierHistory) { _, _ in
+            invalidateScrollWork()
             userInputIndex = nil
             navigationJump = nil
             scrub = EdgeScrubState()
@@ -4750,6 +4893,7 @@ struct ChatView: View {
             else { return }
             scratch.sentHere.remove(at: i)
             guard scratch.lastUserScroll < scratch.sentAt else { return }
+            invalidateScrollWork()
             setFollow { $0.follow() }
             scrollToEnd()
         }
@@ -4757,11 +4901,12 @@ struct ChatView: View {
             guard new > old else { return }
             scratch.sentHere = Array((scratch.sentHere + store.pending.map { (id: $0.id, text: $0.text) }).suffix(20))
             scratch.sentAt = .now
+            invalidateScrollWork()
             setFollow { $0.follow() }
             scrollToEnd(animated: true)
         }
         // Parse what rows will show (Markdown, paths) in the background as messages load: scrolling then only lays out.
-        .task(id: prewarmKey) { await prewarmRows() }
+        .tabActiveTask(id: prewarmKey) { await prewarmRows() }
         return tailedC
     }
 
@@ -4848,12 +4993,9 @@ struct ChatView: View {
 
     // Out of the modifier chain: inline, Swift 6.3 timed out type-checking the Release build.
     private var prewarmSource: String { "\(shownKey.machineID)/\(shownKey.sessionID)|\(store.resets)" }
-    /// In the background it changes too, so leaving cancels a prewarm between rows and coming back runs it again.
-    private var prewarmKey: String { "\(prewarmSource)|\(store.version)|\(RowMemo.prewarms(in: scenePhase))" }
+    private var prewarmKey: String { "\(prewarmSource)|\(store.version)" }
 
     private func prewarmRows() async {
-        // Not while the app is in the background (#9108): a recording may be keeping it running, under iOS's CPU limit.
-        guard RowMemo.prewarms(in: scenePhase) else { return }
         let source = prewarmSource
         if scratch.prewarmSource != source {
             scratch.prewarmSource = source
@@ -4916,7 +5058,6 @@ struct ChatView: View {
         #endif
         if phase == .idle {
             if step.outcome != .none {
-                settleChrome() // the finger lifted, the glide ended
                 // Where the user's scrolling stopped decides (nothing if it was the app's). A stationary tap
                 // (`.idle -> .tracking -> .idle`, the list never scrolled or glided) is no scrolling: deciding there
                 // ended the hold on a row just opened (#3005). Catching a decelerating glide with a tap
@@ -4928,15 +5069,21 @@ struct ChatView: View {
                     case .none: break
                     }
                 }
-                handleAssistantDockScroll(heightChanged: false, userDragging: false)
-                mendMisplacedStartSoon()
-                mendMissingRowSoon()
+                if scratch.presentationActive {
+                    settleChrome()
+                    handleAssistantDockScroll(heightChanged: false, userDragging: false)
+                    mendMisplacedStartSoon()
+                    mendMissingRowSoon()
+                }
             }
-            syncPlanLineShown()
+            if scratch.presentationActive { syncPlanLineShown() }
         }
         // On this upside-down list (`flippedBack`) `.scrollDismissesKeyboard(.interactively)` never put the keyboard
         // away while scrolling (#1823). A real drag does it; a touch that may still be a tap (.tracking) does not, so
         // a field inside the list ("Other answer…") keeps the keyboard it opens.
+        if phase == .interacting || (phase == .tracking && old == .decelerating) {
+            invalidateScrollWork()
+        }
         if phase == .interacting {
             Keyboard.dismiss()
             // Clear any stale row ID left in SwiftUI's ScrollPosition (from a prior landing, quote jump, or earlier
@@ -6144,10 +6291,10 @@ struct ChatView: View {
         setFollow { $0.read() }
         Haptics.tap()
         let lineID = target.lineID
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(160)) // allow popped detail transition + opened work steps to lay out
+        land {
+            try await Task.sleep(for: .milliseconds(160)) // allow popped detail transition + opened work steps to lay out
             withAnimation(Theme.Motion.standard) { position.scrollTo(id: lineID, anchor: .center) }
-            try? await Task.sleep(for: .milliseconds(250))
+            try await Task.sleep(for: .milliseconds(250))
             quoteFlash = QuoteFlashMark(line: lineID)
         }
     }
@@ -6369,6 +6516,9 @@ struct ChatView: View {
                 } else if style == .dev, session?.state == .unread || takeLatestAnswer() || Self.debugAsUnread {
                     entry = .latestAnswer // finished, not seen (or opened from its notification): the latest answer from its start
                 } else if let saved = savedReadPosition() {
+                    #if DEBUG
+                    scratch.restoredLine = saved
+                    #endif
                     entry = .line(saved) // where you left off (Persona's conversations too, #1666)
                 }
                 settleAtEnd()
@@ -7080,6 +7230,8 @@ struct ChatView: View {
         guard next != key else { return }
         Haptics.tap()
         rememberReadPosition()
+        invalidateScrollWork()
+        if scratch.presentationActive { scratch.reading.beginVisit() }
         if viewing != nil { model.unsubscribe(shownKey, by: owner); viewing = nil }
         model.unsubscribe(key, by: owner)
         actions.pendingReviewFallback = nil
@@ -7210,10 +7362,10 @@ struct ChatView: View {
                 opener: opening?.opener,
                 branchSwitcher: switcher,
                 onBranchPrev: group.map { g in
-                    { editBranches.navigateVersion(group: g, delta: -1, key: shownKey, model: model) }
+                    { invalidateScrollWork(); editBranches.navigateVersion(group: g, delta: -1, key: shownKey, model: model) }
                 },
                 onBranchNext: group.map { g in
-                    { editBranches.navigateVersion(group: g, delta: 1, key: shownKey, model: model) }
+                    { invalidateScrollWork(); editBranches.navigateVersion(group: g, delta: 1, key: shownKey, model: model) }
                 },
                 cardReplyPlace: scratch.cardReplyPlaces[i.id]
             ).equatable()
@@ -7221,7 +7373,8 @@ struct ChatView: View {
     }
 
     @ViewBuilder private func rowView(_ row: ChatRow, isLatest: Bool, live: Bool, showsSource: Bool = true,
-                                     hidesPrompt: Bool = false, compactSourceLabel: String? = nil) -> some View {
+                                     hidesPrompt: Bool = false, compactSourceLabel: String? = nil,
+                                     replyModel: ReplyModel? = nil) -> some View {
         switch row {
         case .user(let i):
             userRow(i, showsSource: showsSource, hidesPrompt: hidesPrompt, compactSourceLabel: compactSourceLabel)
@@ -7233,6 +7386,7 @@ struct ChatView: View {
                 } else {
                     AssistantText(item: i).equatable().chatMark("chat.answer." + i.id)
                 }
+                if let replyModel { ReplyModelLabel(model: replyModel, itemID: i.id).equatable() }
                 ReplyUsageFooter(item: i)
             }
         case .thinking(let i):
@@ -7661,7 +7815,21 @@ struct Composer: View, Equatable {
     /// sheet is gone (the page's confirmation is an alert, which can't show over it).
     @State private var showPermissions = false
     @State private var permissionsPick: String?
-    @FocusState private var focused: Bool
+    @FocusState private var fieldFocused: Bool
+    #if os(iOS)
+    @State private var shellFocused = false
+    private var focused: Bool {
+        get { usesShellComposer ? shellFocused : fieldFocused }
+        nonmutating set {
+            if usesShellComposer { shellFocused = newValue } else { fieldFocused = newValue }
+        }
+    }
+    #else
+    private var focused: Bool {
+        get { fieldFocused }
+        nonmutating set { fieldFocused = newValue }
+    }
+    #endif
     /// The model menu's "Other Model…" (#1644): a model ID typed by hand, through POST …/modes.
     @State private var typingModel = false
     #if canImport(PersonaAgentSwitch)
@@ -8064,7 +8232,7 @@ struct Composer: View, Equatable {
     private var modesTitle: SessionModes.ComposerTitle? {
         let effort = setsModes || setsEffortOnly
         if let name = assistantEffectiveName {
-            return SessionModes.composerTitle(model: name, effort: effort ? SessionModes.effortLabel(model.session(key)?.effort) : nil)
+            return SessionModes.composerTitle(model: name, effort: effort ? SessionModes.effortLabel(SessionModes.explicitEffort(model.session(key)?.effort)) : nil)
         }
         return SessionModesMenu.title(model.session(key), setsModes: effort)
             ?? (effort || canPickModel || canSwitchEngine ? .init(model: model.session(key)?.agentLabel ?? String(localized: "Model [Assistant View c98e11]")) : nil)
@@ -8340,7 +8508,14 @@ struct Composer: View, Equatable {
                 // The shell's composer (docs/apple/ios.md「New shell」), whatever the style: the assistant's and an agent's (#1091).
                 ShellComposerBar(placeholder: status.isActive ? String(localized: "Add a note (queued)")
                                      : (suggestion ?? (shellChat ? String(localized: "Ask \(model.assistantShownName)") : placeholder ?? String(localized: "Message Claude"))),
-                                 text: textBinding, selection: $selection, focused: $focused, canSend: canSend,
+                                 text: textBinding, selection: $selection,
+                                 focused: {
+                                     #if os(iOS)
+                                     $shellFocused
+                                     #else
+                                     $fieldFocused
+                                     #endif
+                                 }(), canSend: canSend,
                                  hasAttachments: hasAttachments,
                                  stop: status.isActive && session?.canInterrupt == true ? { Task { await model.interrupt(key) } } : nil,
                                  voice: voiceEntry,
@@ -8412,7 +8587,7 @@ struct Composer: View, Equatable {
                 // The BeautifulUI style's prompt bar; every other style keeps the original input line. Its direct
                 // model action opens the main chat's Change Model sheet, including on macOS (#6542).
                 PromptComposer(placeholder: status.isActive ? String(localized: "Add a note (queued)") : (suggestion ?? placeholder ?? String(localized: "Message Claude")),
-                               text: textBinding, selection: $selection, focused: $focused,
+                               text: textBinding, selection: $selection, focused: $fieldFocused,
                                hasAttachments: hasAttachments,
                                stop: status.isActive && model.session(key)?.canInterrupt == true ? { Task { await model.interrupt(key) } } : nil,
                                attach: PromptItems.attachments(camera: CameraPicker.isAvailable, modules: Modules.registry.composerActions)
@@ -8420,16 +8595,24 @@ struct Composer: View, Equatable {
                                offersRoles: offersRoleMentions,
                                mentions: mentions,
                                commands: promptCommands,
-                               models: canPickModel ? PromptItems.composerModels(running: model.session(key)?.model, list: runningModels) : [],
-                               modelID: PromptItems.runningModelID(model.session(key)?.model, list: runningModels),
+                               models: canPickModel ? PromptItems.composerModels(running: model.session(key)?.shownModel, list: runningModels) : [],
+                               modelID: PromptItems.runningModelID(model.session(key)?.shownModel, list: runningModels),
                                assistantModelName: assistantModelPickAvailable ? (assistantEffectiveName ?? String(localized: "Change Model…")) : nil,
                                assistantPick: openAssistantModel,
                                pickModel: { id in
-                                   switch PromptItems.modelPick(id, running: model.session(key)?.model, list: runningModels) {
+                                   let currentSession = model.session(key)
+                                   switch PromptItems.modelPick(id, running: currentSession?.shownModel, list: runningModels) {
                                    case .typeID: typingModel = true // #1644: through …/modes
                                    case .keep: break
                                    // a session whose node takes the model (#6294): through …/modes, never as a message
-                                   case .send where model.session(key)?.picksModelByModes == true: Task { await model.setModes(key, model: id) }
+                                   case .send where currentSession?.picksModelByModes == true:
+                                       let keptEffort = SessionModes.keptEffort(current: currentSession?.effort, targetID: id, list: runningModels)
+                                       Task {
+                                           let applied = await model.setModes(key, model: id)
+                                           if applied, let keptEffort {
+                                               await model.setModes(key, effort: keptEffort)
+                                           }
+                                       }
                                    case .send(let text): model.sendNow(key, text: text, images: []) // photos and quotes stay for the message
                                    }
                                },
@@ -8491,7 +8674,7 @@ struct Composer: View, Equatable {
                                })
             } else {
                 ComposerRow(placeholder: status.isActive ? String(localized: "Add a note (queued)") : (suggestion ?? placeholder ?? String(localized: "Message Claude")),
-                            text: textBinding, selection: $selection, focused: $focused, canSend: canSend,
+                            text: textBinding, selection: $selection, focused: $fieldFocused, canSend: canSend,
                             stop: status.isActive && model.session(key)?.canInterrupt == true ? { Task { await model.interrupt(key) } } : nil,
                             send: { deliverOrGate() }, quotes: contexts,
                             gate: gate, pasteImage: { add($0) }) {
@@ -8718,7 +8901,7 @@ struct Composer: View, Equatable {
     /// The iPhone's 「+」 opens the panel (iPad and Vision Pro keep the menu); the keyboard goes down as the sheet comes up.
     private var attachOpener: ((CGRect) -> Void)? {
         #if os(iOS)
-        attachPanel.opener(focused: $focused)
+        attachPanel.opener(focused: Binding(get: { focused }, set: { focused = $0 }))
         #else
         nil
         #endif
@@ -9403,6 +9586,10 @@ struct ChatLine: Identifiable {
     var modelNames: (from: String, to: String)?
     /// An upstream refusal's reason on a model-change divider whose switch the refusal's fallback names (#24333).
     var refusalReason: String?
+    /// The folded upstream refusal record attached to a model-change divider so `markReplyModels` preserves fallback state.
+    var refusalFallback: ModelRefusal?
+    /// The answering model metadata rendered under a finished reply or finished work-only exchange (#26534).
+    var replyModel: ReplyModel?
     var plan: ChatPlan?
     /// A dispatch attempt inside an open work line, drawn as a quiet role row instead of an ordinary tool row.
     var collaborationTrace: CollaborationCall?
@@ -9515,6 +9702,7 @@ struct ChatLine: Identifiable {
     /// `line` drawn as `row` under its own id: the list keeps its place (`ChatLines.hidingCloseout`).
     static func replacing(_ line: ChatLine, with row: ChatRow) -> Self {
         var replaced = Self(id: line.id, content: .row(row))
+        replaced.replyModel = line.replyModel
         #if os(iOS)
         replaced.questionRead = line.questionRead
         #endif
@@ -9550,10 +9738,12 @@ struct ChatLine: Identifiable {
     static func placeMap(_ result: PlaceMapResult) -> Self { Self(.placeMap(result)) }
     static func day(_ date: Date) -> Self { Self(.day(date)) }
     static func modeChange(id: String, _ change: APIClient.ModeChange) -> Self { Self(.modeChange(id: id, change: change)) }
-    static func modelChange(id: String, from: String, to: String, reason: String? = nil) -> Self {
+    static func modelChange(id: String, from: String, to: String, reason: String? = nil,
+                            refusalFallback: ModelRefusal? = nil) -> Self {
         var line = Self(.modelChange(id: id, from: from, to: to))
         line.modelNames = (replyModelName(from), replyModelName(to))
         line.refusalReason = reason
+        line.refusalFallback = refusalFallback
         return line
     }
     #if canImport(PersonaAgentSwitch)
@@ -10677,6 +10867,9 @@ final class ChatScratch {
         var collaborationRoles = false
         var engineHistoryKey = ""
         var engineHistoryVersion = 0
+        var askedModel: String? = nil
+        var replyModelAgent: String? = nil
+        var activeModelFallback: ModelRefusal? = nil
     }
     #if canImport(PersonaAgentSwitch)
     /// Next oldest `engine_history` window to load on scroll-up (`EngineTimeline.next`), kept unobserved in scratch.
@@ -10695,7 +10888,9 @@ final class ChatScratch {
     var sessionPlan: (checklist: SessionChecklist?, plan: ChatPlan?)?
     var planRowIDs: [String: String] = [:]
     /// Rows on screen (for remembering where you left off), written by the list as it scrolls.
-    var visibleLines: [String] = []
+    var visibleLines: [String] = [] { didSet { reading.updateVisible(visibleLines) } }
+    var reading = ChatReadingCheckpoint()
+    var presentationActive = false
     /// Rows with any part on screen (`ChatView.mendBlankLanding`).
     var drawnLines: [String] = []
     #if os(iOS)
@@ -10740,6 +10935,12 @@ final class ChatScratch {
     #if DEBUG
     var startMends = 0 // lists built again for a misplaced newest end (#7382), for the scroll probe
     var missingRowMends = 0 // lists built again for a missing visible row hole (#22618), for the scroll probe
+    var inactiveTransitions = 0
+    var latestCheckpoints = 0
+    var savedCheckpoints = 0
+    var checkpointProjections = 0
+    var checkpointLine: String?
+    var restoredLine: String?
     #endif
     #if DEBUG
     /// Landings that left nothing drawn (`ChatView.mendBlankLanding`, `probe.chat-rows`).
@@ -10992,16 +11193,22 @@ nonisolated struct ChatRowsShown: Encodable, Equatable {
     var action: DismissAction?
 }
 
-struct DismissReader: View {
+/// The page owns its row actions until unmount, including while a pushed detail still uses them.
+private struct DismissReader: UIViewRepresentable {
     let holder: DismissHolder
+    let release: () -> Void
     @Environment(\.dismiss) private var dismiss
 
-    var body: some View {
-        let _ = holder.action = dismiss
-        Color.clear
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+    func makeCoordinator() -> () -> Void { release }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
     }
+
+    func updateUIView(_ view: UIView, context: Context) { holder.action = dismiss }
+    static func dismantleUIView(_ view: UIView, coordinator: () -> Void) { coordinator() }
 }
 
 /// The identifier of a chat's leading button while it opens the sidebar (#8603): not the symbol's, so a test tells it

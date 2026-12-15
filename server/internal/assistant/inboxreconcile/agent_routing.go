@@ -158,6 +158,9 @@ func CheckSuggestCore(kind, text, outcome, machine, session, item, due, recap, t
 			return
 		}
 	}
+	if normKind == "reply" && normText != "" {
+		observeSuggestDraftLive(normKind, normText)
+	}
 	return
 }
 
@@ -762,7 +765,7 @@ func ClassifySuggestionRouteError(
 	case errors.Is(err, errReplyPolicy):
 		return 409, assistantwire.CodeInboxReplyPolicyBlocked, "assistant-inbox.reply_policy_blocked", true, true
 	default:
-		return 0, "", "", false, false
+		return classifyDeterministicWorkspaceError(err)
 	}
 }
 

@@ -45,6 +45,7 @@ import persona.core.domain.sort.deleteConfirmation
 import persona.core.domain.sort.displayTabName
 import persona.core.domain.sort.displayTitle
 import persona.core.domain.sort.displayTitleDetail
+import persona.core.domain.sort.shareTitle
 import persona.core.domain.sort.isRex
 import persona.core.domain.sort.isTern
 import persona.core.domain.sort.resumeCommand
@@ -125,12 +126,15 @@ internal fun ChatHeader(
     topicsState: ConversationTopicsUiState? = null,
     topicsActions: ConversationTopicsActions? = null,
     onJumpToMessage: ((String) -> Unit)? = null,
+    onInspectContext: (() -> Unit)? = null,
     hostAbilities: HostAbilitiesSnapshot = LocalHostAbilities.current,
     reviewApi: ReviewApi? = null,
     pendingInteractions: List<Interaction> = emptyList(),
+    withdrawnTail: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     var menu by menuOpen
+    var developerMenu by remember { mutableStateOf(false) }
     var sharing by remember(session?.key, agentShares) { mutableStateOf<AgentShares?>(null) }
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     var scrollToSubagents by rememberSaveable { mutableStateOf(false) }
@@ -187,12 +191,12 @@ internal fun ChatHeader(
     val reviewController = rememberSessionReviewMenuController(session, reviewApi, menu, connection, pendingInteractions, readOnly)
     var reviewPickerOpen by remember(session?.key) { mutableStateOf(false) }
     var modeOverlay by remember { mutableStateOf(false) }
-    LaunchedEffect(menu, dialog, sharing, modeOverlay, reviewPickerOpen) {
-        onOverlay(menu || dialog != null || sharing != null || modeOverlay || reviewPickerOpen)
+    LaunchedEffect(menu, developerMenu, dialog, sharing, modeOverlay, reviewPickerOpen) {
+        onOverlay(menu || developerMenu || dialog != null || sharing != null || modeOverlay || reviewPickerOpen)
     }
     DisposableEffect(Unit) { onDispose { onOverlay(false) } }
     val line = resolveStatusLine(statusState)
-    val status = headerStatus(statusState, session)
+    val status = headerStatus(statusState, session, withdrawnTail)
     // iOS `stateWords`: its turn ended and a workflow or background work keeps it going, or all it runs only waits; else how
     // long this turn has worked, in minutes (the work line in the chat has the seconds), read again every 30 s.
     val agent = remember(session) { session?.let(::AgentSession) }
@@ -216,7 +220,7 @@ internal fun ChatHeader(
         put(HeaderAction.Overview, JAction(stringResource(HeaderAction.Overview.label), HeaderAction.Overview.icon,
             enabled = session != null, onClick = openOverview))
         onFiles?.let { put(HeaderAction.Files, JAction(stringResource(HeaderAction.Files.label), PhIcons.FolderSimple, onClick = it)) }
-        if (session?.assistant == false) {
+        if (session != null) {
             put(HeaderAction.Share, JAction(stringResource(HeaderAction.Share.label), HeaderAction.Share.icon,
                 enabled = agentShares != null && online) {
                 try { sharing = agentShares?.invoke() } catch (_: Exception) { state.notice = shareFailure }
@@ -305,8 +309,9 @@ internal fun ChatHeader(
         // Permission mode lives in the composer across every style (S-09); no duplicate top-bar button.
         JIconButton(PhIcons.DotsThree, stringResource(R.string.chat_chrome_more), { menu = true })
     }
-    val resumeCopied = stringResource(R.string.chat_chrome_resume_copied)
+    val developerActions = chatDeveloperActions(session, readOnly, copy, onDetails)
     if (menu) ChatActionsSheet(title = stringResource(R.string.chat_chrome_actions_title), onDismiss = { menu = false }, actions = buildList {
+        more(HeaderAction.Share)?.let(::add)
         session?.todo?.let { todo ->
             add(JAction(stringResource(R.string.chat_chrome_todo, todo.title), PhIcons.ListChecks) { onOpenTodo?.invoke(todo.id) })
         }
@@ -339,10 +344,8 @@ internal fun ChatHeader(
         more(HeaderAction.Files)?.let(::add)
         onGit?.let { add(JAction(gitLabel, onClick = it)) }
         onBackgroundTasks?.let { add(JAction(stringResource(R.string.chat_background_title), PersonaIcons.backgroundTasks, onClick = it)) }
-        add(JAction(stringResource(R.string.chat_chrome_details), onClick = onDetails))
         more(HeaderAction.Overview)?.let(::add)
         more(HeaderAction.Topics)?.let(::add)
-        more(HeaderAction.Share)?.let(::add)
         addAll(sessionReviewMenuActions(
             session = session, controller = reviewController, pendingInteractions = pendingInteractions,
             online = online && machine?.online != false, onNotice = { state.notice = it }, onOpenPicker = { reviewPickerOpen = true },
@@ -376,11 +379,9 @@ internal fun ChatHeader(
         add(JAction(stringResource(if (state.muted == true) R.string.chat_chrome_unmute else R.string.chat_chrome_mute), enabled = canAct && state.muted != null) {
             state.run(session!!, ChatAction.Mute(state.muted != true))
         })
-        // Only a session in a terminal resumes there; a Codex thread by its own thread id.
-        session?.resumeCommand()?.let { command ->
-            add(JAction(stringResource(R.string.chat_chrome_copy_resume), enabled = !readOnly) {
-                copy(command, resumeCopied)
-            })
+        // Developer-only items fold into one Developer submenu (DESIGN_SYSTEM.md §4.9).
+        if (developerActions.isNotEmpty()) {
+            add(JAction(stringResource(R.string.chat_chrome_developer), PersonaIcons.agents) { developerMenu = true })
         }
         // The modules' session actions (#13847), after the session's own and before closing it.
         addAll(persona.core.moduleapi.LocalModuleActions.current.actions(persona.core.moduleapi.MenuSlot.SessionActions,
@@ -392,7 +393,22 @@ internal fun ChatHeader(
         // Only one that is not running (core:contracts Session.canDelete); the same words as the Agents list's.
         if (session?.canDelete == true) add(JAction(stringResource(R.string.chat_chrome_delete_chat), destructive = true, enabled = canAct) { dialog = "delete" })
     })
-    sharing?.let { api -> session?.let { AgentShareSheet(it.key, api, onDismiss = { sharing = null }) } }
+    if (developerMenu) ChatActionsSheet(
+        title = stringResource(R.string.chat_chrome_developer),
+        onDismiss = { developerMenu = false },
+        actions = developerActions,
+    )
+    sharing?.let { api ->
+        session?.let { target ->
+            AgentShareSheet(
+                session = target.key,
+                api = api,
+                onDismiss = { sharing = null },
+                title = target.shareTitle(preferHerdrTabName),
+                computerName = machine?.displayName.orEmpty(),
+            )
+        }
+    }
     SessionReviewPickerHost(session, reviewController, reviewPickerOpen, onDismiss = { reviewPickerOpen = false }, onNotice = { state.notice = it })
     val feedback = LocalAppFeedback.current
     LaunchedEffect(state.notice) {
@@ -490,6 +506,7 @@ internal fun ChatHeader(
                 topicsState = effectiveTopicsState,
                 topicsActions = effectiveTopicsActions,
                 onJumpToMessage = onJumpToMessage ?: { itemId -> MessageJumps.request(target.machineId, target.sessionId, itemId) },
+                onInspectContext = onInspectContext,
                 onDismiss = {
                     savedOverviewIndex = 0
                     savedOverviewOffset = 0
@@ -548,6 +565,38 @@ internal fun chatRenameNote(
     else -> R.string.chat_chrome_rename_text
 }
 
+/** Developer-only items folded into one Developer submenu in [ChatHeader] (DESIGN_SYSTEM.md §4.9). */
+@Composable
+internal fun chatDeveloperActions(
+    session: Session?,
+    readOnly: Boolean,
+    copy: CopyAction,
+    onDetails: () -> Unit,
+): List<JAction> {
+    val resumeCopied = stringResource(R.string.chat_chrome_resume_copied)
+    val folderCopied = stringResource(R.string.chat_chrome_folder_path_copied)
+    val sessionIdCopied = stringResource(R.string.chat_chrome_session_id_copied)
+    return buildList {
+        add(JAction(stringResource(R.string.chat_chrome_details), PersonaIcons.info, onClick = onDetails))
+        session?.cwd?.takeIf(String::isNotBlank)?.let { cwd ->
+            add(JAction(stringResource(R.string.chat_chrome_copy_folder_path), PersonaIcons.folder) {
+                copy(cwd, folderCopied)
+            })
+        }
+        session?.let { target ->
+            add(JAction(stringResource(R.string.chat_chrome_copy_session_id), PersonaIcons.id) {
+                copy(target.sessionId, sessionIdCopied)
+            })
+        }
+        // Only a session in a terminal resumes there; a Codex thread by its own thread id.
+        session?.resumeCommand()?.let { command ->
+            add(JAction(stringResource(R.string.chat_chrome_copy_resume), PersonaIcons.terminal, enabled = !readOnly) {
+                copy(command, resumeCopied)
+            })
+        }
+    }
+}
+
 /** A scrollable sheet until JActionSheet supports long action lists. */
 @Composable
 internal fun ChatActionsSheet(actions: List<JAction>, onDismiss: () -> Unit, title: String) {
@@ -573,8 +622,9 @@ internal fun ChatActionsSheet(actions: List<JAction>, onDismiss: () -> Unit, tit
  * and a finished one says Unread; the loop and the background work have their pill (Glass) and their chips above the composer.
  * A chat the hub counts as working keeps it: its words are [stateLabel]'s.
  */
-internal fun headerStatus(state: StatusLineState, session: Session?): Status {
-    val own = Status.entries.firstOrNull { it.name == session?.agentState?.name } ?: Status.Unknown
+internal fun headerStatus(state: StatusLineState, session: Session?, withdrawnTail: Boolean = false): Status {
+    val raw = Status.entries.firstOrNull { it.name == session?.agentState?.name } ?: Status.Unknown
+    val own = if (withdrawnTail && raw == Status.Working) Status.Idle else raw
     val line = resolveStatusLine(state) ?: return own
     return if (line.kind == StatusLineKind.Waiting && own != Status.Working) own else line.status
 }
@@ -587,13 +637,13 @@ internal fun headerStatus(state: StatusLineState, session: Session?): Status {
 @Composable
 internal fun ChatSlimHeader(
     session: Session?, statusState: StatusLineState, connection: ConnectionState?, onBack: () -> Unit,
-    onMore: (() -> Unit)? = null, preferHerdrTabName: Boolean = false, onOpen: () -> Unit,
+    onMore: (() -> Unit)? = null, preferHerdrTabName: Boolean = false, withdrawnTail: Boolean = false, onOpen: () -> Unit,
 ) {
     val title = session?.displayTitle(preferHerdrTabName) ?: stringResource(R.string.chat_chrome_title_default)
     val link = connectionTitle(connection)
     val haptics = rememberHaptics()
     ChatSlimBar(title, stringResource(R.string.chat_chrome_slim_open, link ?: title), onOpen = { haptics(Haptic.Tap); onOpen() },
-        onBack = onBack, status = headerStatus(statusState, session), agentMark = session?.agentMark, linkText = link,
+        onBack = onBack, status = headerStatus(statusState, session, withdrawnTail), agentMark = session?.agentMark, linkText = link,
         waiting = session?.let(::AgentSession)?.waitsInBackground == true,
         trailing = onMore?.let { open -> {
             JIconButton(PersonaIcons.moreMenu, stringResource(R.string.chat_chrome_more), open, raised = false, tint = PersonaTheme.palette.accent)

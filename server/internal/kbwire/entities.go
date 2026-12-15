@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/history"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -51,6 +52,12 @@ type Detail struct {
 	Recap json.RawMessage `json:"recap,omitempty"`
 	// Points: a topic's knowledge points (points.json, docs/assistant/knowledge.md "Topics"), grouped by Path.
 	Points []TopicPoint `json:"points,omitempty"`
+	// Fingerprint: a topic's points and the fields organizing reads, as one opaque string, for an organizing
+	// kb.update's expected_fingerprint (docs/assistant/knowledge.md "Organizing topics").
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Organizing: the pending, applying, stale and rejected organizing batches (merge proposals among them) that name
+	// a topic.
+	Organizing []TopicBatch `json:"organizing,omitempty"`
 	// Profiles: a person's profiles by writer ("user", "ext:<id>"), as written (Summary shows them too); none when no
 	// one wrote one.
 	Profiles map[string]ProfileRecord `json:"profiles,omitempty"`
@@ -240,7 +247,7 @@ type Entry struct {
 // return and test them without importing the knowledge base.
 var (
 	ErrNotFound = errors.New("not found")
-	ErrReadOnly = errors.New("the knowledge base is read-only")
+	ErrReadOnly = history.ErrReadOnly
 )
 
 // TaggingFieldLocked: the user set field of t by hand, so no automatic writer changes it.

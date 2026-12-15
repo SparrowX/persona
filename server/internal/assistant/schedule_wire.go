@@ -38,7 +38,8 @@ func (s *Service) schedule() *schedule.Component {
 	c.SetParkWake(s.listParkWakeOns, s.applyParkWakeOn)
 	c.SetFleetAutonomy(
 		func(ctx context.Context, callerMachine, callerSession, targetMachine string) bool {
-			return s.internalFleetAutonomyCallerOK(ctx, callerMachine, callerSession) && s.confirmedFleetMachine(ctx, targetMachine)
+			_, historyOK := s.fleetStore().(resolvedInteractionInserter)
+			return historyOK && s.trustedInternalCaller(ctx, callerMachine, callerSession) && s.confirmedFleetMachine(ctx, targetMachine)
 		},
 		func(ctx context.Context, machine, session, toolName, op, setting, summary string, before, after json.RawMessage, restoreTool string, restoreArgs json.RawMessage, save func(context.Context) error) error {
 			return s.auditFleetAutonomy(ctx, machine, session, toolName, op, setting, summary, before, after, restoreTool, restoreArgs, proto.DecisionDirection, save)
@@ -321,8 +322,8 @@ func (h scheduleHost) TaskOwnOrigin(ctx context.Context, t schedule.Task) bool {
 	return h.s.taskOwnOrigin(ctx, t)
 }
 
-func (h scheduleHost) TitleFixed(machine string, id string, started time.Time, kind string, topic string) {
-	h.s.titleFixed(machine, id, started, kind, topic)
+func (h scheduleHost) TitleFixed(machine, id string, started time.Time, topic string) {
+	h.s.titleFixed(machine, id, started, titleTask, topic)
 }
 
 func (h scheduleHost) TrainingChat(ctx context.Context, day string) (SessionRef, bool) {
@@ -359,35 +360,22 @@ func (h scheduleHost) WorkoutPromptNow(ctx context.Context, t schedule.Task) (sc
 func (scheduleHost) AgentState(sess proto.Session, seenAt time.Time) string {
 	return agentState(sess, seenAt)
 }
-func (scheduleHost) DecorateLimit(sess *proto.Session) { decorateLimit(sess) }
-func (scheduleHost) LimitContinueAt(reset, now time.Time) time.Time {
-	return limitContinueAt(reset, now)
-}
 func (scheduleHost) ListScopeIncludes(scope spaceprofile.ListScope, raw string) bool {
 	return listScopeIncludes(scope, raw)
 }
-func (scheduleHost) LogicalDeliveryState(row proto.Session) string { return logicalDeliveryState(row) }
-func (scheduleHost) NewGuestSessionID() string                     { return newGuestSessionID() }
+func (scheduleHost) NewGuestSessionID() string { return newGuestSessionID() }
 func (scheduleHost) NextFanoutSlot(actual map[string]time.Time, waits []schedule.DelayedWait, sender, excludeID string, beforeAt, now time.Time) time.Time {
 	return nextFanoutSlot(actual, waits, sender, excludeID, beforeAt, now)
 }
-func (scheduleHost) ProviderRecoveryAt(raw, decorated proto.Session, text string, anchor, now time.Time) (time.Time, bool) {
-	return providerRecoveryAt(raw, decorated, text, anchor, now)
-}
 func (scheduleHost) SameTurn(c proto.Session, turnAt time.Time) bool { return sameTurn(c, turnAt) }
 func (scheduleHost) SendUnknown(err error) bool                      { return sendUnknown(err) }
-func (scheduleHost) SessionTurnErrorCode(c proto.Session) string     { return sessionTurnErrorCode(c) }
-func (scheduleHost) SignedOut(c proto.Session) bool                  { return signedOut(c) }
 func (scheduleHost) StateWithBackground(host string, sess proto.Session) (string, bool) {
 	return stateWithBackground(host, sess)
 }
-func (scheduleHost) TurnErrorCode(text string) string        { return turnErrorCode(text) }
-func (scheduleHost) TurnErrorTransient(c proto.Session) bool { return turnErrorTransient(c) }
 func (scheduleHost) WithTaskViewMemo(ctx context.Context) context.Context {
 	return withTaskViewMemo(ctx)
 }
 func (scheduleHost) SettingCardWait() time.Duration { return settingCardWait }
-func (scheduleHost) TitleTask() string              { return titleTask }
 func (scheduleHost) ErrNotReady() error             { return errNotReady }
 
 // managerCardsOf is how many cards the fleet holds for machine's session id; only is false when one of them is not a
@@ -529,24 +517,16 @@ func (s *Service) startTaskConversation(ctx context.Context, t schedule.Task, te
 	return s.seedTaskConversationPick(ctx, sess, t, ex), nil
 }
 
-// seedTaskConversationPick gives a new task conversation the task's own model as its initial model pick when the task
-// pins launcher / model / effort (a saved task model record) or runs a tier. The composer on every client reads the
-// conversation pick first, so it shows the model the task actually runs; a manual reply typed in the chat keeps it
-// through the normal pick path. The scheduled run itself still sends its explicit task binding on every round and is
-// unaffected by this pick. A task without its own binding keeps the #9296 rule (origin "task" follows Main chat),
-// and an existing pick is never overwritten (e.g. a reconciled start or an owner choice).
+// Seed a new task chat from what actually ran so the composer and manual replies agree.
+// The task's scheduled rounds keep their explicit binding. Never overwrite an existing pick.
 func (s *Service) seedTaskConversationPick(ctx context.Context, sess proto.Session, t schedule.Task, ex schedule.TaskExecution) proto.Session {
 	if sess.SessionID == "" || sess.MachineID == "" || sess.Launcher == "" || ex.Launcher == "" {
 		return sess
 	}
-	explicit := t.Tier != ""
-	if !explicit {
-		record, err := s.models().ModelRecord(ctx, "task."+t.ID)
-		if err != nil {
-			s.logf("task %s: read its model record before seeding the conversation pick: %v", t.ID, err)
-			return sess
-		}
-		explicit = record.Binding != (ModelBinding{})
+	explicit, err := s.schedule().HasOwnModel(ctx, t)
+	if err != nil {
+		s.logf("task %s: read its model record before seeding the conversation pick: %v", t.ID, err)
+		return sess
 	}
 	if !explicit {
 		return sess

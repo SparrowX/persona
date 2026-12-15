@@ -721,12 +721,17 @@ final class AppModel {
         #endif
         return .standard
     }
+    /// Incremented whenever `visibleSession` changes, so late conversation-scoped responses stay silent after A -> B -> A switches.
+    @ObservationIgnored private var visibleSessionGeneration: UInt64 = 0
     /// Session whose chat is on screen; its completion pings are suppressed.
     var visibleSession: SessionKey? {
         didSet {
             if heldInList != visibleSession { heldInList = nil; heldJustFinished = false }
             // the recently opened conversations: the home screen menu's (#2191)
-            if visibleSession != oldValue { RecentChatsStore.shared.shown(visibleSession) }
+            if visibleSession != oldValue {
+                visibleSessionGeneration &+= 1
+                RecentChatsStore.shared.shown(visibleSession)
+            }
         }
     }
     /// The open agent that was Unread or Just finished: the Agents list keeps it in that section until
@@ -875,6 +880,8 @@ final class AppModel {
     var starterComposerFocus: UUID?
     @ObservationIgnored var homeQuickActionTask: Task<Void, Never>?
     #endif
+    /// The Persona page's one start at a time, typed or for a call (#31254 review B1, `AssistantStarts`).
+    let assistantStarts = AssistantStarts()
     @ObservationIgnored private var currentStore: SessionKey?
     var assistantCurrent: SessionKey? {
         get {
@@ -1147,14 +1154,27 @@ final class AppModel {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { @Sendable [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    #if DEBUG || PERF_SIGNPOST
+                    let boundary: StaticString = name == UIApplication.didEnterBackgroundNotification ? "Background flush" : "Termination flush"
+                    let flush = ChatBaseline.begin(boundary)
+                    #endif
                     self.flushSnapshot()
                     self.flushChatCaches()
                     if self.stateFolder == nil { TodoStore.flushSharedCache() }
                     if name == UIApplication.didEnterBackgroundNotification {
-                        AppDelegate.inBackground("disk-caches", done: {}) { await CacheWrites.drain() }
+                        AppDelegate.inBackground("disk-caches", done: {}) {
+                            #if DEBUG || PERF_SIGNPOST
+                            let drain = ChatBaseline.begin("Cache drain")
+                            defer { ChatBaseline.end("Cache drain", drain) }
+                            #endif
+                            await CacheWrites.drain()
+                        }
                     }
                     #if os(iOS)
                     HomeWidgetWriter.shared.flush() // the widgets keep what the app last showed
+                    #endif
+                    #if DEBUG || PERF_SIGNPOST
+                    ChatBaseline.end(boundary, flush)
                     #endif
                 }
             }
@@ -5210,6 +5230,7 @@ final class AppModel {
             if isHub {
                 ExtensionSlots.shared.received(plugin: plugin, id: id, badge: badge, group: group, manager: pushedBy(manager))
             }
+        case .webBundleRevoked: break // Delivered directly to pages on this connection.
         case .extensionInvalidate(let ext, let id):
             ExtensionUIRegistry.shared.invalidate(extension: ext, ui: id, group: group)
             if isHub, ext == textLookup.state.extensionID { textLookup.refresh() }
@@ -5442,6 +5463,7 @@ final class AppModel {
         case .terminal: "terminal"
         case .fsChanged: "fs_changed"
         case .pluginBadge: "plugin_ui"
+        case .webBundleRevoked: "extensions.web_bundle_grant_revoked"
         case .extensionInvalidate: "extension_ui"
         case .meetingLive: "meeting_live"
         case .urgentCall: "urgent_call"
@@ -5865,6 +5887,67 @@ final class AppModel {
             Haptics.tap()
         } catch {
             show(error)
+        }
+    }
+
+    /// Conversations with a `POST …/relays/deliver` request currently in flight (per-conversation double-submit guard).
+    private(set) var deliveringRelays: Set<SessionKey> = []
+
+    /// Whether the owner can promote kept quiet or deferred relays in `key` to delivery right now.
+    /// Matches Web (`QueuePanel.tsx`) and HarmonyOS (`RelayDelivery.ets`): assistant conversation,
+    /// owner-editable, online, not compacting, not demo, and at least one quiet or deferred relay waiting.
+    func canDeliverQueuedRelays(_ key: SessionKey) -> Bool {
+        guard !isDemo, isLive(key.group), let session = session(key) else { return false }
+        return Self.canDeliverQueuedRelays(session: session, compactionInFlight: compactionRequests[key] != nil)
+    }
+
+    nonisolated static func canDeliverQueuedRelays(session: Session, compactionInFlight: Bool = false) -> Bool {
+        guard session.assistant,
+              session.canSend,
+              session.archived != true,
+              session.deleted != true,
+              session.guest != true,
+              session.origin != "aside",
+              session.compaction?.state != .running,
+              !compactionInFlight,
+              let queued = session.queued,
+              session.ownQueuedCount < queued.count else { return false }
+        return queued.dropFirst(session.ownQueuedCount).contains { QueuedRelay($0)?.noWake == true }
+    }
+
+    /// Promotes kept quiet or deferred relays in an assistant conversation to delivery without manufacturing an owner
+    /// message (`POST /api/v1/assistant/conversations/{id}/relays/deliver`). Guarded per conversation against double
+    /// submission, leaves queued rows untouched until the hub projects the update, and suppresses late feedback after a
+    /// conversation switch.
+    func deliverQueuedRelays(_ key: SessionKey) async {
+        guard !deliveringRelays.contains(key), canDeliverQueuedRelays(key), let api = api(key.group) else { return }
+        let startedGeneration = visibleSessionGeneration
+        let startedVisible = visibleSession
+        deliveringRelays.insert(key)
+        defer { deliveringRelays.remove(key) }
+        let isSameConversation = { [weak self] () -> Bool in
+            guard let self else { return false }
+            return self.visibleSession == key
+                && self.visibleSessionGeneration == startedGeneration
+                && startedVisible == key
+        }
+        do {
+            let reply = try await api.deliverQueuedRelays(key.sessionID)
+            guard isSameConversation() else { return }
+            if reply.queuedCount > 0 {
+                Haptics.success()
+                toast = Toast(String(localized: "Queued \(reply.queuedCount) messages for delivery. [Queue Strip]"), style: .success)
+            } else {
+                toast = Toast(String(localized: "No messages were waiting for delivery. [Queue Strip]"), style: .info)
+            }
+        } catch {
+            guard isSameConversation() else { return }
+            if (error as? APIError)?.code == DemoText.code {
+                toast = Toast(DemoText.notSent)
+                return
+            }
+            Haptics.error()
+            toast = Toast(String(localized: "Couldn't queue messages for delivery. Try again. [Queue Strip]"), style: .error)
         }
     }
 
@@ -6868,17 +6951,39 @@ final class AppModel {
 
     /// Keeps a launcher / model / effort pick for the assistant conversation `key` (#5033, PUT
     /// …/assistant/conversations/{id}/model): drawn at once, put back with the hub's words if it says no. The pick
-    /// holds from the next message, on every device.
+    /// holds from the next message, on every device. A pinned pick stays pinned when another model is picked.
     @discardableResult
     func keepConversationModel(_ key: SessionKey, pick: ModelPick) async -> Bool {
         guard let api = api(key.group) else { return false }
         let before = session(key)?.modelPick
-        patchSession(key) { $0.modelPick = pick }
+        var next = pick
+        if before?.isPinned == true { next.pinned = true }
+        patchSession(key) { $0.modelPick = next }
         do {
             try await api.putConversationModel(machine: key.machineID, conversation: key.sessionID,
                                                 body: APIClient.ConversationModelBody(launcher: pick.launcher, model: pick.model,
                                                                                       effort: pick.effort, machineID: key.machineID,
                                                                                       runtime: pick.runtime, channel: pick.channel))
+            Haptics.success()
+            return true
+        } catch {
+            patchSession(key) { $0.modelPick = before }
+            show(error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Pins or unpins a conversation's own model pick (`assistant_model_pick_pin`), sending `{"pinned"}` without
+    /// re-sending the model. Drawn optimistically and reverted if the hub refuses.
+    @discardableResult
+    func keepConversationModelPin(_ key: SessionKey, pinned: Bool) async -> Bool {
+        guard let api = api(key.group), let before = session(key)?.modelPick else { return false }
+        var next = before
+        next.pinned = pinned ? true : nil
+        patchSession(key) { $0.modelPick = next }
+        do {
+            try await api.putConversationModelPin(machine: key.machineID, conversation: key.sessionID, pinned: pinned)
             Haptics.success()
             return true
         } catch {
@@ -6911,6 +7016,11 @@ final class AppModel {
     /// keeps nothing and the app leaves the model row read-only.
     func keepsConversationModelPick(_ group: String) -> Bool {
         features(group).contains("assistant_model_pick")
+    }
+
+    /// Whether the connected hub lets a conversation's own model pick be pinned (`assistant_model_pick_pin`, #31884).
+    func pinsConversationModelPick(_ group: String) -> Bool {
+        features(group).contains("assistant_model_pick_pin")
     }
 
     /// Whether this hub remembers typed model IDs (`typed_models`), independently of conversation picks.
@@ -7190,6 +7300,9 @@ final class AppModel {
         healthReports = healthReports.filter { !gone.contains($0.key) }
         TodosV1.shared.forget(gone)
         TodoOutbox.forgetHubs(gone) // the To-dos list's writes on those hubs: never sent, and off the disk
+        #if os(iOS)
+        LarkMeetingJoinModel.shared.forget(groups: gone, in: stateFolder)
+        #endif
         if let k = openChat, gone.contains(k.group) { openChat = nil }
         if let k = assistantCurrent, gone.contains(k.group) { assistantCurrent = nil }
         for g in gone {
@@ -7240,6 +7353,7 @@ final class AppModel {
         TodoStore.shared.reload()
         SavedPromptStore.shared.forget()
         #if os(iOS)
+        LarkMeetingJoinModel.shared.syncHubState()
         refreshSavedPromptPlacements()
         #endif
         SavedPromptStore.shared.reload()

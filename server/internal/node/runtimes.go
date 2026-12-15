@@ -214,13 +214,17 @@ type runtimeConn struct {
 	// What its list said beyond the rows the apps see: the terminal pane a session runs in (pane_id: the extension of a
 	// pi in a herdr pane, pi.go), how the terminal engine resumes one it lists offline (resume_argv), the Claude
 	// session whose transcript holds a session's conversation (transcript: a runtime running Claude Code through its
-	// SDK, Paseo; runtimetranscript.go), and the Codex thread a session's conversation is (codex_thread: a runtime
-	// running Codex, Paseo; runtimecodex.go), and the Claude sessions that conversation ran in before it
+	// SDK, Paseo; runtimetranscript.go), the Codex thread a session's conversation is (codex_thread: a runtime running
+	// Codex, Paseo; runtimecodex.go), the Antigravity conversation a session runs (agy_conversation: a runtime running
+	// Antigravity CLI, Paseo; runtimeagy.go), and the Claude sessions that conversation ran in before it
 	// (earlier_transcripts: a T3 Code thread whose provider thread was replaced; runtimetranscript.go).
 	panes       map[string]string
 	resume      map[string][]string
 	transcripts map[string]string
 	earlier     map[string][]string
+	// held: the background tasks it still holds for a session whose conversation is a transcript, once its turn is over
+	// (background_held: a T3 Code thread after Stop, #31310; runtimetranscript.go).
+	held map[string][]string
 	// stopCauses are stop causes observed for runtime-owned sessions Persona did not start. They stay on this
 	// connection: such sessions have no node session record (see stateFile), and a reconnect loses this observation.
 	stopCauses map[string]proto.StopCause
@@ -230,6 +234,7 @@ type runtimeConn struct {
 	// pendingPlanModes records approved plan target modes awaiting post-apply mode.set confirmation from the runtime.
 	pendingPlanModes map[string]pendingPlanMode
 	codexThreads     map[string]string
+	agyConversations map[string]string
 	// agyPaneBackground holds running tasks projected for a live terminal when the ACP row hides them.
 	agyPaneBackground map[string][]proto.BackgroundTask
 	// agyNative: the rows whose conversation Persona neither started nor continued, as the last list said
@@ -368,6 +373,20 @@ func (h *runtimeConn) agent() string {
 		return h.hello.Agent
 	}
 	return h.hello.Runtime
+}
+
+// agyCompanion: h is an Antigravity CLI companion (integrations/antigravity companion.mjs), built-in or external (a
+// second agy account with a runtime id and launcher of its own): it runs agy and its hello says which companion it is
+// (companion_source). A start naming host agy may go to it (startRuntimeIn); Antigravity Desktop and other runtimes
+// running agy declare no companion source.
+func (h *runtimeConn) agyCompanion() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	agent := h.hello.Agent
+	if agent == "" {
+		agent = h.hello.Runtime
+	}
+	return h.ready && agent == agyAgent && strings.TrimSpace(h.hello.CompanionSource) != ""
 }
 
 // helloLauncher is the launcher its hello offers for the new-session form ("" when it names none).
@@ -639,9 +658,7 @@ func runtimeWork(s *proto.Session, agy bool, preview func(id, text string) strin
 		s.Subagents = nil
 	}
 	s.Background = runtimeBackground(s.Background, maxRuntimeBackground, agy)
-	if agy {
-		s.SetBackgroundEnded(runtimeBackground(s.BackgroundEnded(), agyBackgroundEndedLimit, agy))
-	}
+	s.SetBackgroundEnded(runtimeBackground(s.BackgroundEnded(), agyBackgroundEndedLimit, agy))
 }
 
 func clipRuntimeTaskText(t string) string {

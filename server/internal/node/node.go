@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"io"
 	"log"
 	"os"
@@ -337,7 +338,7 @@ type Node struct {
 	toolViews           toolViewTracker
 	// foldGrants is the process-memory "session × original tool name" grant table
 	// for folded meta-tool cards (#23568); see fold_grants.go.
-	foldGrants foldGrantTable
+	foldGrants nodekit.FoldGrantTable
 	// profileSeedMu orders a new/empty assistant profile's hook seed across concurrent starts of one launcher.
 	profileSeedMu  sync.Mutex
 	hooks          *hookTurns  // per-session turn counters from Persona's hooks (hookturn.go)
@@ -656,7 +657,7 @@ func New(version string) (*Node, error) {
 	extra := []string{filepath.Join(home, ".local/bin"), filepath.Join(home, "bin"), filepath.Join(home, "go/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin"}
 	path, resident := withoutExtraPath(os.Getenv("PATH"))
 	if !resident {
-		path = strings.Join(append(extra, path), string(os.PathListSeparator))
+		path = withDirsBefore(path, extra)
 	}
 	path = withDirsAfter(path, versionManagerShims(home, os.Getenv))
 	os.Setenv("PATH", path)
@@ -1385,12 +1386,14 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		CompactOrigin    string                        `json:"compact_origin,omitempty"`
 		OnlyRunning      bool                          `json:"only_running"` // assistant.compact: refuse not_running rather than start the process
 		IsMain           bool                          `json:"is_main"`
+		IsLeader         bool                          `json:"is_leader"`
 		IncludeReference bool                          `json:"include_reference"`
 		ReferenceOnly    bool                          `json:"reference_only"`
 		SkipBackground   bool                          `json:"skip_background"`     // assistant.handoff: leave the background rounds out of the recent messages
 		MainCompact      int                           `json:"main_compact_window"` // assistant.send, session.send, assistant.warm: the main or a leader conversation's (model_config.go)
 		FollowsSetting   bool                          `json:"follows_setting"`
 		Interject        bool                          `json:"interject_background"`
+		Steer            *bool                         `json:"steer"`  // distinguish explicit Queue from a legacy send
 		Public           bool                          `json:"public"` // a public mention turn: no owner live snapshot on this input
 		CacheKeepalive   *assistantwire.CacheKeepalive `json:"cache_keepalive"`
 		IdleCompaction   *assistantwire.IdleCompaction `json:"idle_compaction"`
@@ -2902,6 +2905,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		var opts sendOpts
 		_ = json.Unmarshal(params, &opts)
+		// assistant.send previously parsed compact_if_full but never acted on it; carry it to the managed-assistant
+		// pre-input hook (#32367). The terminal session.send route acts on the same flag in sendCompacting.
+		sctx = withExplicitCompactBeforeSend(sctx, opts.CompactIfFull)
 		if p.ModelSource.Role != "" && !n.isAssistantSession(p.SessionID) {
 			n.state.update(p.SessionID, func(st *sessionState) bool {
 				st.ModelSource = p.ModelSource.Safe()
@@ -2935,7 +2941,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}()
 		}
 		send := func() (string, error) {
-			return n.assistantSend(withStoppedBackgroundTasks(sctx, p.StoppedBackgroundTasks), p.SessionID, p.Cwd, p.Launcher, p.Text, p.Images, p.PermissionMode, p.Effort, (modelExecution{Source: p.ModelSource, Strict: p.TaskExecution, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Model: p.Model, Effort: p.Effort, Orchestrator: p.Orchestrator, ServiceTier: p.ServiceTier, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, Runtime: n.externalRuntime(p.SessionID, p.Launcher, p.Runtime), External: p.External, IsMain: p.IsMain, MainCompactWindow: p.MainCompact, FollowsSetting: p.FollowsSetting, CacheKeepalive: p.CacheKeepalive, ConfigDir: p.ConfigDir, Origin: p.Origin, OriginKnown: p.OriginKnown, InboxPermissionMode: p.InboxPermissionMode, DefaultPermissionMode: p.DefaultPermissionMode, PermissionModeExplicit: p.PermissionModeExplicit, OriginDecisionRequired: true, Public: p.Public, Interject: p.Interject, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions).withSupervisionRole(p.SupervisionRole).withDirectLeader(p.DirectLeader).withStyle(p.StyleInstructions))
+			return n.assistantSend(withStoppedBackgroundTasks(sctx, p.StoppedBackgroundTasks), p.SessionID, p.Cwd, p.Launcher, p.Text, p.Images, p.PermissionMode, p.Effort, (modelExecution{Source: p.ModelSource, Strict: p.TaskExecution, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Model: p.Model, Effort: p.Effort, Orchestrator: p.Orchestrator, ServiceTier: p.ServiceTier, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, Runtime: n.externalRuntime(p.SessionID, p.Launcher, p.Runtime), External: p.External, IsMain: p.IsMain, IsLeader: p.IsLeader, MainCompactWindow: p.MainCompact, FollowsSetting: p.FollowsSetting, CacheKeepalive: p.CacheKeepalive, ConfigDir: p.ConfigDir, Origin: p.Origin, OriginKnown: p.OriginKnown, InboxPermissionMode: p.InboxPermissionMode, DefaultPermissionMode: p.DefaultPermissionMode, PermissionModeExplicit: p.PermissionModeExplicit, OriginDecisionRequired: true, Public: p.Public, Interject: p.Interject, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions).withSupervisionRole(p.SupervisionRole).withDirectLeader(p.DirectLeader).withStyle(p.StyleInstructions))
 		}
 		if p.NewSessionID == "" && p.SessionID == "" && opts.ClientMsgID != "" {
 			// A new conversation's first message with its client_msg_id (one a person's own app opened, the manager's
@@ -3037,7 +3043,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		return h, err
 	case "assistant.warm":
-		return ok(n.assistantWarm(p.Cwd, p.Launcher, (modelExecution{Source: p.ModelSource, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Model: p.Model, Effort: p.Effort, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, ConfigDir: p.ConfigDir, IsMain: p.IsMain, MainCompactWindow: p.MainCompact, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions).withSupervisionRole(p.SupervisionRole).withDirectLeader(p.DirectLeader).withStyle(p.StyleInstructions)))
+		return ok(n.assistantWarm(p.Cwd, p.Launcher, (modelExecution{Source: p.ModelSource, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Model: p.Model, Effort: p.Effort, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, ConfigDir: p.ConfigDir, IsMain: p.IsMain, IsLeader: p.IsLeader, MainCompactWindow: p.MainCompact, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions).withSupervisionRole(p.SupervisionRole).withDirectLeader(p.DirectLeader).withStyle(p.StyleInstructions)))
 	case "assistant.memory":
 		var a memoryOp
 		if err := json.Unmarshal(params, &a); err != nil {
@@ -3087,13 +3093,17 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		ctx = context.WithValue(ctx, sendTraceKey{}, opts.ClientMsgID)
 		ctx = withSupervisionDelivery(ctx, p.MessageSource)
 		// claudepeer.go: who wrote it, for the relay head of an outside Claude's inbox and the card of a message it holds
-		ctx = withRelayFrom(ctx, dialogwire.HeldSend{From: opts.RelayFrom, FromRuntime: opts.RelayFromRuntime, FromSession: opts.RelayFromSession})
+		ctx = withRelayFrom(ctx, dialogwire.HeldSend{From: opts.RelayFrom, FromRuntime: opts.RelayFromRuntime, FromSession: opts.RelayFromSession}, opts.RelayFromMachine)
 		ctx, waits := withComputerWait(ctx)    // claudebg.go: an outside Claude took it behind a dialog
 		ctx, queued := withSendQueued(ctx)     // codex_desktop_queue.go: it waits behind the turn under way
 		ctx, compacted := withCompactNote(ctx) // compact_before_send.go: compacted first, or held for it (#11137)
 		var owner *ownerDelivery
 		if opts.OwnerInput && ownerInputExact(params) {
 			ctx, owner = withOwnerDelivery(ctx) // ccplugin.go: which way the owner's message went in
+		}
+		interject := opts.Steer || p.Interject || a2aPriorityFrom(ctx).Interrupt
+		if p.Steer != nil {
+			ctx = withRuntimeInterject(ctx, interject)
 		}
 		syntheticSegment := isSyntheticSegmentMsgID(opts.ClientMsgID)
 		err := n.sends.onceReplacing(opts.ClientMsgID, previous, func() error {
@@ -3113,7 +3123,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 					if !syntheticSegment {
 						msgCtx = withClientMsgID(msgCtx, opts.ClientMsgID)
 					}
-					_, err := n.assistantSend(withStoppedBackgroundTasks(withSkillOwner(msgCtx, p.SkillOwner), p.StoppedBackgroundTasks), p.SessionID, assistantCwd, p.Launcher, p.Text, p.Images, "", "", (modelExecution{Source: p.ModelSource, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Model: p.Model, Effort: p.Effort, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, Runtime: n.externalRuntime(p.SessionID, p.Launcher, p.Runtime), External: p.External, IsMain: p.IsMain, MainCompactWindow: p.MainCompact, FollowsSetting: p.FollowsSetting, CacheKeepalive: p.CacheKeepalive, ConfigDir: p.ConfigDir, Origin: p.Origin, OriginKnown: p.OriginKnown, InboxPermissionMode: p.InboxPermissionMode, DefaultPermissionMode: p.DefaultPermissionMode, PermissionModeExplicit: p.PermissionModeExplicit, OriginDecisionRequired: true, Public: p.Public, Interject: p.Interject || a2aPriorityFrom(ctx).Interrupt, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions).withSupervisionRole(p.SupervisionRole).withDirectLeader(p.DirectLeader).withStyle(p.StyleInstructions))
+					// The assistant branch returns before sendCompacting, so carry compact_if_full into assistantSend.
+					msgCtx = withExplicitCompactBeforeSend(msgCtx, opts.CompactIfFull)
+					_, err := n.assistantSend(withStoppedBackgroundTasks(withSkillOwner(msgCtx, p.SkillOwner), p.StoppedBackgroundTasks), p.SessionID, assistantCwd, p.Launcher, p.Text, p.Images, "", "", (modelExecution{Source: p.ModelSource, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Model: p.Model, Effort: p.Effort, UseEffort: p.ModelFingerprint != "", Fingerprint: p.ModelFingerprint, ProcFingerprint: p.ProcFingerprint, Runtime: n.externalRuntime(p.SessionID, p.Launcher, p.Runtime), External: p.External, IsMain: p.IsMain, IsLeader: p.IsLeader, MainCompactWindow: p.MainCompact, FollowsSetting: p.FollowsSetting, CacheKeepalive: p.CacheKeepalive, ConfigDir: p.ConfigDir, Origin: p.Origin, OriginKnown: p.OriginKnown, InboxPermissionMode: p.InboxPermissionMode, DefaultPermissionMode: p.DefaultPermissionMode, PermissionModeExplicit: p.PermissionModeExplicit, OriginDecisionRequired: true, Public: p.Public, Interject: interject, Interactive: p.Interactive}).withExec(p.Exec).withSupervision(p.SupervisionInstructions).withSupervisionRole(p.SupervisionRole).withDirectLeader(p.DirectLeader).withStyle(p.StyleInstructions))
 					return err
 				}
 				if isGuest, isRoom, _, _, _ := n.guestSessionInfo(p.SessionID, ""); isGuest {
@@ -4029,7 +4041,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// processes get as PERSONA_CATEGORIES (categories_env.go); nil from a manager that does not say them.
 			Categories *[]string `json:"categories"`
 			// PromptProfile is "direct" for the manager's direct prompt profile (direct_prompt.go); "" is standard.
-			// SupervisionReference is the main conversation's complete supervision policy under it.
+			// SupervisionReference carries the complete policy for direct and slim guided main conversations.
 			PromptProfile        string `json:"prompt_profile"`
 			SupervisionReference string `json:"supervision_reference"`
 		}
@@ -4086,10 +4098,15 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if n.assistantPrepared == nil {
 			n.assistantPrepared = map[string]assistantPrepareState{}
 		}
+		var guidedReference string
+		if a.Space == nil && a.PromptProfile == "" {
+			guidedReference = a.SupervisionReference
+		}
 		n.assistantPrepared[key] = assistantPrepareState{connectors: a.Connectors, clis: a.CLIs, workGuide: a.WorkGuideMD != "", workGuideFeatures: a.WorkGuideFeatures,
-			settingsSkill: a.SettingsV2 == nil || *a.SettingsV2,
-			trackKind:     trackKindValue(a.TrackKind), categories: prepCats, categoriesKnown: prepCatsKnown, mcpMounts: a.MCPMounts,
-			direct: a.Space == nil && a.PromptProfile == promptProfileDirect}
+			guidedReference: guidedReference,
+			settingsSkill:   a.SettingsV2 == nil || *a.SettingsV2,
+			trackKind:       trackKindValue(a.TrackKind), categories: prepCats, categoriesKnown: prepCatsKnown, mcpMounts: a.MCPMounts,
+			direct: a.Space == nil && a.PromptProfile == nodekit.PromptProfileDirect}
 		n.mu.Unlock()
 		var need []string
 		if a.PluginSkills != nil {
@@ -4154,8 +4171,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err := writeIfChanged(filepath.Join(dir, assistantInstructionMode), []byte(mode)); err != nil {
 			return nil, err
 		}
-		if err := writeSupervisionReference(dir, a.PromptProfile, a.SupervisionReference); err != nil {
-			return nil, err
+		if err := nodekit.WriteSupervisionReference(dir, a.PromptProfile, a.SupervisionReference, writeIfChanged); err != nil {
+			if guidedReference == "" {
+				return nil, err
+			}
+			n.logf("assistant: guided supervision reference unavailable, keeping inline instructions: %v", err)
 		}
 		if err := writeAssistantInstructionFiles(dir, a.ClaudeMD, nonClaudeMD); err != nil {
 			return nil, err

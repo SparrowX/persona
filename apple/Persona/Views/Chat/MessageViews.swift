@@ -535,6 +535,9 @@ struct PendingBubble: View {
     var animatesTransition = true
     var retry: () -> Void
     var discard: () -> Void
+    /// A failed one's Resend can go now: a new conversation's first message waits while another start holds the page
+    /// (`AssistantStarts`, #31254), and its Resend shows so.
+    var canRetry = true
     @State private var showSendingClock = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.viewImages) private var viewImages
@@ -602,6 +605,7 @@ struct PendingBubble: View {
                 case .failed:
                     Menu {
                         Button(action: retry) { Label("Resend", systemImage: Theme.Icon.retry) }
+                            .disabled(!canRetry)
                         Button(role: .destructive, action: discard) { Label("Delete", systemImage: Theme.Icon.delete) }
                     } label: {
                         ThemedIcon(Theme.Icon.errorFilled).font(Theme.Font.body).foregroundStyle(Theme.danger)
@@ -612,7 +616,7 @@ struct PendingBubble: View {
                     .accessibilityLabel("Failed to send. Resend or delete.")
                     // The menu's items as actions too: VoiceOver's Actions rotor, and the Runtime CLI (`activate`
                     // `action:`), which cannot touch a menu's items.
-                    .accessibilityAction(named: Text("Resend"), retry)
+                    .accessibilityAction(named: Text("Resend")) { if canRetry { retry() } }
                     .accessibilityAction(named: Text("Delete"), discard)
                 }
             }
@@ -1451,7 +1455,8 @@ struct NoticeRow: View {
     @Environment(\.chatPin) private var pin
 
     var body: some View {
-        if let r = item.modelRefusal { RefusalNotice(refusal: r) } // an upstream refusal (#4489)
+        if item.isModelSwitch { EmptyView() } // drawn on the next reply (#26534)
+        else if let r = item.modelRefusal { RefusalNotice(refusal: r) } // an upstream refusal (#4489)
         else if item.compact != nil { CompactDivider(item: item) }
         else if item.wake == true { wake } else if item.task != nil { TaskNoteRow(item: item) } else if Self.isShort(item.text ?? "") { plain } else { long }
     }
@@ -1956,11 +1961,6 @@ nonisolated enum RowMemo {
 
     /// A chat's scope: its machine and session.
     static func scope(_ key: SessionKey) -> String { MemoScope.of(machine: key.machineID, session: key.sessionID) }
-
-    /// Whether rows are prewarmed while the app's scene is in `phase`: not in the background, where nothing draws them
-    /// and the app may be running only for a recording; iOS kills an app that uses too much CPU there, and the
-    /// recording with it (#9108: a row's path detection did). Back in front, the chat prewarms what came meanwhile.
-    static func prewarms(in phase: ScenePhase) -> Bool { phase != .background }
 
     /// Fills both memos off the main thread for messages just loaded (of the chat of `scope`), so a row scrolling
     /// into view only lays out.

@@ -1,5 +1,39 @@
 # Lessons: hub / node and networking
 
+## A git command that reports a failure may already have done its work (2026-12-15, #32447)
+
+The node's turn checkpoint published its snapshot pack, ran `git update-ref` under the capture's 2-second deadline and
+removed the pack when the command failed. On Windows the deadline often ran out inside `update-ref`: git was killed
+after its transaction had committed, or it exited successfully just as `exec` called `Cancel`, and Go then returns the
+context error. The ref stayed, its commit was gone, and every `git fetch` (`bad object refs/persona/checkpoints/...`,
+`did not send all necessary objects`) and `git gc` in that repository failed, with nothing pointing at Persona.
+
+- After a canceled or failed write, read the result back before undoing anything it may need. Undo only what is known
+  to be unused, and leave anything uncertain to `git gc`.
+- Once the prerequisites are in place, give the commit step its own deadline, as the prune already had: a budget meant
+  to keep the caller fast should stop work before the commit point, not in the middle of it.
+- A `reference-transaction` hook that waits in `prepared` (lock held) or `committed` (ref written) puts a test exactly
+  at either point without sleeping.
+
+## Test what a rollback writer leaves behind (#31852)
+
+A successful reopen misses writes made by the previous release. Exercise its update and delete paths against
+the expanded schema, then query conflicts before reading the edited booking. A foreign key with `ON DELETE SET NULL`
+erases the evidence that an appointment had a reminder. Persist that evidence separately and test that a stale
+occurrence creates neither a call nor a receipt, even when the earlier writer's clock runs behind.
+
+## A receipt in front of a retry-safe send must not keep what typed nothing (2026-12-14)
+
+The main chat's Agent refused a message before typing it (its sign-in had expired). The node's send log, the hub's
+in-flight send and `sent_messages` all forget such a failure so the same `client_msg_id` can go again, but the
+operation receipt in front of them (`withClientOp`, kind `message`) recorded the 409 as `failed` and replayed it for 30
+days: every retry of the red message came back in a millisecond without reaching the computer, while the same words
+as a new message went. iOS only took a new id after `delivered: "none"`, which this runtime error did not carry. When
+a layer above decides retry semantics, derive them from the layer below (`messageTypedNothing` mirrors
+`messageSendState`), and test the route with the header the apps really send, not only without it. Dropping the
+receipt at once was wrong too: `personad agent send` reads a lost refusal back from `GET /api/v1/ops/{id}`, so the
+receipt stays and only the same request asked again reopens it (`reopenMessageOp`).
+
 ## Identity a node reports must not outrank trust the owner gives (2026-12-13, #31251)
 
 The manager merged hub.json entries by the `machine_uid` their nodes report, and never looked at which entries still
@@ -262,10 +296,10 @@ has already closed the connection, so over TLS the write returns a bare `net.Err
 connection"). Retrying the whole operation on a new login sends the search again, and the server ends that connection
 too: two QQ accounts' `mail_search` failed on every try with `fetch: use of closed network connection`, and nothing
 was logged. What a try already got (the search's UIDs) has to survive into the retry, so the retry only does what
-failed (`listOne` in `server/internal/modules/mail/imap_list.go`). Tell a dead connection by `Client.State() ==
+failed (`listOne` in `server/extensions/mail/imap_list.go`). Tell a dead connection by `Client.State() ==
 ConnStateLogout`: the reader sets it before it fails the waiting commands, so a command that failed sees it already,
 and `Client.Close()` then returns the reader's own error, the reason to log. A proxy that closes after a chosen tagged
-answer reproduces it (`server/internal/modules/mail/closed_conn_test.go`).
+answer reproduces it (`server/extensions/mail/program/closed_conn_test.go`).
 
 ## Under a full-tunnel VPN the default route's address is the tunnel's (#11125)
 
@@ -1444,6 +1478,12 @@ Splitting a registry at its first colon reads `[::1]:5000` as `[`, selecting HTT
 - A successful open can allocate a page before its first snapshot reaches the client. Retrying that request after disconnect must reuse the same owner-bound allocation, not reserve another quota slot. Store only a request ID, a bounded-body digest and a completion channel on each live session; concurrent duplicates wait outside the session mutex. Changed payloads and live-connection theft remain rejected. A disconnected retry uses the existing authorized snapshot-first resume path. Independent page instances need independent open IDs; legacy HTTP checkpoints do not share this identity.
 - Recovery must distinguish an expired allocation from a transient inactive/busy request. Emit structured codes only from known manager-owned catalog errors, not localized text or guest messages. An `expired` lifecycle reply may remount; `inactive`, `invalid` or generic `rejected` must not blindly allocate a replacement. Display text remains localized and is never authorization.
 
+## Stream the live journal as well as exported traffic records (#32236)
+
+The Hub traffic report kept only hourly totals, but capturing and splitting the complete journal still made peak
+memory grow with every record. Feed the binary pipe to the same line reader as an export. Keep the deadline active
+during reads and check the producer's exit status before publishing totals, even when the last line looks complete.
+
 ## Database-move diagnostic timestamps (#6212)
 
 - A persisted move time is an absolute instant. Formatting it with `.Local()` and a minute-only layout makes operational errors depend on the hub machine's zone and loses the offset. Use explicit UTC RFC 3339 for these database-move diagnostics; normal user-facing calendars and schedules still use the configured user zone. Test equivalent UTC, positive-offset and negative-offset inputs, and keep the time-zone guard unchanged.
@@ -1957,6 +1997,8 @@ back) and only keeps the entry. Tell them apart by git's `CONFLICT` lines plus `
 - A write that downloads images inside it must be able to abort as a whole: written with placeholders after a stop cut the downloads short, the page's cursor moves on and
   the images are lost for good (a later read only adds the same message again, with its image, as a duplicate line). `kb.ErrDownloadAborted` from the download aborts
   `WriteHistory`, and the page is read again after the resume.
+- A history tool can hold the call lock for an entire request timeout (#31852). Recheck the host gate after
+  waiting for the lock. A chat listing also checks STOP after discovery, before starting its detached request.
 - Every call to a fragile source goes through the same safety path, a tool's too: a list call made from a chat turn was cancelled with the turn and its timeout only made a
   note, so the next call of the tool asked again. Detach its context, and stop the import on a timeout as the driver does.
 - `filepath.WalkDir` does not follow a link at its root: a backup of a data directory that is a link archived nothing, succeeded, and three runs later had pruned every real
@@ -2352,7 +2394,7 @@ Hub startup takes sockets from `LISTEN_FDS`, then clears the environment. `net.F
 So self-update `syscall.Exec` leaves the new process without either fd or environment; it tries to `bind`, but `personad.socket` owns the port, causing `address already in use`.
 Reproduced on Linux with a minimal program (same `listen.go`, simulating systemd → hub → exec).
 
-Hub now runs behind an entry process that keeps the port; version changes no longer exec (`docs/operations/hub-restart.md` ("Blue-green switching")). Without an entry process, retain systemd fds marked close-on-exec,
+Hub slot switches run behind an entry process that keeps the port (`docs/operations/hub-restart.md` ("Blue-green switching")). When the entry process itself execs, duplicate all live listeners before stopping the accept loops, including ports it bound itself. Holding only systemd's descriptors loses the others; accepting until exec loses connections already taken out of the backlog. Without an entry process, retain systemd fds marked close-on-exec,
 then clear the flag and provide `LISTEN_FDS` / `LISTEN_PID` before exec (`execListenEnv`).
 Don't get fd numbers with `os.File.Fd()`: it switches fds to blocking mode; duplicates share a file description, making the listener blocking too. Record fd numbers beforehand.
 
@@ -3069,6 +3111,7 @@ A regular Git HEAD can block in open despite stat succeeding. Keep project label
 
 ## Hot paths: a merged list decoded to stamp one field, a whole inbox localized again on every GET (2026-11-10, #2807)
 
+- Updating a snapshot's expiry alone still lets sixteen new full Inbox lists evict an attention cursor returned on every read. Alternate the two shapes in a test and add only folded rows. Promote each snapshot when returning its cursor, leaving old delta bases eligible for eviction. At the hub, check the ordered manager IDs before dispatch. A manager that left cannot send removals and a new default changes the order even when every item is unchanged (#26230).
 - Capture Inbox association inputs only for rows that carry a source path or a task pointer. Read saved associations for the page by ID, add only rows with a projection, then hash the completed response for the delta. A full projection array for an unchanged page exceeded the allocation budget even when every projection was empty (`TestInboxListUnchangedAllocations`, #22810).
 - Go 1.27's `encoding/json` is built on json/v2 (`GOEXPERIMENT=jsonv2` is on by default), and its rules for raw bytes are not the classic ones: an `Encoder` with `SetEscapeHTML(false)` still escapes U+2028 and U+2029 inside a `json.RawMessage`, which the v1 encoder copied as they were. A hand-written JSON fast path therefore copies only what `encoding/json` itself would write unchanged (compact, no `<`, `>`, `&`, U+2028 or U+2029 in a string) and hands everything else to `encoding/json`, never escaping by hand. Pin it with a differential test against a copy of the old code over every edge (`TestWriteMergedMatchesDecoding`) and a short fuzz target (`FuzzWriteMerged`).
 - `writeMerged` decoded every manager's answer into a map, decoded each item into a map only to look for `manager`, and encoded everything again: 13 ms and 7 MB for 400 inbox items on every refetch. One `json.Valid`, then a structural scan that cuts out the top-level members and the items, writes the same bytes in 3 ms and 0.5 MB (`merged_scan.go`). Anything the scan cannot read the way decoding does goes to the old decoding, kept as `writeDecoded`: a top-level key that is escaped, non-ASCII or repeated (how a map keeps and sorts such keys is decoding's to say), a list that is neither an array nor null. Do the same for any other reader the scan replaces: `mergeList` takes the todos' ids from the scan only where a key cannot fold to `todos` or `id` (`encoding/json` matches struct fields regardless of case) and the id is plain ASCII, and decodes otherwise (`TestTodoOwnersMatchDecoding`).
@@ -3551,6 +3594,13 @@ An ordinary update can replace a completed cutover's `.prev` files. Archive the 
 restore targets alongside the database dumps, and verify recovery after a real same-generation update. A Manager
 snapshot also records an absent package selection so recovery clears a selection written by the newer launcher.
 
+## Check the cutover destination after the process handoff (#31759)
+
+An older writer can read a new attempt and silently drop `to_generation` when it acknowledges shutdown. Resolve
+the range from the candidate declaration and live receipts even when the first step alone would land inside the
+write window. Check the intent again under the journal lock after backup. Pin that attempt's recovery directory
+during rotation because a clock correction can put a newly published snapshot outside the three newest names.
+
 ## A new screenshot is not an old resolved exchange (#9124)
 
 Triage reads `[Image: ...]` as text, not the image's contents. Preserve the newest message separately from the
@@ -3691,6 +3741,8 @@ is not evidence of isolation.
 - The hub’s MCP golden harness reconstructs the Agent tool list separately from the manager’s live discovery path. Add new manager-owned Agent tools to that helper as well as the per-tool goldens; otherwise production discovery can match its language snapshots while the hub’s legacy golden test still offers the old list. Full runner logs identify this as an index/leftover-file mismatch.
 
 - Register non-session runner RPCs through `nodeRPC` in the resource domain file. Adding a case to `Node.handleMethod` bypasses the domain registration rule and fails the central-list freeze even when the node package tests pass. Include the architecture-guard shard when adding a node RPC.
+
+- A lane wake is an invitation. Keep the reservation under the same resource lock as admission, and mint the fencing token only on claim. An MCP retry can replay an old successful receipt after expiry or preemption. Read the original lease again before returning a cached grant. A delayed process probe must still match the token, renewal deadline and process start mark it observed (#30065).
 
 ## A switch outcome does not mean its sweep released every row lock (#15138)
 

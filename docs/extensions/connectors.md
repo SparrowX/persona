@@ -23,15 +23,15 @@ Discord (the user's own bot, extension, #917): the first step (D1) is the `disco
 
 | id | Name | How it runs | Knowledge base | Inbox | Assistant tools | Writes | Login |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `github` | GitHub | In the hub (`modules/github`) | `Archive` (`updated_at` cursor) | Yes, rule-based tiers + noise reduction (`rules.go`) | `github_search/read/diff/checks` | `github_comment`, `github_review` (gated) | Reads `gh` login from a computer (`credential.gh_token`) |
-| `imessage` | Messages | The compiled-in `modules/imessage` connector (RPC-forwarding adapter in the hub) or the official `imessage` package from the public marketplace (#16271), which takes the same id over and whose darwin node reader answers on nodes announcing `builtin_handoffs`; both read on the picked Mac's node over the unchanged connector protocol | `Archive` (ROWID) | Yes; its rows also as `inbox_things` in its subscription catalog (#6317) | `imessage_chats/read/search` | None | None (grant personad Full Disk Access on the Mac; the package reader runs as the node's child and inherits the grant) |
+| `github` | GitHub | Standard program (`server/extensions/github`) | `Archive` (`updated_at` cursor) | Yes, rule-based tiers + noise reduction (`rules.go`) | `github_search/read/diff/checks` | `github_comment`, `github_review` (gated) | Reads `gh` login from a computer (`credential.gh_token`) |
+| `imessage` | Messages | The same standard connector in `server/extensions/imessage` runs as a built-in or verified official package and reads one selected Mac. | `Archive` (ROWID) | Yes; its rows also as `inbox_things` in its subscription catalog (#6317) | `imessage_chats/read/search` | None | None (grant personad Full Disk Access on the Mac; the package reader runs as the node's child and inherits the grant) |
 | `telegram` | Telegram | Extension `telegram` in the `nwverse/persona-extensions` marketplace (#1704, #2057, code outside this repo), called by the hub over the process extension protocol (`connector/proc`) | `Archive` | Yes | Read-only tools; reads through the `tg` CLI (`Unlisted`) | `telegram_send/forward/react/mark_read` (`tg` CLI, `Unlisted`, gated) | Stepwise `Login` (phone number, code, two-step verification password), session encrypted in `connector_secrets` |
 | `x` | X | Extension `x` in the `nwverse/persona-extensions` marketplace (nwverse/persona-extensions#179, `docs/plans/plan-x.md`), called by the hub over the process extension protocol (`connector/proc`); two optional sources: the X API (the user's own developer app, pay-per-use) or the `grok` CLI on the hub machine (the user's subscription) | None: X's deletion rules keep posts in the extension's data directory with short retention (`docs/plans/plan-x.md` ("X's rules")) | Yes, `mention` (X API source only) | `x_digest/feed/following/post/search` (`x_search` runs a Grok search) | None (read-only) | Stepwise `Login` (one step: the four X API keys), keys encrypted in `connector_secrets`; the Grok source needs no sign-in here (`grok login` on the hub machine) |
 | `discord` | Discord | Extension `discord` in the `nwverse/persona-extensions` marketplace (nwverse/persona-extensions#181, `docs/plans/plan-discord.md`), called by the hub over the process extension protocol (`connector/proc`); reads Discord's REST API as the user's own bot, through the optional `proxy` secret when the hub machine can't reach Discord | `Archive` (the channels, threads and forum posts the bot can read: a first backfill, then what moved, every 5 minutes) | Not yet (D2) | `discord_channels/messages/search` | None (read-only) | Stepwise `Login` (one step: the bot token), token encrypted in `connector_secrets` |
 | `wechat` | WeChat | Public marketplace extension `wechat` (`nwverse/persona-extensions`) (`docs/extensions/wechat.md`): a bot in WeChat, not a data source but a channel (`docs/extensions/channels.md`); the connector handles only binding and status | None | None | None | None | QR `Login` (`kind: qr`), token encrypted in `connector_secrets` |
 | `lark` | Lark | Registered by the Lark extension since #1571 (formerly the hub's lark_connector.go wrapping the original Lark gateway code) | `Chats` (one cursor per conversation) + `Items` (documents, meetings, events) | Inbox blocks from the extension (block types in `assistant/inbox_blocks.go`; formerly the hub's inbox_own.go) | `lark_chats/messages/search` | Through the Lark extension's skill + the node's Bash gate (rules below) | Log in through the Lark gateway on the hub machine |
 | `larkcli` | Lark via lark-cli | In the hub (`connector/larkcli`), enabled by `lark.cli` | Device-flow `Login` from the App | @me, direct chats and replies in topics the user participates in, plus watched document comments (`kind: "doc"`; #2691), all through bounded polling; the Inbox's triage sets the tier (no fixed tier) | `larkcli_chats/messages/search` (read-only) | Chat Inbox replies use `lark-cli im +messages-reply` / `+messages-send` as the bot; document comments are read-only | Uses the user's lark-cli login on the hub machine |
-| `mail` | Mail | In the hub (`extmgr/mail_connector.go`) | `Archive` (UID per account) | The hub's own Inbox blocks | `mail_accounts/search/read` | `mail_send` (gated) | Its own API: password / Gmail and Outlook OAuth (`/api/v1/mail/…`) |
+| `mail` | Mail | Standard program (`server/extensions/mail`) | `Archive` (UID and UIDVALIDITY per account and folder) | Manager Inbox rounds | `mail_accounts/search/read/save_attachment` | `mail_send`, `mail_move` (gated) | Its own API: password / Gmail and Outlook OAuth (`/api/v1/mail/…`) |
 
 `larkcli`'s connector options are `inbox_all_chats`, the watched `documents` links, `wiki_spaces`, `owned_all_comments` and `triage_rules` (the user's triage rules for its items, sent as each thing's `rules` so the Inbox's triage uses them instead of `inbox.rules`; edited on the connector's page in Settings, except `owned_all_comments`, a switch in the Lark dialog's "Collect my Lark messages" section). An empty options object
 does not admit every chat or watch any document; the connector's `doc` Inbox items are read-only and use the user's lark-cli identity.
@@ -84,6 +84,18 @@ the hub drops unknown tiers and leaves classification to the model.
 
 `Registry` (`registry.go`) owns all connectors: offers tools according to status (only `ok`), dispatches calls by prefix, enables/disables (`SetEnabled`), and starts `Run` / `Watch` (restarts with backoff after failure).
 
+**GitHub PR checks** (#31852). For people waiting for CI on a pull request, the manager reads
+`github_ci_snapshot_v1` through the active connector. The built-in and installed versions advertise the
+same versioned read tool and return a log-free
+snapshot for one repository, PR and head. Only complete pages with the same head before and after the
+read can produce a fingerprint. The four model tools keep their text and subscription JSON answers,
+including log excerpts for `github_checks`.
+
+The shared implementation in `server/extensions/github/` describes comments and reviews and sends an
+approved POST. The host keeps the approval decision, the original call context and the sent ledger.
+A known read-only grant removes both actions, including at approval time. A lost response leaves the
+outcome uncertain. Reapplying that approval cannot send another POST.
+
 ### Three execution models
 
 - **In the hub**: Go code implements the interfaces directly.
@@ -94,7 +106,8 @@ the hub drops unknown tiers and leaves classification to the model.
   (`serve.Manifest`, snake_case fields on the wire) is checked against it; mismatches are logged and the static one still wins. Marketplace extension programs are versioned independently of the hub; the protocol is versioned (v2, `docs/protocol/connector-protocol.md`).
 - **node relay**: data exists only on a Mac (`chat.db`). A `Reader` on the node reads local data; the hub reads through node RPC (`connector.list/chats/older/changes/search`,
   five methods hardcoded in `node/node.go`; new nodes also answer through `plugin.node.call {id: "imessage"}`, see `docs/extensions/extensions.md` ("Built-in node programs"));
-  the hub-side `imessage.Remote` is the connector. Choose the Mac in the built-in extension "Messages (iMessage)" (#1830 step 6); without a selection, use `imessage.machine` in the manager's manager.json.
+  the standard Manager program contributes the connector. Select one Mac in Messages settings. The built-in can use
+  the old `imessage.machine` selection until the host completes its one-time migration.
 
   Messages identifies an entry by its canonical conversation and physical message ROWID. Multiple SMS/iMessage chat
   associations for that conversation count once in message pages, search results and unread counts; an association to
@@ -163,7 +176,7 @@ Every write that went out through the gate is kept in the ledger `sent_as_user` 
     - **Known limits of the gate check**: a gate's command carries no date. A row written while two extensions had one command is asked of the one that still has it once the other is removed, and a row written through another extension's gate is asked of the extension that provides `lark` if an upgrade of that extension adds the command (the install time below is the extension's, not the gate's). A gate renamed by an upgrade leaves its old rows `not_recallable`. The per-chat rule of such a row is unaffected: it goes by the commands of the gate files with `connector: "lark"` and does not ask whose the write was, so a row whose gate two extensions share can still get a rule and is not offered a recall.
     - **A send before this install** is not asked about: the extension's `InstalledAt` (an installed extension only: it is when it was first installed, an upgrade, a configuration change, switching it off and on, a rollback and a restart keep it, uninstalling and installing again does not) is `hubExtension.recallNotBefore`, checked in `recallOwnerCheck` and again by `proc.Config.RecallNotBefore` when the program is asked, so what the ledger wrote for an extension since uninstalled is not sent to another that took its connector's id. A dev extension and a built-in one have no such limit. Known limit: it is the extension's time, not the connector id's, so a connector id that an upgrade adds to an extension counts from the extension's first install, not from the upgrade: what another extension, since uninstalled, wrote under that id in between is asked about. What was sent before uninstalling and installing the same extension again cannot be taken back.
     - **The extension's own limits** (how late the service allows, whether the account sent it) are answered by `recall.can` (or `recall.do` / legacy `recall` when asked), so a row it cannot take back still offers a recall until that execution-time check.
-    - **GitHub**: the comment recall above is the hub's built-in connector. Installing the GitHub extension from a market takes the connector id over (`connector.MigratableConnectors`), and then the extension is asked instead: until it declares `recall` and answers `recall.can` / `recall.do` (or legacy `connector.recall`), a comment cannot be taken back.
+    - Both versions of the GitHub program use `recall.can` and `recall.do` for comments. Reviews and historical `sent.record` entries cannot be retracted. The host never asks for confirmation on those historical entries.
   - **The clients** (#3100): the web (`docs/web/web.md`, Records sent as you) and Android (`docs/android/android.md`) show **Recall…** in a row's details only when `can_recall` is true, ask once in their own confirmation, send `confirm: true`, say each failure code in plain words (the hub's own message for `recall_refused` and codes they don't know), and read the ledger again afterwards, whether it worked or not. iOS and the Mac (#3219) do the same in `SentView`'s details sheet: **Recall…** asks in an alert (Cancel / Recall), `APIClient.recallSent` posts with a 70-second timeout, and `SentModel.recall` drops first-page reads already on their way, puts the row the hub answers with in the list (the open sheet follows it by id), reads the first page again and says a refusal under the button (`SentText.recallProblem`); a recalled row has a **Recalled** tag and the sheet says when.
   - **Not yet**: a limit on how late a program's connector can recall that the hub could show before asking (a manifest field, not there so that an older hub still takes the manifest); recalling a Lark reply or forward (the gate proxy does not know the new message's id for them).
 - **Per-chat rules** (#5278, the server: the rules, their storage and the routes; web controls are available in Settings > Connectors > Records sent as you; other clients' buttons are not built yet): from a row the user says "don't ask again in this chat". `connector.ChatRuleFor` (`connector/chatrule.go`) makes the narrowest rule for the chat a row went to from its connector, action and target, or a `*connector.NoChatRuleError` saying why it cannot (codes `recorded`, `mail`, `review`, `reply`, `route`, `target`, `command`, `unknown`). Lark: `POST /conversations/<id>/messages` with the row's own id and no pattern (the route and the conversation are the rule, the body is not matched): a reply (its path names the message, not the conversation), images, files and every other route still ask, and a row of the image, file or attachment routes gives the same rule for the messages route. GitHub: `github_comment` with `match {repo, number}`, the tool's arguments as the gate sees them (a review still asks; the thread page's `{chat, text}` form is not matched). Club (Ensemble, `connector: "club"`): supports two user-rule scopes (`connector/chatrule.go`, `connector/gate.go`):
@@ -370,7 +383,7 @@ Size: **small**.
 Current state: three execution models, three conventions.
 
 - Subprocess: no version, relies on "same build". Most fields lack JSON tags, so wire keys are Go field names (`Cursor`, `Batches`), hard for third parties to reproduce.
-- node relay: five iMessage-specific methods, then hardcoded in `node/node.go` (now `ServeLocal` in `modules/imessage/node.go`, reached through `node/imessageport`).
+- node relay: five iMessage-specific methods, then hardcoded in `node/node.go` (now `ServeLocal` in `server/extensions/imessage/program.go`, reached through `node/imessageport`).
 - Third party: HTTP + MCP was designed in `../plans/plan-connectors.md` ("External process") but not implemented.
 
 Proposal:
@@ -395,8 +408,9 @@ Lark, mail and GitHub stay in the hub and only run conformance tests.
 
 **Agreed on hub-managed merge keys, sender kinds, tags and supersession; disagreed on declarative conditions for "automatically resolved".**
 
-Current state: all noise reduction lives in the GitHub connector (`modules/github/rules.go`): CI merges by "repository + branch" (`Thread` itself becomes `ci:<repo>@<branch>`),
-bot recognition (`isBot`), muted repositories and ignored branches (GitHub's own `Options`), and closure after a successful run / branch deletion / PR merge (`followUpCI` + `Settle`).
+The GitHub connector uses the standard extension's Inbox rules (`server/extensions/github/rules.go` and `server/extensions/github/inbox_ci.go`).
+It groups CI notifications by repository and branch (`ci:<repo>@<branch>`), recognizes bots, and applies muted repositories and ignored branches from the connector's options.
+`FollowUpCI` closes items after a successful run, branch deletion or PR merge. `Settle` closes items excluded by the current rules.
 A PR's or issue's thing names its move by the newest comment or submitted review (#7471), not by the notification: a push, an edit of the body or title or a label bumps the notification but adds no message, so the hub records nothing new and nothing downstream (supervisor signals, the task Agent's note) runs again. `Last` is opaque: it includes the message time and the distinct comment/review IDs at that time, so two messages in one second are distinct. Deleting a comment or dismissing a review cannot move the cursor back or replay an older message. The cursor is kept per account in the connector's existing sealed store across restarts, with the inbox's eight-day retention. Submitted inline-only reviews advance it even when the preview omits their empty body; pending reviews do not. A thread with no comment or review yet, and CI items, keep the notification's time.
 Telegram and Messages each repeat "groups are FYI" and "bots stay out of the Inbox". Every new source repeats this, and only GitHub can be muted in the App.
 
@@ -428,7 +442,7 @@ Size: **medium**. Hub Inbox, GitHub, Telegram, Messages; the App's mute menu is 
 **Agreed; v2 records but does not merge. Hints store only HMAC hashes, are hidden from models, and are used only to recognize people (decided).**
 
 Current state: knowledge-base people (`Person` in `kb/store.go`) have only one `Source` + `SourceID`; the same person has separate entries in Lark, mail, Messages and Telegram.
-To keep numbers off disk, Messages already uses a phone/email hash as the person id (`PersonKey` in `modules/imessage/persona.go`).
+To keep numbers off disk, Messages already uses a phone/email hash as the person id (`PersonKey` in `server/extensions/imessage/persona.go`).
 
 Proposal:
 
@@ -469,7 +483,7 @@ The App then has **one** generic login page (field entry, web authorization, cod
   Keep old `/api/v1/mail/oauth/*` for old Apps.
 - **GitHub**: device-code login uses the built-in GitHub CLI Client ID; users need not register an OAuth App (decided #1089, replacing user-entered IDs).
   This is `oauthClientID` in `internal/authflow/flow.go` of `cli/cli` (`178c6fc778ccc68e1d6a`, whose source comment explicitly permits committing it),
-  hardcoded as `ghCLIClientID` in `server/internal/modules/github/login.go`; device-code login needs no client secret. The first step gets the code directly, and the App shows it and automatically waits for authorization.
+  hardcoded as `CLIClientID` in `server/extensions/github/login.go`; device-code login needs no client secret. The first step gets the code directly, and the App shows it and automatically waits for authorization.
   Older hubs stored a user-entered client ID: stop reading it and discard it on the next save; tokens obtained with it remain valid. If GitHub refuses to issue a code, report the error directly, not another ID form.
   Keep "read gh login from a computer" as an alternative.
 

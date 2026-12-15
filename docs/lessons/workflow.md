@@ -2,6 +2,10 @@
 
 Pitfalls, odd behavior and the trade-offs made at the time (formerly in `CLAUDE.md`; index in `docs/lessons/README.md`). Put new lessons in the matching section; if none fits, start a new one.
 
+- A host-wide union of placement IDs missed a phone-only binding moving to tablet and could not detect a changed
+  menu default (#28869). Compare each device scope after overlaying binding and visibility independently. Check
+  the same projection against the current target branch even when clients and the recommendation change together.
+
 - Permission-mode audits must observe each actual writer (#10308): assistant calls can bypass the hub, and plan
   hooks return `setMode` directly with a recorded `plan_then` fallback. Preserve authenticated actor metadata outside
   client bodies, and distinguish a returned hook decision from runtime confirmation.
@@ -249,6 +253,11 @@ tag's ref, which PRs cannot read. Without a recent `workflow_dispatch` run on
 `main`, PR builds are cold; dispatch one on `main` after a large dependency or
 Dockerfile change if PR build time matters. Re-runs of the same PR also no
 longer reuse that PR's previous build.
+
+When `server/go.mod` replaces a dependency with a local module, copy that module's `go.mod` into the image
+before `go mod download` (#31852). Go reads it even when the module uses only the standard library.
+Copying `server/extensions/` covers new local replacements without maintaining a second list in the Dockerfile.
+Changes to that directory invalidate the download layer, while edits under `server/internal/` still reuse it.
 
 Capture short `docker compose exec` output before checking it with `grep -q`.
 An early-closing grep can make Docker's output forwarding fail with exit 255

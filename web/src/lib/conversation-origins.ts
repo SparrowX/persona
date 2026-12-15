@@ -159,14 +159,49 @@ export function recentConversations(
   order?: readonly string[],
   timeOf: (c: Session) => string | undefined = (c) => c.updated_at,
   excluded?: readonly string[] | ReadonlySet<string>,
+  compare?: (a: Session, b: Session) => number,
 ): Session[] {
   const lead = new Set(leaders);
   if (excluded) for (const id of excluded) lead.add(id);
+  const byRecent = compare ?? ((a: Session, b: Session) =>
+    byTime(timeOf(b), timeOf(a)) || (a.session_id < b.session_id ? -1 : a.session_id > b.session_id ? 1 : 0));
   const recent = conversations
     .filter((c) => c.session_id !== main && !lead.has(c.session_id) && !c.archived
       && (withTasks || (!(background && c.session_id === background) && autoOrigin(c, background) !== "task")))
-    .sort((a, b) => byTime(timeOf(b), timeOf(a)) || (a.session_id < b.session_id ? -1 : a.session_id > b.session_id ? 1 : 0));
+    .sort(byRecent);
   return byConversationOrder(recent, order);
+}
+
+/** Whether a session row belongs to the assistant page's answer (#31841). Rows on the answer's own machine keep the
+ *  original single-machine rule unchanged. A row on another computer is released only when both the answer and the row
+ *  carry the same stamped manager; if either manager is missing the machine rule decides, so unmarked older hubs and
+ *  fixtures stay isolated per machine. An empty-string machine id is a real "no machine" answer and still goes through
+ *  the manager check; only a fixture that omits machine_id entirely (undefined) with no manager keeps the blanket
+ *  fallback. */
+export function rowBelongsToAssistant(
+  assistant: Partial<Pick<AssistantInfo, "machine_id" | "manager">>,
+  row: Pick<Session, "machine_id" | "manager">,
+): boolean {
+  const host = assistant.machine_id?.trim();
+  const machine = row.machine_id?.trim() || host || "";
+  if (host === undefined ? !assistant.manager?.trim() : Boolean(host) && machine === host) return true;
+  const manager = assistant.manager?.trim();
+  const rowManager = row.manager?.trim();
+  return Boolean(manager && rowManager && manager === rowManager);
+}
+
+/** How many of the held answer's conversations the hub's sidebar total (`assistant_settings` `sidebar`, #29131) counts,
+ *  counted as the hub counts them (server/internal/assistant/sidebar Count): each id once, the main conversation too,
+ *  none archived, deleted, introduced by an agent, a side chat, a space's or another manager's. A pushed total above it
+ *  says the hub lists a conversation this answer does not hold (#31841). */
+export function heldChatCount(assistant: Pick<AssistantInfo, "conversations"> & Partial<Pick<AssistantInfo, "manager">>): number {
+  const ids = new Set<string>();
+  for (const c of assistant.conversations) {
+    if (c.assistant === false || c.archived || c.deleted || c.agent_introduced || c.space || isAside(c)) continue;
+    if (c.manager && assistant.manager && c.manager !== assistant.manager) continue;
+    ids.add(c.session_id);
+  }
+  return ids.size;
 }
 
 /** The assistant's conversations in `rows` (its machine's, as the session list or a push brings them) that the held
@@ -176,7 +211,7 @@ export function recentConversations(
  *  anyway (archived, deleted, another space's). Only reading the answer again brings such a conversation into Recent
  *  and All chats with everything it gives one (lib/store.ts does, once for each). */
 export function unlistedConversations(
-  assistant: Pick<AssistantInfo, "main" | "background_supervisor" | "conversations"> & Partial<Pick<AssistantInfo, "machine_id">>,
+  assistant: Pick<AssistantInfo, "main" | "background_supervisor" | "conversations"> & Partial<Pick<AssistantInfo, "machine_id" | "manager">>,
   rows: readonly Session[],
 ): string[] {
   const candidates = rows.filter((s) => s.assistant && !s.archived && !s.deleted && !s.space && !s.agent_introduced && !s.is_subagent && !isAside(s));
@@ -187,7 +222,7 @@ export function unlistedConversations(
   const listed = new Set(assistant.conversations.map((c) => key(machineOf(c), c.session_id)));
   return candidates.filter((s) => {
     const machine = machineOf(s);
-    return (!host || machine === host) && s.session_id !== assistant.main && s.session_id !== assistant.background_supervisor &&
+    return rowBelongsToAssistant(assistant, s) && s.session_id !== assistant.main && s.session_id !== assistant.background_supervisor &&
       !listed.has(key(machine, s.session_id));
   }).map((s) => s.session_id);
 }

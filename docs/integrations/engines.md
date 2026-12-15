@@ -14,7 +14,9 @@ On computers with **botmux**, its sessions appear alongside the selected engine 
 
 A computer can **enable several engines at once**, any combination of herdr, Herdr App, Orca, Tern, Rex, Paseo, Cindy and T3 Code, or none at all, plus a **default engine**:
 where new sessions started from the phone go. A retired session resumes in its previous terminal host while that host remains enabled;
-an explicit host selection overrides it. Other offline sessions use the default host. Each single choice above is a special case of a set: herdr is `{herdr}`, and
+an explicit host selection overrides it. If an [optional driver](#optional-terminal-drivers) is missing or switched off,
+an implicit resume of its saved pane returns `engine_missing`. Other offline sessions use the default host.
+Each single choice above is a special case of a set. Herdr is `{herdr}`, and
 "herdr + Herdr App" is `{herdr, herdr-core}` with herdr the default. API and storage: `docs/protocol/protocol.md` "Engines" ("Host sets").
 The web is wired: the machine page's Engine section is a checklist with "Make default", New Agent has "Open in", and a session live in
 two hosts shows "Also open in …" above the composer (iOS too, #17056). New Agent's launchers are the chosen host's (#19313): picking another engine in
@@ -489,11 +491,47 @@ required evidence still opens the tab and leaves it open. Git worktrees, branche
 - **Who closes a terminal**: the user (**Close** on a session, **Archive and close**, force archive of an Agent blocked on a confirmation, closing a pane or tab from the terminal list), the grace period above for a finished Agent's terminal, and a finished review's reviewer, an internal helper, which closes with its worktree copy.
 - **Checks**: `server/internal/archguard/terminal_guard_test.go` pins the manager functions that ask a node to close something, `server/internal/node/terminal_guard_test.go` the node functions that close a pane or tab; `TestHerdrStopKeepsTheTerminal`, `TestOrcaRetireKeepsTheTerminal` and `TestStartStartsHerdrFirst` cover the behavior; `TestOrcaGraceCloseOnlyAnIdleShell`, `TestOrcaFinishedTerminalsByHand`, `TestOrcaResumeInTheKeptShell` and `TestOrcaAdoptedRunIsGuarded` (`server/internal/node/hostorca_foreground_test.go`, `server/internal/node/orcahost/foreground_test.go`) cover Orca's.
 
+## Optional terminal drivers
+
+Maintainers can omit Tern and Rex from the node build. Both ship as trusted in-process drivers by default.
+Their CLI clients, `terncli` and `rexcli`, share a standalone Go 1.25 module in `server/extensions/engines-extra`
+and depend only on the standard library. The `ternhost` and `rexhost` adapters in `server/internal/modules/engines-extra`
+keep terminal access inside the node. **Neither driver counts as a zero-glue marketplace extension.** Both build tags
+(`persona_without_engines_extra` and `persona_core_only`) omit the adapters and clients from server commands.
+Herdr and Orca remain available in both builds.
+
+The composition root in `server/internal/modules/all/node/enginesextra.go` registers two functions per kind through
+`server/internal/node/engineport`. The driver packages have no dependency on the node.
+
+- `Probe(ctx)` returns availability and the binary version without opening a host or starting a session. Tern checks
+  `inspect` and Rex checks `server.status` with autostart disabled. The port supplies the registered ID and display
+  name, including when a driver is missing or disabled. In that case no CLI runs and the row is unavailable.
+- `Open(logf)` creates a fresh concrete host. Only the node uses the resulting internal `host.Host` and discovers
+  capabilities on the original instance. Both drivers watch changes, launch commands in panes, rename spaces and
+  slots, close panes and identify foreground programs. Only Rex can also split panes and close whole slots.
+
+The node retains saved `tern:` and `rex:block:` pane IDs. When a driver is absent or switched off, the node refuses
+input and implicit resumes for those panes even if the current host set contains only core engines.
+Switching the module off detaches its views, streams and watchers while other sessions stay live. Re-enabling it
+restores the selected drivers. Older nodes keep their single-engine IDs and need no new feature or wire message.
+
+The public `NodeRuntime` in `sdk/go/wire/wire_gen.go` describes a packaged program. The node manages its lease,
+RPC and events in `server/internal/node/plugins_run.go` and allows only the hub callbacks listed by
+`PluginNodeHubMethod` in `server/internal/proto/plugin_node.go`. A session lifecycle API alone cannot preserve
+interactive access to existing panes. The node needs layout snapshots, screen contents, raw text and key input,
+foreground process IDs and pane environment names. Launching also passes a command to a terminal shell. These
+operations stay inside the trusted terminal host layer. The extension protocol grants no new terminal, shell or
+process-control methods.
+
 ## Tern
 
-[Tern](https://stencil.so) is Stencil's multiplexing terminal. The node drives it through its `tern` command line (`server/internal/modules/engines-extra/terncli`,
-`server/internal/modules/engines-extra/ternhost`, wired through `server/internal/node/engineport`, #2154): nothing else to install, and `tern` is found on PATH, in `~/.local/bin` or in the app bundle
-(`/Applications/Tern.app/Contents/MacOS/tern`), so a node with only the system's PATH (launchd, systemd) finds it too.
+[Tern](https://stencil.so) is Stencil's multiplexing terminal. The node drives it through its `tern` CLI (#2154).
+The client in `server/extensions/engines-extra/terncli` uses only the Go standard library. Maintainers can build
+and test it offline from `server/extensions/engines-extra` with Go 1.25. The trusted adapter in
+`server/internal/modules/engines-extra/ternhost` uses the same client through the existing node registration.
+
+The client looks for `tern` on PATH, then in `~/.local/bin`, then on macOS in the system or user Tern app bundle.
+This lets a node running under launchd or systemd find Tern even with only the system PATH.
 
 - **Spaces, slots, panes**: Tern's sessions are spaces and their tabs slots; every terminal block is a pane, `tern:<block id>` (the number Tern
   puts in the block's processes as `TERN_PANE`, which hooks read: `nodeclient.HookPane`). Browser and file blocks are not panes. Every open window is
@@ -519,11 +557,15 @@ required evidence still opens the tab and leaves it open. Git worktrees, branche
 
 ## Rex
 
-Rex is a multiplexing terminal driven through its `rex` CLI and server control API (`server/internal/modules/engines-extra/rexcli`,
-`server/internal/modules/engines-extra/rexhost`, wired through `server/internal/node/engineport`, #12334). `rex` is located on PATH, in `~/.local/bin/rex`, or on macOS inside
+Rex is a multiplexing terminal driven through its `rex` CLI and server control API (#12334). The client in
+`server/extensions/engines-extra/rexcli` uses only the Go standard library. Maintainers can build and test it
+offline from `server/extensions/engines-extra` with Go 1.25. The trusted adapter in
+`server/internal/modules/engines-extra/rexhost` uses that same client and keeps the terminal host contract inside the node.
+
+The client looks for `rex` on PATH, in `~/.local/bin/rex`, or on macOS inside
 `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex` and
-the Rex app bundles. Every command passes `--autostart=false` so probing and snapshotting never launch a Rex server
-unexpectedly.
+the Rex app bundles. The binary reports its version locally. Every server request passes `--autostart=false`
+so probing and snapshotting never launch a Rex server.
 
 - **Spaces, slots, panes**: Rex sessions are spaces, windows are slots, and `com.superlogical.terminal` blocks are
   panes stored as `rex:<block id>` (where `<block id>` is Rex's full `block:<uuid>`, matching the `REX_BLOCK`
@@ -603,6 +645,20 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   note in front of their own words (#31309). The node's echo matching reads a line's words without the note, and the line it ties to
   a send Persona made is served without it: the send's record says who sent it (the owner, or its `message_source`). The transcript
   keeps the note. Anywhere else the note stays: before another agent's own words it is the only sign that the owner did not write them.
+- **Read in T3 Code** (`node/t3codestatus`): a finished thread is listed `done` (Unread) until it was read, and T3 Code keeps a read
+  mark of its own: a watermark on each thread (`lastVisitedAt`), a thread being Done there while its latest run ended after it. Its
+  desktop and web clients move the watermark while the thread is on screen in a window that is visible and has the focus, so a thread
+  left open behind another window is not read. Its MCP tools and command line do not list the watermark, so the bridge reads it,
+  read-only, from the server's state database, with the end of the run `t3_thread_list` names as the thread's latest. A thread visited
+  at or after that end is listed `idle`: a thread read in T3 Code is not Unread in Persona, and a turn read there before its finished
+  notification is due is not pushed, as with a herdr tab that was focused (`docs/protocol/agent-states.md`, "Seen"). The run is the one
+  the list names, not the thread's last in the database: T3 Code compacts an idle thread in a run of its own, which ends after the
+  watermark and which it does not count as the latest. A client with the thread in view as a run ends moves the watermark to that very
+  time, so equal is read. A thread never visited, a run that has not ended and a time the bridge cannot read are listed as before, and
+  Persona's own record of what was seen decides. A visit changes nothing the list answers, so the watermarks are read again whenever a
+  listed thread's latest run or status changed, and otherwise every 10 seconds. While the database cannot be read (no sqlite3, another
+  schema) nothing new is read: the runs an earlier read found read stay read, every other is listed as before, and the node's log says
+  so once. The other way is **Seen in Persona**, below.
 - **Waiting on the user**: a run that asks a question or wants an approval keeps running in T3 Code, and its thread's status says only
   `running`; T3 Code's `waiting` means background work the run still holds. So for each live thread the bridge reads `pendingRequestCount`
   (`t3_thread_read`, as T3 Code's own command line does), and a thread with one or more is Needs you; `waiting` with none is working. A server
@@ -627,6 +683,26 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   - A message typed instead of answering does not answer the question: T3 Code queues it behind the turn that waits on it (a busy thread
     gets a message as its next turn), and `t3 thread send` says so (`delivery: queued`), which the bridge passes on as `queued: true`
     ([runtimes.md](runtimes.md), `send`), as it does for any message to a busy thread.
+- **Seen in Persona** (`node/t3codevisit`): T3 Code keeps a read mark of its own, a watermark on each thread (`lastVisitedAt`), a thread
+  being Done there while its latest run ended after it. The bridge says so (`caps.seen`), so when its owner sees a thread's session in
+  Persona while the bridge lists it `done`, the manager tells the node (`session.seen`, [runtimes.md](runtimes.md)) and the bridge moves the
+  watermark to now: the thread is not Done in T3 Code either. The watermark moves with T3 Code's `thread.visit` command, which its own
+  clients send for a thread on screen and neither its MCP tools nor its command line do (T3 Code 0.1.11). So the bridge sends it where
+  those clients do, on the server's RPC socket (`/ws`), one request and its answer on a connection of its own. The socket refuses the MCP
+  client session the bridge reads with, so the visits go with a second session the bridge issues with `t3 auth session issue`: an
+  ordinary client's, reading and operating orchestration, listed as "Persona read marks" in T3 Code's Settings › Sharing & access. It is
+  issued with the first visit and lasts 15 minutes, is used for the visits of the next 10 (a list marked read sends many at once), is
+  replaced when it is old or T3 Code refuses it, and is revoked when it is replaced and when the bridge stops; a socket that refuses
+  the one issued in its place too gets no other for 10 minutes. A visit says only that the thread was seen now, not that it was opened
+  in T3 Code. Once visited the thread is read in T3 Code, so the bridge lists it `idle` (**Read in T3 Code**, above) and it is not told
+  again. Best effort: a visit that fails (an older or newer server whose socket speaks another protocol, a thread that is gone) is in
+  the manager's log, and the thread stays Done in T3 Code until it is seen there.
+- **Settled in T3 Code** (#32482): `t3_thread_list` answers `settled` for a thread settled in T3 Code. Its owner settles one with
+  Settle, and T3 Code settles one by itself too: after 7 days without activity (its default), when its pull request merged (an
+  option), and a delegated thread or one whose run was quiet once that run ends. T3 Code clears the mark when the thread starts a new
+  turn. The row of a settled thread says the node read its reply and it asks nothing (`asks_read`, no `asks`), as a session archived
+  in its runtime does, so its closing words do not make it Awaiting your reply ([agent-states.md](../protocol/agent-states.md),
+  "Awaiting your reply"). Its Unread or Seen state does not change.
 - **Writing**: an ordinary message is `t3 thread send` (which sends with `mode: "queue"` on T3 Code) and a new thread `t3 thread start`
   (the message on standard input; pictures below), which run with the machine owner's authority as T3 Code's own clients do. A session
   the bridge issues has T3 Code's narrowest mode ceiling (approval-required), which would refuse sending to threads in T3 Code's default
@@ -770,6 +846,16 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
     `t3code_send_now_access`. A message taken out that could not be sent again fails as not known to be delivered.
   - T3 Code itself lets held messages a client other than its web or phone app queued (Persona's among them) go once a later turn on
     the thread ends without being interrupted; a message the owner sends from T3 Code's app lets the whole held queue go.
+  - **What a held queue looks like** (#31310): Stop also ends the thread's Claude session and the background commands and Monitors it
+    ran, and the thread's Claude transcript, which has no notification for them until the next session begins, kept them running.
+    The stopped thread showed as working in the background and its held queue as waiting on a command long gone, with a timer from
+    its start. T3 Code lists the background work it still holds for each thread (`t3_thread_list`'s `pendingBackgroundTasks`, by
+    Claude's task ids). Once no run of a thread is live, its row names them (`background_held`, [runtimes.md](runtimes.md)), and the
+    node ends the transcript's background commands and Monitors not among them, so the thread is no longer working and the queue
+    waits on nothing. While a run is live the transcript alone says, as before (T3 Code learns of a task a moment after Claude writes
+    it); a T3 Code that does not list the field changes nothing. With nothing running, the web's queue panel says the queue is
+    **Paused** and that **Send now** continues it, rather than "Queued, not sent yet" (`QueuePanel.tsx`; for any runtime session
+    with `caps.queue_send_now` whose queue is kept while it is not working, needs the user or is offline).
 - **Interrupting and closing**: Stop is `t3_thread_interrupt` with `stop: true`, T3 Code's `thread.stop`: the turn ends, the
   thread's delegated tasks stop and its queue is held (listed and sent with Send now, above). The bridge's session's ceiling allows
   it only for threads at approval-required; a thread above it is stopped with a full-access session signed in for that stop

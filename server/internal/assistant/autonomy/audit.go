@@ -25,6 +25,7 @@ const (
 )
 
 type auditDocument struct {
+	Grants  []grantRecord `json:"scoped_grants,omitempty"`
 	Version int           `json:"version"`
 	Entries []auditRecord `json:"entries"`
 }
@@ -35,16 +36,17 @@ type auditRecord struct {
 }
 
 type rollbackPayload struct {
-	TargetKind  string               `json:"target_kind"`
-	Action      string               `json:"action,omitempty"`
-	TargetID    string               `json:"target_id,omitempty"`
-	Fields      []settingsFieldDelta `json:"fields,omitempty"`
-	TrustChange bool                 `json:"trust_change,omitempty"`
-	TrustBefore []string             `json:"trust_before,omitempty"`
-	TrustAfter  []string             `json:"trust_after,omitempty"`
-	BeforeRaw   json.RawMessage      `json:"before_raw,omitempty"`
-	AfterRaw    json.RawMessage      `json:"after_raw,omitempty"`
-	AfterDigest string               `json:"after_digest,omitempty"`
+	BaseRevision string               `json:"base_revision,omitempty"`
+	TargetKind   string               `json:"target_kind"`
+	Action       string               `json:"action,omitempty"`
+	TargetID     string               `json:"target_id,omitempty"`
+	Fields       []settingsFieldDelta `json:"fields,omitempty"`
+	TrustChange  bool                 `json:"trust_change,omitempty"`
+	TrustBefore  []string             `json:"trust_before,omitempty"`
+	TrustAfter   []string             `json:"trust_after,omitempty"`
+	BeforeRaw    json.RawMessage      `json:"before_raw,omitempty"`
+	AfterRaw     json.RawMessage      `json:"after_raw,omitempty"`
+	AfterDigest  string               `json:"after_digest,omitempty"`
 }
 
 // RollbackSpec holds validated, opaque rollback metadata attached to an audited action.
@@ -237,13 +239,17 @@ func (f ListFilter) WithReversible(v bool) ListFilter {
 
 // RollbackHooks binds target-specific dirty-write-checked rollback callbacks from the manager.
 type RollbackHooks struct {
-	restoreSettings func(ctx context.Context, mutate func(currentJSON []byte) ([]byte, error)) error
-	checkTrust      func(ctx context.Context, expectedAfter []string) error
-	restoreTrust    func(ctx context.Context, expectedAfter, restoreBefore []string) error
-	restoreRepoAdd  func(ctx context.Context, repoID, expectedAfterDigest string) error
-	restoreWatch    func(ctx context.Context, action, watchID, expectedAfterDigest string) error
-	restoreExternal func(ctx context.Context, action string, beforeRaw, afterRaw json.RawMessage, expectedAfterDigest string) error
-	restoreSchedule func(ctx context.Context, action, taskID string, beforeRaw json.RawMessage, expectedAfterDigest string) error
+	restoreSwitch interface {
+		RestoreScopedSwitch(context.Context, string, string, bool) error
+	}
+	restoreExtensionConfig extensionRestorer
+	restoreSettings        func(ctx context.Context, mutate func(currentJSON []byte) ([]byte, error)) error
+	checkTrust             func(ctx context.Context, expectedAfter []string) error
+	restoreTrust           func(ctx context.Context, expectedAfter, restoreBefore []string) error
+	restoreRepoAdd         func(ctx context.Context, repoID, expectedAfterDigest string) error
+	restoreWatch           func(ctx context.Context, action, watchID, expectedAfterDigest string) error
+	restoreExternal        func(ctx context.Context, action string, beforeRaw, afterRaw json.RawMessage, expectedAfterDigest string) error
+	restoreSchedule        func(ctx context.Context, action, taskID string, beforeRaw json.RawMessage, expectedAfterDigest string) error
 }
 
 // NewRollbackHooks creates a RollbackHooks set. Nil handlers return ErrRollbackUnavailable for their target kind.
@@ -351,10 +357,22 @@ func (e *Engine) Record(ctx context.Context, st SettingStore, in AuditInput) (as
 	if st == nil {
 		return assistantwire.AutonomousAuditEntry{}, ErrRollbackUnavailable
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	doc, err := loadAuditDoc(ctx, st)
+	if err != nil {
+		return assistantwire.AutonomousAuditEntry{}, err
+	}
+	return e.recordLocked(ctx, st, doc, in, "")
+}
+
+// recordLocked persists the quota change and the audit in one settings write.
+func (e *Engine) recordLocked(ctx context.Context, st SettingStore, doc auditDocument, in AuditInput, grantID string) (assistantwire.AutonomousAuditEntry, error) {
 	entry := assistantwire.AutonomousAuditEntry{
+		GrantID:         assistantwire.ScopedGrantID(grantID),
 		ID:              e.nextID(),
 		RecordedAt:      e.nowUTC(),
-		Tier:            settings.OrchestrationAutonomous,
+		Tier:            settings.NormalizeOrchestrationPolicy(in.caller.Policy()),
 		CallerRole:      in.caller.Role(),
 		CallerMachineID: wireids.MachineID(in.caller.MachineID()),
 		CallerSessionID: wireids.SessionID(in.caller.SessionID()),
@@ -371,16 +389,12 @@ func (e *Engine) Record(ctx context.Context, st SettingStore, in AuditInput) (as
 	if in.rollback != nil {
 		cp := in.rollback.payload
 		payload = &cp
-		entry.Reversible = true
-		entry.RollbackState = assistantwire.AutonomousRollbackAvailable
+		if cp.TargetKind != switchRollback || cp.AfterDigest != "" {
+			entry.Reversible = true
+			entry.RollbackState = assistantwire.AutonomousRollbackAvailable
+		}
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	doc, err := loadAuditDoc(ctx, st)
-	if err != nil {
-		return assistantwire.AutonomousAuditEntry{}, err
-	}
 	rec := auditRecord{Entry: entry, Rollback: payload}
 	doc.Entries = append([]auditRecord{rec}, doc.Entries...)
 	if len(doc.Entries) > MaxAuditEntries {
@@ -527,6 +541,19 @@ func (e *Engine) Rollback(ctx context.Context, st SettingStore, id assistantwire
 
 func executeRollback(ctx context.Context, p rollbackPayload, h RollbackHooks) (string, error) {
 	switch p.TargetKind {
+	case switchRollback:
+		if h.restoreSwitch == nil || p.AfterDigest == "" || p.Action != "true" && p.Action != "false" {
+			return "", ErrRollbackUnavailable
+		}
+		return "Restored extension switch", h.restoreSwitch.RestoreScopedSwitch(ctx, p.TargetID, p.AfterDigest, p.Action == "true")
+	case rollbackTargetExtensionConfig:
+		if h.restoreExtensionConfig == nil {
+			return "", ErrRollbackUnavailable
+		}
+		if err := h.restoreExtensionConfig.RestoreExtensionConfig(ctx, p.TargetID, p.AfterDigest, p.BeforeRaw, p.AfterRaw); err != nil {
+			return "", err
+		}
+		return "Restored extension configuration", nil
 	case rollbackTargetSettings:
 		return executeSettingsRollback(ctx, p, h)
 	case rollbackTargetRepositoryAdd:
@@ -625,4 +652,50 @@ func invertSettingsDeltas(deltas []settingsFieldDelta) []settingsFieldDelta {
 		}
 	}
 	return out
+}
+
+const rollbackTargetExtensionConfig = "extension_config"
+
+type extensionRestorer interface {
+	RestoreExtensionConfig(context.Context, string, string, json.RawMessage, json.RawMessage) error
+}
+
+func (h RollbackHooks) WithExtensionConfig(provider any) RollbackHooks {
+	h.restoreSwitch, _ = provider.(interface {
+		RestoreScopedSwitch(context.Context, string, string, bool) error
+	})
+	h.restoreExtensionConfig, _ = provider.(extensionRestorer)
+	return h
+}
+
+func NewExtensionConfigRollbackSpec(id, base, revision string, before, after json.RawMessage) *RollbackSpec {
+	if id == "" || base == "" || revision == "" || revision == base || !json.Valid(before) || !json.Valid(after) {
+		return nil
+	}
+	return &RollbackSpec{payload: rollbackPayload{TargetKind: rollbackTargetExtensionConfig, TargetID: id, BaseRevision: base, AfterDigest: revision, BeforeRaw: before, AfterRaw: after}}
+}
+
+// complete attaches the result to the original authorization without creating another decision.
+func (e *Engine) complete(ctx context.Context, st SettingStore, id assistantwire.AutonomousAuditID, in AuditInput) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	doc, err := loadAuditDoc(ctx, st)
+	if err != nil {
+		return err
+	}
+	for i := range doc.Entries {
+		rec := &doc.Entries[i]
+		if rec.Entry.ID != id {
+			continue
+		}
+		rec.Entry.BeforeSummary = clipRunes(oneLine(in.beforeSummary), 240)
+		rec.Entry.AfterSummary = clipRunes(oneLine(in.afterSummary), 240)
+		if in.rollback != nil {
+			rec.Rollback = &in.rollback.payload
+			rec.Entry.Reversible = true
+			rec.Entry.RollbackState = assistantwire.AutonomousRollbackAvailable
+		}
+		return saveAuditDoc(ctx, st, doc)
+	}
+	return ErrRollbackUnavailable
 }

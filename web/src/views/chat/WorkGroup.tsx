@@ -2,7 +2,7 @@
 // intermediate narration and flat action groups, with one rail and one latest-text slot (#10247).
 import { lazy, memo, type ReactNode, type RefObject, Suspense, useContext, useEffect, useMemo, useState } from "react";
 import { childMachineOf, childSessionOf, isChildSessionStep } from "../../lib/child-cards";
-import { useSessionLive } from "../../lib/live";
+import { useSessionLive, useSessionLiveRetry } from "../../lib/live";
 import type { Item } from "../../lib/types";
 import { actionSummary, groupTitle, isThinkingOnlyGroup, thinkingOnlyTitle, nestedLineDefault, togglesLiveOverride, workLineOpen, workLineOpens, isAgentStep, isCollaborationStep, isPlanStep, isRowStep, isWorkflowStep, stepPlan, type AgentStatus, type ToolStep, type WorkGroupNode, type WorkLineStyle, type WorkNode } from "../../lib/work-groups";
 import type { WorkflowCalls } from "../../lib/workflows";
@@ -27,6 +27,7 @@ import { TurnStatusCapsule } from "./TurnStatusCapsule";
 import { TaskCardGroup } from "./TaskCard";
 import { WorkflowCallCard } from "./WorkflowCard";
 import { LiveThinking as LiveThinkingLine } from "./ThinkingCard";
+import { retryWords } from "./running-status-words";
 import { t } from "../../i18n";
 
 // Subagent cards load when their row is drawn, including standalone collaboration rows.
@@ -51,8 +52,6 @@ export interface WorkProps {
   workflowCalls?: WorkflowCalls;
   /** An action group inside the manually opened summary; it shares the outer rail and indentation. */
   nested?: boolean;
-  /** Inline edits belong only to the current action run inside the manually opened trace. */
-  currentRun?: boolean;
   /** Inside an open group: whether its outermost group is live. A call without its result spins while it is, in every
    *  inner group, a finished one too (the run was over, the call may not be); nested groups keep their outer's. */
   rowsLive?: boolean;
@@ -189,7 +188,11 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
   // under a live "Working…" capsule (#20097).
   const thinkingOnly = (p.nested || p.thinkingBlock) && isThinkingOnlyGroup(g);
   const thinkingOnlyHeading = thinkingOnly ? thinkingOnlyTitle() : "";
-  const heading = p.nested && actions?.text ? actions.text : topLiveCapsule && p.liveLabel ? p.liveLabel : thinkingOnlyHeading || groupTitle(g);
+  // In a Persona conversation the dock bar is hidden, so a model retry shows here instead of "Replying…" (#30411).
+  const liveRetry = useSessionLiveRetry(p.mid, p.sid, topLiveCapsule && style === "assistant");
+  const retryHeading = liveRetry ? retryWords(liveRetry) : null;
+  const liveHeading = retryHeading || p.liveLabel;
+  const heading = p.nested && actions?.text ? actions.text : topLiveCapsule && liveHeading ? liveHeading : thinkingOnlyHeading || groupTitle(g);
   const [loading, setLoading] = useState(false);
   // a fetch that failed (the hub restarting, the network): the group says so, and "Retry" runs it again
   const [failed, setFailed] = useState(false);
@@ -198,7 +201,7 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
   const open = workLineOpen({ style, turnLive, remembered, liveOverride }) && opens;
   const rowsLive = p.nested ? Boolean(p.rowsLive) : g.live;
   const foldFailed = p.nested ? Boolean(p.foldFailed) : failed && !loading;
-  const inside = useMemo(() => ({ ...p, nested: true, rowsLive, currentRun: g.live, foldFailed }), [p, rowsLive, g.live, foldFailed]);
+  const inside = useMemo(() => ({ ...p, nested: true, rowsLive, foldFailed }), [p, rowsLive, foldFailed]);
   const toggle = () => {
     const next = !open;
     setOpen(next);
@@ -283,6 +286,7 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
           liveGroup={g}
           meta={loading ? <Spinner size={11} /> : undefined}
           metaDivider
+          metaYields={Boolean(retryHeading)}
           disclosure={disclosure || chevron}
           opens={opens}
           open={open}
@@ -442,7 +446,7 @@ export function WorkNodes({ nodes, p, live, fade, limit, liveAnswerTarget }: { n
         Array.isArray(run) ? (
           <div key={run[0].id} className="flex min-w-0 flex-col">
             {run.map((s) => (
-              <ActionRow key={s.id} step={s} running={live && !s.result} mid={p.mid} sid={p.sid} trace={p.trace} inlineDiff={Boolean(p.nested && p.currentRun && p.rowsLive)} awaitingApproval={awaitingKeys.has(s.id)} />
+              <ActionRow key={s.id} step={s} running={live && !s.result} mid={p.mid} sid={p.sid} trace={p.trace} awaitingApproval={awaitingKeys.has(s.id)} />
             ))}
           </div>
         ) : run.kind === "tasks" ? (

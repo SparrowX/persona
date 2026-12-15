@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -21,9 +23,15 @@ import (
 
 const id = "web-publishing"
 
+// RunChild runs the built-in program the test binary was started as, as personad does for `personad <program>`. In a
+// test the extension manager starts a built-in (web-publishing, and the other default-on standard extensions such as
+// second-opinion and briefing) with os.Executable, the test binary; one it did not run here would be a copy of the
+// package's tests that never reads its stdin, so stopping the manager would wait out the host's StopGrace.
 func RunChild() {
-	if len(os.Args) > 1 && os.Args[1] == id {
-		run, _ := builtinext.LookupProgram(id)
+	if len(os.Args) < 2 {
+		return
+	}
+	if run, ok := builtinext.LookupProgram(os.Args[1]); ok {
 		if err := run(context.Background(), "dev"); err != nil {
 			panic(err)
 		}
@@ -40,9 +48,6 @@ func Check(test *testing.T, err error) {
 
 func Database(test *testing.T) *db.DB {
 	test.Helper()
-	if _, compiled := builtinext.LookupProgram(id); !compiled {
-		test.Skip("web publishing is excluded from this build")
-	}
 	base := os.Getenv(dbtest.Env)
 	if base == "" {
 		test.Skip(dbtest.Env + " not set")
@@ -63,18 +68,23 @@ func Database(test *testing.T) *db.DB {
 
 func Start(test *testing.T, store *db.DB, dir, ca string) (*extmgr.Manager, func()) {
 	test.Helper()
+	return StartPackage(test, store, dir, ca, id, nil)
+}
+
+func StartPackage(test *testing.T, store *db.DB, dir, ca, program string, call func(context.Context, string, json.RawMessage) (json.RawMessage, error)) (*extmgr.Manager, func()) {
+	test.Helper()
 	config := &extmgr.Config{Listen: ":18660", Token: rand.Text(), PublicURL: "http://hub.example:18660"}
 	config.ExtensionMarket.CAFile = ca
 	var off []string
-	for _, program := range builtinext.StandardExtensions(moduleswitch.Set{}) {
-		if program.Module != id {
-			off = append(off, program.Module)
+	for _, compiled := range builtinext.StandardExtensions(moduleswitch.Set{}) {
+		if compiled.Module != program {
+			off = append(off, compiled.Module)
 		}
 	}
 	manager := extmgr.New(extmgr.Options{
 		Dir: dir, Store: store, Config: config, Lang: func() i18n.Lang { return i18n.En },
 		Modules: moduleswitch.Off(off...), BuiltinBootstraps: settings.BuiltinBootstraps(nil),
-		BuiltinModuleAliases: []string{id},
+		BuiltinModuleAliases: []string{program}, Assistant: call, Timezone: time.UTC.String,
 	})
 	ctx, cancel := context.WithCancel(test.Context())
 	done := make(chan error, 1)
@@ -112,7 +122,32 @@ func Ready(test *testing.T, manager *extmgr.Manager) {
 
 func Manager(test *testing.T) *extmgr.Manager {
 	test.Helper()
-	manager, _ := Start(test, Database(test), test.TempDir(), "")
+	store := Database(test)
+	_, compiled := builtinext.LookupProgram(id)
+	var ca string
+	if !compiled {
+		_, file, _, _ := runtime.Caller(0)
+		ca = SignedMarket(test, store, filepath.Join(filepath.Dir(file), "../../../.."), id)
+	}
+	manager, _ := Start(test, store, ShortTempDir(test), ca)
+	if !compiled {
+		Install(test, manager, id, "official")
+	}
 	Ready(test, manager)
 	return manager
+}
+
+// ShortTempDir is a temporary directory short enough for the Unix socket the manager makes under it
+// (<dir>/extensions/web-publishing.sock). sun_path holds 107 bytes on Linux and 103 on macOS; test.TempDir() under the
+// test runner's TMPDIR (/tmp/pst-…/tmp, or /var/folders/…/T/) plus a long test name takes more, and web publishing
+// then never starts.
+func ShortTempDir(test *testing.T) string {
+	test.Helper()
+	if runtime.GOOS == "windows" {
+		return test.TempDir()
+	}
+	dir, err := os.MkdirTemp("/tmp", "wp")
+	Check(test, err)
+	test.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }

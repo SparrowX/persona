@@ -98,7 +98,8 @@ import { requestHome, requestHomeMachine } from "../../lib/child-sessions";
 import type { WaitReason } from "../../lib/state-labels";
 import { waitOf } from "../../lib/todo-wait-reason";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
-import { PHONE, useMedia } from "../../lib/viewport";
+import { useCloseOnBack } from "../../lib/back-close";
+import { NARROW, PHONE, useMedia } from "../../lib/viewport";
 import { projectConversationTaskTray } from "./conversation-task-tray-placements";
 
 /** A card chunk that cannot load gets its own Retry instead of reaching the route's PageBoundary. The stateful card
@@ -625,6 +626,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   const [tray, setTrayNow] = useState<AssistantTray | null>(null);
   const publicPlacements = usePublicUIPlacements();
   const phoneViewport = useMedia(PHONE);
+  const narrow = useMedia(NARROW);
   const trayPlacements = useMemo(
     () => projectConversationTaskTray(publicPlacements, phoneViewport ? "compact" : "regular"),
     [publicPlacements, phoneViewport],
@@ -795,6 +797,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     ? trayPlacements.capsuleOrder.filter((key) => eligible.has(key))
     : [];
   const activeTray = tray && trayAllowed(tray) ? tray : null;
+  useCloseOnBack(Boolean(activeTray) && !inCall, clearTray, narrow);
   const trayPanel = activeTray && (
     <Suspense fallback={<Loading />}>
       <LazyAssistantTray tray={activeTray} id={trayId} label={activeTray === "summary" ? summary?.view.title || labels.summary : labels[activeTray]} count={counts[activeTray]} summary={summary}
@@ -880,7 +883,8 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
       {/* The entries are the dock's old "All" / task capsules (DOCK_CAPSULE), content-wide at the leading edge; the
           open tray is the selected capsule. The scroller pads by a capsule's touch area beyond it (6 px, #24551) and
           takes it back, as the dock's did for the focus ring, so a large font scrolls sideways instead of clipping
-          either. */}
+          either. Those 6 px stand out of this bar: the box over the composer (ChatView's data-chat-dock-above) keeps
+          as much at its bottom, or it scrolls by the difference (#31584); change the two together. */}
       {showCapsuleRow && (
         <div className="flex shrink-0 items-center gap-2">
           <div ref={entriesRow} className="scrollbar-none -my-1.5 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1.5">

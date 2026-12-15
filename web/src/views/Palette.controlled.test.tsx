@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => ({
   contextCommands: vi.fn((..._args: unknown[]): PaletteCommand[] => []),
   useInbox: vi.fn((..._args: unknown[]): unknown => []),
   itemRoute: vi.fn((it: { id: string }) => ({ name: "inbox", id: it.id }) as Route),
-  useNavPages: vi.fn((): { all: PaletteNavPage[] } => ({ all: [] })),
+  useNavPages: vi.fn((): { all: PaletteNavPage[]; prefs?: import("../lib/sidebar-pages").SidebarPrefs; hiddenNavPages?: Set<string> } => ({ all: [] })),
   useScope: vi.fn(() => ({ several: false })),
   filterAgentList: vi.fn((..._args: unknown[]) => {}),
   conversationPage: vi.fn((sid: string) => ({ name: "persona", sid }) as Route),
@@ -412,6 +412,15 @@ describe("Palette with controlled props", () => {
     ...overrides,
   });
 
+  it("keeps an unchosen Core page out of both the default list and typed results", async () => {
+    const pages: PaletteNavPage[] = [...PAGES, { k: "future", label: "Future page", icon: "grid", to: { name: "home" } }];
+    for (const query of ["", "Future page"]) {
+      await mount(controlledBase({ pages, query }));
+      expect(optionByText("Future page")).toBeUndefined();
+      if (!query) expect(optionByText("Shell Settings")).toBeDefined();
+    }
+  });
+
   it("renders controlled jump results and routes session, inbox, place, file, filter, and condition-menu actions with zero default singleton calls", async () => {
     const controlledSaved: PaletteSavedSearches = {
       ...EMPTY_SAVED,
@@ -478,6 +487,23 @@ describe("Palette with controlled props", () => {
     await flush();
     expect(document.body.textContent).toContain(t("palette.agent_conditions"));
 
+    assertNoDefaultSingletonsTouched();
+  });
+
+  it("opens an extension's side panel page beside the page instead of going to it", async () => {
+    const { getPanel, closePanel } = await import("../lib/panel");
+    const props = controlledBase({
+      query: "Reading",
+      sidePanels: [{ extension: "bookshelf", id: "reader", title: "Reading", extension_name: "Bookshelf", manager: "m-home" }],
+    });
+    await mount(props);
+    const row = optionByText(t("extensions-extensionslots.side_panel_place", { title: "Reading" }));
+    expect(row).toBeDefined();
+    act(() => row!.click());
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(props.onNavigate).not.toHaveBeenCalled();
+    expect(getPanel()).toEqual({ kind: "extension", extension: "bookshelf", ui: "reader", manager: "m-home" });
+    act(() => closePanel());
     assertNoDefaultSingletonsTouched();
   });
 
@@ -826,7 +852,16 @@ describe("Palette default compatibility", () => {
     mocks.useStore.mockImplementation((selector: unknown) => (selector as (s: typeof storeState) => unknown)(storeState));
     mocks.useAgentSessions.mockReturnValue([AGENT_SESSION]);
     mocks.useInbox.mockImplementation((selector: unknown) => (selector as (s: { items: InboxItem[] }) => unknown)({ items: INBOX_ITEMS }));
-    mocks.useNavPages.mockReturnValue({ all: [{ k: "settings", label: "Settings", icon: "settings", to: { name: "settings" } }] });
+    mocks.useNavPages.mockReturnValue({
+      all: [
+        { k: "settings", label: "Settings", icon: "settings", to: { name: "settings" } },
+        { k: "review-center", label: "Omitted reviews", icon: "read", to: { name: "review-center" } },
+        { k: "future", label: "Future page", icon: "grid", to: { name: "home" } },
+        { k: "chosen", label: "Chosen page", icon: "grid", to: { name: "home" } },
+      ],
+      prefs: { order: ["future"], shown: [], hidden: ["chosen"] },
+      hiddenNavPages: new Set(["review-center", "chosen"]),
+    });
     mocks.usePalette.mockReturnValue({ open: false, query: "" });
     const onClose = vi.fn();
     const onNewAgent = vi.fn();
@@ -850,6 +885,9 @@ describe("Palette default compatibility", () => {
     expect(mocks.useStore).toHaveBeenCalled();
     expect(mocks.useInbox).toHaveBeenCalled();
     expect(mocks.useNavPages).toHaveBeenCalled();
+    expect(optionByText("Omitted reviews")).toBeDefined();
+    expect(optionByText("Chosen page")).toBeDefined();
+    expect(optionByText("Future page")).toBeUndefined();
     expect(mocks.useSavedSearches).toHaveBeenCalled();
     expect(mocks.useRuntimeSearch).toHaveBeenCalled();
     expect(mocks.usePaletteFiles).toHaveBeenCalled();

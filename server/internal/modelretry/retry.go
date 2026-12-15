@@ -153,6 +153,7 @@ var permanentWords = []string{
 	"invalid_request", "invalid request", "model_not_found", "model not found", "model does not exist",
 	"context length", "context window", "context_length", "prompt is too long", "too many tokens",
 	"usage limit", "usage_limit", "quota_exhausted", "insufficient_quota",
+	"spending_cap_exceeded", "spending cap exceeded",
 	"interrupted by user", "aborted by user", "user aborted", "request was aborted", "cancelled", "canceled",
 	"tool loop", "repeated tool", "user decision required",
 }
@@ -216,7 +217,8 @@ func GatewayOrUpstreamFailure(text string) bool {
 
 // Permanent recognizes explicit evidence that continuation cannot fix.
 func Permanent(text string) bool {
-	return hasStatusCode(text, permanentStatusCodes) || containsMarker(text, assistantwire.AuthErrorWords) || containsMarker(text, permanentWords)
+	return hasStatusCode(text, permanentStatusCodes) || containsMarker(text, assistantwire.AuthErrorWords) ||
+		assistantwire.InlineMediaBudgetErrorText(text) || containsMarker(text, permanentWords)
 }
 
 const MaxDelay = 30 * time.Minute

@@ -8,7 +8,9 @@ import persona.core.contracts.PaseoAgent
 import persona.core.contracts.ProtocolCompatibility
 import persona.core.contracts.Session
 import persona.core.contracts.api.*
+import persona.core.designsystem.LauncherDefaultModelId
 import persona.core.designsystem.UiText
+import persona.core.designsystem.defaultCatalogModel
 import persona.core.designsystem.failureReasonText
 import persona.core.domain.engines.Engines
 import persona.core.domain.models.ModelPanel
@@ -121,6 +123,8 @@ internal data class NewAgentState(
     val pickedTier: PickerTier? = null,
     /** Where a start that keeps the default opens, as the hub says (#17650, [opensAsOrcaChat]); null: where it always did. */
     val defaultOpens: persona.core.contracts.api.DefaultOpens? = null,
+    /** Machine-level default launcher and optional default permission mode from `GET /launchers` (#26541). */
+    val launcherDefault: LauncherDefault? = null,
     val recent: List<AgentRecentDirectory> = emptyList(),
     val browser: AgentDirectories? = null,
     val browsing: Boolean = false,
@@ -250,6 +254,28 @@ internal data class NewAgentState(
     val modelLauncher: String get() = if (following) configuredLauncher?.name.orEmpty() else selection.launcher
     /** [modelLauncher] as this computer lists it; null before its launchers are read or when it lists no such one. */
     val runningLauncher: AgentLauncher? get() = launchers.firstOrNull { it.name == modelLauncher }
+    /**
+     * Effective permission mode when "Launcher default" (`""`) is selected (#26541, #26611).
+     * Reads `default_permission_mode` from the active launcher (falling back to the machine's
+     * default launcher or `default.permission_mode` when following defaults). Null on older hubs.
+     */
+    val resolvedDefaultPermissionMode: String? get() {
+        val active = runningLauncher?.defaultPermissionMode?.trim()?.takeIf { it.isNotEmpty() }
+        if (active != null) return active
+        val configured = if (following) configuredLauncher?.defaultPermissionMode?.trim()?.takeIf { it.isNotEmpty() } else null
+        if (configured != null) return configured
+        val defaultLauncherName = launcherDefault?.provider?.removePrefix("launcher.")?.takeIf { it.isNotEmpty() }
+        val fallbackLauncher: AgentLauncher? = if (following && runningLauncher == null) {
+            defaultLauncherName?.let { name -> launchers.firstOrNull { it.name == name } }
+                ?: launchers.firstOrNull()
+        } else {
+            null
+        }
+        val fallbackLauncherMode = fallbackLauncher?.defaultPermissionMode?.trim()?.takeIf { it.isNotEmpty() }
+        if (fallbackLauncherMode != null) return fallbackLauncherMode
+        val sameAsDefault = runningLauncher == null || defaultLauncherName == null || runningLauncher?.name == defaultLauncherName
+        return if (sameAsDefault) launcherDefault?.permissionMode?.trim()?.takeIf { it.isNotEmpty() } else null
+    }
     /** A separately registered runtime can also call its agent omp. Its advertised catalogue and options belong to it. */
     val ompCli: Boolean get() = runningLauncher?.let {
         it.agentType == "omp" && (it.source in nativeLauncherSources || ProtocolCompatibility.managedProvider(it.source))
@@ -285,12 +311,15 @@ internal data class NewAgentState(
         ?.let { id -> modelList?.models?.firstOrNull { it.id == id } ?: modelList?.models?.firstOrNull { id in it.aliases } }
     fun typedModel(id: String): String? = if (ompStart && canPickModel) ModelPanel.typedModelId(id) else null
     /**
-     * The `model` a start sends: a manual pick omits the default, while a preset's default stays explicit so Model
-     * Settings cannot silently replace it. A model the launcher cannot take is left out and explained by [presetLeftOut].
+     * The `model` a start sends: follow-default (`""`) omits `model`, while any explicitly picked concrete model
+     * (including one marked [AgentModel.isDefault]) sends its concrete ID so Model Settings changes cannot drift it.
+     * The synthetic `"default"` placeholder only goes out when a preset names it or it overrides [configuredModel].
+     * A model the launcher cannot take is left out and explained by [presetLeftOut].
      */
     val sentModel: String? get() {
         val listed = pickedModel ?: return typedModel(model)
-        return listed.id.takeIf { !listed.isDefault || !pickedTier?.model.isNullOrEmpty() }
+        if (listed.id != LauncherDefaultModelId) return listed.id
+        return listed.id.takeIf { !pickedTier?.model.isNullOrEmpty() || (configuredModel.isNotEmpty() && configuredModel != listed.id) }
     }
     /** Model configuration › New Agent's model: what runs with no pick when its launcher is the one that runs. */
     val configuredModel: String get() = follow?.takeIf { configuredLauncher?.name == modelLauncher && (!ompCli || following) }
@@ -299,7 +328,7 @@ internal data class NewAgentState(
     val modelEfforts: List<String>? get() {
         val list = modelList ?: return null
         if (list.effortRule == "none") return emptyList()
-        val running = pickedModel ?: if (configuredModel.isEmpty()) list.models.firstOrNull { it.isDefault }
+        val running = pickedModel ?: if (configuredModel.isEmpty()) list.models.defaultCatalogModel()
             else list.models.firstOrNull { it.id == configuredModel } ?: list.models.firstOrNull { configuredModel in it.aliases }
         if (running == null || running.custom) return null
         return running.selectableEfforts
@@ -321,7 +350,7 @@ internal data class NewAgentState(
         if (explicit.isNotEmpty()) return explicit
         configuredModel.trim().takeIf(String::isNotEmpty)?.let { return it }
         modelList?.localDefault?.model?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
-        modelList?.models?.firstOrNull { it.isDefault }?.id?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        modelList?.models?.defaultCatalogModel()?.id?.trim()?.takeIf { it.isNotEmpty() && it != LauncherDefaultModelId }?.let { return it }
         return runningLauncher?.model?.trim().orEmpty()
     }
     val isOrchestratorActive: Boolean get() =
@@ -392,7 +421,7 @@ private fun NewAgentState.settled(): NewAgentState {
     if (pickedTier != null) return this
     val list = modelList
     val lostOmpOverride = ompCli && !models.loading && models.error == null && !canPickModel
-    if (model.isNotEmpty() && (lostOmpOverride || (list != null && list.models.none { it.id == model } && typedModel(model) == null)))
+    if (model.isNotEmpty() && (lostOmpOverride || (list != null && list.models.none { it.id == model || model in it.aliases } && typedModel(model) == null)))
         next = next.copy(model = "")
     val efforts = next.modelEfforts
     if (efforts != null && next.selection.effort.isNotEmpty() && next.selection.effort !in efforts) {
@@ -543,7 +572,7 @@ internal class NewAgentViewModel(
         hostJob?.cancel()
         hostLists.clear()
         hostCarry = null
-        mutable.update { it.copy(machineId = id, startMachine = machine, selection = AgentDefaults(), launchers = emptyList(), unavailable = emptyList(), defaultOpens = null,
+        mutable.update { it.copy(machineId = id, startMachine = machine, selection = AgentDefaults(), launchers = emptyList(), unavailable = emptyList(), defaultOpens = null, launcherDefault = null,
             tiers = emptyList(), profile = null, pickedTier = null, recent = emptyList(),
             browser = null, browsing = false, loading = true, error = null, models = NewAgentModels(), model = "", pickedSetup = null,
             workspaces = emptyList(), workspace = null, folderBeforeWorkspace = "", providerMode = "", providerEffort = "", orchestrator = null,
@@ -585,6 +614,7 @@ internal class NewAgentViewModel(
                         ?: dirs.path
                     it.copy(loading = false, launchers = launchers, unavailable = listed.unavailable,
                         tiers = listed.tiers, profile = listed.tiersProfile, pickedTier = null, defaultOpens = listed.defaultOpens,
+                        launcherDefault = listed.default,
                         recent = dirs.recent.take(6), modelConfig = config,
                         selection = defaults.copy(cwd = it.space?.cwd ?: prefilledCwd ?: fallbackCwd,
                             launcher = launcher),
@@ -754,16 +784,23 @@ internal class NewAgentViewModel(
         loadModels()
     }
 
-    /** Picks the model for this start; the default entry, or "", is no pick. */
+    /** Picks the model for this start; "" or the synthetic `default` placeholder follows the default, while concrete default models stay pinned. */
     fun pickModel(id: String) {
         val current = state.value
         if (current.locked || !current.canPickModel) return
-        val entry = current.modelList?.models?.firstOrNull { it.id == id }
-        val model = if (entry == null) current.typedModel(id).orEmpty() else entry.id.takeUnless { entry.isDefault }.orEmpty()
+        val entry = id.takeIf(String::isNotEmpty)?.let { target ->
+            current.modelList?.models?.firstOrNull { it.id == target }
+                ?: current.modelList?.models?.firstOrNull { target in it.aliases }
+        }
+        val model = when {
+            entry == null -> current.typedModel(id).orEmpty()
+            entry.id == LauncherDefaultModelId -> ""
+            else -> entry.id
+        }
         val targetModelId = model.ifEmpty {
             current.configuredModel.ifEmpty {
                 current.modelList?.localDefault?.model
-                    ?: current.modelList?.models?.firstOrNull { it.isDefault }?.id
+                    ?: current.modelList?.models?.defaultCatalogModel()?.id?.takeUnless { it == LauncherDefaultModelId }
                     ?: current.runningLauncher?.model.orEmpty()
             }
         }
@@ -862,7 +899,7 @@ internal class NewAgentViewModel(
         val title = current.launchers.firstOrNull { it.name == held.launcher }?.title ?: held.launcher
         mutable.update {
             val listedNow = it.copy(hostLoading = false, launchers = launchers, unavailable = listed.unavailable, tiers = listed.tiers,
-                profile = listed.tiersProfile, defaultOpens = listed.defaultOpens, launchersHost = host,
+                profile = listed.tiersProfile, defaultOpens = listed.defaultOpens, launcherDefault = listed.default, launchersHost = host,
                 hostUnread = false, error = it.error.takeUnless { _ -> it.hostUnread })
             when (fit) {
                 NewAgentHost.Fit.Keep -> listedNow

@@ -11,6 +11,7 @@ import time
 import unittest
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parent.parent / "spec" / "fixtures" / "chat-search" / "cases.json"
@@ -19,7 +20,7 @@ FIXTURE = HERE.parent.parent / "spec" / "fixtures" / "chat-search" / "cases.json
 class AssistantSearchRuleTests(unittest.TestCase):
     def test_index_text_follows_the_shared_rule(self):
         mock = runpy.run_path(str(HERE / "mock_hub.py"))
-        cases = json.loads(FIXTURE.read_text())["cases"]
+        cases = json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]
         self.assertGreater(len(cases), 10)
         for case in cases:
             with self.subTest(case["name"]):
@@ -111,12 +112,7 @@ class AssistantSearchMockTests(unittest.TestCase):
 
     @classmethod
     def stop(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def get(self, path):

@@ -86,7 +86,8 @@ type Service struct {
 	inSpace            map[string]bool
 
 	trans        transcribers
-	meetingModel kb.Model
+	meetingModel recordingwire.Model
+	minutesModel recordingwire.Model
 	kbDir        string
 	kbOff        bool
 	eng          *kb.Engine
@@ -214,6 +215,10 @@ func (s *Service) engine() *kb.Engine {
 	return e
 }
 
+func (s *Service) recordingLookup() recordingwire.RecordingLookup {
+	return kb.RecordingCore(s.engine())
+}
+
 // ---- the Host ----
 
 func (s *Service) Logf(format string, args ...any) {
@@ -302,6 +307,33 @@ func (s *Service) MeetingGlossary(context.Context) []string {
 	return slices.Clone(*s.set.MeetingGlossary)
 }
 
+func TestRecordingHooksFollowWritableReopens(t *testing.T) {
+	f := newFakeHub()
+	s := newCore(t, f)
+	for _, readOnly := range []bool{false, true, false} {
+		f.mu.Lock()
+		f.hello.KB = &KBSettings{ReadOnly: readOnly}
+		f.mu.Unlock()
+		e, err := s.KB(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := writersOf(e)
+		if readOnly {
+			if err := w.AskMinutes(meetingRec); !errors.Is(err, kb.ErrReadOnly) {
+				t.Fatalf("read-only minutes request: %v", err)
+			}
+			if _, off := e.RecordingProvider().(recordingwire.NoProvider); !off || e.MeetingChanged != nil || e.DayRecordingName != nil {
+				t.Fatal("read-only request installed recording hooks")
+			}
+			continue
+		}
+		if e.RecordingProvider() != w || kb.RecordingCore(e).Provider() != w || e.MeetingChanged == nil || e.DayRecordingName == nil {
+			t.Fatal("writable engine and store did not receive the recording hooks")
+		}
+	}
+}
+
 // KB opens the knowledge base once, with the module's callbacks (Hook), as the core's kbOpenLocked does.
 func (s *Service) KB(context.Context) (*kb.Engine, error) {
 	s.mu.Lock()
@@ -330,8 +362,15 @@ func (s *Service) KB(context.Context) (*kb.Engine, error) {
 		return nil, err
 	}
 	e := &kb.Engine{Store: st, Logf: func(string, ...any) {}, TranscriptionReady: s.transcriptionReady,
-		ModelFor: func(string) kb.Model { return s.Model(recordingwire.PurposeMeetingMinutes) }}
-	s.Recordings.Hook(e, kb.RecordingCore(e))
+		ModelFor: func(string) kb.Model {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.minutesModel != nil {
+				return s.minutesModel
+			}
+			return s.meetingModel
+		}}
+	e.HookRecording(s.Recordings.Hook)
 	e.ObserveChanges()
 	s.eng = e
 	return e, nil
@@ -430,7 +469,7 @@ func (s *Service) ActionTodo(_ context.Context, todoID string) string {
 	return ""
 }
 
-func (s *Service) Model(purpose string) kb.Model {
+func (s *Service) MeetingAnswerModel() recordingwire.Model {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.meetingModel

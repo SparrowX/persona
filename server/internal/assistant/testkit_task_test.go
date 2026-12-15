@@ -20,7 +20,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -298,62 +297,6 @@ func toolListed(tools []proto.Tool, name string) bool {
 		}
 	}
 	return false
-}
-
-func discoveredTestService(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	f.devices = []Device{
-		{ID: "box-a", Name: "Workstation A", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
-		{ID: "box-b", Name: "Worker B", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
-	}
-	boxALaunchers := []proto.Launcher{
-		{Name: "claude", Source: "builtin", Agent: "claude"},
-		{Name: "codex", Source: "zshrc", Agent: "codex"},
-		{Name: "cursor", Source: "zshrc", Agent: "cursor", DisplayName: "Cursor"},
-		{Name: "agy", Source: "agy", Agent: "agy", BuiltinCompanion: true, Assistant: true},
-		{Name: "dsh", Source: "dsh", Agent: "dsh"},
-		{Name: "provider-a", Source: "dsh", Agent: "dsh"},
-		{Name: "embedded-rt", Source: "embedded-rt", Agent: "dsh"},
-		{Name: "pi-web", Source: "pi-files", Agent: "pi"},
-		{Name: "pi", Source: "zshrc", Agent: "pi"},
-		{Name: "claude-desktop", Source: proto.SourceClaudeDesktop, Agent: "claude"},
-		{Name: "codex-app", Source: proto.SourceCodexApp, Agent: "codex"},
-		{Name: "work-shell", Source: "zshrc"},
-	}
-	boxBLaunchers := []proto.Launcher{
-		{Name: "claude", Source: "builtin", Agent: "claude"},
-		{Name: "codex", Source: "zshrc", Agent: "codex"},
-		{Name: "pi", Source: "zshrc", Agent: "pi"},
-		{Name: "provider-b", Source: "dsh", Agent: "dsh"},
-	}
-	f.zshrc = map[string][]proto.Launcher{
-		"box-a": boxALaunchers,
-		"box-b": boxBLaunchers,
-	}
-	s := newServiceOn(t, f, &memStore{})
-	s.models().AllowAllDiscovered(false) // exercise production opt-in gate
-	if New(Options{}).models().DiscoveredAllowsAll() {
-		t.Fatal("production Service must enforce discovered opt-in by default")
-	}
-	ctx := context.Background()
-	if err := s.store().PutSetting(ctx, models.LaunchersZshrcKey, f.zshrc); err != nil {
-		t.Fatal(err)
-	}
-	// Add one Persona-managed launcher to verify Core managed entries always stay visible.
-	managed := []models.StoredLauncher{{
-		ManagedLauncher: proto.ManagedLauncher{
-			Name:    "gw-primary",
-			Agent:   "claude",
-			BaseURL: "https://gw.example.com",
-			Model:   "claude-opus-5-5",
-		},
-		Share: models.ShareAll,
-	}}
-	if err := s.store().PutSetting(ctx, models.LaunchersManagedKey, managed); err != nil {
-		t.Fatal(err)
-	}
-	return s, f
 }
 
 // withOptIn is the switched-off list ReadModuleSwitch returns for disabled on a switch that enables nothing.
@@ -680,7 +623,7 @@ func startEstimateTask(t *testing.T, st Store, over map[string]any) (*Service, *
 }
 
 type taskHandoffTestHub struct {
-	*fakeHub
+	Hub
 	info      map[string]proto.NodeInfo
 	infoErr   error
 	infoWait  bool
@@ -689,9 +632,9 @@ type taskHandoffTestHub struct {
 
 func (h *taskHandoffTestHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == "node.info" {
-		h.mu.Lock()
+		h.Hub.(*fakeHub).mu.Lock()
 		h.infoCalls = append(h.infoCalls, p.Device)
-		h.mu.Unlock()
+		h.Hub.(*fakeHub).mu.Unlock()
 		if h.infoWait {
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -701,7 +644,7 @@ func (h *taskHandoffTestHub) DeviceCall(ctx context.Context, p DeviceCall) (json
 		}
 		return json.Marshal(h.info[p.Device])
 	}
-	return h.fakeHub.DeviceCall(ctx, p)
+	return h.Hub.DeviceCall(ctx, p)
 }
 
 func taskHandoffTestExecutable(t *testing.T, prompt string) string {
@@ -720,8 +663,8 @@ func taskHandoffTestExecutable(t *testing.T, prompt string) string {
 
 // nodeInfoAsked is the machines node.info was asked of, in order.
 func (h *taskHandoffTestHub) nodeInfoAsked() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.Hub.(*fakeHub).mu.Lock()
+	defer h.Hub.(*fakeHub).mu.Unlock()
 	return append([]string(nil), h.infoCalls...)
 }
 
@@ -2647,6 +2590,7 @@ type ctxAwareLinkStore struct {
 	rows        []db.TodoRow
 	linked      int
 	failSession string
+	decisions   []db.TodoDecisionRow // what ListTodoDecisions answers
 }
 
 func newCtxAwareLinkStore() *ctxAwareLinkStore {
@@ -2678,7 +2622,7 @@ func (st *ctxAwareLinkStore) ListTodoSources(context.Context) (map[string]db.Tod
 }
 
 func (st *ctxAwareLinkStore) ListTodoDecisions(context.Context, string, bool) ([]db.TodoDecisionRow, error) {
-	return nil, nil
+	return append([]db.TodoDecisionRow(nil), st.decisions...), nil
 }
 
 func (st *ctxAwareLinkStore) CreateTodo(_ context.Context, t db.TodoRow) error {
@@ -2734,7 +2678,7 @@ func shortTaskStartReconcile(t *testing.T) {
 // successorGateHub holds session.start at a gate, outside the fake's own lock, the way a node that is still building
 // the session holds its answer; fail answers that many of the held starts with an error once the gate opens.
 type successorGateHub struct {
-	*fakeHub
+	Hub
 	arrived  chan struct{}
 	gate     chan struct{}
 	mu       sync.Mutex
@@ -2759,7 +2703,7 @@ func (h *successorGateHub) DeviceCall(ctx context.Context, p DeviceCall) (json.R
 			return nil, errors.New("the node could not start the agent")
 		}
 	}
-	return h.fakeHub.DeviceCall(ctx, p)
+	return h.Hub.DeviceCall(ctx, p)
 }
 
 // stoppedTaskOnGate is newQuietService with h as the service's hub from the start, and a task whose only agent has
@@ -2778,7 +2722,7 @@ func stoppedTaskOnGate(t *testing.T) (*Service, *successorGateHub, Todo) {
 	// No fake model server: its listener would never count as durably blocked in the test's bubble, and nothing here
 	// asks a model.
 	f.ownModels = true
-	h := &successorGateHub{fakeHub: f, arrived: make(chan struct{}, 4), gate: make(chan struct{})}
+	h := &successorGateHub{Hub: f, arrived: make(chan struct{}, 4), gate: make(chan struct{})}
 	s := withSettings(t, f, New(Options{Hub: h, Logf: testLogf(t)}))
 	t.Cleanup(s.stopQuietTimers)
 	shortSupervise(t, s)

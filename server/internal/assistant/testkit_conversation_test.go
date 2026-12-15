@@ -1477,6 +1477,98 @@ func planArgsWithOverrides(t *testing.T, overrides map[string]any) json.RawMessa
 	return raw
 }
 
+// storeOver is a Store with some methods replaced, the shared type of the tests' failing, held or watched stores (each
+// type that embeds Store costs the test binary a compiled wrapper per method): a func field set runs instead of the
+// method of its name, and passes through by calling the store itself; a nil one runs the Store's own.
+type storeOver struct {
+	Store
+	setting    func(ctx context.Context, key string, out any) (bool, error)
+	putSetting func(ctx context.Context, key string, v any) error
+	appendFeed func(ctx context.Context, row db.FeedRow) error
+}
+
+func (o *storeOver) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if o.setting != nil {
+		return o.setting(ctx, key, out)
+	}
+	return o.Store.Setting(ctx, key, out)
+}
+func (o *storeOver) PutSetting(ctx context.Context, key string, v any) error {
+	if o.putSetting != nil {
+		return o.putSetting(ctx, key, v)
+	}
+	return o.Store.PutSetting(ctx, key, v)
+}
+func (o *storeOver) AppendFeed(ctx context.Context, row db.FeedRow) error {
+	if o.appendFeed != nil {
+		return o.appendFeed(ctx, row)
+	}
+	return o.Store.AppendFeed(ctx, row)
+}
+
+// devicesOver is a Devices whose CallNode a test replaces, as storeOver is for a Store: a nil callNode runs its own.
+type devicesOver struct {
+	Devices
+	callNode func(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error)
+}
+
+func (o *devicesOver) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
+	if o.callNode != nil {
+		return o.callNode(ctx, id, method, params)
+	}
+	return o.Devices.CallNode(ctx, id, method, params)
+}
+
+// hubOver is a Hub with some methods replaced, as storeOver is for a Store: the shared type of the tests' failing, held
+// or watched hubs. A func field set runs instead of the method of its name; a nil one runs the Hub's own.
+type hubOver struct {
+	Hub
+	hello         func(ctx context.Context) (Hello, error)
+	deviceCall    func(ctx context.Context, p DeviceCall) (json.RawMessage, error)
+	appCall       func(ctx context.Context, p AppCall) (json.RawMessage, error)
+	notifyRequest func(ctx context.Context, p NotifyRequest) (NotifyResult, error)
+	broadcast     func(ctx context.Context, b Broadcast)
+	tell          func(event string, params any) error
+}
+
+func (o *hubOver) Hello(ctx context.Context) (Hello, error) {
+	if o.hello != nil {
+		return o.hello(ctx)
+	}
+	return o.Hub.Hello(ctx)
+}
+func (o *hubOver) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	if o.deviceCall != nil {
+		return o.deviceCall(ctx, p)
+	}
+	return o.Hub.DeviceCall(ctx, p)
+}
+func (o *hubOver) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
+	if o.appCall != nil {
+		return o.appCall(ctx, p)
+	}
+	return o.Hub.AppCall(ctx, p)
+}
+func (o *hubOver) NotifyRequest(ctx context.Context, p NotifyRequest) (NotifyResult, error) {
+	if o.notifyRequest != nil {
+		return o.notifyRequest(ctx, p)
+	}
+	return o.Hub.NotifyRequest(ctx, p)
+}
+func (o *hubOver) Broadcast(ctx context.Context, b Broadcast) {
+	if o.broadcast == nil {
+		o.Hub.Broadcast(ctx, b)
+		return
+	}
+	o.broadcast(ctx, b)
+}
+func (o *hubOver) Tell(event string, params any) error {
+	if o.tell != nil {
+		return o.tell(event, params)
+	}
+	return o.Hub.Tell(event, params)
+}
+
 type switchGateMemStore struct {
 	Store
 	logicalSwitchStore
@@ -2759,4 +2851,9 @@ type styleNodes struct {
 
 func (d *styleNodes) NodeAnnounced(_, capability string) bool {
 	return !d.old.Load() && capability == nodeproto.AssistantStyleInstructions
+}
+
+// leadID is one of the synthetic conversation IDs used by the approval test.
+func leadID(i int) string {
+	return fmt.Sprintf("%08d-0000-4000-8000-%012d", i+1, i+1)
 }

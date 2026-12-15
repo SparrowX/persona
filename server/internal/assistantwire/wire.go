@@ -194,6 +194,11 @@ type Placement struct {
 	TaskExecutionLegacyFallback *bool `json:"task_execution_legacy_fallback,omitempty"`
 	// NodeUpdateHandoffGraceSeconds bounds natural-idle update waits before new headless turns are refused (default 60).
 	NodeUpdateHandoffGraceSeconds *int `json:"node_update_handoff_grace_seconds,omitempty"`
+	// InfoTagExitTimeoutSeconds bounds the synchronous info.tag classification of text on its way out (a push, a
+	// send, a card), in seconds. Nil keeps the built-in default (3). The short-budget threshold is 10s of remaining
+	// deadline: the default stays under it, so a deadline is a best-effort timeout_fallback exempt from failure and
+	// circuit accounting; raising the budget to around or above 10s moves timeouts onto the normal failure ledger.
+	InfoTagExitTimeoutSeconds *int `json:"info_tag_exit_timeout_seconds,omitempty"`
 	// ClosedWorktreeTTLHours is manager.json's assistant.closed_worktree_ttl_hours (#23208): a closed task's own
 	// worktree is reclaimed this many hours after the task closed, when nothing in it would be lost. Nil or zero is off.
 	ClosedWorktreeTTLHours *int `json:"closed_worktree_ttl_hours,omitempty"`
@@ -201,6 +206,10 @@ type Placement struct {
 	// manager.json ("assistant_rewind_enabled": false). Default is enabled (false); never disables read-only viewing
 	// of already saved historical branches (#18238).
 	AssistantRewindOff bool `json:"assistant_rewind_off,omitempty"`
+	// AutoMemoryOff: manager.json's "assistant.auto_memory" is false. The assistant's instructions say not to write
+	// memory, and the conversations in its own directory start without the shared memory (proto.AssistantLark
+	// carries it to the nodes). Default (false) keeps the memory.
+	AutoMemoryOff bool `json:"auto_memory_off,omitempty"`
 }
 
 // DeviceCall is device.call's params. Device is a machine id, or DeviceAll for DeviceDevicesList and fleet-wide DeviceInteractionsList.

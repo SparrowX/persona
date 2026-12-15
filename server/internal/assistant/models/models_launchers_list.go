@@ -253,7 +253,7 @@ func (c *Component) launcherViewsFrom(ctx context.Context, zshrc []ZshrcLauncher
 			// agy on remote agents runs only in a terminal pane; the node refuses model requests through it. ModelRun: the
 			// node answers model.run for this runtime launcher with its own CLI, an external agy companion on its own agy
 			// sign-in too (#28936).
-			if modelRunSourceSupported(l.Source, agent, l.BuiltinCompanion || l.ModelRun) && !l.RemoteAgent && !slices.Contains(v.ModelRunMachines, m.MachineID) {
+			if modelRunLauncherSupported(l) && !slices.Contains(v.ModelRunMachines, m.MachineID) {
 				v.ModelRunMachines = append(v.ModelRunMachines, m.MachineID)
 			}
 			if l.Assistant && !slices.Contains(v.assistantMachines, m.MachineID) {
@@ -696,6 +696,11 @@ func (c *Component) ResolveLauncherModel(ctx context.Context, machine, launcher,
 		return norm, true
 	}
 	if c.isCustomModel(ctx, machine, launcher, model) {
+		return model, true
+	}
+	// Keep the logical base until the caller supplies the requested effort.
+	rows := c.cachedLauncherModelRows(ctx, machine, launcher)
+	if match := proto.ResolveCatalogModelEffort(rows, model, "", proto.CatalogResolveOptions{AllowDefaultEffort: true, AllowAliasMatch: true}); match.Matched {
 		return model, true
 	}
 	return "", false

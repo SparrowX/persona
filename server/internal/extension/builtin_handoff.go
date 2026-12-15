@@ -30,9 +30,22 @@ func builtinOrigin(id string) string { return "builtin:" + id }
 // VerifiedBuiltinPredecessor identifies an installed package that may retain the
 // compiled provider's stored references across the handoff.
 func (row Record) VerifiedBuiltinPredecessor() bool {
+	return row.BuiltinPredecessor && row.hasOfficialMarketKey()
+}
+
+// Stored provenance alone cannot authorize a new handoff. The host also
+// checks the identity and signature of the market before superseding a package.
+func (row Record) hasOfficialMarketKey() bool {
 	market := FromMarket(row.Origin)
-	return row.Source == SourceInstalled && row.BuiltinPredecessor && market != "" && row.Origin == "market:"+market+"/"+row.ID &&
+	return row.Source == SourceInstalled && market != "" && row.Origin == MarketOrigin(market, row.ID) &&
 		row.MarketKey != "" && (row.MarketKey == Official.SigningKey || slices.Contains(Official.PreviousSigningKeys, row.MarketKey))
+}
+
+// Only the installed program can serve a fresh alias. An attached process
+// cannot prove that it is the binary from the signed package.
+func (row Record) freshPackage() bool {
+	return row.Source == SourceInstalled && !row.BuiltinPredecessor && row.Remote == nil &&
+		row.ID == row.StorageKey() && !row.InstalledAt.IsZero()
 }
 
 // Check the private verification result at commit too. A raw package cannot
@@ -61,17 +74,30 @@ func (r *Registry) guardHandoff(ctx context.Context, old *Extension, row *Record
 	if err != nil {
 		return err
 	}
-	want := old.Record
+	// A first signed successor can also replace a built-in serving a
+	// retained package. Pin the actual row and its revision in that case.
+	want := old.Record.settingsRow()
 	for _, saved := range rows {
 		if saved.StorageKey() != want.StorageKey() {
 			continue
 		}
-		if saved.Source != want.Source || saved.ID != want.ID ||
-			(want.Source == SourceInstalled && (saved.Version != want.Version || saved.MarketKey != want.MarketKey || saved.Origin != want.Origin || !saved.VerifiedBuiltinPredecessor())) {
+		if saved.Source != want.Source || saved.ID != want.ID {
 			return ErrIdentity
 		}
-		if want.Source == SourceInstalled && (saved.GrantedDigest != want.GrantedDigest || !reflect.DeepEqual(saved.Granted, want.Granted)) {
-			return ErrSettingsMoved
+		if want.Source == SourceInstalled {
+			if saved.Version != want.Version || saved.MarketKey != want.MarketKey || saved.Origin != want.Origin {
+				return ErrIdentity
+			}
+			if old.Record.SupersedesPackage() {
+				if saved.BuiltinPredecessor || !saved.hasOfficialMarketKey() || !saved.UpdatedAt.Equal(want.UpdatedAt) {
+					return ErrSettingsMoved
+				}
+			} else if !saved.VerifiedBuiltinPredecessor() {
+				return ErrIdentity
+			}
+			if saved.GrantedDigest != want.GrantedDigest || !reflect.DeepEqual(saved.Granted, want.Granted) {
+				return ErrSettingsMoved
+			}
 		}
 		if !sameJSON(compactConfig(saved.Config), compactConfig(want.Config)) || saved.Enabled != want.Enabled ||
 			!slices.Equal(saved.DisabledContributions, want.DisabledContributions) || !slices.Equal(saved.PackOff, want.PackOff) {
@@ -91,16 +117,21 @@ func (r *Registry) guardHandoff(ctx context.Context, old *Extension, row *Record
 	return nil
 }
 
+// Keep the identity error contract for older callers while explaining why
+// a recorded handoff has no rollback target on this build.
+var ErrNoBuiltinRollback = messageOfKind(ErrIdentity, "extension-identity.no_builtin_rollback")
+
 // rollbackBuiltin restores the compiled code, schema, default grants and
 // translations. It writes the current owner settings into the same slot without
 // deleting the sealed credentials, installation storage or files.
 func (r *Registry) rollbackBuiltin(ctx context.Context, old *Extension, actor string, unlock func()) (*Extension, error) {
 	id := old.Record.ID
-	r.mu.Lock()
-	back := snapshotExtension(r.yielded[id])
-	r.mu.Unlock()
-	if back == nil || !old.Record.VerifiedBuiltinPredecessor() {
+	if !old.Record.VerifiedBuiltinPredecessor() {
 		return nil, ErrIdentity
+	}
+	back := r.yieldedSnapshot(id)
+	if back == nil {
+		return nil, ErrNoBuiltinRollback
 	}
 	if old.Record.Enabled {
 		if err := r.canEnable(ctx, back.Record, back.Full); err != nil {

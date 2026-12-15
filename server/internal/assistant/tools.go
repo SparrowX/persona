@@ -24,16 +24,19 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
 	"github.com/nwverse/persona/server/internal/assistant/duphints"
+	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
+	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
+	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -52,6 +55,7 @@ import (
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/toolfold"
 	"github.com/nwverse/persona/server/internal/toolschema"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Tools only the assistant (the "Chat" tab's headless Claude) gets: asking on the phone (headless claude has no
@@ -61,13 +65,8 @@ import (
 // interaction queue and inbox call those apps' data methods (tools_apps.go); one that is still an app's to run goes to
 // that app (AppTool).
 
-// toolNames are the tools only assistant conversations get; their descriptions and schemas are in prompts/mcp
-// (docs/assistant/prompts.md). The literal takes no new name: the archguard central list assistant_tool_names freezes
-// it (server/internal/archguard/central_lists_assistant_test.go, testdata/central_lists/assistant_tool_names.txt). A
-// new assistant tool goes to its module's mcp_tools (declared in the module's module.json and served with
-// modapi.Host.AddMCPTool, or listed through the module's provider seam as knowledgeuihost.Tools does for the
-// knowledge-history module's kb_history_* tools) or to an extension's contributes.mcp_tools
-// (docs/architecture/core-and-modules.md "Slots").
+// archguard freezes toolNames. New tools belong in a module's mcp_tools
+// or an extension's contributes.mcp_tools (docs/architecture/core-and-modules.md "Slots").
 var toolNames = []string{"resource_status", "ask_user", "ask_user_withdraw", "notify_user", "supervision_finish", "schedule_followup", "schedule_routine", "schedule_state_set", "schedule_run_quiet", "delete_routine", "list_followups",
 	"cancel_followup", "list_places", "save_place", "machines_list", "machine_redeploy", "agents_list", "agent_read", "agent_send", "agent_modes", "agent_switch", "agents_switch", "agent_interrupt", "agent_start", "agent_supervise", "agent_transfer", "agent_archive", "agent_unarchive", "agent_autoname", "agent_autoname_receipt", "interaction_answer", "ask_escalate", "inbox_suggest", "inbox_draft",
 	"inbox_folders", "inbox_move", "inbox_post", "inbox_replay", "message_send", "kb_search", "kb_list", "kb_get", "kb_update", "persona_settings", "secret_run", "skill_import",
@@ -97,9 +96,9 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 			}
 		}
 	}
-	// The knowledge-history module's four kb_history_* tools are declared in its module.json mcp_tools and listed
-	// through its provider seam (knowledgeuihost.Tools, knowledge/knowledge_ui.go): static per build and switch, so
-	// discovery before the layer is built lists them exactly as the switch says.
+	// The history importer's tools are listed while its module is in the build and switched on. The importer's own
+	// readiness is not a listing gate: a module that is on but not started yet still owns these names, and a call
+	// before it starts answers its own module-state refusal.
 	tools = append(tools, toolsNamed(knowledgeuihost.Tools(s.moduleSwitch))...)
 	// A bare Service has no settings store and is used by registry tests. With no
 	// store the opt-in is false; do not call the nil store function just to hide it.
@@ -165,6 +164,12 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 		return s.resourceTool(ctx, call.MachineID, call.SessionID, call.Name, args)
 	case "persona_settings":
 		return s.toolPersonaSettings(ctx, call, args) // settings_tool.go
+	case exttools.DiscoverTool:
+		if !s.extensionDiscoveryCaller(ctx, call.MachineID, call.SessionID) || s.callerRestrictions(ctx, s.canonical(call.MachineID), call.SessionID) != (callerRestrictions{}) {
+			return exttools.NotOfferedResult(call.Name)
+		}
+		reader, _ := s.ext.(exttools.TaskOfferReader)
+		return exttools.Discover(i18n.With(ctx, s.lang(ctx)), reader, args)
 	case externalSourcesReadTool, externalSourcesWriteTool:
 		return s.externalSources().RunSourceTool(ctx, call, args)
 	case watchSourceTool:
@@ -235,11 +240,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", errors.New("this space doesn't write the knowledge base: what is said here stays in its conversations and memory")
 		}
 	}
-	// The knowledge-history module's four tools are declared in its module.json mcp_tools and routed through its
-	// provider seam (knowledge/knowledge_ui.go); the NoKBWrite guard above still refuses the three writes first. When
-	// the module is built out or switched off, Tools is empty and the name falls through to the unknown-tool error.
+	// The NoKBWrite guard above still refuses the three writes first.
 	if slices.Contains(knowledgeuihost.Tools(s.moduleSwitch), name) {
-		return s.knowledge.HistoryTool(ctx, name, args) // the knowledge-history module (knowledge/knowledge_ui.go)
+		return s.knowledge.HistoryTool(ctx, name, args)
 	}
 	switch name {
 	case "decision_record", "decisions_query":
@@ -388,7 +391,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		// its copies alike.
 		space, spaceKnown := s.selfSpace(ctx, self)
 		if !spaceKnown && self != "" {
-			spaceKnown = s.isMain(ctx, self) || s.isLeader(ctx, self) // the assistant's own, even before its machine lists it
+			seat, _ := s.activeSupervisor(ctx, self)
+			spaceKnown = s.isMain(ctx, self) || seat.IsDirection()
 		}
 		if s.exitPolicy(ctx, a.Title+"\n"+a.Body, self, space).Redact {
 			a.Title, a.Body = s.redactedNotice(ctx, s.lang(ctx), space)
@@ -935,8 +939,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		params["steer"] = true // agent_send interjections steer a running turn mid-turn instead of waiting in a local queue
 		params["message_source"] = prompts.SentSource(self, text)
 		if me, ok := s.session(ctx, machine, self); ok {
-			// who wrote it: an outside Claude's inbox and the card of a message it holds name them (#25790, #25941)
-			params["relay_from"], params["relay_from_session"], params["relay_from_runtime"] = agentLabel(me), self, models.KindName(me.Agent)
+			// who wrote it: an outside Claude's inbox and the card of a message it holds name them (#25790, #25941, #16407)
+			params["relay_from"], params["relay_from_machine"], params["relay_from_session"], params["relay_from_runtime"] = agentLabel(me), cmp.Or(machine, me.MachineID), self, models.KindName(me.Agent)
 		}
 		inputID := ""
 		switch {
@@ -1112,6 +1116,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			// SecretEnv: environment variables the Agent gets from secret providers, by reference, after the user
 			// approves on the phone (secret_handoff.go).
 			SecretEnv map[string]string `json:"secret_env"`
+			// RolePipeline: start this Agent as the first stage of a collaboration-role pipeline. The Agent's first
+			// prompt is that stage's prompt; the durable document is written once the Agent is linked.
+			RolePipeline *assistantwire.RolePipelinePlanSpec `json:"role_pipeline"`
 		}
 		if err := checkSecretEnvArg(args); err != nil {
 			return "", fmt.Errorf("%w; no agent was started", err)
@@ -1137,6 +1144,18 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", fmt.Errorf("%w; no agent was started", models.CheckStartHostName(a.Host))
 		}
 		a.Pool = strings.TrimSpace(a.Pool)
+		var rolePipeline *assistantwire.RolePipelineStartRequest
+		if a.RolePipeline != nil && a.RolePipeline.Enabled && s.rolePipelineOn(ctx) {
+			in, enabled := rolePipelineStartRequest(a.RolePipeline, s.collaborationRoles(ctx))
+			if enabled {
+				preview, err := normalizeRolePipeline("agent-start", a.Prompt, in, maxReworkRoundsOf(s.settings(ctx)), time.Now(), s.collaborationRoles(ctx))
+				if err != nil {
+					return "", fmt.Errorf("the role pipeline is not valid; no agent was started: %w", err)
+				}
+				a.Prompt = preview.Stages[0].Prompt
+				rolePipeline = &in
+			}
+		}
 		origin := s.callerOrigin(ctx, self)
 		intent := PlanTask{Prompt: a.Prompt, DistinctFrom: a.DistinctFrom}
 		if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -1178,9 +1197,6 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		dispatch := PlanTask{Cwd: a.Cwd, Machine: a.Machine, Workspace: a.Workspace}
 		if err := s.normalizeDispatchWorkspace(ctx, machine, self, &dispatch); err != nil {
 			return "", fmt.Errorf("%w; no agent was started", err)
-		}
-		if dispatch.spaceWorkspace() && a.Machine != "" && s.canonical(a.Machine) != s.canonical(dispatch.Machine) {
-			return "", i18n.Err("assistant-tasks_workspace.space_host_required")
 		}
 		if a.Machine == "" || dispatch.spaceWorkspace() {
 			a.Machine = dispatch.Machine
@@ -1295,7 +1311,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			dispatch.Workspace.Space == callerSpace && s.canonical(am.ID) == s.canonical(dispatch.Machine) &&
 			s.canonical(am.ID) == s.canonical(machine) && s.verifiedOwnerRequestTurn(ctx, machine, self)
 		if !internalSpaceStart {
-			if ok, outcome, err := s.confirmOutbound(ctx, machine, self, name, a.Prompt, where+"\n\n"+a.Prompt, withoutSecretEnv(args)); err != nil {
+			target := ""
+			if dispatch.scratchWorkspace() && am.ID == machine && callerSpace == "" && identity.SpaceAt(a.Cwd) == "" {
+				target = machine
+			}
+			if ok, outcome, err := s.confirmOutboundTo(ctx, machine, self, target, "", false, name, a.Prompt, where+"\n\n"+a.Prompt, withoutSecretEnv(args)); err != nil {
 				return "", err
 			} else if !ok {
 				return outboundNotDone(outcome, "The user declined on the phone: no agent was started.", "no agent was started"), nil
@@ -1605,6 +1625,17 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		closedDuringStart, linkErr := s.linkStartedAgentTask(ctx, task, am, a.Cwd, res.Session.SessionID, cmp.Or(res.Session.Agent, fit.Snapshot), startRun)
 		warning := agentStartTaskWarning(closedDuringStart, linkErr)
 		note += dispatchcap.EchoLaunchPermission(params, resolved.Capability, resolved.LegacyMode)
+		if rolePipeline != nil && linkErr == nil {
+			// The Agent already runs on the first stage's prompt (a.Prompt above), so write the document without
+			// sending it again and bind this session to Stage 0. Every later receipt advances the same production
+			// dispatch path.
+			if saved, perr := s.createRolePipelineDocument(ctx, task, *rolePipeline, time.Now()); perr != nil {
+				warning += " The role pipeline was not recorded: " + clip(oneLine(perr.Error()), 160) + "."
+			} else if saved != nil && len(saved.Stages) > 0 {
+				st := saved.Stages[0]
+				s.bindRoleStageSession(ctx, task.ID, 0, am.ID, res.Session.SessionID, cmp.Or(res.Session.Agent, fit.Snapshot), st.Model, a.Cwd, st.ReadOnly, st.Worktree, time.Now())
+			}
+		}
 		return finish(fmt.Sprintf("Started on %s in %s: session %s, a task of this conversation (its card is in the conversation; "+
 			"%s).%s", am.Name, a.Cwd, res.Session.SessionID, told, note) + warning + dups), nil
 	}
@@ -1945,6 +1976,15 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 		ToolName: "ask_user", ToolInput: args, ContextView: a.ContextView, DecisionClass: askUserDecisionClass(a.WhyOwner, a.OwnerAction),
 		CreatedAt: now.UTC(), ExpiresAt: expires.UTC(),
 	}
+	// An explicit todo_id is validated, not silently dropped: it must name an open task this session may act on.
+	// When omitted, askround falls back to the session's active task. A rejected id errors before any card is sent.
+	if explicit := strings.TrimSpace(a.TodoID); explicit != "" {
+		todoID, ok := s.bindExplicitAskTodo(ctx, machine, sessionID, explicit)
+		if !ok {
+			return "", fmt.Errorf("ask_user todo_id %q does not name an open task this session can bind to", explicit)
+		}
+		ix.TodoID = wireids.TodoID(todoID)
+	}
 	if len(a.Questions) > 0 {
 		a.Questions[0].Body = decisionbrief.WithAskUserContext(s.lang(ctx), a.Questions[0].Body, args)
 	}
@@ -1960,6 +2000,10 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	}
 	keepAskDecision(&ix, da, deadline)
 	markRecommended(s.lang(ctx), s.location(ctx), ix.Questions, deadline)
+	// An owner-facing linked card is the task's owner wait; internal execution questions are the supervisor's own.
+	if ix.TodoID != "" && a.DecisionScope != "internal" && len(a.Questions) > 0 {
+		s.registerAskUserOwnerWait(ctx, string(ix.TodoID), ix.ID, a.Questions[0].Question)
+	}
 	if questionOwnerSource(ix) != "" {
 		if err := s.promoteSupervision(sessionID); err != nil {
 			return "", err
@@ -2182,6 +2226,10 @@ func (s *Service) Action(ctx context.Context, a Action) (ActionResult, error) {
 	if err := s.ledgerCardDecisions(ctx, q.ix, r, "resolved"); err != nil {
 		return ActionResult{}, err
 	}
+	// Manager-owned ask_user cards answered through Action (the phone bridge and direct action calls) also record the
+	// task decision and clear/wake the task's owner wait; the entries ledger above is recorded strictly here, so only
+	// the todo-decision half runs. The fleet resolve path calls cardDecisions from InteractionResolved.
+	s.recordCardTodoDecisions(ctx, q.ix, r, "resolved")
 	if !r.Cancel {
 		s.ownerHeard(q.ix.SessionID) // the owner's answer is their word in that conversation (ownerHeard)
 	}
@@ -2251,6 +2299,9 @@ func (s *Service) machineIDs(ctx context.Context) string {
 // agentCallerSpace uses the calling conversation on its own machine. Calls without
 // a snapshot use only the node-attested launch directory, if available.
 func (s *Service) agentCallerSpace(ctx context.Context, machine, self string) string {
+	if seat, _ := s.activeSupervisor(ctx, self); seat.IsSpace() {
+		return seat.Space
+	}
 	if self != "" && machine != "" {
 		if c, ok := s.callerSpaceSession(ctx, machine, self); ok {
 			return runSpace(c) // a space's subdirectories count for the tools' access boundary
@@ -2402,10 +2453,11 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 	}
 	scope := strings.ToLower(strings.TrimSpace(scopeArg))
 	if scope == "" {
+		seat, _ := s.spaceSupervisorOf(ctx, callerSpace)
 		switch {
 		case self == "" || s.isMain(ctx, self):
 			scope = "all"
-		case callerSpace != "" && s.isLeader(ctx, self):
+		case callerSpace != "" && seat.ID == self:
 			scope = "space"
 		case callerSpace != "":
 			scope = "default_space"
@@ -2485,7 +2537,7 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 	if machine != "" {
 		want, wanted = s.machineByName(ctx, machine)
 	}
-	callerIsLead := self != "" && s.isLeader(ctx, self)
+	callerIsLead := callerSpace != "" && self != "" && !s.isMain(ctx, self) && s.canGovern(ctx, self, supervisionstore.NewTarget(callerSpace, "", ""))
 	for _, m := range s.devices(ctx) {
 		if machine != "" && (!wanted || want.ID != m.ID) {
 			continue
@@ -2709,7 +2761,7 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 		if c.Loop != nil {
 			b.WriteString(" · /loop")
 		}
-		if n := len(c.Background); n > 0 {
+		if n := c.BlockingBackgroundCount(); n > 0 {
 			fmt.Fprintf(&b, " · 后台任务 %d", n)
 		}
 		if state == "done" {
@@ -3029,6 +3081,17 @@ func parseAskUserArgs(args json.RawMessage, now time.Time) (a askUserCall, da as
 	}
 	if a.DecisionScope == "internal" && (a.WhyOwner != "" || a.OwnerAction != "") {
 		return a, da, deadline, errors.New("an owner reason or personal action cannot be labelled internal")
+	}
+	// grants_execute only unlocks a read-only task's writable continuation; the component owns the safety rule that it
+	// must not launder a spending/personal/outward/irreversible or internal owner gate.
+	for qi := range a.Questions {
+		for _, o := range a.Questions[qi].Options {
+			if o.GrantsExecute {
+				if reason := ownerwait.GrantRejection(a.OwnerAction, a.WhyOwner, a.DecisionScope); reason != "" {
+					return a, da, deadline, errors.New(reason)
+				}
+			}
+		}
 	}
 	if !deadline.At.IsZero() && deadline.Reversible && (a.OwnerAction != "" || a.WhyOwner == whyVisible || a.WhyOwner == whyIrreversible) {
 		return a, da, deadline, errors.New("personal actions, outward writes, spending and irreversible decisions cannot take a default")

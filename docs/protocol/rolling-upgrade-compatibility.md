@@ -1,77 +1,114 @@
-# 滚动升级双向兼容清单（#6223）
+# Bidirectional rolling-upgrade compatibility checklist (the previous tracker's #6223)
 
-> 实现与本地隔离验证清单。基线为 `39a706a338`；改名提交为 `5969be6293`。验收范围为服务端、脚本、网页及 Android 协议／逻辑；原生系统升级边界另由 #6152／#6192 验证。本清单不授权部署、上传或恢复发布循环。
+> Checklist for the implementation and its isolated local verification. The baseline is `39a706a338`; the rename commit is `5969be6293`. Acceptance covers the server, scripts, web and Android protocols/logic; the native system-upgrade boundary is verified separately by the previous tracker's #6152 and the previous tracker's #6192. This checklist does not authorize deployment, uploads, or resuming a release loop.
 
 ## Client protocol 2 (#30273)
 
 `client_protocol = 2` means the client no longer depends on the legacy `todos_v2`, `integrations_v2` or
 `settings_v2` wire fields. It handles runtime admission refusals and asks for confirmation before a Hub upgrade
-that would disconnect clients. Web, Android, HarmonyOS, iOS and native macOS have completed this work. Web,
-Android and HarmonyOS now advertise protocol 2; the two Apple clients roll out the declaration separately.
+that would disconnect clients. Web, Android, HarmonyOS, iOS and native macOS all advertise protocol 2.
+The Apple declarations are in [RequestClientMetadata.swift](../../apple/Shared/RequestClientMetadata.swift)
+and [HubCompatibility.swift](../../apple/Mac/Sources/PersonaMacKit/HubCompatibility.swift).
 
 `min_hub_protocol = 1` keeps these clients compatible with an N-1 Hub. The Hub still advertises `Protocol = 1`
 and leaves `MinClientProtocol = 0`, so older clients remain admitted. Raising `MinClientProtocol` to `2` and
 removing the legacy server fields require a separate cutover after real upgrade checks on all five clients.
+
+## Retirement checks
+
+For maintainers preparing a compatibility change, the [retirement ledger](../../server/internal/upgrade/testdata/retirements.json)
+records the exact providers, consumer selectors and required evidence. Run these checks from `server/`
+with `origin/main` fetched. CI can supply the base commit through `CI_BASE_SHA`.
+
+```sh
+go test -count=1 -v ./internal/upgrade -run '^TestRetirementInventory$'
+UPGRADE_AUDIT_MIN_CLIENT=2 go test -count=1 -v ./internal/upgrade -run '^TestRetirementInventory$'
+go test -count=1 ./internal/upgrade -run '^TestRetirementGuards$'
+```
+
+The second command forecasts a higher minimum. Both checks enforce the compiled policy. A protocol 2
+forecast still requires a verified stable bridge, five-client coverage and evidence for historical versions
+and external consumers. The two `expected_*` write checks also depend on their respective flag retirements.
+Keep the six `todos_v2_*` preferences, channel revision checks, saved Labs values and rollback decoding
+under `keep`. A provider can specify a Go type, field and exact count to distinguish a response from storage.
+
+Protocol 2 makes no promise about the mixed `/api/v1/todos` collection or `tasks_kernel`. Migrate callers
+and establish the protocol guarantee separately. Check GET and POST independently. Replace the old
+`/push/ln-mode` calls before removing the aliases. Verify MCP, CLI and extension usage of the retired
+model-led bundle separately. Keep the stored `model_led` to `guided` conversion until old data can no
+longer be restored.
+
+For each new item, use a stable ID and `deprecated` state. Scan by method and route, exact JSON key,
+symbol, nested JSON configuration path or literal. Check reported locations, including shipped generated
+code and shared path constants whose verb is unknown. Review dynamically constructed routes, runtime
+configuration, deployed clients, third-party integrations, private scripts and remote tools manually.
+For each required check, record an `evidence` entry with the matching `check` and an HTTPS `url` to the
+reviewed result. Reviewers verify the evidence itself. An empty scan alone cannot establish readiness.
+
+Once all conditions hold and no consumers remain, remove only the named providers in a reviewed change.
+Set `state` to `removed`, record the release in `removed_in` and keep the selectors to block reintroduction.
+The guard compares with the merge base and follows Git file renames under the same ID. Keep runtime
+preflight rules separate from this source audit.
 
 ## Persona chat totals (#26180)
 
 The main-space assistant response may include `sidebar.unarchived_chat_count`; `assistant_settings` broadcasts carry
 that same manager-scoped object after chat inventory changes. The object is optional, but its integer count is not:
 zero means no matching chats, not an older manager. Old managers omit the object. The existing settings event crosses
-old hubs unchanged; old clients ignore the optional payload and retain their normal settings refresh. New clients
+old hubs unchanged; older clients ignore the optional payload and retain their normal settings refresh. New clients
 apply a count-only settings event without reloading. The web falls back to its existing unarchived conversation list
 only for a missing/null object or count, never for zero. Native clients must omit the number when absent. A sidebar push received during an assistant
 read wins over that older response. Keep this compatibility path while older managers remain supported.
 
-## 协商规则（各端共同遵循）
+## Negotiation rules (shared by every side)
 
-- 新 hub 在认证后的 `hello.features` 与受保护的 health 能力中报告 `persona_contracts_v1`；app 可在 WebSocket URL 的 `features` 或 `client_hello.features` 中报告同名能力。
-- **没有能力就是旧端**，不从 build、时间、产品显示名或未知版本字符串猜测。协议版本本身不因品牌变更提高。
-- 新端必须双读改名前和新标识。对没有能力的 hub，发改名前的字段／XML 标签／名称；HTTP 请求头可同时发送两套相同值。
-- 新 hub 双读旧／新请求头与数据标识；会话的布尔来源字段同时输出两个键（包括 false），读取时新键存在则优先，不能用布尔 OR 代替 presence。
-- 签名、TLS pin、鉴权、权限、manager 所有权、操作去重不因兼容而放宽。副作用请求不以失败重试另一名字。旧／新幂等请求头冲突应拒绝，不能重复执行。
-- 推送加密信封没有域版本标记：派生上下文保持改名前的字节，新解密器也接受短暂改名期间已经产生的新上下文；不重建用户密钥。push-to-start 的属性类型另按持久化 `devices.features` 选择，不能只依赖当前 socket 的 hello。
-- 兼容字面量集中在各平台的 compatibility 文件；非兼容代码和公开协作文本只使用 Persona。下列旧名是协议数据，不是产品文案。
+- A new hub reports `persona_contracts_v1` in the authenticated `hello.features` and in the protected health endpoint's capabilities; an app may report the same capability in the WebSocket URL's `features` or in `client_hello.features`.
+- **A side that does not report the capability is an old one** (hub or client): never guess that from the build, the time, the product display name or an unknown version string. The protocol version itself is not raised by the brand change.
+- New clients must read both the pre-rename and the new identifiers. Against a hub without the capability, send the pre-rename fields/XML tags/names; HTTP request headers may send both name sets with the same values at once.
+- A new hub dual-reads the old/new request headers and data identifiers; the session's boolean source field is emitted under both keys (including `false`), and on read the new key wins when present; a boolean OR must not replace a presence check.
+- Signatures, TLS pins, authentication, permissions, manager ownership and operation deduplication are not relaxed for compatibility. A side-effecting request must not be retried under the other name after a failure. Conflicting old/new idempotency headers must be rejected; the operation must not run twice.
+- Push encryption envelopes carry no domain-version marker: the derivation context keeps the pre-rename bytes, and new decryptors also accept the new contexts produced during the short rename window; user keys are not rebuilt. The push-to-start attribute type is chosen separately, by the persisted `devices.features`; it must not rely on the current socket's hello alone.
+- Compatibility literals live in each platform's compatibility files; non-compatibility code and public collaborative text use only Persona. The old names below are protocol data, not product copy.
 
-## 服务端、hub、node、manager
+## Server, hub, node and manager
 
-| 标识 | 旧名／字节 | 新名／字节 | 新服务端接旧端 | 新端接旧服务端 |
+| Identifier | Old name / bytes | New name / bytes | New server accepts older clients | New clients accept old servers |
 | --- | --- | --- | --- | --- |
-| 能力 | 无 | `persona_contracts_v1` | 缺失时旧默认 | 双读，缺失时发旧默认 |
+| Capability | none | `persona_contracts_v1` | Old default when absent | Dual-read; send the old default when absent |
 | admin CSRF / cookie | `X-Jarvis-CSRF`, `jarvis_admin`, `persona_admin_tls` | `X-Persona-CSRF`, `__Host-persona_admin` (TLS) / `persona_admin` (HTTP) | Dual-read CSRF headers; write canonical cookie only, read legacy names only when canonical is absent, fail closed on duplicate same-name cookies, clear canonical + legacy on sign-out | Web sends both CSRF headers; existing signed-in cookies keep working across upgrade without relaxing origin/session checks |
-| HTTP 客户端与幂等头 | `X-Jarvis-Client`, `X-Jarvis-Op-Id` | `X-Persona-Client`, `X-Persona-Op-Id` | 双读、同值可共存、幂等冲突拒绝 | 双发相同值 |
-| hub mesh 转发头 | `X-Jarvis-Peer-{Ttl,Source,Node,From}` | `X-Persona-Peer-{Ttl,Source,Node,From}` | 双读且保留认证／TTL／来源检查 | 双发相同值 |
-| mesh node Upgrade | `jarvis-node` | `persona-node` | 接受两者 | 未协商时使用旧 Upgrade |
-| 会话创建来源 | `started_by_jarvis` | `started_by_persona` | 双读并双输出 | 双读并双输出 |
-| node runtime WS subprotocol | `jarvis-runtime.v1` | `persona-runtime.v1` | 同时接受 | 提供两者，认可任一 |
+| HTTP client and idempotency headers | `X-Jarvis-Client`, `X-Jarvis-Op-Id` | `X-Persona-Client`, `X-Persona-Op-Id` | Dual-read; the same value may coexist under both; reject idempotency conflicts | Send both with the same values |
+| hub mesh forwarding headers | `X-Jarvis-Peer-{Ttl,Source,Node,From}` | `X-Persona-Peer-{Ttl,Source,Node,From}` | Dual-read while keeping authentication/TTL/source checks | Send both with the same values |
+| mesh node Upgrade | `jarvis-node` | `persona-node` | Accept both | Use the legacy Upgrade when unnegotiated |
+| Session creation source | `started_by_jarvis` | `started_by_persona` | Dual-read and emit both | Dual-read and emit both |
+| node runtime WS subprotocol | `jarvis-runtime.v1` | `persona-runtime.v1` | Accept both | Offer both and accept either |
 | MCP namespace / tools | `jarvis`, `plugin_jarvis`, `mcp__jarvis__*`, `jarvis_settings` | `persona`, `plugin_persona`, `mcp__persona__*`, `persona_settings` | Normalize names without changing permission semantics; always read both transcript namespaces | New assistant and Claude Code Agent sessions register only `persona` after the hub announces `persona_contracts_v1`; the shared Agent `mcp.json` and its `--allowedTools` use the same snapshot; old or unknown hubs and pre-negotiation starts retain both namespaces, and the legacy alias entry runs fold-only with `PERSONA_MCP_ALIAS=1` (exactly the two fold meta-tools); folded meta-call cards name the original tool and an "Always" grant is kept per session and original name in node memory, never as a meta-tool `addRules` rule (details below) |
-| voice delegation | `ask_jarvis` | `ask_persona` | 双读 | 无协商时旧默认 |
-| context/file XML | `jarvis-context`, `jarvis-file` | `persona-context`, `persona-file` | 解析两种，不替换任意用户内容 | 无协商时旧默认，双读 |
-| launcher 来源 | `jarvis` | `persona` | managed launcher 的 typed DTO 双读来源枚举；不修改无关的 `herdr_focus.source` | managed launcher 输出稳定旧枚举；新 reader 精确归一 |
-| 回复去重 seed | `jarvis:reply:<kind>:<clientId>` | 曾改为 `persona:reply:…` | 恢复旧 seed，重试命中同一 receipt | 两端计算同一 UUID，不重复发送 |
-| Codex thread UUID seed | `jarvis/codex/thread/v1\x00` | 曾改为 `persona/codex/thread/v1\x00` | 恢复原始字节 | 同一 thread 始终是同一会话，缓存／权限不分裂 |
-| builtin look ID | `jarvis`, `jarvis-{circuit,pixel,facet,blob}` | `persona-visor`, `persona-{circuit,pixel,facet,blob}` | 仅内置 ID 精确双读；保留旧持久化值，加载时归一；退役 ID 仍保留，不让 extension 占用 | 随后合入的退役绘制策略保持：不恢复旧 renderer，显示回退到 Mochi；原始选择／时间戳不丢弃 |
-| look manifest fallback | `jarvis`, `jarvis-circuit` | `persona-visor`, `persona-circuit` | SDK 在脱离原始对象的校验投影中接受两种旧 enum，退役绘制时投影到当前 Mochi fallback | 不修改包字节、摘要、签名或任意名称；canonical schema 仍只允许当前绘制，不能借兼容重新启用退役 enum |
-| 推送唤醒字段 | `jarvis_wake` | `persona_wake` | 同时输出，接收端按一次推送处理 | 双读 |
-| 推送 hub group 路由 | `jarvis_group` | `persona_group` | 保留同一 group 归属与认证，输出旧端可读字段 | Apple 双读，不把同一推送路由两次 |
-| 推送私钥 Keychain service | `jarvis.push` | `persona.push` | hub 保留已注册公钥，不触发重注册或生成替代密钥 | #6152 复制原私钥／保护属性并读回验证；新 App 必须仍可解开旧 hub 密文 |
-| Watch 录音信封 | `jarvisRecording` | `personaRecording` | Watch／iPhone 双读，包括系统已排队 metadata 与 userInfo；hub API 不改 | #6192 发送旧默认或同一包双键，按 UUID／index 去重 |
-| Watch 录音回执 | `jarvisRecordingReceipt` | `personaRecordingReceipt` | 双读系统已排队回执，确认既有传输 | #6192 验证 Watch／iPhone 两种版本组合，不让录音永远 pending |
-| HPKE info | `jarvis push v1` | `persona push v1` | 发送旧字节 | 解密接受两套字节 |
-| relay grant AAD | `jarvis relay grant v1` | `persona relay grant v1` | 旧授权字节继续可解密 | 不改变既有授权密钥 |
-| Live Activity attributes | `JarvisActivityAttributes` | `PersonaActivityAttributes` | 按持久化 device feature 选择；缺失用旧类型，不改 push token | Apple 的注册必须与其真实 nominal type 一致；未声明 canonical 注册类型时不持久化该能力 |
-| 深链／配对 | `jarvis://{pair,link,peer,connector,session}` | `persona://…` | 接受两种，token／pin 不变 | 无协商的 QR／安装交接保留旧可读链接 |
-| 已发送 assistant 网页短链 | `/j/<conversation>`、`tab=jarvis` | `/persona/<conversation>`、`tab=persona` | 网页保留路由 alias，旧路径不需重新生成链接 | 所有客户端双读，Apple #6192 负责原生 URL reader |
-| daemon 默认 HTTP 路径 | `/jarvis/runtime` | `/persona/runtime` | 新 daemon 同时接两者；node 不改配置中的 endpoint | 新 node 发两套 WS subprotocol，endpoint 保持原配置 |
-| pi 持久宿主／授权记录 | `jarvis-host`, `jarvis-allow` | `persona-host`, `persona-allow` | 精确类型双读，不重写第三方 transcript 正文 | 旧 reader 可读的写入；保持工具授权范围，不将旧记录丢失当成新授权 |
-| pi 同进程接管 slot | `__jarvisPi`, `__jarvisPiHost`, `__jarvisPiAskUser` | `__personaPi`, `__personaPiHost`, `__personaPiAskUser` | reload 接管同一旧 host 并 stop 原实例 | 新旧模块使用同一 slot，不启动第二个宿主 |
-| pi reload 命令／配置 | `/jarvis-reload`, `jarvis.json`, `JARVIS_PI_HOST` | `/persona-reload`, `persona.json`, `PERSONA_PI_HOST` | 命令 alias、明确配置优先级、显式空变量优先 | 旧配置继续有效，不扩大权限 |
-| mDNS service | `_jarvis-hub._tcp` | `_persona-hub._tcp` | 两套广播，同一 hub 身份 | 两套 browse，按 hub id 去重 |
-| 对话转发信封里的产品名 | `是 Jarvis 的另一段对话…` | `是 Persona 的另一段对话…` | 来源识别（`prompts.ParseRelaySource`）两种产品名都认；句子只留产品名和发送工具名两个槽位（工具名是一个 token，#22266），其余逐字匹配，标题、跳数和首尾对话 id 相同这三项校验不放宽 | 无需改动：旧信封已写进各对话的 transcript，只被读取，从不重写 |
-| 证书备用 DNS | `*.jarvis.invalid` | `*.persona.invalid` | 不替换已有证书和 pin | 接受旧证书身份 |
-| runtime 包名 | `jarvis-{dsh,pi,paseo}-runtime` | `persona-…` | 同一包内容接受旧 ID | 查询旧 node 时用旧 ID |
+| voice delegation | `ask_jarvis` | `ask_persona` | Dual-read | Old default when unnegotiated |
+| context/file XML | `jarvis-context`, `jarvis-file` | `persona-context`, `persona-file` | Parse both forms without replacing any user content | Old default when unnegotiated; dual-read |
+| launcher source | `jarvis` | `persona` | The managed launcher's typed DTO dual-reads the source enum; do not touch the unrelated `herdr_focus.source` | The managed launcher emits the stable legacy enum; new readers normalize exactly |
+| Reply deduplication seed | `jarvis:reply:<kind>:<clientId>` | Was changed to `persona:reply:…` | Restore the legacy seed so retries hit the same receipt | Both ends compute the same UUID and do not send twice |
+| Codex thread UUID seed | `jarvis/codex/thread/v1\x00` | Was changed to `persona/codex/thread/v1\x00` | Restore the original bytes | The same thread always maps to the same session; caches/permissions do not split |
+| builtin look ID | `jarvis`, `jarvis-{circuit,pixel,facet,blob}` | `persona-visor`, `persona-{circuit,pixel,facet,blob}` | Exact dual-read for built-in IDs only; keep legacy persisted values and normalize on load; retired IDs stay reserved and must not be taken by extensions | The look-retirement rendering policy merged later still holds: do not restore the old renderer; display falls back to Mochi; original selections/timestamps are not discarded |
+| look manifest fallback | `jarvis`, `jarvis-circuit` | `persona-visor`, `persona-circuit` | The SDK accepts both legacy enums in a validation projection detached from the original object; since those drawings are retired, the projection maps them to the current Mochi fallback | Do not modify package bytes, digests, signatures or any names; the canonical schema still allows only current looks, and compatibility must not re-enable retired enums |
+| Push wake field | `jarvis_wake` | `persona_wake` | Emit both; the receiver handles it as one push | Dual-read |
+| Push hub group routing | `jarvis_group` | `persona_group` | Keep the same group ownership and authentication; emit a field older clients can read | Apple dual-reads and does not route the same push twice |
+| Push private-key Keychain service | `jarvis.push` | `persona.push` | The hub keeps the registered public key; do not trigger re-registration or generate a replacement key | The previous tracker's #6152 copies the original private key and protection attributes and verifies them by reading back; the new app must still decrypt ciphertext from old hubs |
+| Watch recording envelope | `jarvisRecording` | `personaRecording` | Watch/iPhone dual-read, including metadata and userInfo the system already queued; the hub API is unchanged | The previous tracker's #6192 sends the old default or both keys in one payload, deduplicating by UUID/index |
+| Watch recording receipt | `jarvisRecordingReceipt` | `personaRecordingReceipt` | Dual-read receipts the system already queued and acknowledge transfers already queued | The previous tracker's #6192 verifies both Watch/iPhone version combinations so recordings are not stuck pending forever |
+| HPKE info | `jarvis push v1` | `persona push v1` | Send the legacy bytes | Decryption accepts both byte sets |
+| relay grant AAD | `jarvis relay grant v1` | `persona relay grant v1` | Legacy grant bytes remain decryptable | Do not change existing grant keys |
+| Live Activity attributes | `JarvisActivityAttributes` | `PersonaActivityAttributes` | Choose by the persisted device feature; when absent use the old type and do not change the push token | Apple's registration must match its actual nominal type; do not persist the capability when the canonical registration type is not declared |
+| Deep links / pairing | `jarvis://{pair,link,peer,connector,session}` | `persona://…` | Accept both; token/pin unchanged | QR/install handoff without negotiation keeps links older clients can read |
+| Sent assistant web short links | `/j/<conversation>`, `tab=jarvis` | `/persona/<conversation>`, `tab=persona` | The web keeps route aliases; old paths need no regenerated links | All clients dual-read; the previous tracker's #6192 owns the native URL reader on Apple |
+| Daemon default HTTP path | `/jarvis/runtime` | `/persona/runtime` | The new daemon serves both; the node does not change the endpoint in its config | The new node sends both WS subprotocols; the endpoint stays as configured |
+| pi persistent host/authorization records | `jarvis-host`, `jarvis-allow` | `persona-host`, `persona-allow` | Dual-read the exact types; do not rewrite third-party transcript bodies | Write in a form old readers can read; keep the tool authorization scope; do not treat loss of an old record as a new grant |
+| pi in-process takeover slot | `__jarvisPi`, `__jarvisPiHost`, `__jarvisPiAskUser` | `__personaPi`, `__personaPiHost`, `__personaPiAskUser` | Reload takes over the same old host and stops the original instance | Old and new modules use the same slot; no second host is started |
+| pi reload command/config | `/jarvis-reload`, `jarvis.json`, `JARVIS_PI_HOST` | `/persona-reload`, `persona.json`, `PERSONA_PI_HOST` | Command aliases, a defined config precedence, explicit empty variable wins | Old config keeps working; permissions are not widened |
+| mDNS service | `_jarvis-hub._tcp` | `_persona-hub._tcp` | Advertise both sets under the same hub identity | Browse both sets and deduplicate by hub id |
+| Product name in conversation-forwarding envelopes | `是 Jarvis 的另一段对话…` | `是 Persona 的另一段对话…` | Source recognition (`prompts.ParseRelaySource`) accepts both product names; the sentence leaves only two slots open, the product name and the sending tool's name (the tool name is one token, #22266); everything else matches verbatim, and the three checks (the title, the hop count, and the first and last conversation ids being the same) are not relaxed | No change needed: old envelopes are already written into each conversation's transcript and are only read, never rewritten <!-- i18n-ignore --> |
+| Certificate SAN DNS name | `*.jarvis.invalid` | `*.persona.invalid` | Do not replace existing certificates and pins | Accept old certificate identities |
+| runtime package names | `jarvis-{dsh,pi,paseo}-runtime` | `persona-…` | Accept the old ID for the same package contents | Use the old ID when querying an old node |
 
-基线的 `/api/v1/…` 入口、普通 WebSocket `type` 与 node／manager RPC 方法不因产品名切换而整体改名；新增业务能力仍按各自协商规则处理。协议版本没有因本兼容层提高。注册 Bundle ID、系统 controls／Intent 等原生身份由 #6152／#6192 记录，本清单不以服务端测试代替其系统升级证据。
+The baseline `/api/v1/…` entry points, ordinary WebSocket `type` values and node/manager RPC methods are not renamed wholesale because of the product-name switch; new business capabilities still follow their own negotiation rules. The protocol version was not raised by this compatibility layer. Native identities such as registered Bundle IDs and system controls/Intents are recorded by the previous tracker's #6152 and the previous tracker's #6192; this checklist does not substitute server tests for their system-upgrade evidence.
 
 ### Unified integrations and channel settings
 
@@ -105,7 +142,7 @@ their existing redacted representation without a structured diff.
 A GA Manager returns `settings_v2: true` in every assistant profile and successful `PUT` or `PATCH` receipt from
 `/api/v1/assistant`, including `labs_seen` receipts. Older Web, iOS, and HarmonyOS clients can use the same field
 to choose the Settings layout. Current Web, iOS, Android, and HarmonyOS clients open their Settings home without
-waiting for the profile. iOS still decodes the optional field for mixed-version responses.
+waiting for the profile.
 [#27231](https://github.com/nwverse/persona/issues/27231)
 
 | Operation | Mixed-version behavior |
@@ -128,6 +165,13 @@ Manager cannot assume the Node selects the built-in on omission. The Node protoc
 | Older Hub and new manager | The manager ignores the old selection bit and exposes no review handler. Upgrade the Hub before enabling pages without receipts. |
 | Older manager and new node | Node protocol 2 retires `web_bundle_review_models` and the review RPC. An old call gets an unknown-method error. Both protocol minimums remain 1 and the required capabilities are unchanged. |
 | New manager and older node | The manager ignores the old capability and never requests a review. Historical review session IDs remain reserved. |
+
+The Hub reads and writes database generations 1 and 2. Ordinary opens keep generation 1 compatible with the
+previous Hub: the database supplies an empty object for the old required page contents, and new writes omit that
+column. Only the [controlled upgrade](../operations/hub-update.md#stopped-database-backup-and-recovery) from 1 to 2
+removes review storage. It runs the consent backfill first if needed, preserves grants and revocations, and records
+the new generation in the same transaction. To return to a generation-1-only Hub, restore its paired backup rather
+than switching binaries against the contracted database. The Manager generation and page snapshot wire format do not change.
 
 ### Single-session existence probes
 
@@ -312,7 +356,7 @@ sites named in the design — tool-view correlation (`node/tool_views.go`), runt
 empty names or non-object arguments.
 
 For an Agent session, choosing "Always" on such a card records only `foldGrants[sessionID][innerName]` in the
-node's process-memory table (`node/fold_grants.go`): a later meta-call wrapping the same original name is allowed
+node's process-memory table (`node/nodekit/fold_grants.go`): a later meta-call wrapping the same original name is allowed
 by the hook without another card, while a different inner name still gets its own card. The hook never emits an
 `addRules` rule for `persona_tool_call` (or `persona_call`), so "Always" cannot widen into a wildcard over every
 folded tool; a malformed envelope grants nothing and also writes no meta rule. The table is memory-only, bounded
@@ -503,25 +547,23 @@ on a new transport, through the same relays:
 
 Nothing is stored: tokens live in each process's memory, so a restarted manager or node connects anew.
 
-### Ordinary conversation pins (#31269)
+### Conversation pins (#31269, #32533)
 
-The hub removes any client-supplied `X-Persona-Conversation-Pins` and sets it to `1` on full-device profile
-requests it proxies when it routes all three operations. A new manager advertises `conversation_pins_supported`
-only with that trusted signal and a revision-aware store. A previous hub supplies no signal; a previous manager
-omits the capability. In either case, web, Apple, Android and HarmonyOS hide ordinary Pin, Unpin and conversion
-actions but keep existing direction management. Only `true` in the selected manager's current profile enables
-the new actions. Neither a cached list nor another manager's support authorizes writes. There is no Labs switch
-or route probe.
+The hub removes client-supplied `X-Persona-Conversation-Pins` and sets it to `1` on full-device profile
+requests when it routes all three operations. Both capabilities use this same trusted signal. A manager
+with a revision-aware store advertises `conversation_pins_supported` for the routes it implements and
+`conversation_pins_orthogonal` when it allows direction leads in the pin list.
 
-On rollback, a stale `end-and-pin` request fails without ending the direction. Never retry it as `end` with a
-body flag (older managers ignore the body) or as separate end and pin calls.
+- Without route support, clients disable pin writes. Cached pins and another manager's profile grant no access.
+- With route support alone, clients keep Directions, Pinned and Recent separate and offer pins only on ordinary chats.
+- With both flags, clients can pin or unpin a lead without ending the direction. Older clients still list leads in
+  Directions and omit duplicates from Pinned. Their `end-and-pin` request also works on an already pinned lead.
+- On rollback, never retry a failed conversion as `end` with a body flag or as separate end and pin calls.
 
-Older clients retain their existing direction actions. Promotion removes an ordinary pin; ending a direction
-does not restore it. An ordinary chat remains available under the older client's normal filters, not necessarily
-in Recent. Upgrades do not convert existing leaders or import client-local IDs. Older preserving writers can
-round-trip unknown fields, but cannot enforce new lifecycle rules. After re-upgrade, confirmed archived, deleted
-and role-conflicting references are hidden. An archive followed by a restore entirely during rollback cannot
-be reconstructed from the final state. There is no second history ledger.
+The first upgrade appends active lead chats without importing client-local IDs. Preserving writers carry the
+migration marker through unrelated edits. A manager that enforces mutual exclusion can still remove a lead's pin
+on a profile write during rollback. Re-upgrade respects the saved marker and never reapplies defaults to those
+directions. Archive and deletion records continue to hide inactive references.
 
 ### Direction session filings (#11463, #11490)
 
@@ -591,7 +633,7 @@ still ends its current membership as before.
 ### Launcher default models (#4663)
 
 A launcher with no explicit model has an empty `model` on the wire; display text is never a model ID. Older nodes and
-shell helpers could send the Chinese placeholder `默认` instead. Every client treats that legacy value exactly like an
+shell helpers could send the Chinese placeholder `默认` instead. Every client treats that legacy value exactly like an <!-- i18n-ignore -->
 empty model: the launcher's own default applies, its existing localized Default presentation is used, and no placeholder
 is sent as a model pick. Explicit model IDs are unchanged in both directions.
 
@@ -949,29 +991,29 @@ The rule fields of `GET`/`PUT /api/v1/assistant/start-defaults` and of the neste
 - Semantics are not loosened: `assistant.start_defaults` is still granted by name only, an extension's policy still must expire within an hour, unknown fields are still a 400 on the strict route, and the preview writes no state. Aliases are never silently merged; a genuine value conflict must be resolved by the writer.
 - Candidate selection reads one `startCandidateSource` interface (`start_candidates.go`); a future dynamic candidates source implements it and changes none of the fields or compatibility rules in this section.
 
-## 配置、目录、服务与升级渠道
+## Configuration, directories, services and upgrade channels
 
-| 标识 | 旧名 | 新名 | 新实现读旧安装 | 与旧实现共存／回退 |
+| Identifier | Old name | New name | New implementation reads the old installation | Coexistence / fallback with the old implementation |
 | --- | --- | --- | --- | --- |
-| 环境变量 | `JARVIS_*` | `PERSONA_*` | 新值优先（显式空值也优先），否则旧值 | 给旧子进程发送同值别名 |
-| 运行目录 | `~/.jarvis` | `~/.persona` | 保留已有真实目录和 symlink，不分裂状态 | 无旧目录的新安装建立兼容入口，不搬用户数据 |
-| 构建配置 | `~/.config/jarvis/config.json` | `~/.config/persona/config.json` | 明确配置优先，旧文件 fallback | 不重新配对、不新建凭据 |
-| 可执行文件 | `jarvisd`, `jarvis-link`, `jarvisd-wechat` | `personad`, `persona-link`, `personad-wechat` | 旧入口别名 | 旧路径仍能启动新二进制 |
-| systemd / launchd | `jarvisd{,-node}`, `jarvis-link`, `com.jarvis.{hub,node,manager.*}` | `personad{,-node}`, `persona-link`, `com.persona.…` | 优先已安装服务，避免双启动 | 新装后的旧 installer 再安装不在滚动升级授权范围，另列边界 |
-| Postgres 容器／卷／账号／库 | `jarvis-postgres`, `jarvis-pgdata`, `jarvis` | `persona-postgres`, `persona-pgdata`, `persona` | 沿用配置的 URL 和已有容器／卷，不初始化另一套状态 | 已有 URL 不改写，旧角色仍连接同库 |
-| 二进制下载产物 | `jarvisd-<os>-<arch>.gz`, `jarvis-link-…`, `jarvisd-wechat-…` | `personad-…`, `persona-link-…`, `personad-wechat-…` | 接受 manifest 的旧产物名，保持摘要校验 | 仅 GET 404 可名称 fallback；摘要失败不能降级 |
-| APK | `jarvis.apk` | `persona.apk` | 下载路径／文件名 alias | Android 注册 package 不因显示名改变 |
+| Environment variables | `JARVIS_*` | `PERSONA_*` | The new value wins (an explicit empty value wins too); otherwise the old value | Send an alias carrying the same value to old child processes |
+| Runtime directory | `~/.jarvis` | `~/.persona` | Keep the existing real directory and symlinks; do not split state | A new install with no old directory creates a compatibility entry point and does not move user data |
+| Build configuration | `~/.config/jarvis/config.json` | `~/.config/persona/config.json` | Explicit configuration takes precedence; the old file is the fallback | Do not re-pair or create new credentials |
+| Executables | `jarvisd`, `jarvis-link`, `jarvisd-wechat` | `personad`, `persona-link`, `personad-wechat` | Aliases for the old entry points | Old paths still launch the new binary |
+| systemd / launchd | `jarvisd{,-node}`, `jarvis-link`, `com.jarvis.{hub,node,manager.*}` | `personad{,-node}`, `persona-link`, `com.persona.…` | Prefer the installed service to avoid a double start | Reinstalling with the old installer after a fresh install is outside the rolling-upgrade authorization and is recorded as a separate boundary |
+| Postgres container / volume / role / database | `jarvis-postgres`, `jarvis-pgdata`, `jarvis` | `persona-postgres`, `persona-pgdata`, `persona` | Keep using the configured URL and the existing container/volume; do not initialize a second set of state | Do not rewrite existing URLs; old roles still connect to the same database |
+| Binary download artifacts | `jarvisd-<os>-<arch>.gz`, `jarvis-link-…`, `jarvisd-wechat-…` | `personad-…`, `persona-link-…`, `personad-wechat-…` | Accept the manifest's old artifact names and keep digest verification | A name fallback is allowed only on a GET 404; a digest failure must not downgrade |
+| APK | `jarvis.apk` | `persona.apk` | Download path/file-name aliases | The registered Android package does not change with the display name |
 
-## 网页与 Android 本地边界
+## Web and Android local-state boundaries
 
-| 标识 | 旧名 | 新名 | 新实现读旧状态 | 写入／安全约束 |
+| Identifier | Old name | New name | New implementation reads old state | Write / security constraints |
 | --- | --- | --- | --- | --- |
-| 网页登录 | `jarvis.token`, `jarvis.tokenId` | `persona.token`, `persona.tokenId` | canonical 存在（包括空串）优先；旧 token 的 ID 只与同一旧 token 一起迁移 | 写两套，退出清两套；不把旧 ID 配到新的 token |
-| 网页外观与筛选 | `jarvis.theme`, `jarvis.agents.prefs`, `jarvis.agentGrouping`, `jarvis.agentFilter`, `jarvis.files.view` | 相应 `persona.…` 精确键 | 只读登记的键，不按 prefix 扫描任意 storage | 外观同步 bootstrap 在首帧前读旧 theme，不接触凭据；修改双写 |
-| 网页新对话草稿 | `draft:jarvis-new` | `draft:persona-new` | Composer 实际读旧键，canonical presence 优先 | 双写，保留其他会话草稿键 |
-| Android 分栏偏好 | `jarvis-panes`, `split.jarvis` | `persona-panes`, `split.persona` | canonical preference／值存在时优先，否则读旧；普通 pane key 不改 | 保存当前键，不清空旧 AppData |
-| Android 已排队确认 | `jarvis.phone.confirm` | `persona.phone.confirm` | receiver 双读 action，既有 data scheme 不加限制 | 保持 live callback 和锁屏授权限制；不自动批准 |
-| Android 更新缓存 | `jarvis-update-*.apk` | `persona-update-*.apk` | 两类都视为更新包 | 清理不当成普通 AppData；不改变 package／签名身份 |
+| Web sign-in | `jarvis.token`, `jarvis.tokenId` | `persona.token`, `persona.tokenId` | An existing canonical value (including an empty string) wins; an old token's ID is migrated only together with that same old token | Write both sets; sign-out clears both sets; do not pair an old ID with a new token |
+| Web appearance and filters | `jarvis.theme`, `jarvis.agents.prefs`, `jarvis.agentGrouping`, `jarvis.agentFilter`, `jarvis.files.view` | The corresponding exact `persona.…` keys | Read only the registered keys; do not scan arbitrary storage by prefix | The synchronous appearance bootstrap reads the old theme before the first frame and does not touch credentials; changes are dual-written |
+| Web new-conversation draft | `draft:jarvis-new` | `draft:persona-new` | The Composer actually reads the old key; canonical presence takes precedence | Dual-write; keep the other conversation draft keys |
+| Android pane split preferences | `jarvis-panes`, `split.jarvis` | `persona-panes`, `split.persona` | When the canonical preference/value exists it wins; otherwise read the old one; ordinary pane keys are unchanged | Save under the current key; do not wipe the old AppData |
+| Android queued confirmations | `jarvis.phone.confirm` | `persona.phone.confirm` | The receiver dual-reads the action; the existing data scheme is not restricted further | Keep the live callback and lock-screen authorization restrictions; do not auto-approve |
+| Android update cache | `jarvis-update-*.apk` | `persona-update-*.apk` | Treat both kinds as update packages | Cleanup keeps them (they count as non-clearable AppData); do not change the package/signature identity |
 
 ## Side-session fold (`sessions_side_fold`, #7944)
 
@@ -1174,9 +1216,9 @@ The capability advertises support. The selected Assistant's separate `collaborat
 the trial (absent or false is off). An older client can omit it in partial settings updates. Disabling the trial
 leaves persisted roles and the supervision purpose binding in place. Existing profile tiers remain available.
 
-## Apple 端交接
+## Apple handoff
 
-原生协议兼容跟踪 #6192；本地状态与系统身份跟踪 #6152。Apple 的实现应遵循上述能力和字节约定；本清单不替它们宣称 Keychain、Intent、偏好、Shortcut、旧 controls、活动或 watch 在途数据已经验证。
+Native protocol compatibility is tracked by the previous tracker's #6192; local state and system identity are tracked by the previous tracker's #6152. Apple's implementation should follow the capabilities and byte conventions above; this checklist does not claim on their behalf that Keychain, Intents, preferences, Shortcuts, legacy controls, Live Activities or in-flight Watch data have been verified.
 
 ## Handoff for a to-do continuation (#26447)
 
@@ -1216,21 +1258,21 @@ set `manual` to true through `PUT /api/v1/read-settings`, then request `POST /ap
 candidate (409). Pass these four JSON values as `app.client_hello`, `app.hello`, `app.read_settings` and
 `app.update_conflict` in the object named by `PERSONA_WIRE_APP_IN`. Never include headers or credentials.
 
-## 可重复验证
+## Reproducible verification
 
 ```sh
-# 显式提供私有 Postgres 管理连接；脚本只创建／删除随机命名的 fixture 库。
+# Provide the private Postgres admin connection explicitly; the script only creates/drops randomly named fixture databases.
 python3 -I scripts/test/test_rolling_compatibility.py --workspace <private-workspace> --real-nodes
-# 新网页和 Android 使用真实旧 hub；Gradle 额外参数只通过环境配置。
+# New web and Android clients use a real old hub; extra Gradle arguments are configured only through the environment.
 python3 -I scripts/test/test_rolling_compatibility.py --workspace <private-workspace> --clients --android --case old
 ```
 
-脚本需要 `PERSONA_COMPAT_DATABASE_URL`；可用 `--old-bin` / `--new-bin` 复用已经构建的二进制。真实 node 使用已缓存的公共 Debian image，不挂载宿主 HOME／socket／PID，不拉取 image。Android 的 `PERSONA_COMPAT_GRADLE_ARGS` 接收本机构建参数；每个 case 先清除测试结果再运行，避免 Gradle 把不同私有 endpoint 的探针当成 up-to-date。诊断和凭据只写到 0700 私有 workspace，超时有明确失败结果。
+The script requires `PERSONA_COMPAT_DATABASE_URL`; `--old-bin` / `--new-bin` can reuse already-built binaries. Real nodes use the cached public Debian image and do not mount the host HOME, sockets or PID namespace, and the image is not pulled. Android's `PERSONA_COMPAT_GRADLE_ARGS` takes local build arguments; each case clears test results before running, so Gradle does not treat the probes for different private endpoints as up-to-date. Diagnostics and credentials are written only to the 0700 private workspace, and a timeout produces an explicit failure result.
 
-细项命令、合成截图、初次失败与修正、最终结果和未验证项见 [本地验收记录](../archive/operations/rolling-upgrade-compatibility-verification.md)。
+For the detailed commands, synthetic screenshots, initial failures and fixes, final results and unverified items, see the [local acceptance record](../archive/operations/rolling-upgrade-compatibility-verification.md).
 
-## 验证与边界
+## Verification and boundaries
 
-本地隔离验收通过：8 个真实 hub／manager 与 fixture／真实 node 组合；新网页和 Android 分别对真实旧 hub＋旧／新 manager 完成实际发送、同 ID 重试仅执行一次和 `done` receipt；服务端 91 包、9,179 个通过测试事件（含子测试）、零失败，53 个可选／平台／helper 跳过；网页 5,025 通过、1 可选 live 跳过，构建通过；Android 10 个模块 2,501 通过、零失败、8 个可选 live 跳过（1 个本兼容探针、7 个新主分支的原生扩展 showcase 场景），APK 重新打包通过。可选 live 探针随后在显式私有环境中另行执行，不把默认跳过当作实测。
+Local isolated acceptance passed: eight combinations of real hubs/managers with fixture or real nodes; against a real old hub with old and new managers, the new web and Android clients each completed a real send, a same-ID retry that executed only once, and the `done` receipt; the server had 91 packages and 9,179 passing test events (including subtests), zero failures, and 53 optional/platform/helper skips; the web had 5,025 passes and one optional live skip, and its build passed; Android had 2,501 passes across 10 modules, zero failures and eight optional live skips (one is this compatibility probe and seven are native-extension showcase scenarios newly added on main), and APK repackaging passed. The optional live probes were then run separately in an explicit private environment; default skips are not counted as executed tests.
 
-网页最终深浅色截图已经查看，只有合成 fixture 数据。SDK、runtime 集成、配置／安装／发布产物及精确标识／隐私／文档路径守卫通过；最初失败和修正细节保留在验收记录。CI 停用，未运行，不能写为通过。没有线上验证或部署；没有 Android 真机／模拟器原地升级与视觉验收，原生系统身份、Watch 在途传输及 Xcode 26.0 验证不由本线程宣称完成。
+The final light and dark web screenshots were inspected and contain only synthetic fixture data. The SDK, runtime integration, configuration/install/release artifacts and the exact-identifier/privacy/doc-path guards passed; details of the initial failures and their fixes remain in the acceptance record. CI is disabled and was not run, so it must not be written as passed. There was no production verification or deployment; there was no Android real-device/emulator in-place upgrade or visual acceptance, and native system identity, Watch in-flight transfers and Xcode 26.0 verification are not claimed as complete here.

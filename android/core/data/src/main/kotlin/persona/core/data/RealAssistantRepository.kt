@@ -15,6 +15,7 @@ import persona.core.contracts.HeldAgentMessage
 import persona.core.contracts.Hello
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.mergeUndeliveredMessages
+import persona.core.contracts.parseSidebarUnarchivedChatCount
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
@@ -67,6 +68,7 @@ class RealAssistantRepository(
     private val mutationVersions = mutableMapOf<String, Long>()
     private val appliedVersions = mutableMapOf<String, Long>()
     private val settingsVersions = mutableMapOf<String, Long>()
+    private val sidebarVersions = mutableMapOf<String, Long>()
     private val activeRefreshes = mutableMapOf<Long, ActiveRefresh>()
     private var archiveIntentVersion = 0L
     private val pendingArchives = mutableMapOf<String, MutableMap<SessionKey, PendingArchive>>()
@@ -130,6 +132,10 @@ class RealAssistantRepository(
             conversationTagFilters = data["conversation_tag_filters"]?.let {
                 JsonCodec.decodeFromJsonElement<ConversationTagFilters>(it)
             } ?: ConversationTagFilters.Unsupported,
+            conversationGroups = data["conversation_groups"]?.let {
+                JsonCodec.decodeFromJsonElement<ConversationGroupsSetting>(it)
+            } ?: ConversationGroupsSetting.Unsupported,
+            conversationGroupsConditional = data.strictBooleanOrNull("conversation_groups_conditional") == true,
             tasksKernel = data.strictBooleanOrNull("tasks_kernel"),
             timelineHighlights = data.strictBooleanOrNull("timeline_highlights"),
             agentsHighlights = data.strictBooleanOrNull("agents_highlights"),
@@ -143,6 +149,7 @@ class RealAssistantRepository(
                 leaders,
             ),
             conversationPinsSupported = data.strictBooleanOrNull("conversation_pins_supported") == true,
+            sidebarUnarchivedChatCount = parseSidebarUnarchivedChatCount(data),
         )
     }
 
@@ -216,6 +223,7 @@ class RealAssistantRepository(
                         decode(data, request).copy(
                             collaborationRoles = null,
                             conversationPinsSupported = false,
+                            sidebarUnarchivedChatCount = null,
                         ),
                     )
                     cached[request.key] = snapshot
@@ -263,20 +271,22 @@ class RealAssistantRepository(
             }
         }
         scope.launch {
-            events.filterIsInstance<AssistantSettingsChangedEvent>().mapNotNull { event ->
-                val transport = connection.current.value ?: return@mapNotNull null
-                val request = Request(transport, AssistantManagerChoice.current.value)
-                val owner = event.manager?.takeIf(String::isNotBlank)
-                request.takeIf { if (owner == null) it.manager == null else it.owner == owner }
-            }.collectLatest { request ->
-                try {
-                    refreshAssistantSettings(request)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Logger.getLogger(RealAssistantRepository::class.java.name).log(Level.WARNING, "Assistant settings refresh failed", e)
+            events.filterIsInstance<AssistantSettingsChangedEvent>()
+                .filterNot { it.isSidebarUpdate }
+                .mapNotNull { event ->
+                    val transport = connection.current.value ?: return@mapNotNull null
+                    val request = Request(transport, AssistantManagerChoice.current.value)
+                    val owner = event.manager?.takeIf(String::isNotBlank)
+                    request.takeIf { if (owner == null) it.manager == null else it.owner == owner }
+                }.collectLatest { request ->
+                    try {
+                        refreshAssistantSettings(request)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logger.getLogger(RealAssistantRepository::class.java.name).log(Level.WARNING, "Assistant settings refresh failed", e)
+                    }
                 }
-            }
         }
         scope.launch {
             events.collect { event ->
@@ -285,6 +295,7 @@ class RealAssistantRepository(
                         refreshDirections()
                         if (event is Hello) detailRefreshes.trySend(Unit)
                     }
+                    is AssistantSettingsChangedEvent -> if (event.isSidebarUpdate) applySidebarTotal(event)
                     is SessionRowEvent -> applyCompleteRow(event.session)
                     is SessionsListEvent -> {
                         val needsRefresh = lock.withLock {
@@ -319,6 +330,8 @@ class RealAssistantRepository(
                 refreshJob?.cancel()
                 if (request == null) lock.withLock {
                     restoredScope = null
+                    sidebarVersions.clear()
+                    cached.replaceAll { _, snap -> snap.copy(sidebarUnarchivedChatCount = null) }
                     clearAllPendingArchives()
                     publish(AssistantSnapshot())
                     currentPins.value = emptySet()
@@ -584,6 +597,26 @@ class RealAssistantRepository(
         }
     }
 
+    override suspend fun updateConversationGroups(value: ConversationGroupsSetting) {
+        conversationGroupsUpdater()(value)
+    }
+
+    override suspend fun conversationGroupsUpdater(): suspend (ConversationGroupsSetting) -> Unit {
+        val request = request()
+        return { value ->
+            lock.withLock {
+                val selected = selected(request)
+                val snapshot = if (selected) base else cached[request.key] ?: return@withLock
+                val version = ++refreshVersion
+                mutationVersions[request.key] = version
+                appliedVersions[request.key] = version
+                val updated = snapshot.copy(conversationGroups = value)
+                cached[request.key] = updated
+                if (selected) publish(updated)
+            }
+        }
+    }
+
     override suspend fun conversationPinsUpdater(): suspend (List<ConversationPin>) -> Unit {
         val request = request()
         return { value ->
@@ -625,6 +658,8 @@ class RealAssistantRepository(
                 intelligentUiV1 = config.intelligentUiV1 ?: snapshot.intelligentUiV1,
                 collaborationRoles = config.collaborationRoles,
                 conversationPinsSupported = config.conversationPinsSupported ?: snapshot.conversationPinsSupported,
+                conversationGroups = if (config.conversationGroups.supported) config.conversationGroups else snapshot.conversationGroups,
+                conversationGroupsConditional = config.conversationGroupsConditional ?: snapshot.conversationGroupsConditional,
                 conversationPins = if (config.conversationPinsSupported != null) {
                     normalizeConversationPins(
                         config.conversationPins,
@@ -643,6 +678,24 @@ class RealAssistantRepository(
             if (isSelected) {
                 publish(updated)
             }
+        }
+    }
+
+    private suspend fun applySidebarTotal(event: AssistantSettingsChangedEvent) {
+        val count = event.sidebarUnarchivedChatCount ?: return
+        lock.withLock {
+            val transport = connection.current.value ?: return
+            val choice = AssistantManagerChoice.current.value
+            val request = Request(transport, choice)
+            if (restoredScope != request.key || base.managerId != request.owner) return
+            val owner = event.manager?.takeIf(String::isNotBlank)
+            val matches = if (owner == null) request.manager == null else request.owner == owner
+            if (!matches) return
+            sidebarVersions[request.key] = ++refreshVersion
+            if (base.sidebarUnarchivedChatCount == count) return
+            val updated = base.copy(sidebarUnarchivedChatCount = count)
+            cached[request.key] = updated
+            publish(updated)
         }
     }
 
@@ -679,6 +732,8 @@ class RealAssistantRepository(
                 recentTaskChats = if ("recent_task_chats" in data) fresh.recentTaskChats else base.recentTaskChats,
                 conversationOrder = if ("conversation_order" in data) fresh.conversationOrder else base.conversationOrder,
                 conversationTagFilters = if ("conversation_tag_filters" in data) fresh.conversationTagFilters else base.conversationTagFilters,
+                conversationGroups = if ("conversation_groups" in data) fresh.conversationGroups else base.conversationGroups,
+                conversationGroupsConditional = if ("conversation_groups_conditional" in data) fresh.conversationGroupsConditional else base.conversationGroupsConditional,
                 conversationPins = nextPins,
                 conversationPinsSupported = fresh.conversationPinsSupported,
                 collaborationRoles = fresh.collaborationRoles,
@@ -687,6 +742,11 @@ class RealAssistantRepository(
                 agentsHighlights = if ("agents_highlights" in data) fresh.agentsHighlights else base.agentsHighlights,
                 visualAnswersDensity = if ("visual_answers_density" in data) fresh.visualAnswersDensity else base.visualAnswersDensity,
                 intelligentUiV1 = if ("intelligent_ui_v1" in data) fresh.intelligentUiV1 else base.intelligentUiV1,
+                sidebarUnarchivedChatCount = if ((sidebarVersions[request.key] ?: 0L) > version) {
+                    base.sidebarUnarchivedChatCount
+                } else {
+                    fresh.sidebarUnarchivedChatCount
+                },
             )
             updateAssistantArchiveConvergence(request.key, nextConversations)
             val updated = applyPendingArchives(request.key, rawUpdated)
@@ -924,6 +984,7 @@ class RealAssistantRepository(
                         } else {
                             updateAssistantArchiveConvergence(request.key, fresh.conversations)
                             val newerSettings = (settingsVersions[request.key] ?: 0L) > version
+                            val newerSidebar = newerSettings || (sidebarVersions[request.key] ?: 0L) > version
                             val directionInfo = if (info.read?.canApply() == false) {
                                 LeaderInfo(base.leaders, base.directionNames, base.directionTree, base.externalDirections)
                             } else {
@@ -949,6 +1010,8 @@ class RealAssistantRepository(
                                 recentTaskChats = if (newerSettings) base.recentTaskChats else fresh.recentTaskChats,
                                 conversationOrder = if (newerSettings) base.conversationOrder else fresh.conversationOrder,
                                 conversationTagFilters = if (newerSettings) base.conversationTagFilters else fresh.conversationTagFilters,
+                                conversationGroups = if (newerSettings) base.conversationGroups else fresh.conversationGroups,
+                                conversationGroupsConditional = if (newerSettings) base.conversationGroupsConditional else fresh.conversationGroupsConditional,
                                 conversationPins = effectivePins,
                                 conversationPinsSupported = if (newerSettings) base.conversationPinsSupported else fresh.conversationPinsSupported,
                                 collaborationRoles = if (newerSettings) base.collaborationRoles else fresh.collaborationRoles,
@@ -957,6 +1020,7 @@ class RealAssistantRepository(
                                 agentsHighlights = if (newerSettings) base.agentsHighlights else fresh.agentsHighlights,
                                 visualAnswersDensity = if (newerSettings) base.visualAnswersDensity else fresh.visualAnswersDensity,
                                 intelligentUiV1 = if (newerSettings) base.intelligentUiV1 else fresh.intelligentUiV1,
+                                sidebarUnarchivedChatCount = if (newerSidebar) base.sidebarUnarchivedChatCount else fresh.sidebarUnarchivedChatCount,
                             )
                             val snapshot = applyPendingArchives(request.key, rawSnapshot)
                             pruneConvergedArchives(request.key)
@@ -1203,7 +1267,7 @@ private fun withDirectionCache(
     rewriteConversations: Boolean = false,
 ): JsonObject = buildJsonObject {
     data.forEach { (key, value) ->
-        if (key == "pinned_conversations" || key == "conversation_pins_supported") return@forEach
+        if (key == "pinned_conversations" || key == "conversation_pins_supported" || key == "sidebar") return@forEach
         if (!rewriteConversations || key != "conversations") put(key, value)
     }
     if (rewriteConversations) {

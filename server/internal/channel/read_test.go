@@ -1204,3 +1204,143 @@ func TestRunHistoryTransitionsOnRenumber(t *testing.T) {
 		t.Fatalf("Fold across history rewrite should keep smaller Base and earlier BaseHistory: %+v", later)
 	}
 }
+
+// A message another sender put into the conversation while the run's turn worked (a supervision digest, a message
+// typed in the app) is taken into that turn and carries its own client_msg_id, as every send does. It does not end the
+// run's span: the turn's last words answer the run's message too. Read as a boundary, the run answered with the passing
+// line written before it, and the real answer, here after a context compaction, was never sent (#31323).
+func TestReadTurnKeepsTurnThroughAbsorbedForeignMessage(t *testing.T) {
+	absorbed := func(id string, source *proto.MessageSource) proto.Item {
+		return proto.Item{Role: "user", Kind: proto.KindText, Text: "taken in mid-turn", ClientMsgID: id, Queued: true, Source: source}
+	}
+	compacted := proto.Item{Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice, Compact: &proto.Compact{Trigger: "auto", PreTokens: 170000}}
+	summary := proto.Item{Role: "system", Kind: proto.KindNotice, Text: transcript.CompactSummaryNotice}
+	duration := proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{DurationMS: 500}}
+	for _, tc := range []struct {
+		name  string
+		items []proto.Item
+		want  string
+	}{
+		{"a message from another sender, then a compaction", []proto.Item{
+			userSays("feishu-1", "how is every machine doing?"), agentSays("Checking each machine now."), toolUse, toolResult,
+			absorbed("app-7", nil), toolUse, toolResult, compacted, summary,
+			agentSays("All three machines are healthy; the last deploy finished an hour ago."), duration,
+		}, "All three machines are healthy; the last deploy finished an hour ago."},
+		{"a supervision digest", []proto.Item{
+			userSays("feishu-1", "how is every machine doing?"), agentSays("Checking each machine now."), toolUse, toolResult,
+			absorbed("supervise-3", &proto.MessageSource{Kind: proto.SourceSupervision}),
+			agentSays("All three machines are healthy."), duration,
+		}, "All three machines are healthy."},
+		{"no words before it", []proto.Item{
+			userSays("feishu-1", "how is every machine doing?"), toolUse, toolResult, absorbed("app-7", nil), toolUse, toolResult,
+			agentSays("All three machines are healthy."),
+		}, "All three machines are healthy."},
+		// What already bounded the span still does: the run's turn answered before the other message, which then got
+		// an answer of its own.
+		{"queued after the answer", []proto.Item{
+			userSays("feishu-1", "how is every machine doing?"), toolUse, toolResult, agentSays("All three machines are healthy."),
+			absorbed("app-7", nil), agentSays("That one is for the app."),
+		}, "All three machines are healthy."},
+		{"another request after the turn", []proto.Item{
+			userSays("feishu-1", "how is every machine doing?"), agentSays("Checking each machine now."), toolUse, toolResult,
+			userSays("app-7", "a separate request"), agentSays("That one is for the app."),
+		}, "Checking each machine now."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Run{MsgIDs: []string{"feishu-1"}, Started: t0, Seen: true}
+			rd, err := ReadTurn(context.Background(), &pagedSource{page: 4, items: numbered(tc.items...)}, r)
+			if err != nil || !rd.Found || rd.Answer != tc.want {
+				t.Fatalf("answer = %q, want %q (%+v, %v)", rd.Answer, tc.want, rd, err)
+			}
+		})
+	}
+	// Each message of a folded run keeps the same rule for its own part.
+	folded := numbered(
+		userSays("feishu-1", "first"), agentSays("First answer."), duration,
+		userSays("feishu-2", "second"), agentSays("Looking."), toolUse, toolResult, absorbed("app-7", nil), agentSays("Second answer."),
+	)
+	if got, all := RunAnswer(&Run{MsgIDs: []string{"feishu-1", "feishu-2"}}, folded); !all || texts(got) != "First answer.|Second answer." {
+		t.Fatalf("folded run = %q, all=%v", texts(got), all)
+	}
+}
+
+// #31323: the conversation's status said the turn was over while Claude Code was still working (an in-turn
+// auto-compaction). The transcript's last items were tool results then; the run must not answer with the passing line
+// written before the tool call. It waits while the turn is in flight, and answers when its real last words arrive.
+func TestReadTurnInFlightTurnIsNotAnswered(t *testing.T) {
+	now := time.Now()
+	recent := func(it proto.Item) proto.Item { it.TS = now.Add(-30 * time.Second); return it }
+	src := &pagedSource{page: 50, items: numbered(
+		userSays("lark-1", "各台机器是否正常？"), agentSays("我查实时机器指标，再给你合并结论。"),
+		recent(toolUse), recent(toolResult))}
+	r := &Run{MsgIDs: []string{"lark-1"}}
+	rd, err := ReadTurn(t.Context(), src, r)
+	if err != nil || !rd.Found || rd.Words || !rd.InFlight {
+		t.Fatalf("reading = %+v, %v", rd, err)
+	}
+	if got := rd.Answer; got != "我查实时机器指标，再给你合并结论。" {
+		t.Fatalf("answer so far %q", got)
+	}
+	if res := r.Decide(rd, Look{Now: now, Exists: true}); res != nil {
+		t.Fatalf("an in-flight turn was answered: %+v", res)
+	}
+	// A failed or offline conversation still ends the run as before, and a stopped turn is not held either.
+	if res := r.Decide(rd, Look{Now: now, Exists: true, Failed: true}); res == nil || res.End != EndError {
+		t.Fatalf("a failed turn: %+v", res)
+	}
+	if res := r.Decide(rd, Look{Now: now, Exists: true, Offline: true}); res == nil {
+		t.Fatal("an offline turn was held")
+	}
+	// Silence past InFlightMost, or a transcript without timestamps, falls back to the usual settle rule.
+	stale := rd
+	stale.LastItemAt = now.Add(-10 * time.Minute)
+	if res := r.Decide(stale, Look{Now: now, Exists: true}); res == nil {
+		t.Fatal("a turn silent past InFlightMost was held")
+	}
+	undated := rd
+	undated.LastItemAt = time.Time{}
+	if res := r.Decide(undated, Look{Now: now, Exists: true}); res == nil {
+		t.Fatal("a turn without timestamps was held")
+	}
+	// The turn goes on: an auto-compaction, more tool calls, then its real answer and the turn's duration.
+	src.items = numbered(
+		userSays("lark-1", "各台机器是否正常？"), agentSays("我查实时机器指标，再给你合并结论。"), toolUse, toolResult,
+		proto.Item{Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice, TS: now.Add(-20 * time.Second)},
+		agentSays("初查有两台负载异常。"), toolUse, toolResult,
+		agentSays("**结论：5 台正常，2 台负载异常。**"), proto.Item{Role: "system", Kind: "turn_duration", TS: now})
+	rd, err = ReadTurn(t.Context(), src, r)
+	if err != nil || !rd.Found || !rd.Words || rd.InFlight {
+		t.Fatalf("finished turn = %+v, %v", rd, err)
+	}
+	res := r.Decide(rd, Look{Now: now, Exists: true})
+	if res == nil || res.Answer != "**结论：5 台正常，2 台负载异常。**" {
+		t.Fatalf("the real answer: %+v", res)
+	}
+}
+
+// An interrupted turn whose tail is a tool call still ends (its stop notice says how), and a turn that ended on a
+// duration marker without words is not taken as still running.
+func TestReadTurnInFlightTurnEndedStillEnds(t *testing.T) {
+	now := time.Now()
+	interrupted := &pagedSource{page: 50, items: numbered(
+		userSays("lark-1", "run it"), agentSays("Running it."), toolUse, toolResult,
+		proto.Item{Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: now})}
+	r := &Run{MsgIDs: []string{"lark-1"}}
+	rd, err := ReadTurn(t.Context(), interrupted, r)
+	if err != nil || !rd.Found || rd.Stopped == "" {
+		t.Fatalf("interrupted = %+v, %v", rd, err)
+	}
+	if res := r.Decide(rd, Look{Now: now, Exists: true}); res == nil {
+		t.Fatal("an interrupted turn was held")
+	}
+	wordless := &pagedSource{page: 50, items: numbered(
+		userSays("lark-1", "run it"), toolUse, toolResult,
+		proto.Item{Role: "system", Kind: "turn_duration", TS: now})}
+	rd, err = ReadTurn(t.Context(), wordless, r)
+	if err != nil || !rd.Found {
+		t.Fatalf("wordless = %+v, %v", rd, err)
+	}
+	if rd.InFlight {
+		t.Fatal("a turn closed by its duration marker reads as still running")
+	}
+}

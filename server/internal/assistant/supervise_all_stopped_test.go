@@ -283,11 +283,11 @@ func TestGoldenAllStopped(t *testing.T) {
 		t.Fatal("missing diagnosis")
 	}
 	clause, _, _ = strings.Cut(clause, " (box/leader")
-	facts, action, ok := strings.Cut(clause, " Check each participant")
+	facts, action, ok := strings.Cut(clause, " Check each")
 	if !ok {
 		t.Fatal("missing task-leader action")
 	}
-	action = "Check each participant" + action
+	action = "Check each" + action
 	supervisor := prompts.RenderSupervise(prompts.Supervise{Entries: entries})
 	if !strings.Contains(supervisor, "all participants"+facts) || !strings.Contains(supervisor, entries[0].Detail) {
 		t.Fatalf("supervisor lost the shared diagnosis or member statements: %s", supervisor)

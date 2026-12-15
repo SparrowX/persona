@@ -22,9 +22,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/recordingwire"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Kinds of entities, also the directory names under the data dir.
@@ -266,6 +266,9 @@ type Store struct {
 	// topicMu: a topic's points.json read-modify-write (the distill and merge steps, forgetting a source) and the
 	// sources' distill marks (topic_distill.go). Acquire before metaMu.
 	topicMu sync.Mutex
+	// userTopicEdit: when the user last changed a topic by hand, unix nanoseconds, 0 for never since this process
+	// started (topic_user_edit.go).
+	userTopicEdit atomic.Int64
 	// topicMarks, distillHashes and distillLogCounts cache source marks, chat summary hashes and project timeline
 	// line counts (topic_distill_cache.go, #26351). Each cache has its own leaf lock.
 	topicMarks       distillFileCache[topicMark]
@@ -320,18 +323,8 @@ func NewStore(dir string) (*Store, error) {
 	return s, nil
 }
 
-var unsafeID = lazyre.New(`[^\p{L}\p{N}._@+-]+`)
-
 // SafeID turns a source id into a directory name.
-func SafeID(s string) string {
-	s = unsafeID.ReplaceAllString(s, "_")
-	s = strings.Trim(s, "._")
-	if len(s) > 120 {
-		// Cut back to a whole character: a name that is not valid UTF-8 cannot be created on macOS.
-		s = strings.ToValidUTF8(s[:120], "")
-	}
-	return s
-}
+func SafeID(s string) string { return textfmt.SafeID(s) }
 
 func (s *Store) path(kind, id string, parts ...string) string {
 	return filepath.Join(append([]string{s.Dir, kind, SafeID(id)}, parts...)...)

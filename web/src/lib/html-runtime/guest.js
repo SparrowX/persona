@@ -1199,10 +1199,12 @@
 
   // ── what the worker calls ──
   const scripts = [];
-  function resource(files, name) {
-    if (!files || !name || name.startsWith("/")) return undefined;
-    const key = name.split("/").filter((part) => part && part !== ".").join("/");
-    return Object.hasOwn(files, key) ? files[key] : undefined;
+  function resourceKey(name) {
+    if (!name || name.length > 4096 || name.startsWith("/")) return "";
+    return name.split("/").filter(part => part !== ".").join("/");
+  }
+  function resource(files, key) {
+    return files && key && Object.hasOwn(files, key) ? files[key] : undefined;
   }
   const api = {
     // Parses the card; its scripts are run one at a time by run(i), each its own turn.
@@ -1212,22 +1214,31 @@
       bodyEl.appendChild(f);
       const resources = local ? JSON.parse(local) : {};
       if (resources.styles) {
-        for (const link of query(document, "link", false)) {
-          if ((link.getAttribute("rel") || "").toLowerCase() !== "stylesheet") continue;
-          const css = resource(resources.styles, link.getAttribute("href"));
-          if (css === undefined) continue;
+        const linked = new Set();
+        function addSheet(link, name) {
+          const key = resourceKey(name);
+          const css = resource(resources.styles, key);
+          if (css === undefined || linked.has(key)) return;
+          linked.add(key);
+          for (const dependency of resource(resources.imports, key) || []) addSheet(link, dependency);
           const style = document.createElement("style");
           style.textContent = css;
           link.parentNode.insertBefore(style, link);
+        }
+        for (const link of query(document, "link", false)) {
+          if ((link.getAttribute("rel") || "").toLowerCase() === "stylesheet") addSheet(link, link.getAttribute("href"));
         }
       }
       for (const s of query(document, "script", false)) {
         const type = (s.getAttribute("type") || "").trim().toLowerCase();
         if (type && !/^(text\/javascript|application\/javascript|module|text\/ecmascript)$/.test(type)) continue;
-        const text = s.hasAttribute("src") ? resource(resources.scripts, s.getAttribute("src")) : s.textContent;
+        const text = s.hasAttribute("src") ? resource(resources.scripts, resourceKey(s.getAttribute("src"))) : s.textContent;
         if (text !== undefined) scripts.push([s, text]);
       }
-      return scripts.length;
+      return scripts.map(([script, source], index) => {
+        if (info.profile !== "extension_web" || (script.getAttribute("type") || "").trim().toLowerCase() !== "module") return null;
+        return { name: script.getAttribute("src") || `inline-${index}.mjs`, source };
+      });
     },
     run(i) {
       if (!scripts[i]) return;

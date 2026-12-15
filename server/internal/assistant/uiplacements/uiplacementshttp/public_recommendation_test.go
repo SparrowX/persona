@@ -59,6 +59,9 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/message.pin=more core/message.forward=more core/message.share-image=more core/message.star=more core/message.save-as-prompt=more
 			core/message.edit=pinned core/message.select-text=more core/message.scroll-to-top=pinned core/message.use-as-context=more
 			core/message.rewind-conversation=more core/message.rewind-code=more core/message.delete=more`},
+		{"core/message.more", `
+			core/message.read-side-threads=hidden core/message.send-to-parent=hidden core/message.promote-side-question=hidden
+			core/message.publish-review=hidden core/message.pick-for-forward=hidden`},
 		{"core/message.process-blocks", `
 			core/message.thinking-block=pinned core/message.work-steps=pinned core/message.answer-body=pinned
 			core/message.turn-sources=pinned core/message.turn-changes=pinned`},
@@ -68,7 +71,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 		{"core/composer.actions", `
 			core/composer.open-attachments=pinned core/composer.model=pinned module/voice/dictation=pinned core/composer.context-meter=pinned
 			core/composer.attach-local=more core/composer.attach-plan=more core/composer.reference-file=more
-			core/composer.reference-session=more core/composer.reference-skill=more core/composer.permission-mode=pinned`},
+			core/composer.reference-session=more core/composer.reference-skill=more core/composer.permission-mode=pinned core/composer.follow-up-mode=hidden`},
 		{"core/composer.status-bar", `
 			core/composer.status-source=pinned core/composer.status-workspace=pinned core/composer.status-quota=pinned`},
 		{"core/navigation.sidebar-header", `
@@ -90,7 +93,8 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 		{"core/navigation.sidebar-agents", `
 			core/navigation.sidebar-agents-section=pinned core/navigation.sidebar-agents-counts=pinned
 			core/navigation.sidebar-agents-pinned-chip=pinned core/navigation.sidebar-agents-display=pinned
-			core/navigation.sidebar-agents-add=pinned core/navigation.sidebar-history=pinned core/navigation.sidebar-terminal=pinned`},
+			core/navigation.sidebar-agents-add=pinned core/navigation.sidebar-history=pinned core/navigation.sidebar-terminal=pinned
+			core/navigation.sidebar-agents-archives=hidden core/navigation.sidebar-agents-mark-all-seen=hidden`},
 		{"core/navigation.sidebar-footer", "core/navigation.sidebar-spaces=pinned core/navigation.sidebar-usage=pinned"},
 		{"core/navigation.sidebar-conversation-menu", `
 			core/navigation.conversation-group=more core/navigation.conversation-mark-read=more core/navigation.conversation-compact=more
@@ -126,11 +130,14 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 
 	webRegions := []assistantwire.UIPlacementRegionID{
 		"core/navigation.sidebar-conversations", "core/navigation.sidebar-hover-card",
-		"core/navigation.sidebar-agents", "core/navigation.sidebar-footer",
+		"core/navigation.sidebar-agents", "core/navigation.sidebar-footer", "core/message.more",
+		"core/conversation.header-actions",
+		"core/conversation.header-overflow",
+		"core/composer.attachments-menu", "core/composer.trailing-actions",
 		"core/composer.status-bar", "core/conversation.chrome", "core/conversation.task-tray", "core/usage.popover",
 	}
 	webItems := []assistantwire.UIPlacementID{
-		"core/conversation.move-direction", "core/conversation.background-activity", "core/composer.permission-mode",
+		"core/conversation.move-direction", "core/conversation.background-activity", "core/composer.permission-mode", "core/composer.follow-up-mode",
 		"core/message.turn-sources",
 	}
 	for _, bucket := range state.Recommendation.Baseline {
@@ -260,10 +267,11 @@ func TestPublicRecommendationPreservesNativeFooterComposerAndTabDefaults(t *test
 		composer string
 	}{
 		{"android", []assistantwire.UIPlacementScope{"android:compact", "android:regular"}, `
-			core/message.copy=pinned core/message.fork=pinned core/message.quote=pinned core/message.turn-usage=pinned
+			core/message.copy=pinned core/message.fork=pinned core/message.quote=pinned core/message.translate=hidden core/message.turn-usage=pinned
 			core/message.forward=more core/message.share-image=more core/message.star=more core/message.edit=pinned
 			core/message.select-text=more core/message.use-as-context=more core/message.rewind-conversation=more
-			core/message.rewind-code=more core/message.delete=more`, composer},
+			core/message.rewind-code=more core/message.delete=more
+			core/message.select-messages=hidden core/message.export-image=hidden`, composer},
 		{"harmony", []assistantwire.UIPlacementScope{"harmony:compact", "harmony:regular"}, `
 			core/message.copy=more core/message.fork=more core/message.quote=more core/message.translate=pinned core/message.turn-usage=pinned
 			core/message.forward=more core/message.star=more core/message.edit=more core/message.select-text=more core/message.use-as-context=more

@@ -44,9 +44,16 @@ func (h *Manager) readMail(ctx context.Context) (*assistantwire.InboxMailRead, c
 	}
 	// Add to Inbox off (#5307): no mail round, so the manager keeps the mail items it has; search, replies and the
 	// knowledge base go on.
-	if h.mail == nil || h.connectors.Get("mail") == nil || !h.connectors.Enabled("mail") || !h.connectors.Feeds("mail", connector.FeedInbox) {
+	if !h.mailAvailable() || !h.connectors.Feeds(mailID, connector.FeedInbox) {
 		return nil, ""
 	}
+	// Each folder read belongs to this run. If the process exits, discard
+	// partial pages and let the next round resume from the committed state.
+	ctx, release, ok := h.mail.BindRun(ctx)
+	if !ok {
+		return nil, ""
+	}
+	defer release()
 	round := h.startMailSync(inboxMailPoll)
 	accounts, err := h.mail.ListAccounts()
 	inventoryCode := confirmedMailReadError(err)
@@ -68,6 +75,9 @@ func (h *Manager) readMail(ctx context.Context) (*assistantwire.InboxMailRead, c
 		})
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, ""
+	}
 	out := &assistantwire.InboxMailRead{Accounts: []assistantwire.InboxMailAccount{}}
 	var health map[string]string // the accounts' status after the round (mail settings'), read once one failed
 	checked := false

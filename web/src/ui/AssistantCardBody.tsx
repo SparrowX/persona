@@ -1,8 +1,8 @@
 // The assistant's card renderer (docs/assistant/assistant-views.md), loaded on demand by ui/AssistantCard.tsx only when
 // a reply actually contains a ```persona-view / ```persona-card block or a feed mounts a LiveCard. Keeping this module
 // and its static imports (lib/assistant-view.ts, lib/assistant-html.ts, views/extensions/view-sections-lazy.tsx) out of
-// the cold first screen reduces first-screen bytes without adding anything to IDLE_TIER_BUDGET.
-import { lazy, Suspense, useContext, useEffect, useMemo, useState } from "react";
+// the cold first screen reduces first-screen bytes. ViewBody and ExtensionChart still use their registered idle preload.
+import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { assistantView, cardText } from "../lib/assistant-view";
 import { assistantCardSummary, blockKey, blockOf, cardKnown, cardTooLarge, checkCard } from "../lib/assistant-blocks";
 import { hasHtml, HTML_BRIDGE_FEATURE } from "../lib/assistant-html";
@@ -21,10 +21,12 @@ import {
   type DataModelMap,
 } from "../lib/view-expr";
 import { INERT, ViewSections } from "../views/extensions/view-sections-lazy";
+import { OverlayBoundary } from "../views/LazyOverlay";
 import { PinnedCardLook } from "../views/extensions/pinned-look";
 import { t } from "../i18n";
 import { CardConversation, CardExportMode, CardItem, HtmlRuntime, openTargetOf, VIEWS_FEATURE, type AssistantCardProps } from "./AssistantCard";
 import { CardDisplayModal, effectiveCardDisplayMode, type CardDisplayMode } from "./CardDisplayModal";
+import { useReplacementFocus } from "./modal-background";
 import { Button, cx, Dialog, toast } from "./atoms";
 import { Icon } from "./icons";
 import "./intelligent-card.css";
@@ -63,13 +65,13 @@ function isUnifiedV14Card(raw: Record<string, unknown>): boolean {
   );
 }
 
-export function AssistantCardBody({ lang, code, fallback, block: knownBlock }: AssistantCardProps) {
+export function AssistantCardBody({ lang, code, fallback, block: knownBlock, pending }: AssistantCardProps) {
   const conversation = useContext(CardConversation);
   const item = useContext(CardItem);
   const tooLarge = cardTooLarge(code);
   const block = knownBlock ?? (lang === "persona-view" && item && !tooLarge ? blockOf(item.text, code) : undefined);
   const htmlRuns = useHtmlRuns(!!conversation && !!block && !!item);
-  if (tooLarge || block?.complete === false) {
+  if (tooLarge || pending || block?.complete === false) {
     return <FallbackCard text={assistantCardSummary(lang, code) || t("ui-assistantcard.unavailable")} />;
   }
   if (lang === "persona-card") return <LegacyCard lang={lang} code={code} fallback={fallback} />;
@@ -103,7 +105,7 @@ function LegacyCard({ lang, code, fallback }: { lang: string; code: string; fall
   return (
     <div className="card-ui my-3 flex flex-col gap-3 text-meta leading-normal" data-assistant-card={lang}>
       {view.title && <p className="px-1 text-meta font-semibold text-ink">{view.title}</p>}
-      <ViewSections view={view} {...INERT} />
+      <CardSectionsBoundary resetKey={`${lang}\u0000${code}`}><ViewSections view={view} {...INERT} /></CardSectionsBoundary>
     </div>
   );
 }
@@ -114,6 +116,15 @@ function FallbackCard({ text }: { text: string }) {
     <div className="card-ui my-3 rounded-card bg-surface px-4 py-3 shadow-card" data-assistant-card="fallback">
       <p className="text-meta leading-relaxed whitespace-pre-wrap break-words text-ink select-text">{text}</p>
     </div>
+  );
+}
+
+/** Local error boundary so a malformed card degrades in place without replacing the chat shell. */
+function CardSectionsBoundary({ children, resetKey }: { children: ReactNode; resetKey?: unknown }) {
+  return (
+    <OverlayBoundary open onClose={() => {}} ownNotice resetKey={resetKey} fallback={<FallbackCard text={t("ui-assistantcard.unavailable")} />}>
+      {children}
+    </OverlayBoundary>
   );
 }
 
@@ -308,6 +319,8 @@ export function CardBody({
     return () => window.removeEventListener("resize", onResize);
   }, []);
   const displayMode = effectiveCardDisplayMode(requestedMode, viewportWidth);
+  const opener = useRef<HTMLButtonElement>(null);
+  useReplacementFocus(displayMode !== "inline", opener);
 
   const actions = useMemo(() => cardActions(raw), [raw]);
   // the pages still there in this version (an update may take one away): the stack keeps what still reads
@@ -454,6 +467,7 @@ export function CardBody({
 
   // the pinned card draws its sections as a card without chrome does, in its own look (pinned-look.ts)
   const sectionsNode = (
+    <CardSectionsBoundary key={`${cardKey}/${page}`} resetKey={version}>
     <PinnedCardLook.Provider value={!!pinned}>
     <ViewSections
       view={displayedView}
@@ -492,6 +506,7 @@ export function CardBody({
       ) : undefined}
     />
     </PinnedCardLook.Provider>
+    </CardSectionsBoundary>
   );
 
   const showModeButtons = intelligentUI && !exportMode && hasComplexVisual(raw) && !hasHtml(raw) && displayMode === "inline";
@@ -528,7 +543,7 @@ export function CardBody({
                 <Button tone="quiet" onClick={() => setRequestedMode("side_panel")} className="hidden h-6 shrink-0 px-1.5 text-submeta sm:inline-flex">
                   {t("ui-htmlcard.mode_side_panel")}
                 </Button>
-                <Button tone="quiet" onClick={() => setRequestedMode("fullscreen")} className="h-6 shrink-0 px-1.5 text-submeta">
+                <Button ref={opener} tone="quiet" onClick={() => setRequestedMode("fullscreen")} className="h-6 shrink-0 px-1.5 text-submeta">
                   {t("ui-htmlcard.mode_fullscreen")}
                 </Button>
               </>
@@ -556,7 +571,7 @@ export function CardBody({
                       <button type="button" onClick={() => setRequestedMode("side_panel")} className="p-v14-mode-btn hidden sm:inline-flex">
                         {t("ui-htmlcard.mode_side_panel")}
                       </button>
-                      <button type="button" onClick={() => setRequestedMode("fullscreen")} className="p-v14-mode-btn">
+                      <button ref={opener} type="button" onClick={() => setRequestedMode("fullscreen")} className="p-v14-mode-btn">
                         {t("ui-htmlcard.mode_fullscreen")}
                       </button>
                     </div>

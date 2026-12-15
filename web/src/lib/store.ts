@@ -37,7 +37,8 @@ import { holdNotedSeen, recordMarkedSeen, releaseOpenSeen, releaseSeen, resetSee
 import type { TodoBoardProjection, TodoBoardRead, TodoClosedCursor, TodoReadMetadata, TodoWriteDelta } from "./todo-board-wire";
 import type { AssistantInfo, Interaction, Item, Machine, MeshHub, Session } from "./types";
 import type { Resolution } from "./answered";
-import { answersIn, type DelegatedAnswer, type Reanswer } from "./delegate";
+import type { DelegatedAnswer, Reanswer } from "./delegate";
+import { answersIn } from "./delegate-reads";
 import { nextLaunchExpiry, registerLaunchRowObserver, settledLaunches } from "./launch-handoff";
 import type { AgentLaunch } from "./new-agent";
 import { isClosedForHistory, isSpacesSupported, makeSessionLookup, TODO_LIST_CLOSED_LIMIT, type SessionLookup, type Todo } from "./todos";
@@ -49,7 +50,7 @@ import { NO_LINK, RESTARTING_MS, type ConnLink } from "./connection";
 import { unreachable } from "./shell";
 import { setOfflineProbe } from "./feedback";
 import { isExternalDirection, readDirectionTree } from "./direction-names";
-import { unlistedConversations } from "./conversation-origins";
+import { heldChatCount, rowBelongsToAssistant, unlistedConversations } from "./conversation-origins";
 import { directionTreeAwaitsHello } from "./direction-tree";
 import { configureMessageFeedback, resetMessageFeedback } from "./message-send";
 import { afterEvent, afterHello, graceUntil, isResumed, NO_CURSOR, refusedDelay, RESTART_FAST_MS, retryDelay, shownConn, wsQuery, type Drop, type EventCursor } from "./reconnect";
@@ -357,6 +358,9 @@ runtimeSessions.subscribe(() => {
   }
   if (rows !== state.sessionSummaries || counts !== state.sessionCounts) set({ sessionSummaries: rows, sessionCounts: counts });
 });
+// readFirst / rebaseline rows never reach onDelta; follow them too so a conversation the held /assistant answer does
+// not list is read again (same-manager machines included), instead of waiting for a reload (#31841).
+runtimeSessions.setBaselineListener((rows) => followConversations(rows));
 runtimeAgents.subscribe(() => {
   const { rows } = runtimeAgents.getSnapshot();
   if (rows.length) holdNotedSeen(rows);
@@ -394,10 +398,15 @@ function listedOver(row: Session, listed: Session): Session {
 function followConversations(upsert: Session[]) {
   const a = state.assistant;
   if (!a || !upsert.length) return;
+  // A hub stamps each row with its manager: the same manager's conversations on another computer belong to this
+  // page's answer too (#31841). Rows without manager fall back to the single-machine rule.
+  const admitted = upsert.filter((row) => rowBelongsToAssistant(a, row));
+  if (!admitted.length) return;
+  askAboutUnlisted(admitted);
+  // Assistant conversation ids are globally unique, so the overlay map stays id-keyed; the kept details below stay
+  // host-machine-only because state.sessions is per machine.
   const changed = new Map<string, Session>();
-  for (const row of upsert) if (row.machine_id === a.machine_id) changed.set(row.session_id, row);
-  if (!changed.size) return;
-  askAboutUnlisted([...changed.values()]);
+  for (const row of admitted) changed.set(row.session_id, row);
   const ids = new Set(a.conversations.map((c) => c.session_id));
   let moved = false;
   const conversations = a.conversations.map((c) => {
@@ -411,7 +420,7 @@ function followConversations(upsert: Session[]) {
   let keptMoved = false;
   const nextKept = !kept || !runtimeSessions.isSummary() ? kept : kept.map((s) => {
     const row = changed.get(s.session_id);
-    if (!row || !(s.assistant || ids.has(s.session_id))) return s;
+    if (!row || row.machine_id !== a.machine_id || !(s.assistant || ids.has(s.session_id))) return s;
     const next = listedOver(s, row);
     if (next !== s) keptMoved = true;
     return next;
@@ -1023,8 +1032,6 @@ export function connect() {
     opened = true;
     socketOpenedAt = Date.now(); // a direction tree read since then serves this hello (lib/direction-tree.ts)
     sendHello(sock);
-    retry = 0;
-    fastTries = 0;
     lastMessage = Date.now();
     lastPing = Date.now();
   };
@@ -1062,6 +1069,8 @@ export function connect() {
       }
       refreshOnHello = refresh;
       authenticatedSocket = sock;
+      retry = 0;
+      fastTries = 0;
       refusals = 0;
       refusedUntil = 0;
       cancelLinkProbe();
@@ -1463,7 +1472,10 @@ function onMessage(msg: Record<string, unknown>, refreshOnHello: () => Promise<v
         if (typeof msg.manager === "string" && msg.manager && typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
           const sidebar = { unarchived_chat_count: count };
           sidebarUpdates.set(msg.manager, { revision: ++sidebarRevision, sidebar });
-          if (fromShownManager(msg) && state.assistant) set({ assistant: { ...state.assistant, sidebar } });
+          if (fromShownManager(msg) && state.assistant) {
+            set({ assistant: { ...state.assistant, sidebar } });
+            readMissingConversations(count);
+          }
         }
         break;
       }
@@ -1856,6 +1868,7 @@ export function upsertSession(s: Session, opts: { undelivered?: boolean } = {}) 
       merged.workflows = s.workflows;
       if (s.queued === undefined) delete merged.queued;
       else merged.queued = s.queued;
+      if (s.queued_unconfirmed === undefined) delete merged.queued_unconfirmed;
       if (s.queued_relayed === undefined) delete merged.queued_relayed;
       else merged.queued_relayed = s.queued_relayed;
     } else {
@@ -1951,11 +1964,19 @@ function readUnlisted(keys: string[]) {
 // current, to go with the sessions' own (one update, not two).
 function syncAssistant(mid: string, list: Session[]): Partial<State> {
   const a = state.assistant;
-  if (!a || a.machine_id !== mid) return {};
-  askAboutUnlisted(list);
+  if (!a) return {};
+  // A machine push is the assistant's own only by machine or by the stamped shared manager (#31841). The same-host
+  // fast path keeps the original whole-list behavior; a remote/empty envelope first stamps rows missing a machine with
+  // the envelope mid, then admits only belonging rows so unlisted asks and the overlay never touch the rest.
+  const sameHost = Boolean(a.machine_id) && a.machine_id === mid;
+  const admitted = sameHost ? list : list
+    .map((s) => (s.machine_id ? s : { ...s, machine_id: mid }))
+    .filter((s) => rowBelongsToAssistant(a, s));
+  if (!sameHost && !admitted.length) return {};
+  askAboutUnlisted(admitted);
   let changed = false;
   const convs = a.conversations.map((c) => {
-    const s = list.find((x) => x.session_id === c.session_id);
+    const s = admitted.find((x) => x.session_id === c.session_id && (!x.machine_id || !c.machine_id || x.machine_id === c.machine_id));
     if (!s) return c;
     // a push carries its machine's whole list, parsed anew in a full snapshot: a conversation it leaves as it was keeps
     // its object (the sidebar's memoized rows compare by identity)
@@ -1963,6 +1984,7 @@ function syncAssistant(mid: string, list: Session[]): Partial<State> {
     if (typeof s.waiting !== "boolean") {
       if (s.queued === undefined) delete next.queued;
       else next.queued = s.queued;
+      if (s.queued_unconfirmed === undefined) delete next.queued_unconfirmed;
       if (s.queued_relayed === undefined) delete next.queued_relayed;
       else next.queued_relayed = s.queued_relayed;
     }
@@ -2225,7 +2247,28 @@ const keptAssistants = new Map<string, KeptAssistant>();
 let shownAssistantRead: KeptAssistant | undefined;
 let sidebarRevision = 0;
 const sidebarUpdates = new Map<string, { revision: number; sidebar: NonNullable<AssistantInfo["sidebar"]> }>();
+// The pushed total a read was last sent for because the held answer fell short of it (#31841).
+let missingReadFor: number | undefined;
+
+/** The hub's sidebar total counts a conversation the held answer does not list: one the assistant opened with
+ *  conversation_new, whose list rows never brought it in (#31841; their way in, askAboutUnlisted, stops after three
+ *  reads and takes only the assistant's own computer's rows). Read the answer again, once for each new total: the hub
+ *  counts it from the same view GET /assistant answers with, so the read brings it. A total the held chats cover, as
+ *  every ordinary push's is, reads nothing (#29131). */
+function readMissingConversations(total: number) {
+  const a = state.assistant;
+  if (!a) return;
+  if (total <= heldChatCount(a)) {
+    missingReadFor = undefined;
+    return;
+  }
+  if (missingReadFor === total) return;
+  missingReadFor = total;
+  void refreshAssistant().catch(() => {});
+}
+
 function clearAssistantReads() {
+  missingReadFor = undefined;
   keptAssistants.clear();
   sidebarUpdates.clear();
   shownAssistantRead = undefined;

@@ -44,6 +44,10 @@
     background: var(--page);
   }
 
+  .dark [data-app-shell]:not([data-sidebar-hidden]) > main {
+    border-left-color: var(--line-strong);
+  }
+
   /* not the aside: its resize handle sits in the gutter outside it; its content div clips the corners below */
   [data-app-shell] > main {
     overflow: clip;
@@ -146,10 +150,11 @@
   --field: #efeff3;
   /* A dropdown's arrow (#2314, the select rule below): ui/icons.tsx `chevron` stroked in --ink-3. A background image
      cannot read var(), so the color is written out here; ui/select-chevron.test.tsx keeps it equal to --ink-3. */
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235a5a63' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235a5a63' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe: #49494913;
   --stripe-bg: #f5f5f5;
   --accent: #0285ff;
+  --user-bubble: #dceaff;
   --accent-ink: #0160c2;
   /* Semantic status tints stay pale; approvals and Needs you use explicit neutral surfaces.
      Selection and error fills remain neutral, including selected extension themes. */
@@ -228,10 +233,11 @@
   --line: #202024;
   --line-strong: #2e2e33;
   --field: #1b1b1e;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2392929b' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2392929b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe: #ffffff0e;
   --stripe-bg: #1b1c1e;
   --accent: #3d9aff;
+  --user-bubble: #1d3557;
   --accent-ink: #7ec0ff;
   --accent-tint: #252529;
   --green: #67d894;
@@ -370,6 +376,9 @@
   /* A media stage (the voice call's avatar frame): a share of its own width, so its corners keep their look as it
      resizes (about 24 px on the 304 px stage, 9 px on the 112 px compact one) and match the page's larger surfaces. */
   --radius-stage: 8%;
+  /* A square icon tile: a quarter of its side, so its corners follow its size (7 px on a 28 px extension logo tile,
+     4/5/6 px on 16/20/24 px role icons). */
+  --radius-tile: 25%;
   /* The sidebar's own two corners, for the sidebar only (docs/design/DESIGN_SYSTEM.md 2.4): a row and its highlight,
      and the fill a group of rows sits on (the row's 7 px plus the fill's 4 px padding, concentric). */
   --radius-row: 7px;
@@ -435,12 +444,14 @@ body {
 /* The Unread / Just finished dot is the documented state color (DESIGN_SYSTEM.md "Agent state colors", StatusPalette
    .unread.dot, #27865): light --green is a text green, too dark to tell from the idle dot at mark size. Dark keeps
    --green, which already reads clearly against --ink-3. */
-[data-terminal-scheme="light"], :root { --status-working: var(--orange); --status-waiting: color-mix(in srgb, var(--status-working) 55%, var(--ink-3)); --status-unread: #30a46c; --status-idle: var(--ink-3); --user-bubble: #dceaff; --neutral-bubble: #e8e8ed; --term-magenta: #a347ba; --term-cyan: #0f8a9c; --term-bg: #1b1c1f; --term-fg: #e6e7e9; }
-[data-terminal-scheme="dark"], .dark { --status-unread: var(--green); --user-bubble: #1d3557; --neutral-bubble: #222226; --term-magenta: #c678dd; --term-cyan: #4fb6c4; --term-bg: #141517; --term-fg: #e6e7e9; }
+[data-terminal-scheme="light"], :root { --status-working: var(--orange); --status-waiting: color-mix(in srgb, var(--status-working) 55%, var(--ink-3)); --status-arc: #bf600e; --status-unread: #218653; --status-idle: color-mix(in srgb, var(--ink-3) 78%, var(--canvas)); --neutral-bubble: #e8e8ed; --term-magenta: #a347ba; --term-cyan: #0f8a9c; --term-bg: #1b1c1f; --term-fg: #e6e7e9; }
+[data-terminal-scheme="dark"], .dark { --status-arc: var(--status-working); --status-unread: var(--green); --status-idle: var(--ink-3); --neutral-bubble: #222226; --term-magenta: #c678dd; --term-cyan: #4fb6c4; --term-bg: #141517; --term-fg: #e6e7e9; }
 
 /* Tones (#19395, src/ui/tone.ts): each scheme's neutral palette, chosen separately for light and dark. They apply to the
    page; terminals with their own scheme keep the base palettes above. --tone-canvas / --tone-page are what frosted glass
    mixes, and --glass-floor the least opacity glass keeps over a tinted tone so the backdrop never muddies it. */
+
+:root[data-light-theme]:not(.dark) { --extension-logo-backing: var(--inset); }
 
 :root[data-light-theme="graphite"]:not(.dark) {
   --tone-canvas: #e8e8eb;
@@ -457,7 +468,7 @@ body {
   --ink: #18181b;
   --ink-2: #4a4a52;
   --ink-3: #56565e;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2356565e' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2356565e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #efeff1;
   --accent-tint: #e0e0e4;
   --red-tint: #eeeef0;
@@ -479,7 +490,7 @@ body {
   --ink: #0f1720;
   --ink-2: #46515f;
   --ink-3: #525e6c;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23525e6c' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23525e6c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f2f4f7;
   --accent-tint: #dce2ea;
   --red-tint: #f2f5f8;
@@ -488,6 +499,7 @@ body {
 }
 
 :root[data-light-theme="warm"]:not(.dark) {
+  --accent: #356da3;
   --tone-canvas: #f0ede4;
   --tone-page: #f9f8f4;
   --canvas: var(--tone-canvas);
@@ -502,7 +514,7 @@ body {
   --ink: #1f1e1b;
   --ink-2: #55524b;
   --ink-3: #5f5b53;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f5b53' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f5b53' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f5f3ec;
   --accent-tint: #e3dfd4;
   --red-tint: #f6f4ee;
@@ -525,7 +537,7 @@ body {
   --ink: #121528;
   --ink-2: #4a4e66;
   --ink-3: #555a72;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23555a72' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23555a72' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f2f3f9;
   --accent-tint: #dde0ef;
   --red-tint: #f3f4fa;
@@ -548,7 +560,7 @@ body {
   --ink: #0a0a0a;
   --ink-2: #444444;
   --ink-3: #545454;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23545454' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23545454' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f1f1f1;
   --accent-tint: #e0e0e0;
   --red-tint: #f2f2f2;
@@ -556,6 +568,7 @@ body {
 }
 
 :root[data-light-theme="forest"]:not(.dark) {
+  --accent: #356da3;
   --tone-canvas: #e7efe9;
   --tone-page: #f3f7f4;
   --canvas: var(--tone-canvas);
@@ -570,7 +583,7 @@ body {
   --ink: #101e16;
   --ink-2: #415448;
   --ink-3: #4d6255;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234d6255' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234d6255' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #eef4f0;
   --accent-tint: #d8e5dc;
   --red-tint: #edf3ef;
@@ -579,6 +592,7 @@ body {
 }
 
 :root[data-light-theme="lavender"]:not(.dark) {
+  --accent: #356da3;
   --tone-canvas: #efeaf7;
   --tone-page: #f7f5fc;
   --canvas: var(--tone-canvas);
@@ -593,7 +607,7 @@ body {
   --ink: #1b1629;
   --ink-2: #4e4766;
   --ink-3: #595273;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23595273' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23595273' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f3f0f9;
   --accent-tint: #e3def2;
   --red-tint: #f3f0fa;
@@ -602,6 +616,7 @@ body {
 }
 
 :root[data-light-theme="paper"]:not(.dark) {
+  --accent: #356da3;
   --tone-canvas: #efe8d8;
   --tone-page: #f7f3e8;
   --canvas: var(--tone-canvas);
@@ -613,10 +628,11 @@ body {
   --field: #efe8d8;
   --line: #e2d9c6;
   --line-strong: #cfc3ab;
+  --tree-guide: var(--line-strong);
   --ink: #1a1610;
   --ink-2: #4f4638;
   --ink-3: #5d5343;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235d5343' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235d5343' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f3ece0;
   --accent-tint: #e9e0ce;
   --red-tint: #f3ede0;
@@ -639,7 +655,7 @@ body {
   --ink: #ececf0;
   --ink-2: #a8a8b2;
   --ink-3: #a0a0aa;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a0a0aa' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a0a0aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #242427;
   --accent-tint: #34343a;
   --red-tint: #1b1b1e;
@@ -663,7 +679,7 @@ body {
   --ink: #d6e0ea;
   --ink-2: #b0bccb;
   --ink-3: #a1aebd;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a1aebd' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a1aebd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #262c34;
   --accent-tint: #363e49;
   --red-tint: #1f242c;
@@ -689,7 +705,7 @@ body {
   --ink: #edeae3;
   --ink-2: #b4afa6;
   --ink-3: #aca79e;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aca79e' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aca79e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #292825;
   --accent-tint: #3b3935;
   --red-tint: #21201e;
@@ -715,7 +731,7 @@ body {
   --ink: #e6e9f5;
   --ink-2: #a9b0c9;
   --ink-3: #9aa2bf;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa2bf' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa2bf' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #161b2c;
   --accent-tint: #283049;
   --red-tint: #141a2c;
@@ -741,7 +757,7 @@ body {
   --ink: #f7f7f9;
   --ink-2: #a8a8b0;
   --ink-3: #96969f;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2396969f' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2396969f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #121215;
   --accent-tint: #212126;
   --red-tint: #0b0b0d;
@@ -765,7 +781,7 @@ body {
   --ink: #e8f2ec;
   --ink-2: #a8bfb1;
   --ink-3: #99b1a3;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2399b1a3' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2399b1a3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #17251e;
   --accent-tint: #283b31;
   --red-tint: #101b16;
@@ -791,7 +807,7 @@ body {
   --ink: #eeeaf8;
   --ink-2: #b4acc9;
   --ink-3: #a49bbb;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a49bbb' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a49bbb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #1e1a2d;
   --accent-tint: #322b47;
   --red-tint: #171322;
@@ -817,7 +833,7 @@ body {
   --ink: #f3ede2;
   --ink-2: #bab0a0;
   --ink-3: #aba08f;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aba08f' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aba08f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #1e1a16;
   --accent-tint: #322c25;
   --red-tint: #161310;
@@ -858,6 +874,7 @@ body {
    language and script. 32px is the desktop sidebar row (macOS medium 28 + the web's larger 13px text); fingers get 44
    (touch-hit / min-h-11). */
 :root { --sidebar-row: 32px; --sidebar-row-pad: 4px; --space-indent-unit: 4px; --sidebar-indent: calc(var(--space-indent-unit) * 3); --sidebar-branch-chevron: 9px; --sidebar-branch-gap: --spacing(1.5); }
+@utility sidebar-guide { border-color: var(--tree-guide, var(--line)); }
 @utility sidebar-indent { padding-inline-start: var(--sidebar-indent); }
 /* Align non-branch rows inside an expanded direction body with TreeBranch's icon (pl-2 + 9px chevron + gap-1.5 = 23px). */
 @utility sidebar-branch-start { padding-inline-start: calc(--spacing(2) + var(--sidebar-branch-chevron) + var(--sidebar-branch-gap)); }
@@ -874,6 +891,39 @@ body {
 .sidebar-direction:has(> [data-sidebar-trailing="plain"], > [data-direction-drag-handle] > [data-sidebar-trailing="plain"]) { --sidebar-direction-end: --spacing(3); }
 .sidebar-direction:has(> [data-sidebar-trailing="menu"], > [data-direction-drag-handle] > [data-sidebar-trailing="menu"]) { --sidebar-direction-end: calc(--spacing(2.5) + var(--sidebar-inline-menu-size)); }
 @utility sidebar-direction-end { padding-inline-end: var(--sidebar-direction-end, --spacing(2)); }
+/* A reorderable pinned direction's grip: it floats in the indent gutter rather than taking a column, so the title,
+   disclosure chevron and ⋯ keep their exact places. The handle's negative margin and matching padding put its own box
+   under the grip, so pressing the decorative, click-through glyph still starts the header's drag. The header stays the
+   drag surface (grab cursor on it, grabbing while a drag is in flight). Precise pointers see the grip only while
+   hovering or focusing the row; touch screens (no hover) always show it so the gesture is findable. Keyboard reordering
+   is the row menu's labeled Move up / Move down, so the grip stays hidden from assistive tech. */
+[data-direction-drag-handle] {
+  position: relative;
+  margin-inline-start: calc(var(--sidebar-indent) * -1);
+  padding-inline-start: var(--sidebar-indent);
+  cursor: grab;
+}
+[data-direction-dragging] [data-direction-drag-handle] { cursor: grabbing; }
+.direction-drag-grip {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  width: var(--sidebar-indent);
+  height: var(--sidebar-indent);
+  transform: translateY(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-ink-3);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+[data-direction-drag-handle]:is(:hover, :focus-within) .direction-drag-grip { opacity: 1; }
+[data-direction-dragging] .direction-drag-grip { opacity: 1; }
+@media (hover: none) { .direction-drag-grip { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .direction-drag-grip { transition: none; } }
 :root { --sidebar-disclosure: 20px; --sidebar-persona-orbit: 22px; }
 .sidebar-conversation-disclosure { inline-size: var(--sidebar-disclosure); }
 .sidebar-conversation-children {
@@ -885,17 +935,18 @@ body {
   position: absolute;
   inset-block: 0;
   inset-inline-start: calc(var(--spacing) * 1.5 + var(--sidebar-disclosure) / 2);
-  border-inline-start: 1px solid var(--line);
+  border-inline-start: 1px solid var(--tree-guide, var(--line));
   opacity: .65;
   pointer-events: none;
 }
+:root[data-light-theme="paper"]:not(.dark) .sidebar-conversation-children::before { opacity: 1; }
 @media (hover: hover) { .sidebar-conversation-children:hover::before { opacity: 1; } }
 [data-conv-indent] { --conv-heading-indent: calc(var(--space-indent-unit) * var(--conv-heading-u, 3)); --conv-row-indent: calc(var(--space-indent-unit) * var(--conv-row-u, 6)); }
 [data-conv-indent], [data-conv-indent="dot"] [data-conv-leading], [data-conv-indent="dot"] [data-conv-leading] > span > :is(a, div) { padding-inline-start: 0; }
 [data-conv-indent] [data-conv-heading] { margin-inline-start: var(--conv-heading-indent); }
 [data-conv-indent] [data-conv-rows] { padding-inline-start: var(--conv-row-indent); }
 [data-conv-indent="dot"] { --conv-row-indent: max(var(--sidebar-indent), calc(var(--space-indent-unit) * var(--conv-row-u, 6))); }
-[data-conv-indent="dot"] [data-conv-leading] { margin-inline-start: calc(var(--sidebar-indent) * -1); }
+[data-conv-indent="dot"] [data-conv-leading] { width: auto; margin-inline-start: calc(var(--sidebar-indent) * -1); }
 [data-conv-indent="dot"] [data-conv-leading] > :first-child { inline-size: var(--sidebar-disclosure); }
 [data-conv-indent="dot"] .sidebar-conversation-children { padding-inline-start: var(--sidebar-disclosure); }
 [data-conv-indent="dot"] .sidebar-conversation-children::before { inset-inline-start: calc(8px - var(--sidebar-disclosure) / 2); }
@@ -1009,10 +1060,19 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 /* Subtle thin scrollbar for sidebars and directory trees: transparent track, muted thumb. */
 @utility scrollbar-thin {
   scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-color: var(--tree-thumb, var(--line-strong)) transparent;
   &::-webkit-scrollbar { width: 6px; height: 6px; }
   &::-webkit-scrollbar-track { background: transparent; }
-  &::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 9999px; }
+  &::-webkit-scrollbar-thumb { background: var(--tree-thumb, var(--line-strong)); border-radius: 9999px; }
+}
+[data-sidebar-scroller] { @apply scrollbar-thin; }
+.dark :is([data-sidebar-scroller], .scrollbar-thin) {
+  --tree-thumb: color-mix(in srgb, var(--ink-3) 78%, var(--canvas));
+  /* Chromium ignores the 6px WebKit rules when standard scrollbar properties are non-auto. */
+  @supports selector(::-webkit-scrollbar) {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
 }
 /* Conversation chrome: retain the native hit strip and drag behavior, with no opaque track or layout shift.
    Only enhanced browsers fade the thumb; forced colors and unsupported browsers keep the native bar. */
@@ -1093,7 +1153,11 @@ a.path-link { text-decoration-color: transparent; }
 .prose-j pre code { font-family: var(--font-mono); font-size: inherit; }
 /* A code block with its title bar (#2984, CodeBar): the box is the wrap's, the pre sits in it. */
 .prose-j .code-block { margin: .7em 0; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); overflow: clip; }
-.prose-j .code-block > pre { margin: 0; background: none; border-radius: 0; box-shadow: none; }
+:where(.dark) .prose-j :is(pre, .code-block) {
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+.prose-j .code-block > pre { margin: 0; border: 0; background: none; border-radius: 0; box-shadow: none; }
 /* Its head (the bar, and Put in terminal's notice under it) stays at the top of the area that scrolls while a long block
    passes under it, and leaves with the block's bottom edge (#25133). The block clips rather than hides its overflow: a box
    that hides it is a scroll box, the one a sticky child would stick to. The head is filled with the block's own color, so
@@ -1370,7 +1434,7 @@ select:not([multiple], [size], .appearance-none) {
 .status-mark[data-shape="wait"] { --mark-clock-size: var(--mark-clock); display: inline-flex; width: var(--mark-clock-size); height: var(--mark-clock-size); margin: calc((var(--mark-size) - var(--mark-clock-size)) / 2); color: var(--mark-color); border-radius: 0; }
 .status-mark[data-shape="wait"][data-size="sm"] { --mark-clock-size: var(--mark-clock-sm); }
 .status-mark[data-shape="wait"] > svg { width: 100%; height: 100%; }
-.status-mark[data-shape="arc"] { width: var(--mark-spin-size); height: var(--mark-spin-size); margin: calc((var(--mark-size) - var(--mark-spin-size)) / 2); color: var(--mark-color); border-radius: 0; will-change: transform; --busy-cycles: 100; animation: spin-long calc(var(--mark-spin-dur) * 100) linear infinite; }
+.status-mark[data-shape="arc"] { width: var(--mark-spin-size); height: var(--mark-spin-size); margin: calc((var(--mark-size) - var(--mark-spin-size)) / 2); color: var(--status-arc); border-radius: 0; will-change: transform; --busy-cycles: 100; animation: spin-long calc(var(--mark-spin-dur) * 100) linear infinite; }
 .status-mark.sidebar-persona-orbit[data-shape="arc"] {
   --mark-color: var(--orange);
   --mark-spin-size: var(--sidebar-persona-orbit);
@@ -1476,6 +1540,7 @@ select:not([multiple], [size], .appearance-none) {
   --ink-2: #383840;
 }
 .dark [data-sidebar-column] {
+  border-right-color: var(--line-strong);
   --ink-2: #c8c8d0;
 }
 

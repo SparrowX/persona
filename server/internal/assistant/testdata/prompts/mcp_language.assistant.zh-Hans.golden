@@ -15,7 +15,7 @@
   },
   {
     "name": "ask_user",
-    "description": "Ask multiple-choice questions. internal scope leaves execution choices to the supervisor; unanswered asks grant no authority. Owner decisions need why_owner or owner_action; personal_unlock is an in-app action. Never ask for credentials. Non-action owner decisions need prior_decision (or none), new_context and recommend per question. wait=true (default) holds; new input withdraws and queued input may release after two minutes; wait=false returns now. Never default outward, spending, personal or irreversible actions. Task acceptance/visual checks use task_review(needs_user)+visual_evidence; output-inspection asks are refused.",
+    "description": "Ask multiple-choice questions. internal scope leaves execution choices to the supervisor; unanswered asks grant no authority. Owner decisions need why_owner or owner_action; personal_unlock is an in-app action. Never ask for credentials. Non-action owner decisions need prior_decision, new_context and recommend per question. wait=true (default) holds; new input withdraws and queued input may release after two minutes; wait=false returns now. Never default outward, spending, personal or irreversible actions. Task acceptance/visual checks use task_review(needs_user)+visual_evidence; output-inspection asks are refused.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -57,11 +57,11 @@
         },
         "prior_decision": {
           "type": "string",
-          "description": "Owner decisions: earlier owner position and date, or \"none\"."
+          "description": "earlier owner position and date, or \"none\"."
         },
         "new_context": {
           "type": "string",
-          "description": "Owner decisions: what changed or why that decision does not cover this."
+          "description": "what changed or why that decision does not cover this."
         },
         "wait": {
           "type": "boolean",
@@ -73,7 +73,7 @@
         },
         "reversible": {
           "type": "boolean",
-          "description": "True allows the recommended default; false for irreversible or outward actions."
+          "description": "True permits the default; false for deletion, external sends, spending or production changes."
         },
         "context_view": {
           "type": "object",
@@ -122,7 +122,7 @@
               },
               "recommend": {
                 "type": "string",
-                "description": "Option label; required for owner decisions."
+                "description": "Option label."
               },
               "options": {
                 "type": "array",
@@ -139,6 +139,10 @@
                     },
                     "description": {
                       "type": "string"
+                    },
+                    "grants_execute": {
+                      "type": "boolean",
+                      "description": "Set true only when the owner explicitly chooses to let a read-only task continue writably. It records an execute grant for the strict continuation gate; spending, personal unlocks, outward writes and irreversible choices still require the dedicated Start/approval flow."
                     }
                   }
                 }
@@ -231,7 +235,7 @@
   },
   {
     "name": "schedule_followup",
-    "description": "Without a task, `at` wakes a model once to recheck. On tasks prefer model-free hub watches for CI/releases/approvals/jobs. Avoid Monitor/sleep polling; Monitor only \u003c=10m, changes-only. Wakes reset hops \u003c=1/10m. `at`: RFC3339/30m/2h/1d. Repeat once via `every` (5m-7d) or 5-field `cron` (user zone, \u003e=5m, aliases, 0/7=Sun, day OR; check next runs); never chain. `until`: no bare clock time.\n\nInherit Main launcher/model/effort and permissions; overrides need `new_conversation`. `fresh_each_run`: new chat/run with state note.\n\nLink with `todo_id` (omit=keep, \"\"=clear). Recurring runs measure progress from run 2 and ask on stalls even with `push: asked`. `stall_policy: keep_waiting` requires `waiting_kind=external` (\u003c=72h). Recurring (`every`/`cron`/promotion/edit) needs a phone card (75s, pending) unless explicitly asked this turn (`user_requested: true`, server-verified) or audited in `autonomous`. One-offs record the linked run without a card.",
+    "description": "`at` wakes once; prefer task_review on tasks. Wakes reset hops ≤1/10m. `at`: RFC3339/30m/2h/1d. Repeat via `every` (5m-7d) or 5-field `cron` (user zone, ≥5m; aliases, 0/7=Sun, day OR); never chain. `until`: no bare clock time.\n\nMain model/permissions; overrides need `new_conversation`. `fresh_each_run`: new chat/run + state note.\n\nLink with `todo_id` (omit=keep, \"\"=clear); recurring runs track its progress and ask on stalls. `stall_policy: keep_waiting` needs external `waiting_kind` (≤72h). Recurring changes need a phone card unless `user_requested` (verified) or `autonomous`; one-offs need none.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -377,6 +381,12 @@
           ],
           "description": "RFC3339 or 30m/2h/1d; null clears"
         },
+        "catch_up_window_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440,
+          "description": "daily/cron: max late minutes (0=30m; 30-1440); one latest run only; omit=keep"
+        },
         "tier": {
           "type": "string",
           "description": "role; replaces launcher/model/effort"
@@ -404,7 +414,7 @@
   },
   {
     "name": "schedule_routine",
-    "description": "Create/edit routine (`id`: list_followups). `time` (+`weekdays`) or 5-field `cron` in user's zone (\u003e=5m; aliases; 0/7=Sun, Vixie OR; no seconds/@every/TZ=; check next runs).\n\nInherits Main launcher/model/effort (or `tier`); permission mode unchanged. `fresh_each_run: true`: new chat/run + state note. `todo_id`: supervised to-do (\"\"=clear; progress from run 2, asks on stalls). `page_id`: dashboard (1/page, immutable, \u003e=60m; no push/inbox/report/todo_id; draft until Keep). Create/edit: phone card (75s, pending), unless explicitly asked this turn (`user_requested: true`, server-verified) or audited in `autonomous`; pause (`enabled: false` alone)/`delete_routine`: no card.",
+    "description": "Create/edit routine (`id`: list_followups). `time`+`weekdays` or 5-field `cron` in the user's zone (\u003e=5m; aliases; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs).\n\nInherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (\"\"=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -555,6 +565,12 @@
             "null"
           ],
           "description": "RFC3339 or 30m/2h/1d; null clears"
+        },
+        "catch_up_window_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440,
+          "description": "daily/cron: max late minutes (0=30m; 30-1440); one latest run only; omit=keep"
         },
         "launcher": {
           "type": "string",
@@ -780,7 +796,7 @@
   },
   {
     "name": "agent_read",
-    "description": "Read an agent's recent conversation (from agents_list). Keeps the newest tail; `turns` defaults to 2 (max 10). Use `mode=final_only` or `summary` for conclusions/links.",
+    "description": "Read an agent's recent conversation (from agents_list; `turns` default 2, max 10). Keeps the newest; if cut, page by `offset`. Use `mode=final_only` or `summary` for conclusions/links.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -808,13 +824,13 @@
         },
         "include_tools": {
           "type": "boolean",
-          "default": false,
           "description": "Show tool calls/errors."
         },
         "max_bytes": {
-          "type": "integer",
-          "default": 9000,
-          "description": "256–40000 UTF-8 bytes."
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
         }
       }
     },
@@ -822,7 +838,7 @@
   },
   {
     "name": "agent_send",
-    "description": "Send the request; busy Agents may queue it. Give task for new work with done_when unless it has your open task; for part_of or after use task_plan. Omit task for replies; same-feature follow-ups use this Agent. Failed sends create no task.\n\ndialog_open: retry with dismiss_notice only when Enter alone closes it; permissions/pickers: tell the user or use interaction_answer.\n\nResume stopped Agents with resume and resume_why (owner/exit stops need the owner). For `handoff`, give a commit `head` or an `artifact_ref` for a non-code stage, optionally with `stage`, `summary`, `deliverables`, `open_risks`; at least one of the two is required and the receiver confirms it. A node ack starts the result wait. Give `todo_id` with resume to return a stopped Agent to its own to-do.\n\n`wait_seconds` only observes one dispatch up to 50s; it never answers, resends or cancels. Details: persona-work references.",
+    "description": "Send the request; busy Agents may queue it. Give task with done_when for new work, or again to an Agent already on your open task. Your task keeps its title and updates criteria. For part_of or after use task_plan. Omit task for replies; same-feature follow-ups use this Agent. Failed sends create no task. /exit or /quit stops and keeps the tab.\n\ndialog_open: retry with dismiss_notice only when Enter alone closes it; permissions/pickers: tell the user or use interaction_answer.\n\nResume stopped Agents with resume and resume_why (owner/exit stops need the owner). For `handoff`, give a commit `head` or, for a non-code stage, an `artifact_ref`; one is required and the receiver confirms it. A node ack starts the result wait. Give `todo_id` with resume to return a stopped Agent to its own to-do.\n\n`wait_seconds` observes ≤50s after dispatch, inline: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out (no wrong reply).",
     "input_schema": {
       "type": "object",
       "required": [
@@ -854,11 +870,11 @@
         },
         "inbox_item": {
           "type": "string",
-          "description": "Inbox ID to link to the task. Omit to skip linking."
+          "description": "Inbox ID to link to the task"
         },
         "resume": {
           "type": "boolean",
-          "description": "resume this stopped agent with its context, text as its first message"
+          "description": "resume with its context; text is its first message"
         },
         "resume_why": {
           "type": "string",
@@ -870,7 +886,7 @@
         },
         "dismiss_notice": {
           "type": "boolean",
-          "description": "Press Enter first to close a notice that only says \"Enter to continue\" (no options). Any other dialog still refuses the send."
+          "description": "Press Enter first to close an \"Enter to continue\" notice; other dialogs still refuse the send"
         },
         "attachments": {
           "type": "array",
@@ -878,7 +894,7 @@
           "items": {
             "type": "string"
           },
-          "description": "absolute paths of pictures/files the user gave in this conversation (Claude Code path or app attachment); copied to the agent, appended to its message with mentions updated; others refused"
+          "description": "absolute paths of the user's pictures/files from this conversation; copied to the agent and appended to its message; others refused"
         },
         "handoff": {
           "type": "object",
@@ -902,7 +918,7 @@
             },
             "artifact_ref": {
               "type": "string",
-              "description": "http(s) URL or path to the verified artifact; use for non-code stages instead of head"
+              "description": "URL or path of the verified artifact; non-code stages, instead of head"
             },
             "stage": {
               "type": "string",
@@ -953,11 +969,11 @@
               "items": {
                 "type": "string"
               },
-              "description": "results you can check when it says it is done (a PR merged, a sheet's link, what the live system answers)"
+              "description": "checkable results (a merged PR, a sheet's link, the live system's answer)"
             },
             "expect_minutes": {
               "type": "integer",
-              "description": "how long it should take from now; longer without progress counts as stuck"
+              "description": "minutes from now; longer without progress counts as stuck"
             }
           }
         }
@@ -1139,7 +1155,7 @@
   },
   {
     "name": "agent_start",
-    "description": "Start a development Agent with a directory and first prompt. Check machines_list. Returns the session ID. A failed launcher check may move the Agent and its home-relative path. The receipt names the machine. Claude-family launchers and Paseo Auto Accept use bypassPermissions. TRAE CLI takes model and effort overrides. Omp takes no effort.\n\nSend to the existing Agent, or replace it via task_plan `continues`. Separate work needs distinct_from. `todo_id` links a supervised task. A unique accessible `todo_…` in the prompt does the same.\n\nPick `runtime`/`channel` with optional model, effort, speed, capability or `tier` shortcut; Persona resolves against that computer's catalog and refuses mismatches with alternatives.\n\nFor parallel work, worktree.branch has the machine engine create a visible checkout; never ask the Agent to run git worktree add. Existing branches are checked out, new ones start at the workspace HEAD, one checked out elsewhere is refused.\n\nClaude Code only: `secret_env` maps variable names to secret references (`op://vault/item/field`), never values. Values under 16 bytes are refused: put non-secrets (account names) in the prompt. The owner approves first. Only this Agent gets them, and the receipt lists grant status. Tell it the names, never ask it to print values.\n\nGive `ultracode: true` for a large task spanning many files or needing several review angles. Claude Code runs substantial steps as a multi-agent workflow: slower and costlier; off for small work. Never write \"ultracode\" into the prompt instead. Requires Claude Code 2.1.284+ on a current node; otherwise it starts without it and says so. After confirmation, agents_list shows `ultracode=on`. If organization policy keeps the conversation read-only, the call is refused: do not retry.\n\n`wait_seconds` observes up to 50 seconds after dispatch and appends `Inline observation` JSON: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, with known input/session ids. It never answers questions, accepts tasks, resends or cancels work; normal supervision/`task_review` applies. Older nodes may time out instead of returning an unrelated reply.",
+    "description": "Start a development Agent with a directory and first prompt. Returns the session ID. A failed launcher check may move the Agent and its home-relative path. The receipt names the machine. Claude-family launchers use bypassPermissions.\n\nSend to the existing Agent, or replace it via task_plan `continues`. Separate work needs distinct_from. `todo_id` links a supervised task. A unique accessible `todo_…` in the prompt does the same.\n\nPick `runtime`/`channel` with optional model, effort, speed, capability or `tier` shortcut; Persona resolves against that computer's catalog and refuses mismatches with alternatives.\n\nFor parallel work, worktree.branch has the machine engine create a visible checkout; never ask the Agent to run git worktree add. Existing branches are checked out, new ones start at the workspace HEAD, one checked out elsewhere is refused.\n\nClaude Code only: `secret_env` maps variable names to secret references (`op://vault/item/field`), never values. Values under 16 bytes are refused: put non-secrets (account names) in the prompt. The owner approves first. Only this Agent gets them, and the receipt lists grant status. Tell it the names, never ask it to print values.\n\nGive `ultracode: true` for a large task spanning many files or needing several review angles. Claude Code runs substantial steps as a multi-agent workflow: slower and costlier; off for small work. Never write \"ultracode\" into the prompt instead. Requires Claude Code 2.1.284+ on a current node; otherwise it starts without it and says so. After confirmation, agents_list shows `ultracode=on`. If organization policy keeps the conversation read-only, the call is refused: do not retry.\n\n`wait_seconds` observes up to 50 seconds after dispatch and appends `Inline observation` JSON: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, with known input/session ids. It never answers questions, accepts tasks, resends or cancels work; normal supervision/`task_review` applies. Older nodes may time out instead of returning an unrelated reply.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1564,7 +1580,7 @@
   },
   {
     "name": "ask_escalate",
-    "description": "Hand routed cards to the owner only for owner-only decisions (secrets, spending, deletion, outward messages, irreversible or goal changes); otherwise use interaction_answer. Exactly one of todo_id or interaction_id. Ordinary owner decisions need reason, recommend, prior_decision (or none) and new_context; personal action, secret and form cards are exempt. Do not ask twice.",
+    "description": "Hand routed cards to the owner only for owner-only decisions (secrets, spending, deletion, outward messages, irreversible or goal changes); otherwise use interaction_answer. Exactly one of todo_id or interaction_id. Ordinary owner decisions need recommend, prior_decision and new_context; personal action, secret and form cards are exempt. Do not ask twice.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1601,11 +1617,11 @@
         },
         "reason": {
           "type": "string",
-          "description": "what the owner must decide"
+          "description": "what the user must decide and why, in their language"
         },
         "recommend": {
           "type": "string",
-          "description": "recommended choice; required for ordinary decisions"
+          "description": "recommended choice"
         },
         "prior_decision": {
           "type": "string",
@@ -1623,11 +1639,12 @@
             "priority",
             "acceptance",
             "only_owner_knows"
-          ]
+          ],
+          "description": "with push grading, irreversible, visible_to_others and only_owner_knows push; others wait in Needs you"
         },
         "p0": {
           "type": "boolean",
-          "description": "act now"
+          "description": "true if the user must act now; pushes even with push grading"
         }
       }
     },
@@ -1635,7 +1652,7 @@
   },
   {
     "name": "inbox_suggest",
-    "description": "Submit recap \u0026 1 suggestion (replaces prior; verbatim on confirm). `kind`: `reply` user draft (no 【…】; unknowns in `note`; Feishu @ `mentions` `{id,name}`+`@name`; sheet `changes`); `agent` prompt `text` (new: `machine`,`cwd`,`tier`,`model`,`readonly`; reuse: `machine`,`session`); `handoff` (`machine`,`session`,`text`; processing chat; main/leader/linked task); `todo` verb `text`, `due` (`2006-01-02`/RFC3339+tz); `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Pass `recap` (≤600c), `title` (no chats/people; skip mail/docs/PRs/issues), `summary` (1 line, external ask), `note` (1-2 lines), `links` (≤5 `{title,url}` http(s)), `related`. No `kind`: `follow` (`target_kind`: `counterparty`|`task`|`external_entity`; `task_id` def 72h; `external_ref`,`who`,`next`,`check_at`/`check_in` 30m-14d, def 24h). `reported` `{text,by}`: done action (`agent`|`assistant`, ≤120c, open). `task_link`: `confirm`/`reject` (`task_id`), `rebind` (`to_task_id`, `task_id`). Handed-off: `item`.",
+    "description": "Submit recap \u0026 1 suggestion (replaces prior; verbatim on confirm). `kind`: `reply` user draft (no 【…】; unknowns in `note`; Feishu @ `mentions` `{id,name}`+`@name`; sheet `changes`); `agent` prompt `text` (new: `machine`,`cwd`,`tier`,`model`,`readonly`; reuse: `machine`,`session`); `handoff` (`machine`,`session`,`text`; processing chat; main/leader/linked task); `todo` verb `text`, `due` (`2006-01-02`/RFC3339+tz); `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Pass `recap` (≤600c), `title` (no chats/people; skip mail/docs/PRs/issues), `summary` (1 line, external ask), `note` (1-2 lines), `links` (≤5 `{title,url}` http(s)), `related`. No `kind`: `follow` (`target_kind`: `counterparty`|`task`|`external_entity`; `task_id` def 72h; `external_ref`,`who`,`next`,`check_at`/`check_in` 30m-14d, def 24h). `reported` `{text,by}`: done action (`agent`|`assistant`, ≤120c, open). `task_link`: `confirm`/`reject` (`task_id`), `rebind` (`to_task_id`, `task_id`). Handed-off: `item`. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -1846,7 +1863,7 @@
   },
   {
     "name": "inbox_draft",
-    "description": "Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft in the user's inbox without blanks; put findings/omissions in `note` and optional row status moves in `changes`. Call once.",
+    "description": "Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft (no blanks); put findings/omissions in `note` and optional row status moves in `changes`. Call once. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -2010,7 +2027,7 @@
   },
   {
     "name": "message_send",
-    "description": "Send IM text (not CLI/ask_user). Approval or oc_ bot-group grant; never switches identity. Reuse idempotency_key; verify uncertain. Optional brief fields feed pre-send checks.",
+    "description": "Send IM text (not CLI/ask_user). Approval or oc_ bot-group grant; never switches identity. Reuse idempotency_key; verify uncertain. Optional brief fields feed pre-send checks. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2466,6 +2483,10 @@
         "key": {
           "type": "string",
           "description": "key from list"
+        },
+        "grant_scope": {
+          "type": "boolean",
+          "description": "仅限引导模式。分阶段方案首次切换扩展开关时，请求用户允许此对话在 24 小时内再切换同一开关最多 8 次。后续调用请省略。"
         },
         "scope": {
           "type": "string",
@@ -3106,7 +3127,7 @@
   },
   {
     "name": "conversation_read",
-    "description": "Read recent messages (`id` from conversations_list, 8-char prefix OK; `turns` default 2, max 10).",
+    "description": "Read messages (`id` from conversations_list or 8-char prefix; `turns` 2, max 10). If cut, page by `offset`.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3128,12 +3149,13 @@
           ]
         },
         "include_tools": {
-          "type": "boolean",
-          "default": false
+          "type": "boolean"
         },
         "max_bytes": {
-          "type": "integer",
-          "default": 9000
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
         }
       }
     },
@@ -3224,12 +3246,11 @@
   },
   {
     "name": "conversation_tags_set",
-    "description": "Replace a conversation's tags; [] clears them. These user-defined labels group conversations in apps and lists. They are trimmed and de-duplicated, at most 10 of 32 characters each. Tag only conversations in your own space when the user asks for tags or grouping; never invent them. This conversation is a valid id.",
+    "description": "Replace a conversation's tags; [] clears them. These user-defined labels group conversations in apps and lists. They are trimmed and de-duplicated, at most 10 of 32 characters each. Tag only conversations in your own space when the user asks for tags or grouping; never invent them. `project` puts it in a knowledge-base project its new tasks and to-dos inherit; only when the user asks. This conversation is a valid id.",
     "input_schema": {
       "type": "object",
       "required": [
-        "id",
-        "tags"
+        "id"
       ],
       "properties": {
         "id": {
@@ -3241,7 +3262,11 @@
           "items": {
             "type": "string"
           },
-          "description": "complete replacement list; [] clears all"
+          "description": "complete replacement list; [] clears all; omit to keep"
+        },
+        "project": {
+          "type": "string",
+          "description": "slug or name; \"\" unbinds; omit to keep"
         }
       }
     },
@@ -3391,7 +3416,7 @@
         },
         "preview_parents": {
           "type": "boolean",
-          "description": "Read-only parent candidates + evidence"
+          "description": "Parent candidates + evidence"
         },
         "tasks": {
           "type": "array",
@@ -3413,8 +3438,7 @@
                 "description": "Chinese card title, \u003c20 chars."
               },
               "context": {
-                "type": "string",
-                "description": "extra facts"
+                "type": "string"
               },
               "prompt": {
                 "type": "string",
@@ -3429,14 +3453,15 @@
               },
               "skip_project_memory": {
                 "type": "boolean",
-                "description": "default false; true: no project/direction memory in prompt"
+                "description": "default false; no project/direction memory in prompt"
               },
               "pool": {
                 "type": "string",
                 "description": "id/alias"
               },
               "machine": {
-                "type": "string"
+                "type": "string",
+                "description": "omit for auto placement"
               },
               "machine_policy": {
                 "type": "string",
@@ -3444,12 +3469,12 @@
                   "fixed",
                   "flexible"
                 ],
-                "description": "default fixed"
+                "description": "fixed (default) or flexible (overflow)"
               },
               "placement_constraints": {
                 "type": "object",
                 "additionalProperties": false,
-                "description": "when machine omitted",
+                "description": "if no machine",
                 "properties": {
                   "os": {
                     "type": "string",
@@ -3714,7 +3739,7 @@
               },
               "user_requested": {
                 "type": "boolean",
-                "description": "only if user's last message asked"
+                "description": "if user's last message asked"
               },
               "owner_step": {
                 "type": "string",
@@ -3726,7 +3751,7 @@
               },
               "why": {
                 "type": "string",
-                "description": "Chinese reason: machine, dir, model."
+                "description": "Chinese reason: dir/model."
               },
               "done_when": {
                 "type": "array",
@@ -3738,7 +3763,7 @@
               },
               "goal": {
                 "type": "string",
-                "description": "Chinese outcome; read-only tasks."
+                "description": "Chinese outcome; readonly."
               },
               "out_of_bounds": {
                 "type": "array",
@@ -3746,7 +3771,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Forbidden actions/areas (Chinese)."
+                "description": "Forbidden bounds (Chinese)."
               },
               "due": {
                 "type": "string",
@@ -3754,11 +3779,11 @@
               },
               "continues": {
                 "type": "string",
-                "description": "same delivery; original todo id + continues_why"
+                "description": "original todo id + continues_why"
               },
               "scope_revision": {
                 "type": "string",
-                "description": "exact task_scope revision"
+                "description": "task_scope revision"
               },
               "continues_why": {
                 "type": "string",
@@ -3808,7 +3833,7 @@
               },
               "audience": {
                 "type": "string",
-                "description": "autonomous: caller; human: owner review",
+                "description": "autonomous: caller; human: owner",
                 "enum": [
                   "human",
                   "autonomous"
@@ -3819,7 +3844,7 @@
               },
               "part_of": {
                 "type": "string",
-                "description": "matter root for separately accepted work"
+                "description": "matter root; separate acceptance"
               },
               "after": {
                 "type": "array",
@@ -3830,7 +3855,7 @@
               },
               "todo_id": {
                 "type": "string",
-                "description": "own todo without live Agent"
+                "description": "own todo, no live Agent"
               },
               "inbox_item": {
                 "type": "string",
@@ -3846,7 +3871,8 @@
                   "standard",
                   "fast",
                   "ultrafast"
-                ]
+                ],
+                "description": "speed: standard/fast/ultrafast"
               },
               "effort": {
                 "type": "string"
@@ -3993,12 +4019,12 @@
             "properties": {
               "criterion": {
                 "type": "string",
-                "description": "done_when text or unique prefix"
+                "description": "exact text or unique prefix…"
               },
               "index": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "1-based done_when index"
+                "description": "done_when, 1-based"
               },
               "met": {
                 "type": "boolean"
@@ -4109,11 +4135,11 @@
         },
         "until": {
           "type": "string",
-          "description": "duration/RFC3339; default 2h for URLs, else 24h"
+          "description": "duration/RFC3339"
         },
         "recheck_url_if_approval_required": {
           "type": "string",
-          "description": "Job URL for recheck; requires until."
+          "description": "job URL; set until"
         },
         "link": {
           "type": "string"
@@ -4123,11 +4149,11 @@
         },
         "prior_decision": {
           "type": "string",
-          "description": "needs_user: earlier owner decision and date, or \"none\""
+          "description": "prior owner decision/date or none"
         },
         "new_context": {
           "type": "string",
-          "description": "needs_user: what changed or why the prior decision does not cover this"
+          "description": "what changed since prior decision"
         },
         "why_owner": {
           "type": "string",
@@ -4222,7 +4248,7 @@
         },
         "delivery_review_key": {
           "type": "string",
-          "description": "Latest changed-delivery key; keeps owner Pass"
+          "description": "changed-delivery key"
         },
         "user_check": {
           "type": "boolean",
@@ -4231,10 +4257,20 @@
         "deferred_scope": {
           "type": "string",
           "maxLength": 600,
-          "description": "Accepted only; no follow-up unless user_check."
+          "description": "accepted only"
         },
         "follow_up_todo_id": {
           "type": "string"
+        },
+        "follow_up_mode": {
+          "type": "string",
+          "enum": [
+            "done",
+            "fix_now",
+            "decide",
+            "scheduled",
+            "dropped"
+          ]
         },
         "reversible": {
           "type": "boolean"
@@ -4271,7 +4307,7 @@
                 "internal",
                 "owner"
               ],
-              "description": "date needs consent; owner: card or needs_user"
+              "description": "owner: card ID or needs_user"
             },
             "url": {
               "type": "string",
@@ -4335,24 +4371,17 @@
                 "match": {
                   "type": "string",
                   "maxLength": 2048,
-                  "description": "字面量子串；多值用 match_any / match_regex。"
+                  "description": "字面量子串"
                 },
                 "match_any": {
                   "type": "array",
-                  "minItems": 1,
-                  "maxItems": 32,
                   "items": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 2048
-                  },
-                  "description": "Any literal substring"
+                    "type": "string"
+                  }
                 },
                 "match_regex": {
                   "type": "string",
-                  "minLength": 1,
-                  "maxLength": 2048,
-                  "description": "Go RE2; output \u003c= 1 MiB"
+                  "description": "Go RE2"
                 }
               },
               "description": "read-only check"
@@ -4458,7 +4487,7 @@
                   }
                 }
               },
-              "description": "wake on reply (from req in groups)"
+              "description": "reply wake; from req in groups"
             },
             "reply": {
               "type": "object",
@@ -5389,7 +5418,7 @@
   },
   {
     "name": "todo_complete",
-    "description": "Close a Persona to-do when the user says it's done or asks. Personal items close at once; tasks or items with Agents need phone confirmation (idle Agents stop; denial changes nothing). Concerns: use concern_report. Close your own question (todo_ask_…) when answered in chat or superseded by later work. Say why in your reply.",
+    "description": "Close to-dos at the user's request. Leaders may close own agentless to-dos once the work or all children are done; note the outcome. Another conversation's to-dos and tasks with active Agents need phone confirmation (declined: no change). Concerns: concern_report. Your todo_ask_… to-do: close once answered in chat or overtaken, saying why.",
     "input_schema": {
       "type": "object",
       "required": [

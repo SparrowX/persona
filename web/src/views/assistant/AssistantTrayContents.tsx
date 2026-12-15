@@ -37,12 +37,13 @@ import { DisclosureChevron } from "../../ui/Disclosure";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { conversationTitle } from "./conversations";
 import { shortSourceName, SOURCE_INLINE, SOURCE_NARROW, taskSourceId } from "../../lib/task-source";
-import { TaskSourceLabel } from "./TaskSourceLabel";
+import { TaskProvenance, TaskSourceLabel } from "./TaskSourceLabel";
 import { interactionTime, needsYouTime, needsYouTimeParts, type NeedsYouTime } from "../../lib/needs-you-time";
 import { subscribeVerifyDrawer, verifyDrawerEnabled } from "../../lib/labs";
 import { openPanel } from "../../lib/panel";
 
 const VerifyDrawer = lazy(() => import("./VerifyDrawer").then((module) => ({ default: module.VerifyDrawer })));
+const RolePipelineMiniRail = lazy(() => import("./RolePipelineMiniRail"));
 
 /** What a Needs you row says folded (#5569): its mark, the title and, under it, what it waits for, with the kind at the
  *  end. Every task folds (#24596): one that only waits or did not start too, its Continue, Retry and Remove in its
@@ -147,6 +148,7 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
   const source = shown.kind === "task" ? taskSourceId(shown.todo, conversation) : undefined;
   const sourceTodo = shown.kind === "task" && source && source !== group ? shown.todo : undefined;
   const directionNames = useCachedDirectionNames();
+  const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
   const directionId = shown.kind === "task"
     ? (shown.todo.effective_direction_id?.trim() || shown.todo.direction_id?.trim() || (shown.todo.supervision?.state === "needs_user" ? shown.todo.supervision.supervisor?.trim() : "") || "")
     : "";
@@ -228,6 +230,9 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
     <div ref={ref} data-needs-row={item.key} data-needs-open {...countsOpenAttr} className="flex scroll-m-2 flex-col gap-1">
       {head}
       <NeedsYouBody item={shown} nested calmVerify={verify} onOpenChat={onOpenChat} tray />
+      {rolesOn && shown.kind === "task" && shown.todo.role_pipeline && (
+        <div className="px-3 pb-1"><Suspense fallback={null}><RolePipelineMiniRail todo={shown.todo} /></Suspense></div>
+      )}
       {steps?.filter((step) => step !== shown).map((step) => (
         <div key={openKey(step)} className="flex min-w-0 flex-col gap-1">
           <OpenEntry title={step.todo.title} onOpen={() => openTask(step.todo.id)} />
@@ -379,8 +384,9 @@ function AcceptAllButton({ conversation, rows }: { conversation: string; rows: r
 }
 
 /** The verify drawer's task picker (Labs; #24596, S08): a row for each task to verify instead of a native select, the
- *  chosen one drawn as the site's current row (`bg-hover`, `--ink`); arrow keys move the choice, as in a radio group. */
-function VerifyPicker({ items, selected, onSelect }: { items: AssistantEntries["verify"]; selected?: string; onSelect: (key: string) => void }) {
+ *  chosen one drawn as the site's current row (`bg-hover`, `--ink`); arrow keys move the choice, as in a radio group.
+ *  Each row keeps the list's provenance badge and pending-verification kicker (#32441). */
+function VerifyPicker({ items, selected, onSelect, conversation }: { items: AssistantEntries["verify"]; selected?: string; onSelect: (key: string) => void; conversation: string }) {
   return (
     <div role="radiogroup" aria-label={t("assistant-tasks.verify_choose_task")} data-verify-picker className="flex max-h-40 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5">
       {items.map((item, index) => {
@@ -407,6 +413,10 @@ function VerifyPicker({ items, selected, onSelect }: { items: AssistantEntries["
           >
             <span aria-hidden className="size-2 shrink-0 rounded-full bg-orange" />
             <span className="min-w-0 truncate">{item.todo.title}</span>
+            <TaskProvenance todo={item.todo} conversation={conversation} />
+            <span className="ml-auto max-w-[40%] shrink-0 truncate text-right text-xs text-ink-2">
+              {t(item.todo.supervision?.acceptance_recheck ? "assistant-brief.recheck_waiting" : "assistant-tasks.review_user_check")}
+            </span>
           </button>
         );
       })}
@@ -554,6 +564,9 @@ export function AssistantTrayContents({ tray, id, label, count, openTodos, close
     const row = conversations?.find((c) => c.session_id === id);
     return row ? conversationTitle(row) : t("assistant-tasks.needs_group_another");
   };
+  const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
+  const pipelines = rolesOn ? todos.filter((t) => !t.done_at && t.role_pipeline) : [];
+  const pipelineReworks = pipelines.filter((t) => t.role_pipeline?.state === "rework" || t.role_pipeline?.state === "needs_user").length;
   const needsRow = (item: NeedsYouItem, group?: string) => {
     const key = openKey(item);
     return <NeedsYouRow key={item.key} item={item} conversation={conversation} group={group} open={openRows.has(key)} onToggle={() => toggleRow(key)} onOpenChat={close} />;
@@ -568,6 +581,11 @@ export function AssistantTrayContents({ tray, id, label, count, openTodos, close
           {label}
           {count > 0 && <span data-tray-count className="font-normal tabular-nums text-ink-3">{" · "}{count}</span>}
         </h2>
+        {tray === "running" && pipelines.length > 0 && (
+          <span data-pipeline-pulse className="shrink-0 whitespace-nowrap rounded-full border border-line bg-inset px-2 py-0.5 text-submeta text-ink-2">
+            {t("role-pipeline.pulse", { count: pipelines.length })}{pipelineReworks ? t("role-pipeline.pulse_rework", { reworks: pipelineReworks }) : ""}
+          </span>
+        )}
         {selectedVerify && <Button tone="quiet" size="sm" icon="arrowUpRight" className="touch-hit" onClick={expandVerify}>{t("assistant-tasks.verify_expand_panel")}</Button>}
         {tray === "finished" && <ClearSeenButton items={entries.finished} onClear={() => heading.current?.focus({ preventScroll: true })} />}
         {/* one way out of the tray (#24596, S08): the verify drawer's is Expand in side panel. Wrap up's is the
@@ -587,11 +605,11 @@ export function AssistantTrayContents({ tray, id, label, count, openTodos, close
       </div>
       {verifyPreview ? <div data-tray-verify className="flex min-h-0 flex-col">
         {entries.verify.length > 1 && <div className="shrink-0 border-b border-line">
-          <VerifyPicker items={entries.verify} selected={selectedVerify?.key} onSelect={setVerifyKey} />
+          <VerifyPicker items={entries.verify} selected={selectedVerify?.key} onSelect={setVerifyKey} conversation={conversation} />
           <div className="flex justify-end px-1.5 pb-1.5 empty:hidden"><AcceptAllButton conversation={conversation} rows={entries.verify} /></div>
         </div>}
         {selectedVerify
-          ? <Suspense fallback={<Loading />}><VerifyDrawer key={openKey(selectedVerify)} todo={selectedVerify.todo} /></Suspense>
+          ? <Suspense fallback={<Loading />}><VerifyDrawer key={openKey(selectedVerify)} todo={selectedVerify.todo} conversation={conversation} /></Suspense>
           : <p className="p-3 text-sm text-ink-2">{t("assistant-tasks.tray_empty_verify")}</p>}
       </div> : <div data-tray-list className="min-h-0 grow overflow-y-auto overscroll-contain">
         {runningDetails && <div className="divide-y divide-line">

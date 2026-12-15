@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
@@ -268,7 +269,7 @@ func (s *Service) logicalRoleRequired(ctx context.Context, machine, id string) (
 		return false, err
 	}
 	cfg := s.settings(ctx)
-	return policy != "" || slices.Contains(cfg.Leaders, id) || id == cfg.BackgroundSupervisor || id == cfg.Main && cfg.MainSupervisesOwnTasks != nil && *cfg.MainSupervisesOwnTasks, nil
+	return policy != "" || s.supervisionRoleOf(ctx, id).IsLeader() || id == cfg.BackgroundSupervisor || id == cfg.Main && cfg.MainSupervisesOwnTasks != nil && *cfg.MainSupervisesOwnTasks, nil
 }
 
 func (s *Service) conversationSwitchBusy(machine, id string, row proto.Session) bool {
@@ -292,11 +293,30 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	if !s.segmentsEnabled(ctx) {
 		return nil, logicalRefusal(ctx, "disabled")
 	}
+	if machine == "" || id == "" || p.OperationID == "" || len(p.OperationID) > 128 || p.ExpectedEpoch < 1 {
+		return nil, logicalRefusal(ctx, "unavailable")
+	}
+	var (
+		c              *db.LogicalConversation
+		row            proto.Session
+		known, cLoaded bool
+	)
+	if p.NeedsFreshSegmentExecution() {
+		var err error
+		if c, err = s.physicalLogicalConversation(ctx, st, machine, id); err != nil {
+			return nil, err
+		}
+		cLoaded = true
+		if row, known = s.session(ctx, machine, id); !known && (c == nil || c.Epoch <= 1) {
+			return nil, logicalRefusal(ctx, "unavailable")
+		}
+		p.ApplyFreshSegmentExecution(conversationExecutionNow(machine, row, c))
+	}
 	p, err := s.specSwitchRequest(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	if machine == "" || id == "" || p.MachineID == "" || p.Launcher == "" || p.OperationID == "" || len(p.OperationID) > 128 || p.ExpectedEpoch < 1 {
+	if p.MachineID == "" || p.Launcher == "" {
 		return nil, logicalRefusal(ctx, "unavailable")
 	}
 	request, err := json.Marshal(p)
@@ -326,11 +346,13 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 		}
 		return map[string]any{"operation_id": old.OperationID, "phase": old.Phase}, nil
 	}
-	c, err := s.physicalLogicalConversation(ctx, st, machine, id)
-	if err != nil {
-		return nil, err
+	if !cLoaded {
+		c, err = s.physicalLogicalConversation(ctx, st, machine, id)
+		if err != nil {
+			return nil, err
+		}
+		row, known = s.session(ctx, machine, id)
 	}
-	row, known := s.session(ctx, machine, id)
 	offlineSource := p.AllowOfflineSource && s.machinePhysicallyOffline(ctx, machine)
 	if !known {
 		if !offlineSource || !s.isFailoverEligibleOffline(ctx, machine, id) {
@@ -886,7 +908,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 				if err != nil {
 					return err
 				}
-				h.OpenTodos = s.handoffOpenTodos(ctx, c.SessionID)
+				h.OpenTodos = s.segmentTodos(ctx, c.SessionID, c.MachineID, h.Summary)
 				if s.settings(ctx).workGuideOn() {
 					h.WorkflowProtocols = segmentrotate.FormatWorkflowProtocols([]string{segmentrotate.DefaultWorkGuideProtocolSummary(string(s.lang(ctx)))})
 				}
@@ -904,14 +926,31 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		}
 		method := "assistant.segment.receipt"
 		instructions := make(map[string]any)
+		// notes: the preparation's move of a leader's notes block (direction_notes.go, #31715). The target is a new
+		// process, so its policy takes the direction's notes as a send that finds the leader idle would, not the block
+		// the source was last given; the first input keeps that policy (applyPreparedLeadPolicy). The move counts once
+		// the node has the prepared policy or may have it, and is put back when the preparation never went.
+		var notes *notesCarry
+		defer func() { s.notesSendOutcome(ctx, notes, false) }()
 		if !claimed {
-			policyErr := s.putSupervisionInstructions(ctx, c.MachineID, c.SessionID, instructions)
+			pctx := ctx
+			var carry *notesCarry
+			leader := s.supervisionRoleOf(ctx, c.SessionID).IsLeader()
+			if leader {
+				pctx, carry = withNotesCarry(ctx)
+			}
+			policyErr := s.putSupervisionInstructions(pctx, c.MachineID, c.SessionID, instructions)
 			var preparedPolicy string
-			if s.isLeader(ctx, c.SessionID) {
+			if leader {
 				preparedPolicy, _ = instructions["supervision_instructions"].(string)
 			}
 			var won bool
 			won, err = st.ClaimConversationPreparation(ctx, c.MachineID, c.SessionID, op.OperationID, preparedPolicy)
+			if err == nil && won && policyErr == nil {
+				notes = carry
+			} else {
+				s.notesSendOutcome(ctx, carry, false)
+			}
 			if err != nil {
 				return err
 			}
@@ -937,6 +976,9 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 			if p.ConfigDir != "" {
 				params["config_dir"] = p.ConfigDir
 			}
+			if seat, _ := s.activeSupervisor(ctx, c.SessionID); seat.IsSpace() {
+				row.Space = seat.Space
+			}
 			cwd, err := s.prepareSpace(ctx, p.MachineID, row.Space)
 			if err != nil {
 				_ = s.rejectLogicalSwitchPreparation(ctx, st, c, op, clear, "preparation unavailable", err)
@@ -953,12 +995,14 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		}
 		if targetSession == "" {
 			raw, err := s.logicalPhysical(switchProtocolPhysical(ctx, c.Epoch), p.MachineID, method, params)
+			// A failed receipt lookup leaves the earlier prepare unconfirmed. Only
+			// a definite failure of the initial prepare can reject it here.
+			if err != nil && method == "assistant.segment.prepare" && logicalNotTaken(err) {
+				return s.rejectLogicalSwitchPreparation(ctx, st, c, op, clear, "preparation refused", err)
+			}
+			s.notesSendOutcome(ctx, notes, true) // the node runs the prepared policy, or may (in doubt)
+			notes = nil
 			if err != nil {
-				// A failed receipt lookup leaves the earlier prepare unconfirmed. Only
-				// a definite failure of the initial prepare can reject it here.
-				if method == "assistant.segment.prepare" && logicalNotTaken(err) {
-					return s.rejectLogicalSwitchPreparation(ctx, st, c, op, clear, "preparation refused", err)
-				}
 				_ = st.ResolveConversationPreparation(ctx, c.MachineID, c.SessionID, op.OperationID, "in_doubt", "preparation receipt pending")
 				return err
 			}
@@ -1278,7 +1322,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 	}
 	notesTaken := false
 	pctx := ctx
-	if h.PreparedSupervision == "" || !s.isLeader(ctx, c.SessionID) {
+	if h.PreparedSupervision == "" || !s.supervisionRoleOf(ctx, c.SessionID).IsLeader() {
 		var carry *notesCarry
 		pctx, carry = withNotesCarry(ctx)
 		defer func() { s.notesSendOutcome(ctx, carry, notesTaken) }()
@@ -1328,7 +1372,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 	}
 	preparedApplied := false
 	if hasHandoff {
-		preparedApplied = h.applyPreparedLeadPolicy(queued.Params, s.isLeader(ctx, c.SessionID))
+		preparedApplied = h.applyPreparedLeadPolicy(queued.Params, s.supervisionRoleOf(ctx, c.SessionID).IsLeader())
 		if !h.Clear {
 			text, _ := queued.Params["text"].(string)
 			queued.Params["text"] = renderLogicalHandoff(string(s.lang(ctx)), h.mainHandoff, text)
@@ -1454,7 +1498,7 @@ func logicalStartupRefused(err error) bool {
 func (s *Service) putSegmentProcessPolicies(ctx context.Context, c *db.LogicalConversation, p map[string]any, clear bool) {
 	cfg := s.settings(ctx)
 	main := c.SessionID == cfg.Main && c.MachineID == cfg.mainRouteMachine()
-	leader := s.isLeader(ctx, c.SessionID)
+	leader := s.supervisionRoleOf(ctx, c.SessionID).IsLeader()
 	p["is_main"] = main
 	// A queued source has crossed JSON. Preserve explicit task and routine
 	// attribution in either representation, but reconstruct an empty source.
@@ -1505,78 +1549,73 @@ func renderLogicalHandoff(language string, h mainHandoff, text string) string {
 
 func logicalHandoffExecution(row proto.Session, c *db.LogicalConversation, items []proto.Item) (string, string) {
 	prev := conversationExecutionNow(c.MachineID, row, c)
-	launcher, model := strings.TrimSpace(prev.Launcher), strings.TrimSpace(prev.Model)
-	if model == "" {
-		model = strings.TrimSpace(row.Model)
-	}
-	if model == "" {
-		for i := len(items) - 1; i >= 0; i-- {
-			if items[i].Role == "assistant" {
-				if m := strings.TrimSpace(items[i].Model); m != "" {
-					model = m
-					break
-				}
-			}
-		}
-	}
-	return launcher, model
+	return strings.TrimSpace(prev.Launcher), cmp.Or(strings.TrimSpace(prev.Model), strings.TrimSpace(row.Model), segmentrotate.LastAssistantModel(items))
 }
 
 func logicalHandoffTurn(item proto.Item) (prompts.HandoffTurn, bool, bool) {
 	return segmentrotate.HandoffTurnFromItem(item)
 }
 
+// appendTrailingToolTurns appends bounded text-only completed tool outputs from the tail of items
+// so a fresh segment preserves finished work without repeating completed actions.
+func appendTrailingToolTurns(h *mainHandoff, items []proto.Item) {
+	tail, partial := segmentrotate.TrailingCompletedToolTurns(items)
+	h.Partial = h.Partial || partial
+	for _, t := range tail {
+		h.Recent = append(h.Recent, struct {
+			Role string `json:"role"`
+			Text string `json:"text"`
+		}{t.Role, t.Text})
+	}
+}
+
 func (s *Service) handoffOpenTodos(ctx context.Context, sid string) string {
+	return s.segmentTodos(ctx, sid, s.settings(ctx).MachineID, "")
+}
+
+func (s *Service) segmentTodos(ctx context.Context, sid, machine, summary string) string {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	if sid == "" || s.ensureTodosLoaded(ctx) != nil {
 		return ""
 	}
-	var ptrs []segmentrotate.OpenTodoPointer
+	var todos []Todo
+	hidden := s.privateSeats(ctx, sid)
 	s.todos.mu.RLock()
 	for _, t := range s.todos.todos {
-		if t.DoneAt != nil || t.CancelledAt != nil {
-			continue
-		}
 		sup := ""
 		if t.Supervision != nil {
 			sup = t.Supervision.Supervisor
 		}
-		if sid != sup && sid != t.Origin && sid != t.DirectionID && sid != t.ConversationID {
-			continue
+		if !hidden[sup] && !hidden[t.Origin] && !hidden[t.DirectionID] && !hidden[t.ConversationID] && truth.InScope(sid, sup, t.Origin, t.DirectionID, t.ConversationID) {
+			todos = append(todos, copyTodoLocked(t))
 		}
-		status := string(t.Phase)
-		if status == "" && t.Supervision != nil {
-			status = t.Supervision.State
-		}
-		blocker := ""
-		switch {
-		case t.WaitState != nil:
-			blocker = cmp.Or(t.WaitState.Reason, t.WaitState.Target.Summary, t.WaitState.Target.Ref, string(t.WaitState.WaitingOn))
-		case t.Supervision != nil && t.Supervision.Parked != nil:
-			blocker = cmp.Or(t.Supervision.Parked.Reason, t.Supervision.Parked.WaitingOn)
-		case t.WaitingOn != "" || t.WaitingKind != "":
-			blocker = cmp.Or(t.WaitingOn, t.WaitingKind)
-		}
-		at := t.UpdatedAt
-		if at.IsZero() {
-			at = t.CreatedAt
-		}
-		ptrs = append(ptrs, segmentrotate.NewOpenTodoPointer(t.ID, t.Title, cmp.Or(status, t.Stage, "open"), blocker, at))
 	}
 	s.todos.mu.RUnlock()
+	waits := truth.Read(ctx, waitHost{s, todos, machine, sid, nil, hidden})
+	waits.AuditSummary(summary, s.logf)
+	var ptrs []segmentrotate.OpenTodoPointer
+	for _, t := range todos {
+		if t.DoneAt != nil || t.CancelledAt != nil {
+			continue
+		}
+		phase := string(t.Phase)
+		if phase == "" && t.Supervision != nil {
+			phase = t.Supervision.State
+		}
+		item := truth.NewHandoff(t.ID, t.Title, phase, t.Stage, t.UpdatedAt, t.CreatedAt)
+		item.Wait(cmp.Or(t.WaitingOn, t.WaitingKind), "")
+		if v := t.Supervision; v != nil && v.Parked != nil {
+			item.Wait(v.Parked.WaitingOn, v.Parked.Reason)
+		}
+		item.Runtime(t.WaitState)
+		ptrs = append(ptrs, truth.Pointer(waits, item, segmentrotate.NewOpenTodoPointer))
+	}
 	return segmentrotate.FormatOpenTodoPointers(string(s.lang(ctx)), ptrs)
 }
 
-// A segment switched away before its first turn forwards the original handoff, including any preparation metadata.
 func forwardLogicalHandoff(prev json.RawMessage, from, to string) (json.RawMessage, error) {
-	if from != "" && from == to {
-		return prev, nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(prev, &fields); err != nil {
-		return nil, err
-	}
-	delete(fields, "transcript_path")
-	return json.Marshal(fields)
+	return segmentrotate.ForwardHandoff(prev, from, to)
 }
 
 func (h *mainHandoff) setPreviousSession(a conversationlog.Segment, target string, source mainHandoff) {
@@ -1604,7 +1643,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 			h.SummaryFallback = "source machine offline"
 			if history, ok := s.store().(conversationHistoryStore); ok {
 				if source, herr := history.ConversationHistory(ctx, a.MachineID, a.SessionID); herr == nil && source != nil && source.SummaryKnown {
-					h.Summary = sanitizeLogicalHandoffText(source.Summary)
+					h.Summary = segmentrotate.SanitizeText(source.Summary)
 					if h.Summary != "" {
 						h.SummarySource = proto.HandoffSummaryPersisted
 					}
@@ -1619,12 +1658,19 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 	}
 	row, _ := s.session(ctx, c.MachineID, c.SessionID)
 	h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, nil)
-	previousSummary := sanitizeLogicalHandoffText(h.Summary)
-	if len(previousSummary) > logicalHandoffSummaryMaxBytes {
-		previousSummary = segmentrotate.ClipSummaryUTF8Bytes(previousSummary, logicalHandoffSummaryMaxBytes)
+	previousSummary := segmentrotate.SanitizeText(h.Summary)
+	if len(previousSummary) > segmentrotate.SummaryMaxBytes {
+		previousSummary = segmentrotate.ClipSummaryUTF8Bytes(previousSummary, segmentrotate.SummaryMaxBytes)
 		h.Partial = true
 	}
 	h.Summary = ""
+	addTailTools := func() {
+		if segmentrotate.NeedsTrailingToolHandoff(row) {
+			if tailPage, err := s.logicalHistory().Page(ctx, st, c, historyParams{Limit: 40, LazyImages: true}); err == nil {
+				appendTrailingToolTurns(&h, tailPage.Items)
+			}
+		}
+	}
 	if a, ok := c.Active(); ok {
 		if history, ok := s.store().(conversationHistoryStore); ok {
 			source, err := history.ConversationHistory(ctx, a.MachineID, a.SessionID)
@@ -1632,7 +1678,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 				return h, err
 			}
 			if source != nil && source.SummaryKnown {
-				if clean := sanitizeLogicalHandoffText(source.Summary); clean != "" {
+				if clean := segmentrotate.SanitizeText(source.Summary); clean != "" {
 					h.Summary = clean
 					h.SummarySource = proto.HandoffSummaryPersisted
 				}
@@ -1654,17 +1700,19 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 			}
 			h.setPreviousSession(a, target, source)
 			if h.Summary == "" {
-				if clean := sanitizeLogicalHandoffText(source.Summary); clean != "" {
+				if clean := segmentrotate.SanitizeText(source.Summary); clean != "" {
 					h.Summary = clean
 					h.SummarySource = proto.HandoffSummaryRuntime
 				}
 			}
 		}
 		if h.Summary != "" {
+			addTailTools()
 			return boundLogicalHandoff(h), nil
 		}
 	}
 	if len(h.Recent) == 0 {
+		addTailTools()
 		h.SummarySource = proto.HandoffSummaryNone
 		return boundLogicalHandoff(h), nil
 	}
@@ -1672,28 +1720,12 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 	if err != nil {
 		return h, err
 	}
+	appendTrailingToolTurns(&h, page.Items)
 	if h.FromLauncher == "" || h.FromModel == "" {
 		h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, page.Items)
 	}
-	summaryTurns := []prompts.HandoffTurn{}
-	size := 0
-	for i := len(page.Items) - 1; i >= 0; i-- {
-		turn, ok, partial := logicalHandoffTurn(page.Items[i])
-		if partial {
-			h.Partial = true
-		}
-		if !ok {
-			continue
-		}
-		if size+len(turn.Text) > 120000 {
-			h.Partial = true
-			break
-		}
-		size += len(turn.Text)
-		summaryTurns = append(summaryTurns, turn)
-	}
-	slices.Reverse(summaryTurns)
-	h.Partial = h.Partial || page.Partial || (page.HasMore != nil && *page.HasMore)
+	summaryTurns, summaryPartial := segmentrotate.SummaryTurns(page.Items, 120000)
+	h.Partial = h.Partial || summaryPartial || page.Partial || (page.HasMore != nil && *page.HasMore)
 	payload := map[string]any{"previous_summary": previousSummary, "history": summaryTurns}
 	if h.FromLauncher != "" || h.FromModel != "" {
 		payload["previous_execution"] = map[string]string{"launcher": h.FromLauncher, "model": h.FromModel}
@@ -1715,11 +1747,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 	return boundLogicalHandoff(h), nil
 }
 
-// logicalHandoffSummaryMaxBytes keeps the generated continuation summary to one bounded page even if a model
-// ignores its output-token budget.
 const logicalHandoffSummaryMaxBytes = segmentrotate.SummaryMaxBytes
-
-func sanitizeLogicalHandoffText(s string) string { return segmentrotate.SanitizeText(s) }
 
 func boundLogicalHandoff(h mainHandoff) mainHandoff {
 	turns := make([]prompts.HandoffTurn, 0, len(h.Recent))
@@ -1759,7 +1787,7 @@ var logicalSummaryTimeout = 60 * time.Second
 func summarizeLogicalHandoff(ctx context.Context, h mainHandoff, previousSummary string, run func(context.Context) (assistantwire.ModelCompleteResult, error)) (mainHandoff, string, error) {
 	result, err := waitLogicalSummary(ctx, run)
 	if err == nil {
-		if clean := sanitizeLogicalHandoffText(result.Text); clean != "" {
+		if clean := segmentrotate.SanitizeText(result.Text); clean != "" {
 			h.Summary = clean
 			h.SummarySource = proto.HandoffSummaryModel
 			h.SummaryFallback = ""
@@ -1771,7 +1799,7 @@ func summarizeLogicalHandoff(ctx context.Context, h mainHandoff, previousSummary
 		return h, "", ctx.Err()
 	}
 	fallback := logicalSummaryFallback(err)
-	cleanPrev := sanitizeLogicalHandoffText(previousSummary)
+	cleanPrev := segmentrotate.SanitizeText(previousSummary)
 	h.Summary = cleanPrev
 	if cleanPrev != "" {
 		h.SummarySource = proto.HandoffSummaryPrevious

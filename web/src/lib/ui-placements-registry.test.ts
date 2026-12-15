@@ -4,11 +4,12 @@ import { agentRowMenuPlacementBinding } from "../views/agents/agent-row-menu-pla
 import { agentsDirectoryPlacementBinding } from "../views/agents/agents-directory-placements";
 import { agentsHistoryPlacementBinding } from "../views/agents/agents-history-placements";
 import { schedulesAutomationToolbarPlacementBinding } from "../views/assistant/schedules-automation-placements";
+import { attachmentsMenuPlacementBinding, composerTrailingPlacementBinding, headerActionsPlacementBinding, headerOverflowPlacementBinding } from "../views/chat/fixed-chat-placements";
 import { composerActionsPlacementBinding } from "../views/chat/composer-actions-placements";
 import { composerStatusBarPlacementBinding } from "../views/chat/composer-status-bar-placements";
 import { conversationChromePlacementBinding } from "../views/chat/conversation-chrome-placements";
 import { conversationHeaderPlacementBinding } from "../views/chat/conversation-header-placements";
-import { messageFooterPlacementBinding } from "../views/chat/message-footer-placements";
+import { messageFooterPlacementBinding, messageMorePlacementBinding } from "../views/chat/message-footer-placements";
 import { messageProcessBlocksPlacementBinding } from "../views/chat/message-process-blocks-placements";
 import { selectionToolbarPlacementBinding } from "../views/chat/selection-toolbar-placements";
 import { conversationTaskTrayPlacementBinding } from "../views/assistant/conversation-task-tray-placements";
@@ -110,6 +111,7 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/inbox.list-toolbar:web/src/views/inbox/InboxFolders.tsx": inboxListToolbarPlacementBinding,
   "core/inbox.list-toolbar:web/src/views/inbox/InboxList.tsx": inboxListToolbarPlacementBinding,
   "core/inbox.list-toolbar:web/src/views/inbox/InboxScopes.tsx": inboxListToolbarPlacementBinding,
+  "core/message.more:web/src/views/chat/MessageActions.tsx": messageMorePlacementBinding,
   "core/message.footer:web/src/views/chat/MessageActions.tsx": messageFooterPlacementBinding,
   "core/message.footer:web/src/views/chat/ReplyBar.tsx": messageFooterPlacementBinding,
   "core/message.footer:web/src/views/chat/ReplyTranslationButton.tsx": messageFooterPlacementBinding,
@@ -239,6 +241,10 @@ describe("Web placement composition root", () => {
       conversationChromePlacementBinding,
       conversationTaskTrayPlacementBinding,
       composerStatusBarPlacementBinding,
+      headerActionsPlacementBinding,
+      headerOverflowPlacementBinding,
+      attachmentsMenuPlacementBinding,
+      composerTrailingPlacementBinding,
       messageProcessBlocksPlacementBinding,
     ]) {
       const region = regions.find((r) => r.id === binding.region);

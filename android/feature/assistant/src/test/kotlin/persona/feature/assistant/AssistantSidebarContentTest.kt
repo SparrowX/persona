@@ -103,7 +103,7 @@ class AssistantSidebarContentTest {
         // waits under one All chats row (#4331).
         rule.onNodeWithText("最近").assertExists()
         rule.onNodeWithText("Saved conversation").assertExists()
-        rule.onNodeWithText("全部对话（1）").performClick()
+        rule.onNodeWithText("全部对话").performClick()
         rule.onAllNodesWithText("Saved conversation").assertCountEquals(2)
         rule.onNodeWithTag("sidebar-more-toggle").performClick()
         rule.onNodeWithTag("sidebar-more-item-settings").performClick()
@@ -399,7 +399,7 @@ class AssistantSidebarContentTest {
         rule.onAllNodesWithContentDescription("对话操作")[0].performClick()
         rule.onNodeWithText("重命名…").assertExists()
         rule.onNodeWithText("归档").assertExists()
-        rule.onNodeWithText("拷贝会话 ID").assertExists()
+        rule.onNodeWithText("复制会话 ID").assertExists()
     }
 
     @Test fun selectedConversationExposesSingleSelectedSemanticsAcrossStyles() {

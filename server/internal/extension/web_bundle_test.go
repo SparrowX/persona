@@ -27,11 +27,18 @@ import (
 
 func TestWebBundleManifestContract(t *testing.T) {
 	file := webFileDeclaration("index.html", "<main>Example</main>")
+	queries := func(tier, names string) string {
+		return strings.TrimSuffix(webBundleDeclaration(tier, "index.html", file), "}") + `,"allowed_queries":` + names + `}`
+	}
 	for _, tc := range []struct {
 		name, placement, bundle string
 		rpc, badSchema, badGo   bool
 	}{
 		{name: "static without RPC", placement: "nav_page", bundle: webBundleDeclaration("static", "index.html", file)},
+		{name: "read only", placement: "nav_page", bundle: queries("privileged", `["items.list"]`), rpc: true},
+		{name: "static queries", placement: "nav_page", bundle: queries("static", `[]`), badSchema: true, badGo: true},
+		{name: "query wildcard", placement: "nav_page", bundle: queries("privileged", `["items.*"]`), rpc: true, badSchema: true, badGo: true},
+		{name: "duplicate queries", placement: "nav_page", bundle: queries("privileged", `["items","items"]`), rpc: true, badSchema: true, badGo: true},
 		{name: "legacy full page placement", placement: "plugin_page", bundle: webBundleDeclaration("static", "index.html", file)},
 		{name: "privileged with RPC", placement: "extension_page", bundle: webBundleDeclaration("privileged", "index.html", file, "open", "save"), rpc: true},
 		{name: "privileged without RPC", placement: "extension_page", bundle: webBundleDeclaration("privileged", "index.html", file), badGo: true},
@@ -332,21 +339,21 @@ func TestWebBundleScanFindings(t *testing.T) {
 <form action="//example.com"><input type=PASSWORD autocomplete="section-payment cc-number"></form></body></html>`
 	const art = `<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>`
 	const app = `new Function("return 0"); WebAssembly.validate(data); fetch("wss://example.com");`
-	highEntropy := `const encoded="` + strings.Repeat("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 16) + `";`
+	minified := `const alphabet="` + strings.Repeat("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 16) + `";export const encode=n=>alphabet[n&63];`
 	files := map[string]string{
-		"app.js": app, "art.svg": art, "index.html": index, "min.mjs": highEntropy,
+		"app.js": app, "art.svg": art, "index.html": index, "min.mjs": minified,
 		"module.wasm": "\x00asm\x01\x00\x00\x00", "style.css": `@import "https://example.com/default.css";`,
 	}
-	root := webPackageFixture(t, "1.0.0", "static", files)
-	reg, _, _ := newTestRegistry(t)
-	ext, _ := installWebFixture(t, reg, root)
-	snapshot := ext.WebBundleSnapshot("page")
+	var snapshot WebBundleSnapshot
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		snapshot.scan.Findings = append(snapshot.scan.Findings, scanWebFile("web/static/page", name, files[name], nil)...)
+	}
 	want := []staticScanFinding{
 		{"app.js", StaticDynamicCode}, {"app.js", StaticExternalURL}, {"app.js", StaticScriptFile},
 		{"index.html", StaticCredentialAutocomplete}, {"index.html", StaticDynamicCode}, {"index.html", StaticEventHandler},
 		{"index.html", StaticExternalURL}, {"index.html", StaticForm}, {"index.html", StaticScriptURL},
 		{"index.html", StaticPasswordField}, {"index.html", StaticScriptElement},
-		{"min.mjs", StaticObfuscatedScript}, {"min.mjs", StaticScriptFile},
+		{"min.mjs", StaticScriptFile},
 		{"module.wasm", StaticDynamicCode}, {"style.css", StaticExternalURL},
 	}
 	report := snapshot.staticScan()
@@ -383,7 +390,7 @@ func TestWebBundleRejectsCrossPageAndStaticBridge(t *testing.T) {
 func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	reg, _, _ := newTestRegistry(t)
 	const entry = "<main>Example</main>"
-	original := map[string]string{"index.html": entry, "remove.txt": "remove", "styles.css": "a {color:red}"}
+	original := map[string]string{"index.html": entry, "remove.js": "remove", "styles.css": "a {color:red}"}
 	first, _ := installWebFixture(t, reg, webPackageFixture(t, "1.0.0", "privileged", original, "save", "open"))
 	prior := first.WebBundleSnapshot("page")
 	metadata := webPackageFixture(t, "1.1.0", "privileged", original, "open", "save")
@@ -395,7 +402,7 @@ func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	if next := pv.WebBundleSnapshot("page"); next.Digest() != prior.Digest() || !reflect.DeepEqual(pv.webBundleChanges("page"), webBundleDiff{}) {
 		t.Fatal("metadata or order of action declarations changed the page")
 	}
-	changed := map[string]string{"index.html": entry, "add.txt": "add", "styles.css": "a {color:tan}"}
+	changed := map[string]string{"index.html": entry, "add.js": "add", "styles.css": "a {color:tan}"}
 	style, err := reg.Preview(t.Context(), webPackageFixture(t, "1.2.0", "privileged", changed, "open", "save"), first.Record.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -422,9 +429,9 @@ func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	}
 	next := updated.WebBundleSnapshot("page")
 	want := webBundleDiff{
-		Added:          []wire.WebBundleFile{{Path: "add.txt", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("add"))), Bytes: 3}},
+		Added:          []wire.WebBundleFile{{Path: "add.js", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("add"))), Bytes: 3}},
 		Modified:       []webBundleFileChange{{Before: prior.Files()[2], After: next.Files()[2]}},
-		Removed:        []wire.WebBundleFile{{Path: "remove.txt", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("remove"))), Bytes: 6}},
+		Removed:        []wire.WebBundleFile{{Path: "remove.js", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("remove"))), Bytes: 6}},
 		AddedActions:   []string{"publish"},
 		RemovedActions: []string{"save"},
 	}
@@ -502,6 +509,42 @@ func TestWebBundleLineageDistinguishesInstallFromAddOnlyUpgrade(t *testing.T) {
 	}
 }
 
+func TestWebBundleQueryConsent(t *testing.T) {
+	reg, _, _ := newTestRegistry(t)
+	const entry = "<main>Example</main>"
+	files := map[string]string{"index.html": entry}
+	first, _ := installWebFixture(t, reg, webPackageFixture(t, "1.0.0", "privileged", files))
+	before := first.WebBundleSnapshot("page")
+	root := webPackageFixture(t, "1.1.0", "privileged", files)
+	bundle := webBundleDeclaration("privileged", "index.html", webFileDeclaration("index.html", entry))
+	bundle = strings.TrimSuffix(bundle, "}") + `,"allowed_queries":["items.list","details"]}`
+	writeWebTestFile(t, root, ManifestFile, webTestManifest("1.1.0", webUIItem("nav_page", bundle), true))
+	preview, err := reg.Preview(t.Context(), root, first.Record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := preview.WebBundleSnapshot("page")
+	if !preview.MorePermissions || before.ConsentDigest() == after.ConsentDigest() || before.Digest() == after.Digest() {
+		t.Fatal("adding a query must rotate both consent and execution identity")
+	}
+	if _, err := reg.UpgradePlan(t.Context(), first.Record.ID, preview.ID, "", nil, "test"); !errors.Is(err, errPlanDigest) {
+		t.Fatalf("upgrade without consent: %v", err)
+	}
+	updated, err := reg.Upgrade(t.Context(), first.Record.ID, preview.ID, preview.Digest, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := updated.WebBundleOwnerSnapshot("assistant", "page", Unsigned())
+	if !slices.Equal(owner.AllowedQueries, []string{"details", "items.list"}) || !slices.Equal(owner.UpgradeQueries.Added, owner.AllowedQueries) {
+		t.Fatalf("owner snapshot: %+v", owner)
+	}
+	owner.AllowedQueries[0] = "items"
+	sealed := updated.WebBundleSnapshot("page")
+	if !sealed.AllowsQuery("details") || sealed.AllowsQuery("items") || sealed.AllowsQuery("Items.list") {
+		t.Fatal("query access must use the sealed, exact names")
+	}
+}
+
 func TestWebBundlePermissionChanges(t *testing.T) {
 	page := func(id, tier, content, metadata string, actions ...string) string {
 		bundle := webBundleDeclaration(tier, "index.html", webFileDeclaration("index.html", content), actions...)
@@ -524,7 +567,12 @@ func TestWebBundlePermissionChanges(t *testing.T) {
 	plain := page("page", "privileged", "v1", "", "reset")
 	confirm := page("page", "privileged", "v1", `{"confirm":true}`, "reset")
 	destructive := page("page", "privileged", "v1", `{"destructive":true}`, "reset")
+	biometric := page("page", "privileged", "v1", `{"verify":"biometric"}`, "reset")
+	fallback := page("page", "privileged", "v1", `{"verify":"biometric_or_confirm"}`, "reset")
 	more := page("page", "privileged", "v1", "", "save", "reset")
+	reads := func(names string) string {
+		return strings.Replace(plain, `"allowed_actions"`, `"allowed_queries":`+names+`,"allowed_actions"`, 1)
+	}
 	for _, test := range []struct {
 		name, before, after string
 		changed, expanded   bool
@@ -532,11 +580,21 @@ func TestWebBundlePermissionChanges(t *testing.T) {
 		{"new privileged page", other, other + "," + privileged, true, true},
 		{"promote", static, privileged, true, true},
 		{"new action", plain, more, true, true},
+		{"new query", plain, reads(`["items"]`), true, true},
+		{"replace query", reads(`["items"]`), reads(`["details"]`), true, true},
+		{"remove query", reads(`["items"]`), plain, true, false},
+		{"empty queries", plain, reads(`[]`), false, false},
+		{"query order", reads(`["items","details"]`), reads(`["details","items"]`), false, false},
 		{"drop confirmation", confirm, plain, true, true},
 		{"drop destructive confirmation", destructive, plain, true, true},
 		{"weaken destructive confirmation", destructive, confirm, true, true},
 		{"ask first", plain, confirm, true, false},
 		{"stronger confirmation", confirm, destructive, true, false},
+		{"require verification", destructive, fallback, true, false},
+		{"require biometrics", fallback, biometric, true, false},
+		{"allow confirmation instead", biometric, fallback, true, true},
+		{"drop biometric requirement", biometric, plain, true, true},
+		{"drop verification but keep destructive", fallback, destructive, true, true},
 		{"remove protected action", destructive, privileged, true, false},
 		{"demote", plain, static, true, false},
 		{"new static page", other, other + "," + static, true, false},
@@ -574,7 +632,10 @@ func TestWebBundlePermissionChanges(t *testing.T) {
 	if !AutoUpgradeNeedsConsent(current, after) {
 		t.Error("a tighter policy bypassed the non-page digest check")
 	}
-	for _, test := range []struct{ item, policy string }{{static, "view only"}, {plain, "without asking"}, {confirm, "ask first"}, {destructive, "destructive"}} {
+	for _, test := range []struct{ item, policy string }{
+		{static, "view only"}, {plain, "without asking"}, {confirm, "ask first"}, {destructive, "destructive"},
+		{biometric, "biometrics required"}, {fallback, "biometrics or confirmation"}, {reads(`["items"]`), "items (read only)"},
+	} {
 		lines := ExplainIn(i18n.En, manifest(test.item))
 		if !slices.ContainsFunc(lines, func(line PermissionLine) bool {
 			return line.Key == "web_bundles" && strings.Contains(line.Detail, "page") && strings.Contains(line.Detail, test.policy) && (test.item == static || strings.Contains(line.Detail, "reset"))
@@ -1026,7 +1087,7 @@ func TestWebBundleScanRejectsControlURLAndSrcdocBypasses(t *testing.T) {
 
 	t.Run("iframe srcdoc HTML findings", func(t *testing.T) {
 		const htmlDoc = `<iframe srcdoc='<form><input type="password" autocomplete="current-password"></form><img src=x onerror="void 0"><a href="&#x01;javascript:void 0">x</a>'></iframe>`
-		findings := scanWebFile("web/static/page", "index.html", htmlDoc)
+		findings := scanWebFile("web/static/page", "index.html", htmlDoc, nil)
 		got := map[string]bool{}
 		for _, f := range findings {
 			got[f.Kind] = true

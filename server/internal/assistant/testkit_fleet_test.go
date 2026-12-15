@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
+	"github.com/nwverse/persona/server/internal/assistant/codexq/codexqtest"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools/pooltest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
@@ -380,8 +381,8 @@ func (d *fleetDevs) SetAttention(a link.Attention) {
 	d.attention = append(d.attention, a)
 }
 
-// confirm is the Persona Link desktop's app confirming it handed these cards' notifications to Notification Center.
-func (d *fleetDevs) confirm(cards ...string) {
+// confirmCards: the Persona Link desktop's app confirms it handed these cards' notifications to Notification Center.
+func confirmCards(d *fleetDevs, cards ...string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.confirmed == nil {
@@ -413,7 +414,7 @@ func (d *fleetDevs) LinkRang(ctx context.Context, card string, within time.Durat
 }
 
 // handedAttention is every summary handed over so far.
-func (d *fleetDevs) handedAttention() []link.Attention {
+func handedAttention(d *fleetDevs) []link.Attention {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.attention)
@@ -984,7 +985,6 @@ func (o *fleetOver) UpdateTaskPlan(ctx context.Context, id, from, to string, tas
 	return o.fleetMem.UpdateTaskPlan(ctx, id, from, to, tasks, at)
 }
 
-// fleetTest is a manager with the fleet on: s, its devices d, its hub f, its store st.
 type fleetTest struct {
 	t      *testing.T
 	s      *Service
@@ -992,6 +992,10 @@ type fleetTest struct {
 	f      *fakeHub
 	st     *fleetMem
 	cancel context.CancelFunc
+}
+
+func (s *Service) snapshot(ctx context.Context) Snapshot {
+	return s.addSnapshotCards(ctx, s.buildSnapshot(ctx))
 }
 
 func (s *Service) fleetTakeSnapshot(snap Snapshot) {
@@ -1011,7 +1015,6 @@ func newFleetTest(t *testing.T, modulesOff ...string) *fleetTest {
 	return &fleetTest{t: t, s: s, d: d, f: f, st: st}
 }
 
-// newFleetTestNoStore is newFleetTest without a database.
 func newFleetTestNoStore(t *testing.T) *fleetTest {
 	t.Helper()
 	f := newFakeHub()
@@ -1020,8 +1023,6 @@ func newFleetTestNoStore(t *testing.T) *fleetTest {
 	s := New(Options{Hub: f, Logf: testLogf(t), Devices: d})
 	return &fleetTest{t: t, s: s, d: d, f: f}
 }
-
-// event is a node's event on machine as the devices hand it over.
 func (ft *fleetTest) event(machine, name string, params any) bool {
 	b, _ := json.Marshal(params)
 	return ft.s.NodeEvent(machine, name, b)
@@ -1148,14 +1149,59 @@ func init() { _ = apierr.ErrOffline }
 
 func (d *fleetDevs) Follow(context.Context, string, string, bool) error { return nil }
 
+// devsOver is fleetDevs with some methods replaced, the shared type of the tests' watched or answering computers (each
+// type that embeds fleetDevs costs the test binary a compiled wrapper per method): overDevs points each func field at
+// fleetDevs' own method, and a test replaces the ones it answers.
+type devsOver struct {
+	*fleetDevs
+	has              func(id string) bool
+	nodeAnnounced    func(id, capability string) bool
+	callNode         func(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error)
+	follow           func(ctx context.Context, machine, session string, on bool) error
+	list             func() []devices.Summary
+	sessions         func(id string) ([]proto.Session, bool)
+	appendSessions   func(dst []proto.Session, id string) ([]proto.Session, bool)
+	sessionsWhere    func(id string, keep func(*proto.Session) bool) ([]proto.Session, bool)
+	usageAccounts    func(ctx context.Context) []proto.UsageAccount
+	capacitySnapshot func(ctx context.Context) proto.CapacitySnapshot
+}
+
+func overDevs(d *fleetDevs) *devsOver {
+	return &devsOver{fleetDevs: d, has: d.Has, nodeAnnounced: d.NodeAnnounced, callNode: d.CallNode, follow: d.Follow, list: d.List,
+		sessions: d.Sessions, appendSessions: d.AppendSessions, sessionsWhere: d.SessionsWhere, usageAccounts: d.UsageAccounts,
+		capacitySnapshot: d.CapacitySnapshot}
+}
+func (o *devsOver) Has(id string) bool                       { return o.has(id) }
+func (o *devsOver) NodeAnnounced(id, capability string) bool { return o.nodeAnnounced(id, capability) }
+func (o *devsOver) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
+	return o.callNode(ctx, id, method, params)
+}
+func (o *devsOver) Follow(ctx context.Context, machine, session string, on bool) error {
+	return o.follow(ctx, machine, session, on)
+}
+func (o *devsOver) List() []devices.Summary                    { return o.list() }
+func (o *devsOver) Sessions(id string) ([]proto.Session, bool) { return o.sessions(id) }
+func (o *devsOver) UsageAccounts(ctx context.Context) []proto.UsageAccount {
+	return o.usageAccounts(ctx)
+}
+func (o *devsOver) CapacitySnapshot(ctx context.Context) proto.CapacitySnapshot {
+	return o.capacitySnapshot(ctx)
+}
+func (o *devsOver) AppendSessions(dst []proto.Session, id string) ([]proto.Session, bool) {
+	return o.appendSessions(dst, id)
+}
+func (o *devsOver) SessionsWhere(id string, keep func(*proto.Session) bool) ([]proto.Session, bool) {
+	return o.sessionsWhere(id, keep)
+}
+
 func (d *fleetDevs) Watched(id, session string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.watched[[2]string{id, session}]
 }
 
-// watch has an app open machine id's session (on) or close it.
-func (d *fleetDevs) watch(id, session string, on bool) {
+// watchSession has an app open machine id's session (on) or close it.
+func watchSession(d *fleetDevs, id, session string, on bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.watched == nil {
@@ -1185,11 +1231,11 @@ func (d *fleetDevs) HeldMessages(machine string, lang i18n.Lang) map[string][]pr
 }
 
 func (d *fleetDevs) HeldRetry(_ context.Context, sid, msg string) (bool, error) {
-	return d.heldAct("retry", sid, msg)
+	return devsHeldAct(d, "retry", sid, msg)
 }
 
 func (d *fleetDevs) HeldDelete(_ context.Context, sid, msg string) (bool, error) {
-	return d.heldAct("delete", sid, msg)
+	return devsHeldAct(d, "delete", sid, msg)
 }
 
 // AgentTransfer notes t and answers it with transfer (a done file at the path asked when that is nil).
@@ -1205,9 +1251,9 @@ func (d *fleetDevs) AgentTransfer(_ context.Context, t devices.AgentTransfer) (d
 		ResultPath: "/home/me/Downloads/Persona/report.pdf", Size: 2048, SHA256: "abababababababababababababababababababababababababababababababab"}, nil
 }
 
-// heldAct notes Retry or Delete (what) on held message msg of session sid, found on any machine or not; one found is
-// answered heldErr, and a Delete that succeeds takes it away.
-func (d *fleetDevs) heldAct(what, sid, msg string) (bool, error) {
+// devsHeldAct notes Retry or Delete (what) on d's held message msg of session sid, found on any machine or not; one
+// found is answered heldErr, and a Delete that succeeds takes it away.
+func devsHeldAct(d *fleetDevs, what, sid, msg string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.heldActs = append(d.heldActs, what+" "+sid+"/"+msg)
@@ -1230,6 +1276,7 @@ type memA2AStore struct {
 	mu            sync.Mutex
 	rows          map[string]db.A2ARow
 	launchQueries int
+	onReady       func(ctx context.Context) // runs first in each A2AReady (nil: none)
 }
 
 func newMemA2AStore() *memA2AStore {
@@ -1314,7 +1361,7 @@ func (m *memA2AStore) A2ACount(ctx context.Context, owner, machine, session, con
 	return len(rows), err
 }
 
-func (m *memA2AStore) A2AUpdate(_ context.Context, r db.A2ARow, _ time.Time, _ *time.Time) (bool, error) {
+func (m *memA2AStore) A2AUpdate(_ context.Context, r *db.A2ARow, _ time.Time, _ *time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	old, ok := m.rows[r.ID]
@@ -1322,7 +1369,7 @@ func (m *memA2AStore) A2AUpdate(_ context.Context, r db.A2ARow, _ time.Time, _ *
 		return false, nil
 	}
 	r.Revision++
-	m.rows[r.ID] = r
+	m.rows[r.ID] = *r
 	return true, nil
 }
 
@@ -1341,7 +1388,12 @@ func (m *memA2AStore) A2AClaim(_ context.Context, limit int) ([]db.A2ARow, error
 	return out, nil
 }
 
-func (m *memA2AStore) A2AReady(_ context.Context, _, _ string) error { return nil }
+func (m *memA2AStore) A2AReady(ctx context.Context, _, _ string) error {
+	if m.onReady != nil {
+		m.onReady(ctx)
+	}
+	return nil
+}
 
 func (m *memA2AStore) A2ADispatches(_ context.Context, owner, machine, session string, since time.Time) ([]db.A2ARow, error) {
 	m.mu.Lock()
@@ -1401,20 +1453,70 @@ func memA2AFixture(t *testing.T) (*Service, *a2aTestHub, *memA2AStore, a2aCaller
 	return s, h, st, a2aSessionCaller(from), peer
 }
 
+// a2aTestHub notes each session.a2a.send in sends and answers it sendResp (nil: {}) and sendErr; the first blockOn
+// sends close entered and wait for release (or their call's end) first. With info set it answers node.info from it,
+// noting the device in infoCalls: infoErr fails the call, and infoWait holds it until the call ends.
 type a2aTestHub struct {
 	*fakeHub
-	sends   []DeviceCall
-	sendErr error
-	wakes   chan DeviceCall
+	sends            []DeviceCall
+	sendResp         json.RawMessage
+	sendErr          error
+	wakes            chan DeviceCall
+	blockOn          int
+	entered, release chan struct{}
+	releaseOnce      sync.Once
+	info             map[string]proto.NodeInfo
+	infoErr          error
+	infoWait         bool
+	infoCalls        []string
+}
+
+// unblock releases a send blockOn holds, once.
+func (h *a2aTestHub) unblock() {
+	if h.release != nil {
+		h.releaseOnce.Do(func() { close(h.release) })
+	}
 }
 
 func (h *a2aTestHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+	if call.Method == "node.info" && h.info != nil {
+		h.mu.Lock()
+		h.infoCalls = append(h.infoCalls, call.Device)
+		wait, err, info := h.infoWait, h.infoErr, h.info[call.Device]
+		h.mu.Unlock()
+		if wait {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(info)
+	}
 	if call.Method == "session.a2a.send" {
 		h.mu.Lock()
-		h.sends = append(h.sends, call)
-		sendErr := h.sendErr
+		block := h.blockOn > 0
+		if block {
+			h.blockOn--
+		}
+		entered, release := h.entered, h.release
 		h.mu.Unlock()
-		return json.RawMessage(`{}`), sendErr
+		if block {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		h.mu.Lock()
+		h.sends = append(h.sends, call)
+		resp, sendErr := h.sendResp, h.sendErr
+		h.mu.Unlock()
+		if resp == nil {
+			resp = json.RawMessage(`{}`)
+		}
+		return resp, sendErr
 	}
 	if call.Method == "session.a2a.wake" && h.wakes != nil {
 		h.wakes <- call
@@ -1432,6 +1534,14 @@ func (h *a2aTestHub) sentCalls() []DeviceCall {
 	defer h.mu.Unlock()
 	out := make([]DeviceCall, len(h.sends))
 	copy(out, h.sends)
+	return out
+}
+
+func (h *a2aTestHub) nodeInfoCalls() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]string, len(h.infoCalls))
+	copy(out, h.infoCalls)
 	return out
 }
 
@@ -1610,6 +1720,18 @@ type planMemStore struct {
 	pmu   sync.Mutex
 	plans map[string]db.TaskPlanRow
 	feed  []db.FeedRow
+	onPut func(key string, v any) // sees each PutSetting before memStore writes it (nil: none)
+	// onTaskPlan runs first in each TaskPlan, and onTaskPlansByID in each TaskPlansByID, which fails with its error
+	// (nil: none).
+	onTaskPlan      func(ctx context.Context)
+	onTaskPlansByID func(ctx context.Context, ids []string) error
+}
+
+func (m *planMemStore) PutSetting(ctx context.Context, key string, v any) error {
+	if m.onPut != nil {
+		m.onPut(key, v)
+	}
+	return m.memStore.PutSetting(ctx, key, v)
 }
 
 func (m *planMemStore) CreateTaskPlan(_ context.Context, p db.TaskPlanRow) error {
@@ -1619,7 +1741,10 @@ func (m *planMemStore) CreateTaskPlan(_ context.Context, p db.TaskPlanRow) error
 	return nil
 }
 
-func (m *planMemStore) TaskPlan(_ context.Context, id string) (*db.TaskPlanRow, error) {
+func (m *planMemStore) TaskPlan(ctx context.Context, id string) (*db.TaskPlanRow, error) {
+	if m.onTaskPlan != nil {
+		m.onTaskPlan(ctx)
+	}
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
 	p, ok := m.plans[id]
@@ -1641,7 +1766,12 @@ func (m *planMemStore) TaskPlans(_ context.Context, conversation string) ([]db.T
 	return out, nil
 }
 
-func (m *planMemStore) TaskPlansByID(_ context.Context, ids []string) ([]db.TaskPlanRow, error) {
+func (m *planMemStore) TaskPlansByID(ctx context.Context, ids []string) ([]db.TaskPlanRow, error) {
+	if m.onTaskPlansByID != nil {
+		if err := m.onTaskPlansByID(ctx, ids); err != nil {
+			return nil, err
+		}
+	}
 	m.pmu.Lock()
 	defer m.pmu.Unlock()
 	var out []db.TaskPlanRow
@@ -1905,15 +2035,9 @@ func startedCall(ctx context.Context, s *Service, parent a2aCaller, tool, args s
 	return s.mcpCall(ctx, parent.Ref.Machine, parent.Ref.Session, tool, json.RawMessage(args), false)
 }
 
-// switchDevs are the manager's computers, whose nodes announced launcher_switch_now unless old says otherwise.
-type switchDevs struct {
-	*fleetDevs
-	old bool
-}
-
-func (d *switchDevs) NodeAnnounced(id, capability string) bool {
-	return !d.old && (capability == nodeproto.LauncherSwitchNow || capability == nodeproto.LauncherSwitchIdle) && d.Has(id)
-}
+// switchDevs says whether the manager's computers are old: unless they are, their nodes announced
+// launcher_switch_now.
+type switchDevs struct{ old bool }
 
 // switchRig is a manager with the computer "mac" whose agents s1… a test lists; the node's session.modes and
 // session.send go to the fake hub (f.calls), answered by f.nodes.
@@ -1927,14 +2051,17 @@ func switchRigOn(t *testing.T, st Store) (*fleetTest, *switchDevs) {
 	t.Helper()
 	f := newFakeHub()
 	f.sessions["mac"] = nil
-	d := &switchDevs{fleetDevs: newFleetDevs()}
+	sw, d := &switchDevs{}, overDevs(newFleetDevs())
+	d.nodeAnnounced = func(id, capability string) bool {
+		return !sw.old && (capability == nodeproto.LauncherSwitchNow || capability == nodeproto.LauncherSwitchIdle) && d.Has(id)
+	}
 	d.add("mac", "Mac")
 	opts := Options{Hub: f, Logf: testLogf(t), Devices: d}
 	if st != nil {
 		opts.Store = func() Store { return st }
 	}
 	s := New(opts)
-	return &fleetTest{t: t, s: s, d: d.fleetDevs, f: f}, d
+	return &fleetTest{t: t, s: s, d: d.fleetDevs, f: f}, sw
 }
 
 // nodeCalls are the session.modes and session.send calls the node got, in order.
@@ -2521,9 +2648,13 @@ func (*restoredTodoCIStore) ListTodoSources(context.Context) (map[string]db.Todo
 type failingDeferredWorkStore struct {
 	workMemStore
 	fail bool
+	held func() // runs first in each PutSessionWork (nil: none)
 }
 
 func (s *failingDeferredWorkStore) PutSessionWork(ctx context.Context, w db.SessionWork) error {
+	if s.held != nil {
+		s.held()
+	}
 	if s.fail {
 		return errors.New("database unavailable")
 	}
@@ -2698,6 +2829,25 @@ type workMemStore struct {
 	// eventLag makes each event insert take this long, as a database round trip does (the service writes them
 	// in the background, #4179).
 	eventLag time.Duration
+	// putSetting runs first in each PutSetting, failing it with its error (nil: none); failBatch fails each PutSettings.
+	putSetting func(ctx context.Context, key string) error
+	failBatch  atomic.Bool
+}
+
+func (m *workMemStore) PutSetting(ctx context.Context, key string, value any) error {
+	if m.putSetting != nil {
+		if err := m.putSetting(ctx, key); err != nil {
+			return err
+		}
+	}
+	return m.memStore.PutSetting(ctx, key, value)
+}
+
+func (m *workMemStore) PutSettings(ctx context.Context, values map[string]any) error {
+	if m.failBatch.Load() {
+		return errors.New("atomic settings write failed")
+	}
+	return m.memStore.PutSettings(ctx, values)
 }
 
 func (m *workMemStore) PutSessionWork(_ context.Context, w db.SessionWork) error {
@@ -3080,6 +3230,11 @@ func (m *fleetMem) InteractionRecord(_ context.Context, id string) (*db.Interact
 		}
 	}
 	return nil, nil
+}
+
+func (m *fleetMem) SkippedCodexQuestion(ctx context.Context, ix proto.Interaction) (bool, error) {
+	rows, err := m.Interactions(ctx, ix.MachineID, ix.SessionID, 0)
+	return codexqtest.SkippedCall(ix, rows), err
 }
 
 // delegateFleet is a manager with agents.delegate on and one agent session on "mac", whose assistant.delegate decides
@@ -5003,14 +5158,13 @@ func seedLegacyPark(t *testing.T, s *Service, id, reason, waitingOn, until strin
 func noSessions(string, string) (proto.Session, bool) { return proto.Session{}, false }
 
 // listCountingDevs counts the copies of a machine's whole list (Sessions): a reader of one row makes none.
-type listCountingDevs struct {
-	*fleetDevs
-	n atomic.Int64
-}
+type listCountingDevs struct{ n atomic.Int64 }
 
-func (d *listCountingDevs) Sessions(id string) ([]proto.Session, bool) {
-	d.n.Add(1)
-	return d.fleetDevs.Sessions(id)
+// countingLists is d counting its copies into the listCountingDevs it returns.
+func countingLists(d *fleetDevs) (*devsOver, *listCountingDevs) {
+	o, c := overDevs(d), &listCountingDevs{}
+	o.sessions = func(id string) ([]proto.Session, bool) { c.n.Add(1); return d.Sessions(id) }
+	return o, c
 }
 
 func (d *listCountingDevs) lists() int { return int(d.n.Load()) }

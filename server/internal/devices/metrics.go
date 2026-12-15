@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"net/http"
 	"sort"
@@ -13,7 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/usagemeter"
 )
 
 // Machine monitoring (docs/server/machines.md) is the manager's: every node sends a sample every 10 s (sysmon); the manager
@@ -506,6 +507,13 @@ type usageBook struct {
 
 // apply takes a node's "usage" notification.
 func (u *usageBook) apply(machine string, params json.RawMessage, now time.Time) bool {
+	ok, _ := u.applyWithDeltas(machine, params, now)
+	return ok
+}
+
+// applyWithDeltas takes a node's "usage" notification and returns the newly
+// observed positive token deltas without double-counting replayed snapshots.
+func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now time.Time) (bool, []proto.UsageBucket) {
 	var p struct {
 		Buckets   []proto.UsageBucket `json:"buckets"`
 		Full      bool                `json:"full"`
@@ -516,7 +524,7 @@ func (u *usageBook) apply(machine string, params json.RawMessage, now time.Time)
 		Dirs      []proto.UsageDir    `json:"dirs"`
 	}
 	if json.Unmarshal(params, &p) != nil || p.Full && p.Add {
-		return false
+		return false, nil
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -528,9 +536,14 @@ func (u *usageBook) apply(machine string, params json.RawMessage, now time.Time)
 		m = &machineUsage{buckets: map[usageKey]proto.UsageBucket{}}
 		u.machines[machine] = m
 	}
+	var prev map[usageKey]proto.UsageBucket
+	if !p.Add && len(p.Buckets) > 0 && len(m.buckets) > 0 {
+		prev = make(map[usageKey]proto.UsageBucket, len(m.buckets))
+		maps.Copy(prev, m.buckets)
+	}
 	if p.Full {
 		for k := range m.buckets {
-			if k.agent == "" || tokenuse.FileMetered(k.agent) {
+			if k.agent == "" || usagemeter.FileMetered(k.agent) {
 				delete(m.buckets, k)
 			}
 		}
@@ -554,25 +567,46 @@ func (u *usageBook) apply(machine string, params json.RawMessage, now time.Time)
 			m.dirs[x.Dir] = x
 		}
 	}
+	var deltas []proto.UsageBucket
 	for _, b := range p.Buckets {
 		k := keyOf(b)
 		if b.Minute < cutoff && !p.Add {
 			continue
 		}
 		if p.Add {
+			if b.Input > 0 || b.Output > 0 || b.CacheRead > 0 || b.CacheWrite > 0 {
+				deltas = append(deltas, b)
+			}
 			old := m.buckets[k]
 			b.Input += old.Input
 			b.Output += old.Output
 			b.CacheRead += old.CacheRead
 			b.CacheWrite += old.CacheWrite
 			b.Requests += old.Requests
+		} else {
+			old := prev[k]
+			delta := proto.UsageBucket{
+				Minute:     b.Minute,
+				Model:      b.Model,
+				Launcher:   b.Launcher,
+				Agent:      b.Agent,
+				Dir:        b.Dir,
+				Input:      max(b.Input-old.Input, 0),
+				Output:     max(b.Output-old.Output, 0),
+				CacheRead:  max(b.CacheRead-old.CacheRead, 0),
+				CacheWrite: max(b.CacheWrite-old.CacheWrite, 0),
+				Requests:   max(b.Requests-old.Requests, 0),
+			}
+			if delta.Input > 0 || delta.Output > 0 || delta.CacheRead > 0 || delta.CacheWrite > 0 {
+				deltas = append(deltas, delta)
+			}
 		}
 		m.buckets[k] = b
 	}
 	if !p.Add {
 		m.load, m.cpus, m.at, m.launchers = p.Load, p.CPUs, now, p.Launchers
 	}
-	return true
+	return true, deltas
 }
 
 // forget drops a machine's usage: it is no longer one of the machines.

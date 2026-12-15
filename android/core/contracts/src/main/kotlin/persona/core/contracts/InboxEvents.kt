@@ -12,7 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 
-// Inbox phase 1 (docs/assistant/inbox.md"Events, handling chains, and suggestions"): an inbox item grows into an event. Every field is optional and an
+// Inbox phase 1 (docs/assistant/inbox.md"Events and handling chain"): an inbox item grows into an event. Every field is optional and an
 // older hub sends none of them, so an item without them reads exactly as before.
 
 /** The processing conversation bound to an event (`handling`). */
@@ -172,6 +172,10 @@ data class InboxEventFields(
     val linkedPersonalTodos: List<InboxLinkedPersonalTodo> = emptyList(),
     /** Bindable external entities offered for continuous task follow-up (`external_entities`). */
     val externalEntities: List<InboxExternalEntity> = emptyList(),
+    /** Folder path the item is filed under (`folder`), null or empty when unfiled. */
+    val folder: String? = null,
+    /** Who last filed the item (`folder_by`: `"model"`, `"user"`, or unknown future value). */
+    val folderBy: String? = null,
 ) {
     /** The hub sent any of them: the item opens as an event (Summary, Recap, Suggestion, Handling chain) rather than straight into its source. */
     val present: Boolean get() = status != null || recap != null || handling != null || suggestion != null || chain.isNotEmpty()
@@ -213,6 +217,8 @@ fun inboxEventFields(item: JsonObject): InboxEventFields = InboxEventFields(
     externalEntities = (item["external_entities"] as? JsonArray).orEmpty()
         .mapNotNull { it.decoded<InboxExternalEntity>() }
         .filter { it.ref.provider.isNotBlank() },
+    folder = (item["folder"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+    folderBy = (item["folder_by"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() },
 )
 
 /** The sections an open item can be in (`status`). */

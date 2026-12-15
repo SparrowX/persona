@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -61,7 +62,26 @@ type agentSendWaitTarget struct {
 	outcome           string
 }
 
-func shouldTrackAgentSendWake(text string, attachments int, obs *agentWaitResult) bool {
+// agentWaitPoll is how often the inline wait of agent_send, agent_start and task_plan (agentwait.Wait) reads the
+// agent; tests shorten it. agentWaitResult is the wait's outcome under the name agent_send_wake_test.go uses.
+var agentWaitPoll = agentwait.PollInterval
+
+type agentWaitResult = agentwait.Result
+
+func fixedWaitTarget(machine, session string) agentwait.Target {
+	return func(context.Context) (string, string, error) { return machine, session, nil }
+}
+
+func (s *Service) waitAgentReply(ctx context.Context, receipt, inputID string, wait time.Duration, target agentwait.Target) string {
+	text, _ := s.waitAgentReplyWithOutcome(ctx, receipt, inputID, wait, target)
+	return text
+}
+
+func (s *Service) waitAgentReplyWithOutcome(ctx context.Context, receipt, inputID string, wait time.Duration, target agentwait.Target) (string, *agentwait.Result) {
+	return agentwait.Wait(ctx, s, receipt, inputID, wait, agentWaitPoll, target, questionSummary)
+}
+
+func shouldTrackAgentSendWake(text string, attachments int, obs *agentwait.Result) bool {
 	if attachments == 0 && exitText(text) {
 		return false
 	}
@@ -1218,5 +1238,41 @@ func (s *Service) retireDeliveredAgentSendReplyWakes(list []superviseSignal) {
 	}
 	for _, g := range wakes {
 		s.signal(g)
+	}
+}
+
+func (s *Service) retargetAgentSendWaits(oldSupervisor, newSupervisor string, todoIDs map[string]bool) {
+	if oldSupervisor == "" || newSupervisor == "" || oldSupervisor == newSupervisor || len(todoIDs) == 0 {
+		return
+	}
+	w := &s.tasks.agentSendWaits
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for todoID := range todoIDs {
+		oldKey, newKey := agentSendWaitKey{oldSupervisor, todoID}, agentSendWaitKey{newSupervisor, todoID}
+		if batch, ok := w.batches[oldKey]; ok {
+			delete(w.batches, oldKey)
+			if existing := w.batches[newKey]; existing != nil {
+				if existing.targets == nil {
+					existing.targets = map[SessionRef]*agentSendWaitTarget{}
+				}
+				for ref, target := range batch.targets {
+					if _, has := existing.targets[ref]; !has {
+						existing.targets[ref] = target
+					}
+				}
+			} else {
+				w.batches[newKey] = batch
+			}
+		}
+		if at, ok := w.todoHandledAt[oldKey]; ok {
+			delete(w.todoHandledAt, oldKey)
+			if at.After(w.todoHandledAt[newKey]) {
+				if w.todoHandledAt == nil {
+					w.todoHandledAt = map[agentSendWaitKey]time.Time{}
+				}
+				w.todoHandledAt[newKey] = at
+			}
+		}
 	}
 }

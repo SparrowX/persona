@@ -18,7 +18,7 @@
       },
       "preview_parents": {
         "type": "boolean",
-        "description": "Read-only parent candidates + evidence"
+        "description": "Parent candidates + evidence"
       },
       "tasks": {
         "type": "array",
@@ -40,8 +40,7 @@
               "description": "Chinese card title, \u003c20 chars."
             },
             "context": {
-              "type": "string",
-              "description": "extra facts"
+              "type": "string"
             },
             "prompt": {
               "type": "string",
@@ -56,14 +55,15 @@
             },
             "skip_project_memory": {
               "type": "boolean",
-              "description": "default false; true: no project/direction memory in prompt"
+              "description": "default false; no project/direction memory in prompt"
             },
             "pool": {
               "type": "string",
               "description": "id/alias"
             },
             "machine": {
-              "type": "string"
+              "type": "string",
+              "description": "omit for auto placement"
             },
             "machine_policy": {
               "type": "string",
@@ -71,12 +71,12 @@
                 "fixed",
                 "flexible"
               ],
-              "description": "default fixed"
+              "description": "fixed (default) or flexible (overflow)"
             },
             "placement_constraints": {
               "type": "object",
               "additionalProperties": false,
-              "description": "when machine omitted",
+              "description": "if no machine",
               "properties": {
                 "os": {
                   "type": "string",
@@ -341,7 +341,7 @@
             },
             "user_requested": {
               "type": "boolean",
-              "description": "only if user's last message asked"
+              "description": "if user's last message asked"
             },
             "owner_step": {
               "type": "string",
@@ -353,7 +353,7 @@
             },
             "why": {
               "type": "string",
-              "description": "Chinese reason: machine, dir, model."
+              "description": "Chinese reason: dir/model."
             },
             "done_when": {
               "type": "array",
@@ -365,7 +365,7 @@
             },
             "goal": {
               "type": "string",
-              "description": "Chinese outcome; read-only tasks."
+              "description": "Chinese outcome; readonly."
             },
             "out_of_bounds": {
               "type": "array",
@@ -373,7 +373,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Forbidden actions/areas (Chinese)."
+              "description": "Forbidden bounds (Chinese)."
             },
             "due": {
               "type": "string",
@@ -381,11 +381,11 @@
             },
             "continues": {
               "type": "string",
-              "description": "same delivery; original todo id + continues_why"
+              "description": "original todo id + continues_why"
             },
             "scope_revision": {
               "type": "string",
-              "description": "exact task_scope revision"
+              "description": "task_scope revision"
             },
             "continues_why": {
               "type": "string",
@@ -435,7 +435,7 @@
             },
             "audience": {
               "type": "string",
-              "description": "autonomous: caller; human: owner review",
+              "description": "autonomous: caller; human: owner",
               "enum": [
                 "human",
                 "autonomous"
@@ -446,7 +446,7 @@
             },
             "part_of": {
               "type": "string",
-              "description": "matter root for separately accepted work"
+              "description": "matter root; separate acceptance"
             },
             "after": {
               "type": "array",
@@ -457,7 +457,7 @@
             },
             "todo_id": {
               "type": "string",
-              "description": "own todo without live Agent"
+              "description": "own todo, no live Agent"
             },
             "inbox_item": {
               "type": "string",
@@ -473,7 +473,8 @@
                 "standard",
                 "fast",
                 "ultrafast"
-              ]
+              ],
+              "description": "speed: standard/fast/ultrafast"
             },
             "effort": {
               "type": "string"

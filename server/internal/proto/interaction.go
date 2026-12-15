@@ -127,7 +127,11 @@ const QuestionOptionDefer = "defer"
 type QuestionOption struct {
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
-	Action      string `json:"action,omitempty"` // Optional triage intent; empty means a normal answer.
+	// GrantsExecute marks an explicit owner choice that unlocks a read-only task's writable continuation.
+	// It is honored only for a real owner answer on a task-bound ask_user card that carries no spending,
+	// outward-write or irreversible action; ordinary options never grant authority.
+	GrantsExecute bool   `json:"grants_execute,omitempty"`
+	Action        string `json:"action,omitempty"` // Optional triage intent; empty means a normal answer.
 	// Preview is what the option would look like (a mockup, a snippet, a config), as the asker drew it: Claude Code's
 	// AskUserQuestion `preview`, which T3 Code passes on too. Plain text the clients show whole, in monospace, under the
 	// option; absent when the asker gave none.
@@ -323,7 +327,7 @@ type Interaction struct {
 	MCPServerName   string       `json:"mcp_server_name,omitempty"`
 	MCPConfigSource string       `json:"mcp_config_source,omitempty"`
 	Elicitation     *Elicitation `json:"elicitation,omitempty"`
-	// CanCancel is advertised only by runtimes supporting question-only cancellation.
+	// CanCancel is advertised when Persona or the runtime can close the question on its own.
 	CanCancel bool `json:"can_cancel,omitempty"`
 	// CanClarify advertises an assistant-owned prepared approval whose owner may ask a question without resolving it.
 	// Only the authoritative creation path sets it; older clients ignore it and keep their existing Allow/Deny behavior.

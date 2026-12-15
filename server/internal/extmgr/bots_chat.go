@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkcommentwire"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -85,6 +86,14 @@ func (h *Manager) botEventFrom(ctx context.Context, payload []byte, api botport.
 		b.line = done
 		b.mu.Unlock()
 		go h.botMessage(ev, env.Event, time.Now(), prev, done, queued)
+	case larkcommentwire.EventType:
+		if botcard.FromOfficialConnection(ctx) {
+			var ev larkcommentwire.Event
+			if err := json.Unmarshal(env.Event, &ev); err != nil {
+				return nil, err
+			}
+			h.queueDocumentComment(api, env.Header.AppID, env.Header.EventID, botcard.MsTime(env.Header.CreateTime), ev)
+		}
 	case botcard.EventCardAction:
 		h.bots.mu.Lock()
 		current := h.bots.acceptBotEventLocked(api, env.Header.AppID)
@@ -707,8 +716,8 @@ func (h *Manager) botCardAction(ctx context.Context, source botport.Client, appI
 	var out json.RawMessage
 	// Feishu waits 3 s: share one callbackDeadline across cardChat and the assistant call.
 	press := assistantwire.FeishuAction{Event: raw, Action: action,
-		VerifiedOwnerButton: a.Str("a") == "accept" && appID != "" && appID == api.AppID() &&
-			ctx.Err() == nil && botcard.FromOfficialConnection(ctx)}
+		VerifiedOwnerButton: a.Str("a") == "accept" && a.Str("asked_at") == "" && a.Context.MessageID != "" &&
+			appID != "" && appID == api.AppID() && ctx.Err() == nil && botcard.FromOfficialConnection(ctx)}
 	err := h.callAssistantWaitingCtx(ctx, assistantwire.MethodFeishuAction, press, &out, callbackDeadline, feishuCardCallPer)
 	switch {
 	case errors.Is(err, errAssistantOffline):
@@ -825,6 +834,12 @@ func (h *Manager) botPair(api botport.Client, openID, chatID, text string) {
 	b.mu.Unlock()
 	if record != nil { // done in the chat: the Feishu account that sent the message did it
 		h.audit(context.Background(), channel.Feishu, record.action, botChatActor(openID), record.detail)
+	}
+	if ok {
+		if previousOwner == nil || previousOwner.OpenID != openID {
+			h.larkMeeting().ForgetOwner(context.Background()) // another owner: nothing kept of the last one's joins
+		}
+		h.sendReport() // a paired bot may join meetings now (lark_meeting_join)
 	}
 	if !ok {
 		h.botSendNote(api, chatID, i18n.T(h.userLang(), noteKey, noteArgs))

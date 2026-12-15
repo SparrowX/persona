@@ -10,6 +10,22 @@ struct ChatStoreTests {
         Item(id: "\(seq)#0", seq: seq, ts: nil, role: role, kind: kind, text: text, toolUseID: id, toolName: tool, toolInput: nil, isError: nil, image: nil)
     }
 
+    @Test func cachedTranscriptKeepsOnlyPublicExtensionViews() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let key = SessionKey(machineID: "fixture", sessionID: "cards")
+        let copy = #"{"sections":[{"items":[{"type":"button","title":"Copy","action":{"id":"copy","copy":{"sensitive":true,"text":"private fixture"}}}]}]}"#
+        let safe = ExtensionView(title: "Public view")
+        var message = item(1, .text, text: "Before\n```persona-view\n" + copy + "\n```\nAfter")
+        message.toolViews = [try JSONDecoder().decode(ExtensionView.self, from: Data(copy.utf8)), safe]
+        ChatCache.save(key, items: [message], hasMore: false, in: root)
+        let saved = try #require(ChatCache.load(key, in: root)?.items.first)
+        #expect(saved.toolViews == [safe])
+        #expect(saved.text?.hasPrefix("Before") == true && saved.text?.hasSuffix("After") == true)
+        let file = root.appending(path: ChatCache.folder).appending(path: "fixture_cards.json")
+        #expect(try !String(contentsOf: file, encoding: .utf8).contains("private fixture"))
+    }
+
     @Test func liveTextPresenceDoesNotPublishEveryDelta() {
         let store = ChatStore(key: SessionKey(machineID: "test", sessionID: "reply-presence"))
         store.showLive("A")
@@ -1079,7 +1095,7 @@ struct TurnTests {
                                       loadedOnce: cold.blocksWindow.loadedOnce || cold.blocksWindow.anchored) == .loading)
         for _ in 0..<50 where cold.isRebuilding { try await Task.sleep(for: .milliseconds(20)) }
         #expect(cold.blocksWindow == ChatStore.BlocksWindowSnapshot(
-            hasItems: true, earliestTimestamp: morningLate, hasMore: true, loadedOnce: true, anchored: true, partial: false
+            history: "h1", firstSequence: 80, hasItems: true, earliestTimestamp: morningLate, hasMore: true, loadedOnce: true, anchored: true, partial: false
         ))
         #expect(feedWindow(for: cold) == ChatLines.FeedWindow(holdUnanchored: false, earliest: morningLate))
         #expect(!ChatLines.mergeFeed(ChatLines(openWork: []).build(cold.blocks, live: nil), [todayCard], earliest: feedWindow(for: cold).earliest)
@@ -1098,7 +1114,7 @@ struct TurnTests {
         #expect(feedWindow(for: cold) == ChatLines.FeedWindow(holdUnanchored: false, earliest: morningLate))
         for _ in 0..<50 where cold.isRebuilding { try await Task.sleep(for: .milliseconds(20)) }
         #expect(cold.blocksWindow == ChatStore.BlocksWindowSnapshot(
-            hasItems: true, earliestTimestamp: morningEarly, hasMore: false, loadedOnce: true, anchored: true, partial: false
+            history: "h2", firstSequence: 10, hasItems: true, earliestTimestamp: morningEarly, hasMore: false, loadedOnce: true, anchored: true, partial: false
         ))
         #expect(feedWindow(for: cold) == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
         let gen2Merged = ChatLines.mergeFeed(ChatLines(openWork: []).build(cold.blocks, live: nil), [todayCard], earliest: feedWindow(for: cold).earliest)
@@ -1115,7 +1131,7 @@ struct TurnTests {
         cold.replace(with: winner, hasMore: false, span: ItemSpan(history: "h4", from: nil, to: 201))
         for _ in 0..<50 where cold.isRebuilding { try await Task.sleep(for: .milliseconds(20)) }
         #expect(cold.blocksWindow == ChatStore.BlocksWindowSnapshot(
-            hasItems: true, earliestTimestamp: morningLate, hasMore: false, loadedOnce: true, anchored: true, partial: false
+            history: "h4", firstSequence: 200, hasItems: true, earliestTimestamp: morningLate, hasMore: false, loadedOnce: true, anchored: true, partial: false
         ))
         #expect(cold.rows.map(\.id) == ["200#0", "201#0"])
 

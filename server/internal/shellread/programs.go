@@ -25,6 +25,25 @@ func programReads(name string, args []string) bool {
 	if name == "" || strings.ContainsAny(name, `/\`) {
 		return false
 	}
+	if name == "gh" {
+		return GitHubQuery(args)
+	}
+	words := append([]string{name}, args...)
+	switch name {
+	case "sed", "awk":
+		return StreamFilter(words)
+	case "docker":
+		return ContainerQuery(words)
+	case "kubectl":
+		return KubeQuery(words)
+	case "lsof":
+		return LsofQuery(words)
+	case "yq":
+		return YqQuery(words)
+	}
+	if name == "ps" {
+		return ProcessQuery(append([]string{name}, args...))
+	}
 	if plainReaders[name] {
 		return true
 	}
@@ -51,7 +70,7 @@ func programReads(name string, args []string) bool {
 	case "tree":
 		// -o FILE writes; -R writes an index file into every directory.
 		const treeShortBool = "adlfspugDhxNCncrQvq"
-		return shortOptionsAvoid(args, 'o', "LPI", treeShortBool, treeLongBool) &&
+		return shortOptionsAvoid(args, 'l', "LPI", treeShortBool, treeLongBool) && shortOptionsAvoid(args, 'o', "LPI", treeShortBool, treeLongBool) &&
 			shortOptionsAvoid(args, 'R', "LPI", treeShortBool, treeLongBool) &&
 			!anyLongOption(args, treeShortBool, treeLongBool, "--output")
 	case "uniq":

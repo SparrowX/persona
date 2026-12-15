@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/node/readonlyguard"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -176,6 +177,12 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			resp = check
 		} else {
 			resp = map[string]any{}
+		}
+	case nodeclient.LarkCLIReadonlyKind:
+		if terminalOutputSocketPrivate(c, binding) {
+			resp = n.handleLarkCLIReadonlyCheck(ctx, c, req)
+		} else {
+			resp = nodeproto.CLIApproval{Reason: i18n.T(i18n.Resolve(req.Locale).Or(i18n.Default), "node-larkgate.runtime_denied")}
 		}
 	case "ask": // personad ask (scriptcli.go)
 		if err := n.awaitStateLoaded(ctx); err != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) { // a guest or closed worker asks nobody (assistant_aside.go, assistant_guest.go)
@@ -446,7 +453,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 					}
 				}
 			}
-			verifiedScope := assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == assistantwire.AgentCommunicationTool || req.Name == assistantwire.WaitUntilTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || (!assistant && req.Name == assistantwire.ArtifactToolName)
+			verifiedScope := assistantwire.IsResourceLaneTool(req.Name) || assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == assistantwire.AgentCommunicationTool || req.Name == assistantwire.WaitUntilTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || (!assistant && req.Name == assistantwire.ArtifactToolName)
 			// A runtime's assistant conversation names its own session: a process of another conversation's worker does
 			// not get to act as this one (todo_create filed under the wrong chat). Check req.SessionID as well because
 			// mcpAssistantOf locks known runtime workers to their own attested session_id.
@@ -521,6 +528,9 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			mcpSID = n.guestMCPSessionID(sid)
 		}
 		params := req.MCPCallParams(mcpSID, assistant, guest, mcpOpID(req.OpID))
+		if !desktopAuth.isDesktop && assistantwire.IsResourceLaneTool(req.Name) {
+			params["verified_lane_caller"] = true
+		}
 		if req.Name == assistantwire.ExpandEventTool {
 			params["verified_event_caller"] = true
 		}
@@ -1178,11 +1188,42 @@ func (n *Node) dispatchReadonlyDecision(ctx context.Context, in hookInput) (any,
 		return nil, false
 	}
 	st, ok := n.state.get(in.SessionID)
-	if !ok || !st.DispatchReadonly || !readonlyguard.ShouldDeny(in.ToolName, in.ToolInput, cmp.Or(in.Cwd, st.Cwd), n.dir, identity.DataDir(n.home)) {
+	if !ok || !st.DispatchReadonly {
 		return nil, false
 	}
-	n.logf("refused %s for readonly dispatch %s before execution", in.ToolName, short(in.SessionID))
-	return preToolDecision("deny", i18n.T(i18n.From(ctx), "node-dispatch-readonly.write_denied", nil)), true
+	var req gatewayRequest
+	loaded, known := false, false
+	classify := func(cmd string, args []string, cwd string) (bool, bool) {
+		if !loaded {
+			req.config, known = n.assistantLarkKnown(ctx)
+			req.cwd = cwd
+			loaded = true
+		}
+		valid := known && !n.assistantLarkInvalid()
+		literal := func(int) bool { return true }
+		if i := gateOf(req.config.Gates, cmd); i >= 0 {
+			gate := req.config.Gates[i]
+			if gateUsageRequested(args) {
+				_, launch := n.assistantOriginCwd(in.SessionID)
+				return true, readonlyguard.GateUsageAllowed(valid, larkgateport.LocalQuery(gate.Command, args, nil, literal), launch, st.Cwd, func(dir string) bool { return n.hasGateUsageWrapper(dir, gate) })
+			}
+			return true, valid && proveGateReadOnlyArgs(gate, i, args, req, literal)
+		}
+		if cmd != "lark-cli" {
+			return false, false
+		}
+		if !valid {
+			return true, false
+		}
+		req.remote = n.isRemoteRuntimeSession(in.SessionID)
+		req.risk = n.larkCLIRiskIn(ctx, req.config, true)
+		return true, proveLarkCLIReadOnlyArgs(args, req, false) == ""
+	}
+	v := readonlyguard.Evaluate(in.ToolName, in.ToolInput, cmp.Or(in.Cwd, st.Cwd), classify, n.dir, identity.DataDir(n.home))
+	if v.Allowed {
+		return nil, false
+	}
+	return preToolDecision("deny", i18n.T(i18n.From(ctx), "node-dispatch-readonly."+v.Code, i18n.Args{"subject": v.Subject})), true
 }
 
 // hookEventParams is hook.event's params for what a hook saw.
@@ -1578,7 +1619,7 @@ func isOnePasswordReadTool(name string) bool {
 }
 
 var callerTools = slices.Concat(assistantwire.AgentToolNames, assistantwire.A2AToolNames, onePasswordReadTools, []string{
-	"resource_status", "resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel",
+	"resource_status", "resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel", assistantwire.ResourceLaneTool, assistantwire.ResourceLaneControlTool,
 	"dispatch_start", "dispatch_read", "task_plan", "task_review", "task_spawn", "secret_store", "file_transfer",
 	assistantwire.KBAgentSearch, assistantwire.KBAgentRead, assistantwire.ExpandEventTool, assistantwire.AgentCommunicationTool, assistantwire.ArtifactToolName,
 })

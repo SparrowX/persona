@@ -296,6 +296,12 @@ no model set up for it (no provider with a key for the step's purpose) is neithe
 again` once a call for that purpose gets an answer (a failed call is no answer) (#10435; before, such a lane logged "1 model call(s), 1 failed" every 2 minutes). While the
 assistant is not connected, the knowledge base closes once no lane runs; a lane started goes on to the end of its run, as a round did.
 
+After a lane run with a real model failure, the manager sends one P1 owner notice if a model use has been failing for
+at least an hour. The notice names the uses still failing and shows the latest short error. New failing uses join the
+same outage. An answer clears its use, as do six hours without a successful or failed call for that use. Paused,
+unconfigured, and cancelled calls do not reset that clock. The outage ends once every use clears. The manager saves
+the failure times and notice receipt in `assistant.kb_outage` so they survive a restart.
+
 1. **Archive**: every 2 minutes (5 seconds after a Lark live event), inspect the 100 recently active chats in Lark's Messages list, reading only when the list timestamp is newer than the last archive.
    Fetch incrementally by cursor (`afterPosition`); a newly seen chat starts with its latest 100 messages. Append to that day's `messages/*.md` (dates and times in the user's timezone, see "Time zones" below).
    Download images / files / rich-text images to `attachments/<date>/` (up to 20 MB each), leaving `[附件](相对路径)` ("attachment; relative path") in the line; record Lark document links in `docs/`.
@@ -333,6 +339,8 @@ assistant is not connected, the knowledge base closes once no lane runs; a lane 
    The memory input has at most 5 outcomes, 5 effective decisions and 3 pitfalls, newest first by kind. Each decision keeps its reason, the outcome matched by its durable record ID (never the legacy turn/item tuple), source time and verification; distinct conflicting IDs stay separate, and missing fields stay unrecorded. `summary.md` has a fixed **Decisions and reasons** section. The exact memory records join the frozen-input commit guard and freshness evidence, so a change during the model call cannot commit a stale summary. For freshness, each bounded record's ID and content hash are compared with the summary's recorded cutoff; new or changed records contribute to the existing uncovered-evidence review count. A `memory.jsonl` with no usable records (missing, empty, malformed or unreadable) adds no memory block, creates no file and needs no migration; the old summary/timeline/chat input is unchanged.
 3b. **Topics** (#3783, `kb/topic_distill.go`, `kb/topic_merge.go`; "Topics" below): in the topics lane, at most 2 distill calls (new timeline lines or a changed chat summary → candidate
    knowledge points) and 2 merges (a topic's candidates folded into its points) per run, two calls at a time, while `assistant.kb_topics` is on.
+3c. **Daily tidy of topics** (`assistant/knowledge/kb_organize.go`; "Daily tidying of topics (Labs)" below): in the organize lane, beside the topics lane, once a day after the user's day is over,
+   while `kb.organizing` is on (off by default): new points under the subtopics a topic has, small subtopics folded, new topics filed under a parent.
 4. **Documents / meetings / events**: every 30 minutes read Lark calendar (yesterday through 8 days ahead, busy events) and the latest 30 meetings, fill titles for 10 documents (first line of Markdown export),
    and send new or changed items to the model in batches of 40 for tags and project links, at most 3 calls per round; items left over are tagged in the next rounds without reading the sources again.
    The items of a batch whose call failed wait like a chat whose compression failed, and the next batch goes on; an item whose title, time or place changed since is tried at once (#4246; before, tagging had no per-round limit and the same failing batch was sent every half hour).
@@ -596,8 +604,8 @@ import's own files). The checkpoint therefore answers in a build without the kno
 (`persona_without_knowledge_history`, the legacy `persona_without_knowledge_ui`, `persona_core_only`) or with the
 module switched off (as `knowledge-history`, or as `knowledge-ui`, which switches the import off too) for an import
 the host still holds on disk; with no binding, plan or approval it answers `permission_denied` as for an unselected
-provider. `kb.sent_markers` still goes through the built-in importer's seam while the driver is the in-tree module,
-so it refuses without that module until the import runs as an installed provider (K3–K5 of #16266). Lines an import
+provider. `kb.sent_markers` requires the importer to remain active through the ledger read.
+Lines an import
 already wrote stay in the day files and are read like any other. The marks themselves are the core's: they come from
 the sent ledger and the day files, so an extension's `kb.day` with `sent.read` is marked with or without the module
 (`docs/extensions/extensions.md`, "Messages sent as the user").
@@ -605,11 +613,16 @@ the sent ledger and the day files, so an extension's `kb.day` with `sent.read` i
 ### History import
 
 A chat source that can read a conversation backwards hands its older history to the knowledge base page by page: the live archive only reads forward from each connector's cursor,
-so a chat's messages from before it began come in through this separate, read-only import (connector side: `docs/protocol/connector-protocol.md` "History"). The writing is
-`server/internal/kb/history.go`; the owner's consent — the source plan and its listed chats, the approval fingerprint, revoke and widening checks, `STOP` and the checkpoint
-projection — is the core domain slice `server/internal/kb/historyconsent` (with `historyconsentadapt` for the JSON files); the driver that picks chats, paces the reads and stops on
-errors is the knowledge-history module's `server/internal/modules/knowledge-history/kbhistory`, which imports that slice so the consent rules have one definition, and the
-assistant's `kb_history_*` tools control it. It is **off by default**.
+so a chat's messages from before it began come in through this separate, read-only import (connector side: `docs/protocol/connector-protocol.md` "History"). The host writes
+the imported pages through `server/internal/kb/history.go`. It uses `server/internal/kb/history_consent.go` for both the driver's consent checks and the provider checkpoint.
+The approval, revocation and widening rules stay in `server/internal/kb/historyconsent`, and its adapter owns the plan and STOP files.
+The built-in and signed package run the same scheduling program from `server/extensions/knowledge-history`.
+The program chooses the next sources from anonymous status records. It has no KB grant.
+The manager runs the shared driver for pacing, chat selection and recovery, using the trusted adapter in
+`server/internal/knowledgeuihost/historyadapt` to back up the open archive. A replacement process must
+start a new round from the saved plan, anchor journal and chat checkpoints. Disabling or removing the
+program cancels its work and leaves the archive and sent ledger in place.
+The assistant's `kb_history_*` tools control the import. It is **off by default**.
 
 #### Writing
 
@@ -724,11 +737,19 @@ again. A change that reads less needs no approval and applies from the next page
      later adds the years before), then grouped by chat. Search hits carry the mine/mention flags and position but no `sender_type`. A year is the fallback
      unit but its search is split into newest-first natural-month periods in the store zone, clipped to the year's exact bounds; each period keeps its own
      cursor, hits and partial flag while the year keeps its old aggregate fields. A file from before periods is read without migration: a completed year
-     stays done, an unfinished year without a cursor expands into months, and one with a cursor continues as a single inherited window. An oversized cursor is
-     discarded before it is sent, and an oversized next cursor or a cursor/request rejection splits the window (wide legacy windows by month, smaller ones by
-     bisection) and restarts the children from their first page. At 24 hours wide a rejected period becomes partial instead of splitting forever; the year
+     stays done, an unfinished year without a cursor expands into months, and one with a cursor continues as a single inherited window.
+     Each window records its page count, peak cursor size and earliest and latest hit times. At 256 KiB of cursor data or after a window splits,
+     the driver divides unopened windows longer than ten days into roughly ten-day sections. The adjacent older year starts with sections of up to
+     15 days. Preventive subdivision alone does not trigger subdivision in further years. Boundaries cover every second exactly once.
+     A cursor over 512 KiB is never sent. An oversized cursor or a rejected window splits the search by month or bisection and restarts the children
+     from their first page. When every page certifies `monotonic_order: "desc"` and all hit times are valid and nonincreasing,
+     the importer keeps the newer prefix as complete. It searches through one second past the oldest hit again to protect ties.
+     Missing declarations, rewinds, unknown times and legacy cursors without a proof retain the full window.
+     A rejected period at most 24 hours wide becomes partial. The year
      aggregates that into the same fallback as before. Authorization, unreadable, timeout and rate-limit outcomes keep their existing handling. Repeated hits
-     from overlapping windows are merged by chat and position, with mine/mention classes combined, so a rescan does not append or write them twice.
+     from overlapping windows merge by chat and position. The journal writes only new or enriched hits alongside search progress.
+     Search logs count new keys (`new`), merges that add information (`upgraded`) and the returned cursor length (`cursor_bytes`).
+     Zero counts are omitted. Logs exclude the cursor itself and message content.
   2. In each chat, the window around every anchor is read: the `mine` context positions on each side of the owner's own message and the `mentions` context
      positions on each side of one that only mentions the owner (zero leaves that anchor at its own position). Around the anchor first (`around`), then `before` or `after` until covered. Windows that overlap or touch merge, and positions already
      kept are never asked for again (the state keeps the ranges covered). A message read that is the owner's or mentions the owner becomes an anchor too, since a
@@ -759,24 +780,52 @@ under way starts over when the selection widens it (what was written stays; a pa
 One request is in flight at any time, the driver's and the tools' alike (a shared mutex); a stop never cancels it (its context ends only on its own timeout). Every wait is
 drawn afresh, and the chat order is shuffled each run; after 20–200 pages (drawn) the driver moves to another chat. Each source keeps two independent pacing tracks:
 
-- **Remote track** (`profile`, defaulting to `careful`): governs remote calendar-year `connectors.history_anchors`, `connectors.archive_media`, `connectors.history_chats`, and every `connectors.history` page read whose active fill mode is not `"local"`. It is never accelerated by `history_fill: "local"`.
-- **Local track** (`local`): governs `connectors.history` page reads only while the connector's active fill mode is confirmed `"local"` (from `history_fill: "local"` or a page's `fill`), even when `profile` is explicitly set to `careful` or `standard` to protect remote calls. When the connector also declares `history_local_anchors` and the anchor cache is not yet done, the local track first runs a fast local-only anchor seed (`connectors.history_anchors` with `fill: "local"`, omitting `chat`/`since`/`until`) persisted under `local_seed` in `history/anchors-<source>.json`, immediately feeding newly discovered hits into incremental personal chat scheduling while the remote track continues completing the calendar-year anchor search. If a local-seed response without error or `pace` omits `fill: "local"`, its duration observation is charged immediately to the remote track and local seeding is disabled for the remainder of the run (without marking `local_seed.done`). Any `connectors.history` response reporting a non-local `fill` immediately routes subsequent `connectors.history` calls back to the remote track.
+- **Remote track** (`profile`, defaulting to `careful`): governs remote calendar-year `connectors.history_anchors`, `connectors.archive_media`, `connectors.history_chats`, and admission for every `connectors.history` read that might contact the source. It is never accelerated by `history_fill: "local"`.
+- **Local track** (`local`): accounts for successful pages marked `local_only: true` without a pace hint. It also governs all page reads while the connector's active fill mode is confirmed `"local"` (from `history_fill: "local"` or a page's `fill`), even when `profile` is set to `careful`, `standard` or `steady` to protect remote calls. When the connector also declares `history_local_anchors` and the anchor cache is not yet done, the local track first runs a fast local-only anchor seed (`connectors.history_anchors` with `fill: "local"`, omitting `chat`/`since`/`until`) persisted under `local_seed` in `history/anchors-<source>.json`, immediately feeding newly discovered hits into incremental personal chat scheduling while the remote track continues completing the calendar-year anchor search. If a local-seed response without error or `pace` omits `fill: "local"`, its duration observation is charged immediately to the remote track and local seeding is disabled for the remainder of the run (without marking `local_seed.done`). Any `connectors.history` response reporting a non-local `fill` immediately routes subsequent `connectors.history` calls back to the remote track.
 
-Three generic profiles:
+The importer waits for the first remote interval and starts a new cooldown after each remote call. A certified cache hit
+keeps the paid interval available. Consecutive hits observe local pacing and leave remote batches and latency samples alone.
+Quiet periods, rests and pauses still block requests that might contact the source. During discovery, a mixed-source turn
+yields after three remote pages or 50 local pages, whichever comes first, subject to the chat switch limit.
+The call log records the charged `track` as `local` or `remote`.
 
-| | `standard` | `careful` (the remote default) | `local` |
-| --- | --- | --- | --- |
-| Between calls | 3–8 s, uniform | 2–6 s skewed to the short end, 5% of the time 10–20 s | 0.08–0.22 s, skewed to the short end |
-| Batch, then a rest | 50–150 calls, 2–10 min | 40–120 calls, 3–15 min | 500–1000 calls, 3–9 s |
-| Long rest | none | 30–90 min every 2–4 h | none |
-| Quiet periods | none | 1–2 a day of 1–3 h, drawn afresh each day (user's zone) | none |
-| Default page limit | 50 | 50 | 200 |
-| Between images | 3–8 s | 6–15 s | 1–3 s |
-| Slow-response backoff | 2 s floor, 5 s very slow, 60 s cap, 10–20 min repeated rest, 30 min very-slow rest, 30 min watch (`STOP`) | same as `standard` | 3 s floor, 15 s very slow, 5 s cap, 10–30 s repeated rest, 30 s very-slow rest, watch disabled (no `very_slow_twice` `STOP`) |
+Choose a pacing profile for each source. The default stays `careful`. For a large backlog on a source that supports larger pages, opt into `steady`.
 
-`local` is for an explicitly local-only history page read that does not call a remote rate-limited API. Remote-profile interval, rest and quiet overrides stay on the remote track, while `page_limit` (capped at `connectorwire.HistoryMost`), `switch_chat_pages` and `slow_factor` still apply safely to the local track; an explicit `profile: "local"` applies all of its overrides to both tracks. STOP, `pace.stop`, source `retry_after` pauses, slowness backoff and the source's disk gate keep their highest priority in every profile. Every value can be overridden per source (`kb.history` in `docs/operations/config.md`). Images are each a call of their own (`connectors.archive_media`) on the remote track; a source that hands an image over in chunks paces those itself (the hub returns the whole image). Set `media: false` on a source to skip history attachment fetches entirely; omitted or `true` keeps downloading them when the connector offers media.
+| | `standard` | `careful` (remote default) | `steady` | `local` |
+| --- | --- | --- | --- | --- |
+| Between calls | 3–8 s, uniform | 2–6 s, usually short, 5% at 10–20 s | 1.5–3.5 s, usually short, 3% at 6–12 s | 0.08–0.22 s, usually short |
+| Batch, then a rest | 50–150 calls, 2–10 min | 40–120 calls, 3–15 min | 100–200 calls, 1.5–4.5 min | 500–1000 calls, 3–9 s |
+| Long rest | none | 30–90 min every 2–4 h | none | none |
+| Quiet periods | none | 1–2 a day of 1–3 h, drawn daily in the user's zone | none | none |
+| Default page limit | 50 | 50 | 90 | 200 |
+| Between images | 3–8 s | 6–15 s | 3–8 s | 1–3 s |
+| Slow floor / very slow | 2 s / 5 s | 2 s / 5 s | 4 s / 10 s | 5 s / 15 s |
+| Interval cap | 60 s | 60 s | 60 s | 2 s |
+| Rest after repeated slow calls | 10–20 min | 10–20 min | 5–10 min | 10–30 s |
+| Rest after a very slow call | 30 min | 30 min | 15 min | 30 s |
 
-**Slowness**: each track measures its own method baselines — the median of a day's first 20 calls (images apart from pages), recomputed daily — and applies its profile's slow-response parameters. On remote profiles (`careful` and `standard`), a call is slow above max(3 × baseline, 2 s), and a page, list or anchor search is very slow above the source threshold (`very_slow_ms`, default 5000 ms) whatever its baseline (well under the 8 s a source's main-queue timeout trips at, so a source that is slow from the start of the day still trips it); an image, whose baseline is higher by nature, is very slow above max(3 × baseline, source threshold). One slow call doubles the interval (never past the profile's interval cap — 60 s on remote profiles, 5 s on `local` — unless the profile's own drawn base interval is longer); three among the last 20 rest for the profile's repeated-slow rest (10–20 minutes on remote profiles, 10–30 s on `local`) and then go at the slowest pace; every 50 normal calls in a row bring the interval ×0.8 back towards the profile's. A very slow call rests for the profile's very-slow rest (30 minutes on remote profiles; 30 s on `local` above 15 s, with a 3 s slow floor). On remote profiles, another very slow call within 30 minutes after that rest stops the import (`very_slow_twice`; the watch starts after the rest, or the rest itself would use it up); on `local`, the watch is disabled (`0`) so transient local I/O jitter backs off briefly without writing `STOP`. `kb_history_resume` with
+A first page or directional read uses the full page limit. An automatic remote `around` read asks for at most 50 messages because a source may
+fetch additional context on both sides. A positive connector `history_page_limit` supplies the remote default for history pages
+and bounds both tracks, including explicit requests. One-message probes stay at one. Anchor search keeps its own profile limit. The next call picks up changes to
+`page_limit` (maximum 200). The implicit local track keeps 200 even with a smaller remote setting. It shares `switch_chat_pages` and `slow_factor`.
+An explicit `profile: "local"` shares all overrides across both tracks and is intended for local-only sources.
+
+STOP, `pace.stop`, source `retry_after` pauses, slowness backoff and the source's disk gate keep their highest priority in every profile. Every value can be overridden per source (`kb.history` in `docs/operations/config.md`). Images are each a call of their own (`connectors.archive_media`) on the remote track; a source that hands an image over in chunks paces those itself (the hub returns the whole image). Set `media: false` on a source to skip history attachment fetches entirely; omitted or `true` keeps downloading them when the connector offers media.
+
+**Slowness** follows the median of each method's first 20 successful calls each day on each track. One-message probes still count toward batches
+and backoff but stay out of the baseline. A call is slow above the greater of three times the baseline and the slow floor. Images also use three
+times their own baseline as a lower bound on the very slow threshold. The next call picks up overrides to `slow_floor_ms` and `very_slow_ms`.
+
+Only successful history pages returning more than 50 messages scale both thresholds by `min(returned / 50, 2.5)`. The scaled very slow threshold
+is capped at the greater of 30 seconds and the configured very slow threshold. Divide the sample duration by the same factor before computing the median. Empty, small, deferred and failed pages,
+source pacing responses and other methods keep their original thresholds.
+
+One slow call doubles the interval up to the profile cap unless the drawn base interval is already longer. Three slow calls among the last 20
+trigger a rest and the slowest pace. On `steady`, the third slow call instead doubles the multiplier with a minimum of 4 and the same cap.
+Each run of 25 normal calls on `careful` or `standard`, or 15 on `steady`, reduces the multiplier by 20%. Ten normal local calls halve it.
+Restoring after two hours without calls applies one recovery step while respecting the slow-start floor. Snapshots without a call time retain
+their multiplier. Another very slow call within 30 minutes after the very slow rest stops remote imports (`very_slow_twice`). Local reads
+disable this watch and still back off. `kb_history_resume` with
 `slow` holds the slowest pace for two hours from the first call after it on both tracks (not from the approval: a quiet period or a rest may come first). After a stop the import itself
 caused, doubling every interval and rest is `slow_factor: 2` on the source (`docs/operations/config.md`).
 
@@ -998,10 +1047,12 @@ live snapshot kept repeating them (#9427). State is the source's fact, so it com
 - **The chat's state.** A connector may report a chat's `state` (`open`, `merged`, `closed`) and `state_at` with any batch (`kbwire.SourceChat`, the extension schema's
   `ConnectorArchiveChat`). `Ingest` keeps them in the chat's `meta.json` (`state`, `state_at`), also from a batch without new lines, and only for a chat it already has.
   A change marks the chat's projects dirty, so they are rewritten. It is not the owner's `done` flag, and the selection does not read it.
-- **GitHub** (`modules/github/archive_state.go`) sends every thread it reads with its state. A change since the state it last sent (the cursor keeps the ended ones per thread,
+- **GitHub** (`server/extensions/github/archive_state.go`) sends every thread it reads with its state. A change since the state it last sent (the cursor keeps the ended ones per thread,
   forgotten with the thread after 90 days) adds one system line, merged at the merge time, closed at the close time, reopened at the thread's update. The line's ID is the state and
   its time (`state-merged-<unix>`), so a replay or a cursor that starts over adds it once. The line is what compression reads, so the chat's summary follows. A cursor from before
   states were sent reads each thread it knows once (`recheck`, one request each, paused while the quota is low), so pull requests merged before then are recorded too.
+  The reader returns a proposed cursor with each successful page. The knowledge base saves it only after ingesting all batches on that page.
+  If reading or ingestion fails, the next attempt starts from the last saved cursor and reuses the same chat and message IDs.
 - **Project rewrites** list each linked chat's state as a fact next to its summary (`prompts/kb/project_input.md`). A rewrite no longer moves a `done` project back to active
   or paused; news still revives it (`evolveProject`), as before.
 - **Finished projects.** After the rewrites, each knowledge-base round finishes, without a model (`kb.FinishProjects`), a project that is `active` or `paused`, not `long`,
@@ -1102,6 +1153,193 @@ chat's progress, each Agent's last words, to-do conclusions) and chat summaries,
   column where there is room; `docs/design/DESIGN_SYSTEM.md` "Knowledge map outline"). The Android app shows them too (#7678: Knowledge › Topics, a topic's points by subtopic, a point in a sheet, and the map as an outline; `docs/android/android.md` "Inbox AI drafting and handoff; knowledge base categories, entries and tagging"), without the web's graph canvas.
 - **Deleting a source** removes the points that came only from it ("Deleting a connector's saved knowledge" above).
 
+### Organizing topics
+
+An organizing pass (the built-in pipeline, or an extension with `kb.write` over `kb.update`) changes the topics' tree and a
+topic's subtopics only through these edits (`kb/topic_organize.go`). One call names one topic (`kind: "topics"`, `id`)
+and carries its edits, without the topic's own fields (name, note, aliases, tags and pinned stay a plain `kb.update`):
+
+| Field | Edit |
+| --- | --- |
+| `new_group` | `{name, note}`: the topic `id`, which is not there yet, made as a group: a topic with a name and one line and no points of its own, for other topics to sit under (below) |
+| `parent` | The topic to sit under, by slug (or name); `""` is the top level |
+| `move_points` | `[{ids, to}]`: points filed under a subtopic that exists or a new one; `to: []` is the topic itself |
+| `rename_path` | `[{path, name}]`: a subtopic's last level renamed; what is under it moves along (onto a sibling's name, the two join) |
+| `fold_path` | `[{path}]`: a subtopic folded into the level above |
+| `merge_into` | A whole-topic merge, in a call of its own: only ever proposed (below) |
+
+- **Each edit is checked on its own** and a failing one is dropped with its reason, the others applied: ids the topic
+  does not hold (`point_not_found`, naming them: one unknown id refuses the whole move), a path with no point at or
+  under it (`path_not_found`), a bad level (`bad_path`, `bad_name`: empty, over 40 characters, over 400 in all; a
+  rename that would take a point below it past 400 too), no change, a parent that is the topic, below it or missing
+  (`parent_self`, `parent_cycle`, `parent_not_found`), and a parent someone else holds (`held`, below). No edit adds,
+  drops or changes a point beyond its path; the engine checks this before writing and reads the file back after.
+- **`expected_fingerprint`**, required: the topic's `fingerprint` from `kb.get` (which topic it is, its parent and who
+  holds it, its points' ids, paths, kinds and texts, its name, note, aliases and pinned facts). When the topic changed
+  since, the call is refused whole: `organize.stale`, every edit `stale`, nothing written, and no fingerprint back:
+  read the topic again. Edits made against an older tree can pass every other check and still undo what changed since
+  (a subtopic another pass folded away, filed into again). An applied answer gives the topic's new `fingerprint` for a
+  next call.
+- **`dry_run: true`** answers the same and writes nothing. Every answer (`organize`) lists each edit's `outcome`
+  (`applied`, `dropped`, `pending`, `proposed`) and the `hints` the call adds, never the ones already there: over 30 points
+  directly under one subtopic, over 12 subtopics or topics under one, a subtopic of fewer than 2 points in a topic of
+  20 or more, deeper than 3 levels (the same soft limits the hub refuses nothing for). `evidence`, `unlock`, `log`,
+  `source` and `profile` on an organizing call are answered in `ignored`, as is `lock` on a pending call or a batch
+  action.
+- **Batches**: an applied call opens a batch (`organize.batch`); `batch` adds a later call of the same writer to it, so
+  one pass is one batch, of at most 200 calls. `undo_batch` (that writer, or the user) puts back within 45 days what
+  the batch changed, the newest first. What is not as the batch left it stays as it is now and is named (`skipped`):
+  a point or parent changed again since (`changed`), a topic gone or made again under the same slug (`topic`,
+  `changed`), a parent that is gone or would close a cycle now (`parent_not_found`, `parent_cycle`).
+- **Kept** in `topics/.organize.json`. Every write is recorded there first (`applying`, with what puts it back), then
+  made, then marked `applied`. A stop in between is settled the next time an organizing call reads the file: the
+  user's confirmation is finished (below), any other write is put back. One that cannot be settled yet (a topic it
+  names cannot be read or written) stays `applying` and is logged; calls on its topics are refused as a conflict
+  (HTTP 409) until it is, and every other call goes on. A decided batch (applied, undone, rejected, stale) is kept 45
+  days after it was decided, and past 1,000 decided ones the oldest go; pending ones stay until answered. A file that
+  does not decode is kept aside as `.organize.json.broken-<time>`, logged, and organizing goes on without it: the
+  pending batches and the rejected merges in it are no longer offered or remembered, and the user is told nothing
+  beyond that log line. The first read that meets it does this, a topic's `kb.get` included, even on a read-only
+  knowledge base.
+- **Holders** follow "Who holds a field": a parent the user or another extension holds is not changed (`held`, with the
+  holder); an extension's parent is its own, unless it writes it with `lock: false` while nobody holds it (as
+  elsewhere, `lock: false` adds no lock and removes none, and only `undo_batch` hands back a parent the extension
+  set); the pipeline writes only a free parent and holds nothing.
+  The user's own `parent` (`PUT`, `kb_update`) takes over an extension's hold. Nobody holds a point's path: the points
+  are the curation's.
+- **New groups**: `new_group` on a topic `id` that does not exist yet makes it as a group, a topic with no points of its own
+  for others to sit under. The call carries a `parent` if the group is to sit under a topic itself, and nothing that arranges
+  points; it carries no `expected_fingerprint`, there being no topic to read (one sent is answered in `ignored`). What stands
+  in for the fingerprint is that the slug and the name are free, and a call that checks them can be dropped with its reason:
+  a slug that is not a plain one, or no name or one over 40 characters (`bad_name`), a slug a topic or a directory has
+  (`slug_taken`), a name or slug that another topic has as its name, slug or alias, read as `findTopic` reads them
+  (`name_taken`, naming that topic), and a knowledge base of 150 topics already (`too_many_topics`): the limit the pipeline
+  stops opening topics at, which counts every topic on disk, one with no points too, so a group takes a place. A group
+  dropped takes its `parent` with it. The group is written, as every edit is, with its undo recorded first.
+  Whoever makes a group holds it as one (the user, for a confirmed batch): `locked_fields` names `group` and
+  `provenance.group.by` says who, in the topic's `meta` from `kb.get`; `unlock` does not take it. The hold keeps forgetting
+  sources from removing the group: a topic left with no points and no candidates is removed, and a group that the pipeline
+  once filed a candidate under would go with the last of them, leaving the topics under it with a parent that is gone.
+  A group that is held stays, with nothing in it. A topic with no points that never had any is left alone, as ever. The
+  topic list leaves a group out, and `?groups=1` adds it once a topic with points sits under it. `undo_batch` takes a
+  group away again when it is empty, no points, no candidates and no topic under it (the batch's own parents are put
+  back first, newest first), and names it when it is not (`skipped`, `not_empty`, with what it holds), leaving it and its
+  parent as they are.
+- **Pending for the user**: `pending: true` checks the edits and keeps them in a pending batch, nothing written (a
+  knowledge base's first grouping, which the user sees before it lands); a writer keeps at most 50 waiting. The user
+  answers with `kb.update` from the hub or an app (no extension) or `PUT /api/v1/kb/topics/<id>/organizing` with
+  `{"action": "confirm" | "reject" | "undo", "batch": "<id>"}`, where the id names a topic of the batch.
+  Confirming applies the whole batch as the user's own write, so its parents are locked as the user's (as `PUT` with
+  `parent`) and later passes only propose changing them. It is all or nothing:
+  - every topic must still be the one the edits were made for, with the same parent and holder; one whose points the
+    edits move must have the same points too. New points or a reworded one line do not stop a parent edit;
+  - every edit must still apply, checked in order on the tree as the ones before it leave it, and a parent must be
+    the very topic the edit named: by its slug, not another topic that took the name, nor one made again under it. A
+    pending batch may make groups, and a call that joins it may name one as its `parent` (by slug or name; a dry run of
+    it knows the group too) before it exists. Confirming makes every group first, then sets the parents, and each group
+    must still have a free slug and name and room under the topic limit, or the batch turns stale and nothing is made;
+  - otherwise nothing is written, the batch turns `stale` and the answer names what stopped it. A write that fails
+    partway is put back and the batch waits again. A stop partway is finished instead: the user said yes, so the next
+    organizing call writes what is missing where a topic is still as the confirmation found it, counts as written what
+    already is as it would write it (the user may have set it by hand meanwhile), and leaves, in the log, a topic
+    changed otherwise, gone or made again, and a parent gone, made again or closing a cycle now. Confirming a batch
+    already confirmed answers as the first time did.
+
+  Rejecting keeps it, `rejected`. A pending batch whose topics have all been removed turns `stale`.
+- **Merges are only proposed**: an extension's `merge_into` on a topic (with `expected_fingerprint`, and only `why`
+  and `dry_run` besides) becomes a pending batch of its own (`proposed`, its id in the detail, flagged when either side
+  has confirmed facts or held fields or the reason doubts itself). It is refused past 300 points together
+  (`too_many_points`: set a parent instead), and when the same merge waits already or the user rejected it
+  (`rejected`): a rejection is remembered apart from the batches, so it outlives them. Applying a merge is not
+  available yet: the user can reject one or leave it. A proposal one side of which is removed turns `stale`.
+- **Reading back**: `kb.get` on a topic gives `organizing`, the pending, applying, stale and rejected batches that name
+  it (merge proposals into it among them), so a pass puts what waits and what the user turned down into its next prompt. `GET /api/v1/kb-organizing` lists
+  every batch kept, newest first.
+
+For example, an extension moves two points of a topic `greenhouse` into a new subtopic, checked first:
+
+```json
+{"kind": "topics", "id": "greenhouse", "expected_fingerprint": "<fingerprint from kb.get>", "dry_run": true,
+ "move_points": [{"ids": ["p5", "p6"], "to": ["Watering", "Drip lines"]}], "why": "split the large subtopic"}
+```
+
+Grouping flat topics for the user to confirm once: the group first, in a pending batch, then the topics that go under it:
+
+```json
+{"kind": "topics", "id": "workshop", "new_group": {"name": "Workshop", "note": "Tools and what is kept in the shed"},
+ "pending": true, "why": "first grouping"}
+{"kind": "topics", "id": "tools", "expected_fingerprint": "<fingerprint from kb.get>", "parent": "workshop",
+ "pending": true, "batch": "<batch from the first answer>"}
+```
+
+### Daily tidying of topics (Labs)
+
+A Labs trial, off by default, in the organize lane (`assistant/knowledge/kb_organize.go`), which runs beside the topics lane: once a
+day it keeps the topics' subtopics and tree in order, through the edits above and nothing else. It is the built-in pipeline's
+(`kb.PipelineWriter`) organizing pass; the weekly pass that comes after it is a later change.
+
+- **The switch** is the settings document `kb.organizing` (`kb_organizing_settings.go`), kept in the settings table as `kb.selection` is,
+  read through a cache that is refreshed after a `PUT` and every 5 minutes. A missing document, or one that cannot be read, is off.
+  The document is `{"enabled": false, "limits": {"daily_topics": 20, "daily_calls": 16}}`: `enabled` is the one switch (the Labs card
+  "Organize the knowledge map regularly"); `limits` is optional, 1 to 60 topics and 1 to 48 model calls a day, and absent or 0
+  means the defaults shown. `GET` and `PUT /api/v1/kb/organizing/settings` are the user's own: an extension or a read-only device
+  is refused (403). The `PUT` takes the whole document (an unknown field is refused; `limits` left out keeps the saved ones)
+  and an optional `expected_enabled`, the value the caller read, answered with 409 when the switch is not that any more. The weekly
+  pass will add `weekly` (a boolean; absent follows `enabled`), `machine`, `launcher` and `model` to this same document, so
+  a document saved now reads on as it is. The assistant's root package has no field for it.
+- **Off means stopped, and nothing is lost.** With the switch off, or the topics off (`assistant.kb_topics`), the lane returns before it
+  reads a topic or calls a model, and a run in progress stops before its next model call and its next topic. Turning it off keeps
+  `kb.organizing_daily` and every batch: what was applied can still be undone, and turning it on again goes on from where it was.
+- **When it runs.** All of: the switch is on; the user's local time (the saved zone) is 03:00 or later; today was not tidied
+  (one run a day); the topics lane ran and left no work (its last run did not stop at its cap); the user has not changed a topic
+  in the last 10 minutes (`Engine.TopicEditedByUserAt`: a `PUT` or `kb_update` on a topic, since the process started; their
+  answers to an organizing batch do not count); and something is new. The first time it looks (the switch just turned on) it only records every topic
+  as it is: those points are old, and the tidy places the points that come after. A look that finds nothing new uses up neither the
+  day nor a model call, and is not repeated for 30 minutes.
+- **What it does**, in this order, for at most 20 topics a day (most new points first; the rest wait for the next day with their
+  marks unmoved) and 16 model calls (placement first; a topic with no call left for it waits):
+  1. **New points go under the topic's subtopics.** The new points are those at a topic's root with a number above the highest it
+     saw. The model (purpose `kb.topics`, thinking off, at most 4,000 tokens of answer, several small topics to one call, each call's
+     input at most 9 KB: samples go first, then deep subtopics, then the newest of the new points) is shown the topic's
+     numbered subtopics and answers a number for each new point, or 0 to leave it at the root. Only a listed new point, only a
+     listed subtopic: a number the topic does not have, or a point that was not listed as new, is dropped before anything is sent. It
+     never makes a subtopic and never moves an old point. An answer that ran out of room is asked again once, in halves. A topic
+     whose top-level subtopics alone do not fit one call keeps its new points where they are (seen, not asked again), and
+     one topic's points go to at most 50 subtopics a day.
+  2. **A subtopic of fewer than 2 points is folded** into the level above, in a topic of 20 points or more, the deepest first, at
+     most 10 a topic a day. No model.
+  3. **A subtopic whose name is clearly wrong is renamed**: at most 2 a topic a day, never onto a sibling's name.
+  4. **A topic made since the first look is filed under a parent**, asked once, in one call: the model is shown the new topics and the
+     others, and a parent it names that was not listed is dropped. A parent the user (or another extension) holds is not changed.
+  It does not merge topics, make group topics, rename topics or touch a pending batch of the user's.
+- **Only through the interface.** Each topic's edits go through `Engine.OrganizeTopic` twice: as a dry run, then for real, with the
+  fingerprint of the topic as the model was shown it (`kb.get`'s `fingerprint`). A topic that changed since (the answer is `stale`)
+  is given up for the day whole, nothing written, its marks unmoved; the lane never sends it again with a newer fingerprint. The folds
+  are worked out on the topic as it is after the first call, with its own fingerprint. All the day's calls go into one batch,
+  which the first call opens and the others join.
+- **Undo.** The day's batch is in `GET /api/v1/kb-organizing` and in the state (`today.batch`, then `runs[].batch`); `PUT
+  /api/v1/kb/topics/{id}/organizing` with `{"action": "undo", "batch": …}` for any topic it names puts back the whole batch, newest
+  first, leaving what changed since (45 days, as every batch).
+- **Progress** is the settings document `kb.organizing_daily`, which only the organize lane writes: a mark per topic (the highest point
+  number seen, a sum of its points, name and parent), today's calls, topics, batch and tally, the reason it waits (`new_content`,
+  `done_today`, `topics_lane`, `user_editing`, `model`), and a summary of each of the last 30 days. It does not use Memory
+  dreaming's journal (no `memorydream` import): the batch log is the interface's own.
+- **The two lanes write one directory.** The topics lane (`DistillTopics`, `RefreshTopics`) and this one both write `topics/`. Every
+  write of a topic's points takes `Store.topicMu`: the distill step's filing of candidates, the merge step's write (it asks the model with
+  no lock held and applies the answer only if the points and the candidates are what it asked about, `topicFingerprint`, paths
+  included), forgetting a source, the user's `PUT`, and an organizing call, which takes `applyMu` and then `topicMu` for its whole read,
+  check and write (nothing takes them the other way round). A merge asked before an organizing write answers for a tree that is gone
+  and is dropped, to be asked again next round. The tidy's fingerprint leaves out the candidates the topics lane files (`pending`), so
+  those do not stop it; a merge that landed, or any change of the points, name, one line, aliases, pinned facts or parent, does. The
+  merge step's repair of a topic left marked dirty with no candidates by a stop between its two writes (`settleDirtyTopic`) reads the
+  points under `topicMu` too: it used to write a copy read before the lock was let go, which could put back paths an organizing
+  pass moved in between.
+
+For example, with the switch on, a topic `greenhouse` has subtopics `Watering` and `Watering / Drip lines`, and two new points at its root.
+The lane shows the model both subtopics and the two points, the model answers the number of `Watering / Drip lines` for one and 0 for
+the other, and the lane sends `{"kind": "topics", "id": "greenhouse", "expected_fingerprint": "…", "dry_run": true, "move_points":
+[{"ids": ["p41"], "to": ["Watering", "Drip lines"]}], "why": "daily tidy"}` and then the same without `dry_run`.
+
 ## Who uses it
 
 - **Persona (main chat and other chats)**: CLAUDE.md describes the layout and requires "keep context flowing"; MCP tools `kb_search` (full text) / `kb_list` (sorted list) /
@@ -1155,14 +1393,12 @@ If `kb.ai` is omitted, use `inbox.triage_ai`, then `ai`. `attachment_days_by_sou
 `kb.history` turns on the history import (off when missing; `docs/operations/config.md`). `kb.lark_minutes` turns on the Lark minutes and document-title import ("Lark minutes and documents" above; off when missing).
 `enabled: false` disables everything. Only the manager reads this section ("Who owns what" above; the hub neither reads it nor hands it over), and its model configuration takes `kb.ai` as the default for the `kb.*` purposes.
 
-<a id="扩展整理知识库1908"></a>
-
 ## Extensions organizing the knowledge base (#1908)
 
 Extensions can call `kb.list`, `kb.recent`, `kb.get`, `kb.day`, `kb.search`, `kb.update`, `kb.owner` directly over RPC without a full hub token.
 The hub checks the extension's actually granted `kb.read` / `kb.write`, then forwards to the manager owning the knowledge base, including when it runs on another machine.
 `kb.write` does not include read permission. Legacy `hub_api` HTTP and RPC remain available, but internal calls such as `kb.forget` and `kb.posts_*` are not exposed to extensions.
-For parameters, pagination, errors and event subscriptions, see [Extensions](../extensions/extensions.md#知识库-rpc1908).
+For parameters, pagination, errors and event subscriptions, see [Extensions](../extensions/extensions.md#knowledge-base-rpc-1908).
 
 ### Corrections, locks and unlinking
 
@@ -1294,7 +1530,7 @@ Every write path (`kb.update`, HTTP `PUT`, the assistant's `kb_update`) takes on
 | chats | `name`, `summary`, `projects` / `remove_projects`, `remove_people` |
 | people | `note`, `status`, `profile`, `projects` / `remove_projects`, `remove_chats` |
 | docs, meetings, events | `note`, `projects` / `remove_projects` |
-| topics | `name`, `note`, `aliases` / `remove_aliases` (`summary` is refused: it is written from the points) |
+| topics | `name`, `note`, `aliases` / `remove_aliases` (`summary` is refused: it is written from the points); organizing edits in a call of their own ("Organizing topics") |
 | recordings | `projects` / `remove_projects` |
 
 The user's paths (HTTP `PUT`, `kb_update`) also take `lock_lists` and the kind's `allow_*` lists ("Removed links" above).
@@ -1407,6 +1643,10 @@ and a disabled knowledge base (`kb.enabled: false`) returns 503 as before.
 | `GET /api/v1/kb/{kind}?tag=` | Sorted list (`items`) and common tags (`tags`); a project row also has `parent` (the parent it shows under; absent at the top level) and `milestones`; kind is projects / chats / people / docs / meetings / events / recordings / topics (topics: the most points first, `extra` is the count; docs, meetings and events: `extra` is the link and `source` the connector that supplied it, #8872; meetings leave out the other join entries of a meeting a recording carries or its connector names, #28748, [meeting-minutes.md](./meeting-minutes.md)) |
 | `GET /api/v1/kb/{kind}/{id}` | `detail` (meta, summary, project timeline, last 7 days' chat messages, a topic's `points`, the links the user removed as `removed`); projects also include `agents` and `tree` (`parent`, `ancestors`, `children`: `{id, name, status, one_line, updated, children, milestones}`, `milestones`, `parent_locked`, `depth`; "Project parents and milestones"); a chat also `inbox`, its Inbox items ("A chat's Inbox items" below) |
 | `PUT /api/v1/kb/{kind}/{id}` | Edit (fields as in `kb_update`); create a project if absent. A project's `parent` / `milestone` / `milestones` change answers `undo` and `tree` too |
+| `PUT /api/v1/kb/topics/{id}/organizing` | The user's `confirm`, `reject` or `undo` of an organizing batch that names the topic (`{"action", "batch"}`, "Organizing topics"); answers the outcomes; 404 for a batch that does not name it |
+| `GET /api/v1/kb-organizing` | Every organizing batch kept, newest first (`batches`), those no topic names any more included |
+| `GET /api/v1/kb/organizing/settings` | The organizing switch and its limits (`enabled`, `limits`), the defaults filled in; off when none was saved ("Daily tidying of topics (Labs)"); the user's own: 403 for an extension or a read-only device |
+| `PUT /api/v1/kb/organizing/settings` | The whole document, validated (`enabled` is required, an unknown field and a limit out of range are 400); `expected_enabled` is compare-and-swap (409); the user's own: 403 for an extension or a read-only device |
 | `DELETE /api/v1/kb/projects/{id}` | Soft-delete a project ("Deleting a project" above); returns its trash entry (`id`, `kind`, `slug`, `name`, `deleted_at`, `unlinked`); 404 for unknown or merged projects |
 | `DELETE /api/v1/kb/recordings/{id}` | Delete a stored recording (files, index row, project links; a tombstone stays for `recording_audio_days`); `{"deleted": bool}`, `false` when there was none; 400 for an id that is no UUID. The knowledge base's own route: it answers with or without the recording module ("Recordings without the recording module" above) |
 | `GET /api/v1/kb-trash` | Deleted projects, newest first (`items`: trash entries) |

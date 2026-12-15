@@ -184,9 +184,10 @@
     <string name="assistant_source_mail">Email</string>
     <string name="assistant_needs_you_agent">Agent</string>
     <string name="assistant_pair_first">Pair a hub first</string>
-    <plurals name="assistant_show_all_recent">
-        <item quantity="one">All chats (%1$d)</item>
-        <item quantity="other">All chats (%1$d)</item>
+    <string name="assistant_all_chats">All chats</string>
+    <plurals name="assistant_unarchived_chat_count">
+        <item quantity="one">%1$d unarchived chat</item>
+        <item quantity="other">%1$d unarchived chats</item>
     </plurals>
     <plurals name="assistant_needs_you_more">
         <item quantity="one">%1$d more in Inbox</item>
@@ -314,7 +315,7 @@
     <string name="assistant_usage_project_worktree">Linked worktree</string>
     <string name="assistant_usage_project_folder">Folder</string>
     <string name="assistant_sidebar_pages">Pages</string>
-    <string name="assistant_sidebar_chats">Persona Chats</string>
+    <string name="assistant_sidebar_chats">Persona chats</string>
     <string name="assistant_sidebar_search">Search</string>
     <string name="assistant_sidebar_search_chats">Chats</string>
     <string name="assistant_sidebar_search_agents">Agents</string>
@@ -368,4 +369,18 @@
     <string name="assistant_delete_confirm">Delete chat</string>
     <string name="assistant_deleted">Deleted</string>
     <string name="assistant_delete_unavailable">This chat cannot be deleted while it is working or waiting for a response.</string>
+    <!-- Conversation knowledge-base project binding -->
+    <string name="assistant_conversation_project_title">Project</string>
+    <string name="assistant_conversation_project_menu">Project…</string>
+    <string name="assistant_conversation_project_explain">Put this chat in a knowledge-base project. New tasks and to-dos from it go into that project.</string>
+    <string name="assistant_conversation_project_search">Find a project</string>
+    <string name="assistant_conversation_project_loading">Loading…</string>
+    <string name="assistant_conversation_project_none">No projects found</string>
+    <string name="assistant_conversation_project_suggested">Suggested</string>
+    <string name="assistant_conversation_project_current">Current</string>
+    <string name="assistant_conversation_project_remove">Remove from project</string>
+    <string name="assistant_conversation_project_saved">Moved to %1$s</string>
+    <string name="assistant_conversation_project_cleared">Removed from its project</string>
+    <string name="assistant_conversation_project_unsupported">This Persona server does not support conversation projects yet.</string>
+    <string name="assistant_open_conversation_failed">Couldn\'t start a new chat.</string>
 </resources>

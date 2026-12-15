@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -277,7 +278,7 @@ func (f *sessionUsageFile) line(line []byte) {
 		prev.Fast = prev.Fast || r.Fast
 		return
 	}
-	row := proto.SessionUsageRow{TokenUsage: r.Item()}
+	row := proto.SessionUsageRow{TokenUsage: transcript.ItemUsage(r.Model, r.Fast, r.Tokens)}
 	if r.Key != "" {
 		digest := sha256.Sum256([]byte(r.Key))
 		row.ID = base64.RawURLEncoding.EncodeToString(digest[:16])

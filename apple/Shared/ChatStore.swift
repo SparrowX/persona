@@ -324,9 +324,12 @@ nonisolated enum ChatBlock: Identifiable, Hashable, Sendable {
                 close()
                 blocks.append(.row(row))
             case .notice(let item):
-                // Inside a turn: "interrupted" closes it visibly; compaction / API errors are part of the process
-                // (auto-compaction happens mid-turn and must not split it).
-                if item.modelRefusal != nil {
+                // A model switch (#26534) closes the prior exchange so it never folds into the previous turn's work;
+                // it draws nothing of its own and marks the next reply (`ModelChanges.markReplyModels`).
+                if item.isModelSwitch {
+                    close()
+                    blocks.append(.row(row))
+                } else if item.modelRefusal != nil {
                     // An upstream refusal (#4489): a line of its own after the exchange, never folded into the work row.
                     if current == nil { current = Turn(id: row.id) }
                     current!.trailing.append(row)
@@ -491,6 +494,8 @@ final class ChatStore {
     /// against the exact transcript generation currently rendered rather than live `items` / `hasMore` mutated ahead
     /// of an asynchronous rebuild.
     nonisolated struct BlocksWindowSnapshot: Equatable, Sendable {
+        var history: String?
+        var firstSequence: Int?
         var hasItems: Bool = false
         var earliestTimestamp: Date? = nil
         var hasMore: Bool = false
@@ -528,7 +533,7 @@ final class ChatStore {
         return pageErrorKind != nil || historyNotFound || blocksWindow.partial
     }
 
-    private static func makeBlocksWindow(
+    private func makeBlocksWindow(
         items: [Item],
         hasMore: Bool,
         loadedOnce: Bool,
@@ -536,6 +541,7 @@ final class ChatStore {
         partial: Bool
     ) -> BlocksWindowSnapshot {
         BlocksWindowSnapshot(
+            history: history, firstSequence: items.first?.seq,
             hasItems: !items.isEmpty,
             earliestTimestamp: items.lazy.compactMap(\.ts).first(where: \.isMeaningful),
             hasMore: hasMore,
@@ -725,7 +731,7 @@ final class ChatStore {
             covered = cached.covered ?? (cached.items.last?.seq ?? 0)
             rows = ChatStore.buildRows(items)
             blocks = ChatBlock.build(rows)
-            blocksWindow = Self.makeBlocksWindow(items: items, hasMore: hasMore, loadedOnce: loadedOnce, anchored: anchored, partial: partial)
+            blocksWindow = makeBlocksWindow(items: items, hasMore: hasMore, loadedOnce: loadedOnce, anchored: anchored, partial: partial)
             tasks = TaskIndex.build(items)
             syncPromptMarkers()
             version += 1
@@ -1197,7 +1203,7 @@ final class ChatStore {
         guard changed else {
             if backlog, !fallback, !rebuildScheduled, !backlogBuilt { backlogBuilt = true } // nothing new: the built lines have it all
             if publishUnchangedWindow, !rebuildScheduled {
-                blocksWindow = Self.makeBlocksWindow(
+                blocksWindow = makeBlocksWindow(
                     items: self.items,
                     hasMore: self.hasMore,
                     loadedOnce: self.loadedOnce,
@@ -1612,7 +1618,7 @@ final class ChatStore {
                 }
                 // No item changed since the snapshot (same revision): these blocks hold everything loaded so far.
                 if self.backlogBuilt != self.loadedOnce { self.backlogBuilt = self.loadedOnce }
-                self.blocksWindow = Self.makeBlocksWindow(items: items, hasMore: self.hasMore, loadedOnce: self.loadedOnce, anchored: self.anchored, partial: self.partial)
+                self.blocksWindow = self.makeBlocksWindow(items: items, hasMore: self.hasMore, loadedOnce: self.loadedOnce, anchored: self.anchored, partial: self.partial)
                 self.settled = built.settled
                 if images.map(\.identity) != self.images.map(\.identity) { self.images = images }
                 if tasks != self.tasks { self.tasks = tasks }
@@ -2194,7 +2200,8 @@ nonisolated enum ChatCache {
     /// v25: folds retain `changes` for completed Agent turn Changed Files cards (#12016); older copies lacked `changes`.
     /// v26: tool results and folds retain the plan snapshots that came with them.
     /// Bump it whenever the item structure or the text the hub gives an item changes.
-    static let folder = "chats-v26"
+    // v27 omits private extension cards from the transcript. Discard pre-filter disk copies.
+    static let folder = "chats-v27"
 
     /// Once per launch, before the first copy is read or written (a static let runs once, on whichever thread asks first).
     private static let dropOlder: Void = {
@@ -2351,10 +2358,17 @@ nonisolated enum ChatCache {
     static func save(_ key: SessionKey, items: [Item], hasMore: Bool, history: String? = nil, covered: Int? = nil,
                      clearFloorSeq: Int? = nil, in root: URL? = nil) {
         guard let url = url(key, in: root), !items.isEmpty || clearFloorSeq != nil else { return }
-        var entry = Entry(items: items, hasMore: hasMore, history: history, covered: covered, clearFloorSeq: clearFloorSeq)
+        let safe = items.map { item in
+            var copy = item
+            if item.role == "assistant", let text = item.text { copy.text = AssistantCardText.forPersistentCache(text) }
+            if let views = item.toolViews { copy.toolViews = views.filter(\.allowsPersistentCache) }
+            if let views = item.fold?.toolViews { copy.fold?.toolViews = views.filter { $0.view.allowsPersistentCache } }
+            return copy
+        }
+        var entry = Entry(items: safe, hasMore: hasMore, history: history, covered: covered, clearFloorSeq: clearFloorSeq)
         guard var data = try? CacheWrites.encoder.encode(entry) else { return }
         if data.count > maxBytes { // screenshots make turns huge: keep the words, drop the pictures
-            entry.items = items.filter { $0.kind != .image }
+            entry.items = safe.filter { $0.kind != .image }
             guard let slim = try? CacheWrites.encoder.encode(entry) else { return }
             data = slim
         }

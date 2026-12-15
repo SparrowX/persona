@@ -6,6 +6,7 @@ package approval
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -25,6 +26,14 @@ var ErrNotApplied = errors.New("the operation was not applied")
 // releases any owner-side handle without applying; it is optional for direct
 // in-process operations and used by the hub's retained settings handle.
 type Operation struct {
+	// ScopedSwitch is populated only by the single-extension switch setter.
+	ScopedSwitch func() (key, installation, revision string, enabled, request bool) `json:"-"`
+
+	ExtensionConfig interface {
+		Snapshot() (string, string, json.RawMessage, json.RawMessage)
+		Commit(context.Context) (string, error)
+	} `json:"-"`
+
 	// Replacement identifies equivalent proposals within a conversation. A new
 	// operation replaces an older one only after that older card is Clarifying.
 	Replacement string

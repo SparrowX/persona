@@ -26,8 +26,9 @@ import persona.core.contracts.generated.UIPlacementVisibility.Pinned
 class SecondaryPlacementTest {
     // Android-specific defaults in the Hub's Phase 6-0 recommendation.
     private val defaults = listOf(
-        "inbox.list-toolbar" to "filters search source-scopes selection-actions",
+        "inbox.list-toolbar" to "filters search source-scopes selection-actions || collaboration-groups",
         "inbox.detail-toolbar" to "hand-off detail-status reply-quote",
+        "messages.workspace-toolbar" to "|| new-collaboration collaboration-mentions",
         "tasks.board-toolbar" to "board-find open-detail",
         "tasks.detail-toolbar" to "done-check | quiet delete",
         "agents.directory-actions" to """
@@ -41,11 +42,12 @@ class SecondaryPlacementTest {
         "agents.worktree-actions" to "| worktree-new-child worktree-rename worktree-copy-name worktree-copy-path worktree-delete",
         "agents.history-actions" to "history-filter history-resume history-refresh history-restore | history-compare-runs",
         "agents.workspace-board-toolbar" to "board-select | board-move board-pin board-rename board-reorder",
-        "terminal.history-and-pane-actions" to "new settings | wrap",
+        "terminal.history-and-pane-actions" to "new settings | wrap | find line-input shortcuts",
         "files.preview-toolbar" to "| view-mode preview-reload",
         "files.browser-toolbar" to "| hidden-files download rename move copy-path delete",
-        "files.workspace-tabs" to "workspace-browser workspace-git git-refresh git-history",
+        "files.workspace-tabs" to "workspace-browser workspace-git git-refresh git-history || workspace-review git-branches git-stashes git-push git-stage-all",
         "web-and-document-preview.toolbar" to "| copy-link open-tab",
+        "message.footer" to "|| select-messages export-image",
     )
 
     private val host = UIPlacementBinding(hosts = listOf("web", "android"))
@@ -55,7 +57,7 @@ class SecondaryPlacementTest {
             words.split('|').forEachIndexed { bucket, actions ->
                 actions.trim().split(Regex("\\s+")).filter(String::isNotEmpty).forEach { action ->
                     add(UIPlacementEntry(UIPlacementID("core/${name.substringBefore('.')}.$action"), host,
-                        if (bucket == 0) Pinned else More))
+                        listOf(Pinned, More, Hidden)[bucket]))
                 }
             }
         })
@@ -97,13 +99,87 @@ class SecondaryPlacementTest {
             assertTrue(compact.pinned(second))
             assertEquals(listOf("second", "back or retry", "another contextual choice", "first"), compact.menu(native))
             val regular = SecondaryPlacement(configured, UIPlacementFormFactor.Regular, surface)
-            assertEquals(native.map { it.second }, regular.menu(native))
+            val expected = native.filter { (action, _) -> action?.defaultVisibility != Hidden }.map { it.second }
+            assertEquals(expected, regular.menu(native))
             val hidden = SecondaryPlacement(snapshot(overrides = listOf(override.copy(entries = surface.actions.map {
                 UIPlacementEntry(it.id, visibility = Hidden)
             }))), UIPlacementFormFactor.Compact, surface)
             assertFalse(hidden.shown(first))
             assertEquals(listOf("back or retry"), hidden.menu(native))
             assertTrue(hidden.menu(native.filter { it.first != null }).isEmpty())
+        }
+    }
+
+    @Test fun newAndroidActionsAreOptInForEachWindowEvenWithAnExistingWebLayout() {
+        val actions = listOf(
+            SecondaryAction.InboxCollaboration, SecondaryAction.NewCollaboration, SecondaryAction.CollaborationMentions,
+            SecondaryAction.WorkspaceReview, SecondaryAction.SelectMessages, SecondaryAction.ExportImage,
+        )
+        for (action in actions) {
+            val region = action.surface.region
+            val web = UIPlacementBucket(UIPlacementScope("global"), region.id, entries = listOf(
+                UIPlacementEntry(action.id, UIPlacementBinding(hosts = listOf("web")), Pinned),
+            ))
+            for (form in UIPlacementFormFactor.entries) {
+                val legacy = snapshot(baseline = listOf(web))
+                assertFalse(SecondaryPlacement(legacy, form, action.surface).shown(action))
+                val target = requireNotNull(legacy.visibilityTarget(region, form, action.id))
+                val edit = target.change(More).patch(legacy)
+                val adopt = edit.operations.first() as UIPlacementAdoptRecommendation
+                assertEquals(setOf(UIPlacementLeaf.Binding, UIPlacementLeaf.Visibility), adopt.confirmed.map { it.leaf }.toSet())
+
+                val selected = snapshot(overrides = listOf(UIPlacementBucket(form.clientScope, region.id,
+                    entries = listOf(UIPlacementEntry(action.id, visibility = More)))))
+                for (window in UIPlacementFormFactor.entries) {
+                    val placement = SecondaryPlacement(selected, window, action.surface)
+                    assertEquals(window == form, placement.more(action))
+                    assertEquals(window == form, placement.shown(action))
+                }
+            }
+        }
+    }
+
+    @Test fun cachedGitPinsNeedAnAndroidBindingOnTheCurrentHub() {
+        val surface = SecondaryPlacementRegion.FileWorkspace
+        val oldWorkspace = UIPlacementBucket(UIPlacementScope("global"), surface.region.id, entries = listOf(
+            UIPlacementEntry(SecondaryAction.WorkspaceGit.id, host, Pinned),
+            UIPlacementEntry(SecondaryAction.WorkspaceReview.id, UIPlacementBinding(hosts = listOf("web", "ios")), Pinned),
+        ))
+        val actions = listOf(SecondaryAction.WorkspaceReview, SecondaryAction.GitBranches, SecondaryAction.GitStashes,
+            SecondaryAction.GitPush, SecondaryAction.GitStageAll)
+        for (form in UIPlacementFormFactor.entries) {
+            val pins = UIPlacementBucket(form.clientScope, surface.region.id, entries = actions.map { UIPlacementEntry(it.id, visibility = Pinned) })
+            val enabled = snapshot(overrides = listOf(pins))
+            val older = enabled.copy(recommendation = UIPlacementRecommendation("older", listOf(oldWorkspace)))
+            val fallback = SecondaryPlacement(older, form, surface)
+            assertTrue(fallback.pinned(SecondaryAction.WorkspaceGit))
+            assertTrue(actions.all(SecondaryPlacement(enabled, form, surface)::pinned))
+            assertFalse(actions.any(fallback::shown))
+        }
+    }
+
+    @Test fun terminalLaunchersRequireAndroidSupportAndAnExplicitChoiceInThisWindow() {
+        val surface = SecondaryPlacementRegion.Terminal
+        val tools = listOf(SecondaryAction.TerminalFind, SecondaryAction.TerminalLineInput, SecondaryAction.TerminalShortcuts)
+        // Earlier Hubs pinned saved commands on other clients only.
+        val legacy = listOf(UIPlacementBucket(UIPlacementScope("global"), surface.region.id, entries = listOf(
+            UIPlacementEntry(SecondaryAction.TerminalShortcuts.id, UIPlacementBinding(hosts = listOf("web", "ios", "harmony")), Pinned),
+        )))
+        for (form in UIPlacementFormFactor.entries) {
+            val selected = snapshot(overrides = listOf(UIPlacementBucket(form.clientScope, surface.region.id,
+                entries = tools.map { UIPlacementEntry(it.id, visibility = Pinned) })))
+            val oldHub = selected.copy(recommendation = UIPlacementRecommendation("old", legacy))
+            for (input in listOf(snapshot(baseline = legacy), oldHub,
+                UIPlacementEditorState(selected, UIPlacementAccess.Unsupported).secondaryPlacementSnapshot())) {
+                val layout = SecondaryPlacement(input, form, surface)
+                assertTrue(tools.none(layout::shown))
+                assertTrue(layout.pinned(SecondaryAction.TerminalSettings))
+                assertTrue(layout.more(SecondaryAction.TerminalWrap))
+            }
+            for (window in UIPlacementFormFactor.entries) {
+                val layout = SecondaryPlacement(selected, window, surface)
+                for (tool in tools) assertEquals(window == form, layout.pinned(tool))
+            }
         }
     }
 

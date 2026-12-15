@@ -198,6 +198,11 @@ func (s *Service) autoReviewBegin(ctx context.Context, t Todo, work time.Time, r
 	if a := t.Supervision.AutoReview; a != nil && (a.Work == key || a.State == autoRunning) {
 		return true, ""
 	}
+	if s.rolePipelineOn(ctx) {
+		if p, err := s.loadRolePipeline(ctx, t.ID); err == nil && rolePipelineHasVerdictStage(p) {
+			return false, "handled by collaboration role pipeline"
+		}
+	}
 	c, targetDir, skip := s.autoReviewTarget(ctx, t)
 	if skip != "" {
 		return false, skip
@@ -688,7 +693,7 @@ func (s *Service) endAutoReview(ctx context.Context, todoID, id string, e review
 				a.Outcome = assistantwire.AutoReviewOutcomeReworkCapReached
 				a.ReworkRound = reviewerRounds
 			}
-			v.State, v.Waits = reviewPending, nil
+			v.State, v.Waits, v.ResumedAt = reviewPending, nil, nil
 			pending = true
 		}
 		ended = *a
@@ -770,7 +775,7 @@ func (s *Service) sendAutoReviewRework(ctx context.Context, t Todo, worker proto
 			if !currentRework(v) {
 				return false
 			}
-			v.State, v.Waits = reviewPending, nil
+			v.State, v.Waits, v.ResumedAt = reviewPending, nil, nil
 			v.Round, v.StalledReworkRounds, v.Reviews = before.Round, before.StalledReworkRounds, before.Reviews
 			v.AutoReview.Error = skip
 			return true

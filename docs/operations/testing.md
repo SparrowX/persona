@@ -18,18 +18,53 @@ n=0 failed=""; for f in $(find scripts -name 'test_*.py' -not -path '*/node_modu
 
 ## Hosted CI
 
+**PR Fast Guards** gives contributors and coding Agents early feedback on the synthetic merge. It compares against
+`HEAD^1` and checks that `HEAD^2` is the PR head. The first parent supplies the guard scripts and Core path rules.
+The static job checks the privacy diff, changed ratchets, changed Go files, affected migrations and Agent guides.
+Copy, review-round names and enum-like column guesses give warnings. Raising a baseline still fails. A Core change
+needs the `core-change` label and a reason under `## Why this must change the core`. Adding a label or editing the PR
+reruns the checks. Local merge checks retain their own rules.
+
+Changes under `server/` or `schema/` also run archguard without Postgres. A passing run needs no second checkout.
+On failure, only failing tests run in a temporary checkout of the first parent. A failing test already present there
+gives a warning. A new failing test, an extra reported violation in the same test or an incomplete comparison fails.
+Run these from a checkout of the merge to reproduce the two delta checks.
+
+```sh
+python3 scripts/ci/changed_ratchets.py --pr-static --base origin/main --head HEAD
+python3 scripts/ci/archguard_delta.py --base origin/main
+```
+
 **Core UI Governance** runs on every PR, independently of full CI. Maintainers can also dispatch
 `.github/workflows/ui-governance.yml` with an open PR number. A depth-two checkout contains the synthetic merge and its
-parents. The job reads the merge tree as data and loads `scripts/ci/changed_ratchets.py` and its imports from the base
-parent only. It checks the event's base and head against those parents and does not build Go or web code.
-For the equivalent local check, run `python3 -I -B scripts/ci/changed_ratchets.py --ui-only --base <base> --head <head>`
-from a trusted checkout. Unrelated paths need no placement scan. Migrated hosts cannot gain raw actions. Web Core
-production sources, including pending and new hosts, cannot add or reassign `ui-placement-ok:` comments. The frozen
-inventory uses control signatures and counts, not line numbers. Remove obsolete comments and run the placement guard
-with `--update` to retire allowances. Registry mismatches and legacy defaults cannot grow. Guard edits
-are named in the log, must preserve the guard files, and trigger registry parity under the trusted rules. Python edits
-are syntax-checked, not executed. Exit 1 means a new violation; exit 2 means verification was impossible. Resolve the
-conflict or restore the missing inputs and retry. Neither result is approval.
+parents. The job requires exactly two parents. On PR events the second must match the PR head. The first is the
+base used for the merge, which can be newer than the event's base. With `blob:none` and non-cone sparse checkout
+of `/scripts/ci/`, the job archives the first parent's guards and reads the merge as Git objects. No client or Go build runs.
+The merge hook runs the same gate as part of the full changed ratchets; `pr_watch_verify.py` uses `--ui-only` in
+`semantic_only`. From a trusted checkout containing both commits, reproduce it with:
+
+```sh
+python3 -I -B scripts/ci/changed_ratchets.py --ui-only --base origin/main --head HEAD
+```
+
+The [incremental checks](../architecture/core-ui-governance.md#incremental-enforcement) cover shared shell and
+action slots, placement parity and hidden defaults across nine device scopes, legacy default exposure, top-level
+Settings categories and navigation ownership. Existing debt is not credit for another entry. Register new
+optional entries as `hidden` in each supported scope. Moving from `hidden` to `more` or `pinned`, or from `more` to
+`pinned`, fails even if client and server agree. Preserve protected defaults. For changes to existing entries, keep
+their identities and bindings, and follow the [maintenance steps](../architecture/core-ui-governance.md#maintaining-a-change).
+
+Only the Web header, its placement inputs, local children and action suppliers need Node.js. CI sets
+`PERSONA_UI_FETCH_TYPESCRIPT=1` so the trusted guard downloads just TypeScript at the base `web/package-lock.json`
+version, verifies the tarball's SHA-512 integrity and extracts only the compiler to a temporary directory. It never
+runs npm, lifecycle scripts or candidate code. Locally, the guard uses the trusted checkout's `web/node_modules/typescript`
+and checks its version. If needed, run `npm ci --ignore-scripts` in that trusted `web/` directory or point
+`PERSONA_UI_TYPESCRIPT` at the absolute path of a trusted `lib/typescript.js`. Native-only and unrelated changes
+neither start Node nor download dependencies. Native checks read only affected builders and placement definitions.
+
+Guard edits are named in the log, must preserve the guard files, and trigger parity under the trusted rules. Python edits
+are syntax-checked, not executed. Exit 1 means a violation; exit 2 means verification was impossible. Resolve merge
+conflicts, restore missing tools or inputs, or fix invalid host syntax and retry. Neither result is approval.
 
 Before merging a PR, run the relevant
 commands in `docs/operations/development-workflow.md` ("Build and verify") locally, inspect required screenshots and run `scripts/privacy_check.py`. The `CI required` check is
@@ -131,7 +166,9 @@ The Web suite's default file-worker count is `min(8, max(availableParallelism() 
 
 Each Web test file runs in a fresh worker process that loads jsdom, React and Vitest's own runtime again. The workers run with Node's compile cache (`NODE_COMPILE_CACHE`, set by `testCompileCacheEnv` in `web/test-scheduling.ts` to `node-compile-cache` in the web package's `node_modules/.cache` unless the caller chose a directory), so a file reuses the bytecode V8 compiled for those files in an earlier one instead of compiling it again. Node writes the cache when a process exits, but Vitest stops each worker with `SIGTERM`, so `web/src/test-compile-cache.ts` (a setup file) writes it as each file's tests end. The cache changes no code that runs, only how it is compiled; `NODE_DISABLE_COMPILE_CACHE=1` turns it off. Importing jsdom, which every jsdom file does, took about 370 ms in a fresh process and about 260 ms from the cache (#23131).
 
-`npm test` and check-fast's `vitest related` path run through `web/scripts/process-group.mjs`, which gives the test command a new process group on POSIX (an owned process tree on Windows) and starts an independent watchdog outside that group. The watchdog reaps the group after normal completion, on a deadline, or if the supervising parent disconnects, including after the parent's `SIGKILL`; the session also kills its own group if its watchdog disappears. The default deadline is 600,000 ms, and `PERSONA_WEB_TEST_TIMEOUT_MS` or `--timeout-ms` changes it (zero disables only the deadline, not exit cleanup). Cleanup escalates from `SIGTERM` to `SIGKILL` after 250 ms and reports failure unless the owned group is empty. `web/scripts/process-group.node-test.mjs` creates its own worker and control fixtures for normal exit, timeout and abrupt parent death; it never selects processes by command name or by an existing terminal, bot or Agent session.
+`npm test` and check-fast's `vitest related` path run through `web/scripts/process-group.mjs`, which gives the test command a new process group on POSIX (an owned process tree on Windows) and starts an independent watchdog outside that group. The watchdog reaps the group after normal completion, on a deadline, or if the supervising parent disconnects, including after the parent's `SIGKILL`; the session also kills its own group if its watchdog disappears. The default deadline is 600,000 ms, 1,800,000 ms on Windows, and `PERSONA_WEB_TEST_TIMEOUT_MS` or `--timeout-ms` changes it (zero disables only the deadline, not exit cleanup); a run that reaches it says so and names the variable. Cleanup escalates from `SIGTERM` to `SIGKILL` after 250 ms and reports failure unless the owned group is empty. `web/scripts/process-group.node-test.mjs` creates its own worker and control fixtures for normal exit, timeout and abrupt parent death; it never selects processes by command name or by an existing terminal, bot or Agent session.
+
+The deadline only reclaims a run that hangs, so it has to outlast a whole normal run. On Windows each file's worker costs several times what it does on Linux (#32596): on a 16-thread Windows 11 machine with Node 24.11.1 and the default eight workers, all 2,827 files at main 6d3b97926f took 1,155 s (`environment 4435.25s`, about 1.6 s of jsdom setup per file), and `npm test` stopped at the 600 s deadline; one Linux CI shard ran 1,413 files in 745 s with `environment 416.00s` (about 0.3 s per file). The gap is the cost of each file's fresh worker on Windows, measured with the same Node 24.11.1 on Windows and on Linux (WSL2): starting `node` takes 90 ms against 19 ms, reading each of the 837 files that importing jsdom loads 0.5–1.1 ms against 0.015 ms, importing jsdom 1.4–2.3 s against 0.17–0.2 s, and a zero-delay `setTimeout` waits 15.2 ms (the system timer tick) against 1.1 ms. Turning the compile cache off on Windows made importing jsdom alone about 0.4 s faster, but a single-worker A/B of 30 jsdom files showed no difference in wall or setup time beyond the noise, and one file timed out without the cache, so the cache stays on. Real-time antivirus scanning of `node_modules` may add to the file-access cost; checking whether the working tree is excluded needs administrator rights, so this was not measured.
 
 **Why tests stay uncached.** check-fast, the CI shards, `scripts/test/test-server.sh` and the bounded runner's
 commands below all pass `-count=1`, so no Go test result comes from Go's test cache; the build cache still serves
@@ -228,11 +265,13 @@ when the case, allocator diagnostic, restart and xcresult signal agree. An asser
 the job. Failure artifacts include the batch logs and xcresults.
 
 Local prerequisites: Go from `server/go.mod`, Node from `web/.nvmrc`, Python 3.9+ (CI uses 3.11), Docker/Compose for server/image,
-`pip install -r scripts/ci/requirements.txt` and `go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12` for scripts, Bun 1.4.2 for
+`pip install -r scripts/ci/requirements.txt` and `go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12` for scripts (on Windows
+`tzdata` there gives the mock hub its IANA time zones; install it into the Python the mock suites start as `python3 -I`, not with `--user`), Bun 1.4.2 for
 TypeScript SDK. Android needs JDK 21 and SDK `platforms;android-37.0` / `build-tools;37.0.0` plus GNU timeout.
 Both Apple lanes need XcodeGen and rsync. The regular lane needs macOS 26 and Xcode 26.0.1. For the iOS 18.6 lane use
 Xcode 26.3 on macOS 15, or set `DEVELOPER_DIR` to a newer local Xcode with the same 18.6 simulator image.
 Local scripts fail on missing required tools rather than claim success. They do not deploy or publish.
+Python suites write a fake tool with `scripts/test/fake_exe.py`'s `write()`, not as a `#!` file and a chmod: on Windows it makes a program that Python and Git Bash both start (a launcher built once with the .NET Framework's `csc.exe`, part of Windows), elsewhere the same script as before (#32687).
 Android also needs NDK `29.0.14206865` and the pinned Rust `aarch64-linux-android` / `x86_64-linux-android` targets to package
 `:core:rustcore-android` (its setup, ABI/size report and owned-device fixture replay: `android/core/rustcore-android/README.md`).
 The retired native-Mac offline-test entitlement preparation was removed with that target. iOS keeps its shipping entitlements and local ad-hoc test signing; no legacy profile-stripping helper is run.
@@ -385,7 +424,7 @@ repair worker may not edit baselines (`docs/operations/main-verification.md`), s
 | --- | --- | --- | --- | --- |
 | Fixed sleeps | `time.Sleep` calls per Go test file under `server/` and `sdk/go/` | `scripts/ci/sleep_baseline.json` | `scripts/ci/sleep_ratchet.py` (guards, check-fast, merge) | `--update` |
 | Web font sizes | hard-coded px font sizes per `web/src` file | `scripts/ci/web_font_baseline.json` | `scripts/ci/web_font_ratchet.py` (guards, merge) | `--update` |
-| Core UI placements | Raw actions in migrated Web hosts, legacy defaults, and inline exemptions in all Web Core production sources | `scripts/ci/ui_placement_baseline.json`, `spec/ui-governance/legacy_exemptions.json` | `scripts/ci/ui_placement_ratchet.py` (guards, merge) | `--update` |
+| Core UI placements | Legacy sidebar, Overview and manifest defaults | `scripts/ci/ui_placement_baseline.json` | `scripts/ci/ui_placement_ratchet.py` (guards, merge) | `--update` |
 | Web design tokens | per `web/src` file and kind (token files exempt): hex colors, `rounded-[…]`, `shadow-[…]`, `duration-` / `delay-` / `ease-` / `animate-[…]`, and `sticky` beside `overflow-hidden` in one class list | `scripts/ci/web_token_baseline.json` | `scripts/ci/web_token_ratchet.py` (guards) | `--update` |
 | Web e2e waits | `networkidle` per browser end-to-end script (`scripts/test/*_e2e.py`, `web/e2e/`) | `scripts/ci/web_e2e_wait_baseline.json` | `scripts/ci/web_e2e_wait_ratchet.py` (guards) | `--update` |
 | Prompt language | CJK prompt templates without language handling | `scripts/ci/prompt_language_baseline.json` | `scripts/ci/prompt_language_ratchet.py` (guards) | `--update` |
@@ -1122,7 +1161,8 @@ and PostgreSQL server and client tools under `/usr` (`pg_config --bindir`, `init
 `pg_dump` and `pg_restore`).
 
 ```sh
-python3 scripts/test/upgrade_cutover_drill.py
+python3 scripts/test/upgrade_cutover_drill.py --scenario all
+python3 scripts/test/upgrade_cutover_drill.py --scenario history
 python3 -m unittest discover -s scripts/test -p test_upgrade_cutover_drill.py
 ```
 
@@ -1131,8 +1171,14 @@ the controlled candidate's split-table fixture. Each run starts fresh PostgreSQL
 a Hub with its built-in Manager, an independent Manager and a resident Node. Bubblewrap gives runtime processes a
 private filesystem, network and process tree. The checkout's Go caches are reused during compilation.
 
+The separate history gate needs curl, awk, the complete Git history and the stable tags in
+`HISTORY`. It builds each tag, checks the release rows and legacy ledgers, tests the official installer and
+compares each upgraded schema to a fresh one. It refuses binary overrides and skipped Go tests.
+Run both commands for [Bridge Stable acceptance](hub-update.md#bridge-stable-release-readiness-checklist).
+Choose a short, executable `TMPDIR` with room for the binaries, snapshots and databases.
+
 The scenarios verify ordinary upgrade and rollback without controlled backups, empty-database startup using the
-same target schema as a `1→2` cutover, controlled cutover and redacted `hub_update` events, automatic rollback
+same target schema as a `1→4` cutover, controlled cutover and redacted `hub_update` events, automatic rollback
 on a snapshot failure, and recovery after a failed migration assertion beyond `may_commit`. The controlled case
 also installs a same-generation release that replaces `.prev`, then recovers the old programs and databases from
 the retained snapshots. The plain-package case checks that a failed online preflight leaves the old Manager serving,
@@ -1879,7 +1925,7 @@ The iPad's floating keyboard (#2565): the same mock, `-only-testing:PersonaUITes
 of the screen docks it; the keyboard stays floating for later runs, so the test docks it again however it ends. If a run was
 killed half way, the next one docks it first.
 
-输入框展开（#5685）：同一隔离 mock，运行 `ComposerExpandTests` 和 `ComposerGrowthTests`。所有 `xcodebuild` 前加 `~/.local/bin/xcode-slot`，用 `-parallel-testing-enabled NO`，小屏和大屏依次验证，不同时启动两台模拟器。`testAdaptiveThresholdAndFourStates` 在实际输入中寻找阈值，验证未达阈值无按钮、到阈值右上角按钮、停止长高、展开 / 收起不改文字、光标恢复、删除后按钮消失。`TEST_RUNNER_PERSONA_UI_LANGUAGE=zh-Hans|en|ja` 验证两种按钮的无障碍标签；`TEST_RUNNER_PERSONA_EXPECTED_LINES=<行数>` 可断言指定设备的实际阈值。用 `xcrun xcresulttool export attachments --path <结果.xcresult> --output-path <截图目录>` 导出 `01-below-threshold`、`02-at-threshold`、`03-expanded`、`04-collapsed` 四张附件，再人工检查。深浅色由 `simctl ui <udid> appearance light|dark` 切换。键盘截图使用 `sim-boot.sh --profile stock`；每台跑完就 shutdown，任务结束删除自建模拟器。真实横屏用支持横屏的 iPad；当前 iPhone 的 `Info.plist` 只允许竖屏，不能把设置了 `PERSONA_ORIENTATION=landscape` 当作已经旋转。测试会断言 App 窗口宽度大于高度。部分运行时的 `app.screenshot()` 在旋转后会出现错向 / 黑边，功能测试通过不等于截图可用，不用这种截图做视觉验收。
+Composer expansion (the previous tracker's #5685): against the same isolated mock, run `ComposerExpandTests` and `ComposerGrowthTests`. Prefix every `xcodebuild` with `~/.local/bin/xcode-slot`, use `-parallel-testing-enabled NO`, and verify small and large screens in turn; do not start two simulators at once. `testAdaptiveThresholdAndFourStates` finds the threshold in real input and verifies that below the threshold there is no button, at the threshold the top-right button appears, growth stops, expanding and collapsing does not change the text, the cursor is restored, and the button disappears after deletion. `TEST_RUNNER_PERSONA_UI_LANGUAGE=zh-Hans|en|ja` checks the accessibility labels of the two buttons; `TEST_RUNNER_PERSONA_EXPECTED_LINES=<line count>` can assert the actual threshold for a given device. Export the four attachments `01-below-threshold`, `02-at-threshold`, `03-expanded` and `04-collapsed` with `xcrun xcresulttool export attachments --path <result.xcresult> --output-path <screenshot directory>`, then inspect them by hand. Switch light and dark with `simctl ui <udid> appearance light|dark`. Keyboard screenshots use `sim-boot.sh --profile stock`; shut each simulator down when its run finishes and delete the self-created simulators when the task ends. For real landscape use an iPad that supports landscape; the current iPhone `Info.plist` allows portrait only, so setting `PERSONA_ORIENTATION=landscape` must not be treated as the device having rotated. The test asserts the App window is wider than tall. On some simulator runtimes `app.screenshot()` after rotation comes out misoriented or with black bars; a passing functional test does not mean the screenshot is usable, so do not use such screenshots for visual acceptance.
 
 Notification buttons (`NotificationActionTests`) use mock, not real hub:
 `PORT=18791 python3 scripts/mock/mock_hub.py &`, `TEST_RUNNER_PERSONA_MOCK_HUB=http://127.0.0.1:18791 xcodebuild test … -only-testing:PersonaUITests/NotificationActionTests`.
@@ -2293,7 +2339,7 @@ TEST_RUNNER_PERSONA_MOCK_HUB=http://127.0.0.1:<port> TEST_RUNNER_PERSONA_SHOTS=<
 - Covered: the Today section's switch mirroring the watch and today's day listed once, paused by a call, the consent sheet before the first start (Not Now, the switch asking first, Agree), Erase Last 10 Minutes reaching the hub as an erased gap, the recap ready (a time chip opening the transcript at its line), being written and failed with Retry, the largest text size, a page without all-day recording unchanged, and a hub without the flag. Screenshots go to `TEST_RUNNER_PERSONA_SHOTS` as `allday-<appearance>-<name>.png`; run once per appearance (switch it with `simctl ui`).
 - The watch's side has no UI test: screenshot it with the watch arguments in the End-to-end table's Watch row. `RecordingDayStreamTests` (unit tests) runs the watch-to-phone stream in process.
 
-## SSH tunnels (`apple/Packages/PersonaSSH`, [network.md](network.md#经-ssh-隧道连-hub直连不通时的后备))
+## SSH tunnels (`apple/Packages/PersonaSSH`, [network.md](network.md#connecting-to-hub-through-ssh-fallback-when-direct-access-fails))
 
 **Package tests** (real sshd + mock hub, no root, no local SSH-config changes):
 
@@ -2675,20 +2721,22 @@ hosting controller for compatible desktop composers (`LayoutIsland`, `DesignSyst
 iOS shell and regular-width card inputs retain their original tree: single-line→key-bar card, separate hosting controller makes long-text accessibility snapshots hang, so this isolation optimization does not apply.
 `ComposerGrowTests` verifies multiline growth, above keyboard, shrink to one line, compact and regular-width iOS navigation.
 
-### 全页面性能 UI 测试（#5730）
+<a id="全页面性能-ui-测试5730"></a>
 
-`./scripts/app/perf-test.sh [launch|agents|assistant|composer|inbox|settings|machines|sidebar …]` 用优化 Debug 构建、各套件独立 mock 和共享模拟器锁运行。指定已有的专用模拟器 `PERF_SIM`，`PERF_ONLY=PerfMachinesTests/testMachineDetailScroll` 可只运行一项；`PERF_SKIP_BUILD=1` 只在确认 DerivedData 与当前源码一致时使用。编译和执行均经过 `xcode-slot`，输出目录已存在时拒绝覆盖。
+### Performance UI tests for every page (the previous tracker's #5730)
 
-| 测试文件（`apple/PersonaUITests/`） | 入口及主要跳转 |
+`./scripts/app/perf-test.sh [launch|agents|assistant|composer|inbox|settings|machines|sidebar …]` runs with an optimized Debug build, an independent mock per suite and a shared simulator lock. Point `PERF_SIM` at an existing dedicated simulator; `PERF_ONLY=PerfMachinesTests/testMachineDetailScroll` runs a single case; use `PERF_SKIP_BUILD=1` only after confirming DerivedData matches the current source. Both compilation and execution go through `xcode-slot`; the script refuses to overwrite an existing output directory.
+
+| Test file (`apple/PersonaUITests/`) | Entry points and main navigation |
 | --- | --- |
 | `PerfLaunchTests.swift` | Fresh-state cold and restored-snapshot warm process launches to the first frame; large Agents / Assistant / history mock, no frame probe |
-| `PerfAgentsTests.swift` | Agents 列表、筛选、开对话、长历史/图片/输入、工作详情、子 Agent 往返、提问卡后滚动、终端、文件/代码、图片翻页、链接卡片 |
-| `PerfAssistantTests.swift` | 主对话滚动/流式/输入/推送、侧栏、切会话/归档、tab 往返、任务坞、欢迎页、助手资料/定时任务、知识库、待办 |
-| `PerfInboxTests.swift` | 收件箱滚动/搜索/推送、飞书与邮件详情往返、群聊/话题/线程/消息页 |
-| `PerfSettingsTests.swift` | 设置滚动及 push/pop、扩展/市场/详情/搜索、定时任务及运行记录 |
-| `PerfMachinesTests.swift` | 机器网格、详情 push/pop、完整历史滚动、选点/范围切换、两页前台推送和指标轮询 |
+| `PerfAgentsTests.swift` | Agents list, filters, opening a conversation, long history/images/input, Work-line detail, sub-Agent round trips, scrolling after a question card, terminal, files/code, image paging, link cards |
+| `PerfAssistantTests.swift` | Main conversation scroll/streaming/input/idle under live pushes, sidebar, switching/archiving conversations, tab round trips, task dock, welcome page, assistant profile/scheduled tasks, knowledge base, to-dos |
+| `PerfInboxTests.swift` | Inbox scroll/search/idle under live pushes, Lark and mail detail round trips, group chat/topic/thread/message pages |
+| `PerfSettingsTests.swift` | Settings scroll and push/pop, extensions/market/details/search, scheduled tasks and run history |
+| `PerfMachinesTests.swift` | Machines grid, detail push/pop, full-history scroll, point scrubbing and range switching, idle under live pushes on both pages and metric polling |
 
-`PerfTestCase.swift` 统一 `launchPinned()`、配对、模拟器系统提示处理、原始 frame 附件及各测量入口。需要 mock 的性能测试在普通 UI 测试中跳过；跳过不算测量成功。当前清单覆盖本轮盘点的主要场景，不等于 App 的每个设置叶子页都已有独立性能测量。
+`PerfTestCase.swift` centralizes `launchPinned()`, pairing, handling simulator system prompts, raw frame attachments and the measurement entry points. Performance tests that need a mock are skipped in ordinary UI test runs; a skip does not count as a successful measurement. The current list covers the main scenarios in this review pass and does not mean every Settings leaf page of the App already has its own performance measurement.
 
 The `launch` lane uses `XCTApplicationLaunchMetric(waitUntilResponsive: false)` and never passes `-showFrameProbe`. Cold
 resets the pairing and deletes the development snapshot before every launch; the lane installs the built app after boot,
@@ -2707,10 +2755,10 @@ Every frame-probe measured run also has `main_thread_blocks`: the DEBUG watchdog
 main-thread stacks (#4264). `PerfAssistantTests/testWelcomePageIdle` fails when this count is not zero; the other scenarios
 attach the evidence without enforcing the 100 ms budget. A missing report fails that assertion rather than passing as no blocks.
 
-机器和收件箱的 `measureVerifiedGlide()` 在 App 内固定持有一个真正可滚动的 UIKit 列表，避免 XCUITest 元素位置查询随树变化漂移；一轮显式 warm-up 加 N 轮正式样本，并验证样本归属、帧数、时长和实际位移。其他手势、输入和跳转入口仍是诊断测量：XCUITest 查询/手势开销混在窗口内，报告标成 `legacy_unverified`，不能作纯 App 的 60 FPS 证据。
+The machines and Inbox `measureVerifiedGlide()` pins a genuinely scrollable UIKit list inside the App to keep XCUITest element-position queries from drifting as the tree changes; it runs one explicit warm-up round plus N formal sample rounds and verifies sample attribution, frame count, duration and actual displacement. Other gesture, input and navigation entry points remain diagnostic measurements: XCUITest query/gesture overhead is mixed into the window, so the report labels them `legacy_unverified` and they cannot serve as evidence of pure-App 60 FPS.
 In a chat the glide tells the list a finger is on it (`PagePerf.touch`, as `-showPagePerf` does), so the chat stops following its newest end and the list really moves (`PerfLongInputTests`, #5676).
 
-`scripts/app/perf_report.py` 优先导出 xcresult 原始 frame 附件，保存各轮与来源；缺样、失败、工具错误不写成通过。FPS 是 CADisplayLink 回调 cadence，不是 GPU 呈现帧率；hitch 是自定义迟到时间，run-loop busy 不是 CPU 时间。看最低 cadence、最差 hitch 和最长帧，不能只看中位数。`--final-acceptance` 只检查样本完整性，不证明稳定 60 FPS。回归测试：`python3 scripts/app/test_perf_report.py`。
+`scripts/app/perf_report.py` prefers the raw frame attachments exported from the xcresult (log summaries are only a fallback) and keeps each round and its source; missing samples, failures and tool errors are not written as passes. FPS is the CADisplayLink callback cadence, not the GPU presentation frame rate; hitch is a custom lateness measure, and run-loop busy is not CPU time. Look at the lowest cadence, the worst hitch and the longest frame, not only the median. `--final-acceptance` only checks sample completeness and does not prove stable 60 FPS. Regression test: `python3 scripts/app/test_perf_report.py`.
 
 Launch entries use their XCTest metric instead of `frames.json`: the report retains the raw values and units and adds median,
 minimum / maximum and spread in milliseconds for cold and warm tests. Missing, invalid or incomplete launch measurements fail

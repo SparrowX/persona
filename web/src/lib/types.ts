@@ -7,6 +7,7 @@ import type { SessionClearSupport } from "./session-clear-support-wire";
 import type { UsageCard } from "./tokens";
 import type { RuleSuggestion } from "./rule-suggestion";
 import type { VoiceLintReport } from "./voice-lint-wire";
+import type { CollaborationRoleConfig } from "./role-pipeline";
 // The hub's wire types (docs/protocol/protocol.md). Only the fields the web client reads.
 
 /** Frozen Session.state and the host-state filters on older paging endpoints. */
@@ -475,6 +476,8 @@ export interface Session {
    *  model_route / rate_limited / model_fallback_unavailable (the model Claude Code fell back to after a refusal can't
    *  be used: no "Continue"). */
   turn_error_code?: string;
+  /** Whether the failed turn had already run tool calls or produced work before the error. */
+  turn_error_after_work?: boolean;
   /** The refusal fallback still active in this session, as Claude Code recorded it (#2289). */
   model_fallback?: ModelRefusal;
   /** "Back to the configured model" was asked and no newer reply has come yet (#2528): the next start asks for `to`. Not
@@ -489,6 +492,8 @@ export interface Session {
   pending_interactions?: number;
   unseen_result?: boolean;
   queued?: string[];
+  /** Zero-based positions in queued that may already have been delivered. Review or withdraw only. */
+  queued_unconfirmed?: number[];
   /** In a Persona chat, the last this many of `queued` came from other conversations: the assistant delivers them when
    *  the turn ends, and the strip's actions leave them alone (#4342). */
   queued_relayed?: number;
@@ -711,6 +716,8 @@ export interface LoopInfo {
 export interface BackgroundTask {
   id: string;
   kind: string;
+  /** A service that can outlive the turn and stays in the background panel. */
+  daemon?: boolean;
   description?: string;
   command?: string;
   output_file?: string;
@@ -723,6 +730,10 @@ export interface BackgroundTask {
   expires_at?: string;
   /** A workflow: its run in Session.workflows. */
   run_id?: string;
+}
+
+export function isBlockingBackground(task: BackgroundTask): boolean {
+  return !task.daemon;
 }
 
 /** A Claude Code workflow run (the Workflow tool, proto.Workflow; docs/protocol/protocol.md "workflows"). */
@@ -1539,6 +1550,15 @@ export interface AutoFreshSegmentSettings {
   max_tokens_max?: number;
 }
 
+export interface FormerMain {
+  machine_id: string;
+  session_id: string;
+  until: string;
+}
+
+/** The hub returns null until a choice is saved. Older hubs omit unsupported fields. */
+export type UILabChoice = boolean | null;
+
 export interface AssistantInfo extends TodoReadMetadata {
   /** Omitted by older hubs; zero is an authoritative empty list. */
   sidebar?: { unarchived_chat_count: number } | null;
@@ -1546,6 +1566,12 @@ export interface AssistantInfo extends TodoReadMetadata {
   machine_handoffs?: boolean;
   /** Opt in to the Sorting model for complex approval explanations. Omitted by older managers. */
   approval_plain_explain?: boolean;
+  auto_approve_reversible_settings?: boolean;
+  todo_detail_layout?: UILabChoice;
+  verify_drawer?: UILabChoice;
+  review_report?: UILabChoice;
+  sidebar_keep_place?: UILabChoice;
+  code_projects?: UILabChoice;
   /** The manager that answered, including the default whose request carried no manager header. */
   manager?: string;
   dictation_transcription_mode?: "auto" | "hub" | "device";
@@ -1558,6 +1584,8 @@ export interface AssistantInfo extends TodoReadMetadata {
   main?: string;
   /** The previous main chat, when automatically archived by this manager. */
   main_rotated_from?: { machine_id: string; session_id: string };
+  /** Previous main chats replaced via New main chat or Clear context, newest first. */
+  former_main?: FormerMain[];
   /** Starting sections within the same chat. Older managers omit the setting. */
   auto_fresh_segment?: AutoFreshSegmentSettings;
   timezone?: string;
@@ -1570,6 +1598,8 @@ export interface AssistantInfo extends TodoReadMetadata {
   pinned_conversations?: ConversationPin[];
   /** True when both the current Hub and Manager support ordinary conversation pins and end-and-pin (#31269). */
   conversation_pins_supported?: boolean;
+  /** True when conversation pins and directions are orthogonal (P ∩ {M, B} = ∅; directions may be pinned or unpinned, #32533). */
+  conversation_pins_orthogonal?: boolean;
   /** "Fold background rounds" in effect (#4314, docs/assistant/assistant.md "Background rounds"); absent from an older hub, which means on. */
   main_background_folded?: boolean;
   /** "Follow-up messages while replying" in effect. Off by default and absent from older managers. */
@@ -1617,12 +1647,16 @@ export interface AssistantInfo extends TodoReadMetadata {
   timeline_highlights?: boolean;
   /** Experimental collaboration roles and compact handoffs (#26447); off by default and absent from older managers. */
   collaboration_roles?: boolean;
+  /** The owner's saved collaboration role definitions (Settings › Models); defaults fill the rest. */
+  collaboration_role_catalog?: CollaborationRoleConfig[];
+  /** Atomic workspace + conversation rewind from a turn checkpoint Labs toggle; off by default and absent from older hubs. */
+  workspace_checkpoint_rewind?: boolean;
   /** Covered-by task relation (#31238); off by default and absent from older hubs. */
   covered_by_task?: boolean;
   /** Experimental Agents Highlights tab Labs toggle (#18803, #18807); off by default and absent from older hubs. */
   agents_highlights?: boolean;
   /** null until saved, absent on managers without this UI lab. */
-  focused_directions?: boolean | null;
+  focused_directions?: UILabChoice;
   /** Visual answer density preference: "auto" (default), "compact", or "text_only". */
   visual_answers_density?: "auto" | "compact" | "text_only";
   /** Phase 1 borderless container & semantic `--p-*` theme injection Lab toggle; off by default. */
@@ -1633,11 +1667,13 @@ export interface AssistantInfo extends TodoReadMetadata {
   worktree_build_cache?: boolean;
   /** Separate chats and dispatched/local work in the sidebar Labs toggle; off by default and absent from older managers. */
   sidebar_derived_nav?: boolean;
+  /** Group main-chat context controls and prior main chats under Context in the main Assistant chat menu; off by default and absent from older managers. */
+  main_context_menu?: UILabChoice;
   /** More legible chat work rows Labs toggle (#30031); off by default and absent from older managers. */
   readable_work_rows?: boolean;
   /** Absent on older hubs, null until a shared choice is saved. */
-  task_detail_tabs?: boolean | null;
-  rpg_role_icons?: boolean | null;
+  task_detail_tabs?: UILabChoice;
+  rpg_role_icons?: UILabChoice;
   /** Additive receipts for Labs experiments. Older managers omit the field. */
   labs_seen?: string[];
   conversations: Session[];
@@ -1693,11 +1729,12 @@ export interface SessionLive {
   thought_s?: number;
   /** Generation is paused (for example, while a tool call executes), so token-rate measuring pauses. */
   paused?: boolean;
-  /** The model request error Claude is retrying, without the countdown or attempt suffix. */
+  /** The model request error being retried (Claude's screen, or the Antigravity runtime from agy's transcript), without
+   *  the countdown or attempt suffix. */
   retry_error?: string;
-  /** Current model request attempt, as shown on screen. */
+  /** Current model request attempt (the first retry is attempt 2). */
   retry_attempt?: number;
-  /** Maximum number of attempts, as shown on screen. */
+  /** Maximum number of attempts, when known: Claude shows it; agy does not say, so its retries have none. */
   retry_max?: number;
   /** When the node read it (RFC 3339). */
   at?: string;

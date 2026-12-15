@@ -43,6 +43,9 @@ class AndroidPhoneTools(context: Context, private val foreground: () -> Boolean)
             "phone_location_current" -> {
                 if (!foreground()) PhoneToolText.needsForeground() else LocationTool(context).current()
             }
+            "phone_location_search" -> MapsTool(context).search(args)
+            "phone_maps_search_nearby" -> MapsTool(context).searchNearby(args, foreground())
+            "phone_maps_navigate" -> if (foreground()) MapsTool(context).navigate(args) else PhoneToolText.needsForeground()
             "phone_health_summary" -> Health.summary(context, args)
             "phone_workouts_recent" -> Workouts.recent(context, args)
             "phone_workout_detail" -> Workouts.detail(context, args)
@@ -69,6 +72,10 @@ class AndroidPhoneTools(context: Context, private val foreground: () -> Boolean)
                 }
             }
             "phone_call_start" -> if (foreground()) CallTool.start(context, args) else PhoneToolText.needsForeground()
+            "phone_messages_compose" -> if (foreground()) MessagesTool.compose(context, args) else PhoneToolText.needsForeground()
+            "phone_alarm_create" -> if (foreground()) AlarmsTool.create(context, args) else PhoneToolText.needsForeground()
+            "phone_timer_start" -> if (foreground()) AlarmsTool.startTimer(context, args) else PhoneToolText.needsForeground()
+            "phone_alarm_cancel" -> if (foreground()) AlarmsTool.cancel(context, args) else PhoneToolText.needsForeground()
             "phone_notify" -> PhoneNotifications(context).schedule(args)
             "phone_notifications_list" -> PhoneNotifications(context).list(args.int("limit", 50, 1, 100))
             else -> PhoneToolText.unknownTool(name, emptyList())

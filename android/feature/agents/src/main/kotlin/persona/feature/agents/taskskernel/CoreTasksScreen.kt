@@ -167,7 +167,9 @@ fun CoreTasksScreen(
     onOpenTask: (TaskAddress) -> Unit,
     onBack: (() -> Unit)?,
     onOpenPersonalTodos: (() -> Unit)? = null,
+    onOpenTaskWorkspace: (() -> Unit)? = null,
     initialCreateOpen: Boolean = false,
+    selectedTask: TaskAddress? = null,
     modifier: Modifier = Modifier,
 ) {
     val listRead by controller.store.list.collectAsStateWithLifecycle()
@@ -233,6 +235,20 @@ fun CoreTasksScreen(
             }
         },
     ) {
+        if (onOpenTaskWorkspace != null) {
+            item(key = "core-tasks-workspace-entry") {
+                JGroupItem(GroupPosition.Single) {
+                    JRow(
+                        title = stringResource(R.string.agents_tasks_kernel_workspace_title),
+                        leadingIcon = PersonaIcons.workflow,
+                        onClick = onOpenTaskWorkspace,
+                        chevron = true,
+                        modifier = Modifier.testTag("core-tasks-open-workspace"),
+                    )
+                }
+                Spacer(Modifier.height(Tokens.Space.s))
+            }
+        }
         item(key = "core-tasks-filters") {
             CoreTasksFilterStrip(
                 selected = filter,
@@ -267,6 +283,7 @@ fun CoreTasksScreen(
             openPlacement = placement.choice(TaskOpen),
             canWrite = access.canWrite,
             canSearchRemote = canSearchRemote,
+            selectedTask = selectedTask,
             onOpenTask = onOpenTask,
             onRefresh = { scope.launch { controller.refresh() } },
             onLoadMore = { scope.launch { controller.loadNextPage() } },
@@ -327,6 +344,7 @@ private fun LazyListScope.coreTasksBody(
     openPlacement: UIPlacementVisibility,
     canWrite: Boolean,
     canSearchRemote: Boolean,
+    selectedTask: TaskAddress?,
     onOpenTask: (TaskAddress) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
@@ -394,9 +412,15 @@ private fun LazyListScope.coreTasksBody(
     }
     item(key = "core-tasks-list-gap") { Spacer(Modifier.height(Tokens.Space.m)) }
     rows.forEachIndexed { index, row ->
+        val address = TaskAddress(row)
         item(key = "core-task-${row.manager.raw}-${row.id.raw}") {
             JGroupItem(GroupPosition.of(index, rows.size)) {
-                CoreTaskListRow(row = row, openPlacement = openPlacement, onClick = { onOpenTask(TaskAddress(row)) })
+                CoreTaskListRow(
+                    row = row,
+                    openPlacement = openPlacement,
+                    selected = selectedTask == address,
+                    onClick = { onOpenTask(address) },
+                )
             }
         }
     }
@@ -432,6 +456,7 @@ private fun LazyListScope.coreTasksBody(
 private fun CoreTaskListRow(
     row: TaskSummary,
     openPlacement: UIPlacementVisibility,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
@@ -444,6 +469,7 @@ private fun CoreTaskListRow(
     JRow(
         onClick = onClick.takeIf { direct },
         chevron = direct,
+        selected = selected,
         trailing = if (openPlacement == UIPlacementVisibility.More) ({
             var open by remember { mutableStateOf(false) }
             Box {

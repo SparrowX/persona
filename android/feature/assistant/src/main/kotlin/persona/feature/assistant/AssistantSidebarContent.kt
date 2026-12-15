@@ -42,6 +42,8 @@ object AssistantSidebarShade {
     const val PersonalTodos = "personal-todos"
     const val Knowledge = "knowledge"
     const val Machines = "machines"
+    const val Terminal = "terminal"
+    const val Published = "published"
     const val Schedule = "schedule"
     const val Health = "health"
     const val None = "none"
@@ -70,6 +72,8 @@ class MergedSidebarContent(
     val agentsInFront: Boolean,
     val showKnowledge: Boolean,
     val herdrTabNameHubs: Set<String?> = emptySet(),
+    val searchAgentSessions: (suspend (query: String, limit: Int) -> persona.core.contracts.api.AgentSearchResult?)? = null,
+    val onSearchAgentSession: ((Session) -> Unit)? = null,
 )
 
 /** The real shared history remains available even while a secondary page hides the Assistant root. */
@@ -128,6 +132,8 @@ fun AssistantSidebarContent(
     overviewCount: Int = 0,
     overviewDot: Boolean = false,
     tasksSplit: SidebarTasksSplit? = null,
+    onHomeTerminal: (() -> Unit)? = null,
+    onPublishedPages: (() -> Unit)? = null,
     pendingRequests: List<persona.core.contracts.Interaction> = emptyList(),
 ) {
     val choice by AssistantManagerChoice.current.collectAsStateWithLifecycle()
@@ -198,6 +204,19 @@ fun AssistantSidebarContent(
             onFailure = { failure = operationFeedback(it).text.resolve(resources) },
         )
     }
+    val foldContext = androidx.compose.ui.platform.LocalContext.current
+    val foldStore = remember(foldContext) { SidebarFoldStore(foldContext) }
+    val groupController = rememberSidebarConversationGroupController(
+        management = management?.takeUnless { demo },
+        repository = repository,
+        scope = operationScope,
+        resources = resources,
+        haptics = haptics,
+        feedback = feedback,
+        toast = toast,
+        onRenameFold = foldStore::renameTagGroupFold,
+        onFailure = { failure = it },
+    )
     fun performArchive(session: Session) {
         val target = management?.takeUnless { demo } ?: return
         if (session.key in history.archiving) return
@@ -232,9 +251,10 @@ fun AssistantSidebarContent(
     val orderedSnapshot = if (conversationArrangeUi.arranging || conversationArrangeUi.pending > 0) {
         received.copy(conversationOrder = conversationArrangeUi.order)
     } else received
+    val previewedSnapshot = groupController.applyPreview(orderedSnapshot)
     val conversationTreeEnabled = sidebarConversationTreeEnabled()
-    val groups = remember(conversationTreeEnabled, orderedSnapshot, query, ended, archived, history.deleted, words, history.titles, history.tagEdits, history.activeTag) {
-        conversationGroups(orderedSnapshot.copy(conversations = history.tagged(orderedSnapshot.conversations.filter {
+    val groups = remember(conversationTreeEnabled, previewedSnapshot, query, ended, archived, history.deleted, words, history.titles, history.tagEdits, history.activeTag) {
+        conversationGroups(previewedSnapshot.copy(conversations = history.tagged(previewedSnapshot.conversations.filter {
             !it.deleted && it.key !in archived && it.key !in history.deleted
         }.map {
             if (it.key in ended) it.copy(status = "offline", state = "offline") else it
@@ -294,6 +314,7 @@ fun AssistantSidebarContent(
                 others = if (conversationArrangeUi.arranging) groups.others
                     else groups.others.filterNot { chat -> groups.recent.any { it.key == chat.key } },
             )
+            CompositionLocalProvider(LocalSidebarPublishedPagesAction provides onPublishedPages) {
             AssistantDrawer(query, { query = it }, visibleGroups, active = active, hasMain = received.mainSession != null,
                 onEnd = management?.takeUnless { demo }?.let { target -> { session: Session -> ending = session to target } },
                 onMain = { received.mainSession?.let(onOpen) ?: onAction(AssistantSidebarAction.MainConversation) },
@@ -366,13 +387,16 @@ fun AssistantSidebarContent(
                 showSchedule = merged == null || (management != null && !demo),
                 onAgentSearch = { openSearch(true) },
                 arranger = conversationArranger, arrangeScope = operationScope, onArrange = beginArrange,
+                groupController = if (management != null && !demo) groupController else null,
                 spaces = spaces?.sidebar,
                 onSpace = { slug -> sidebarHost?.openSpace = slug; onAction(AssistantSidebarAction.Space) },
                 onNewSpace = { sidebarHost?.openSpace = SpacesModel.NEW; onAction(AssistantSidebarAction.Space) },
                 frontSpace = sidebarHost?.spaceInFront,
                 navigation = sidebarNavigation?.state?.collectAsStateWithLifecycle()?.value ?: SidebarNavigationState(sidebarPrefs),
                 onOverview = onOverview, overviewCount = overviewCount, overviewDot = overviewDot,
-                tasksSplit = tasksSplit)
+                tasksSplit = tasksSplit,
+                onHomeTerminal = onHomeTerminal)
+            }
             JToastHost(toast, Modifier.align(Alignment.TopCenter))
         }
     }
@@ -403,6 +427,13 @@ fun AssistantSidebarContent(
                 fullSearchOpen = false
                 if (merged != null) merged.onSearchAgent(key) else onOpenAgent?.invoke(key)
             }),
+            agentSearch = merged?.searchAgentSessions,
+            onOpenAgentSession = merged?.onSearchAgentSession?.let { open ->
+                { session ->
+                    fullSearchOpen = false
+                    open(session)
+                }
+            },
         )
     }
     ConversationHistoryDialogs(history, received.conversations, operationScope, onOpen = onOpen,

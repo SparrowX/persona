@@ -12,6 +12,7 @@ val secondaryPlacementGroups = listOf(
     SecondaryPlacementGroup(R.string.settings_layout_page_inbox, listOf(
         SecondaryPlacementRegion.InboxList to R.string.settings_layout_area_inbox_list,
         SecondaryPlacementRegion.InboxDetail to R.string.settings_layout_area_inbox_detail,
+        SecondaryPlacementRegion.Messages to R.string.settings_layout_area_collaboration,
     )),
     SecondaryPlacementGroup(R.string.settings_layout_page_tasks, listOf(
         SecondaryPlacementRegion.TasksBoard to R.string.settings_layout_area_tasks_board,
@@ -37,11 +38,14 @@ val secondaryPlacementGroups = listOf(
     )),
 )
 
-internal val SecondaryAction.layoutLabel: Int get() = when (this) {
+val SecondaryAction.layoutLabel: Int get() = when (this) {
     SecondaryAction.InboxFilters -> R.string.settings_layout_action_inbox_filters
     SecondaryAction.InboxSearch -> R.string.settings_layout_action_inbox_search
     SecondaryAction.InboxSources -> R.string.settings_layout_action_inbox_sources
     SecondaryAction.InboxSelection -> R.string.settings_layout_action_inbox_selection
+    SecondaryAction.InboxCollaboration -> R.string.settings_layout_area_collaboration
+    SecondaryAction.NewCollaboration -> R.string.settings_layout_action_new_collaboration
+    SecondaryAction.CollaborationMentions -> R.string.settings_layout_action_collaboration_mentions
     SecondaryAction.InboxHandOff -> R.string.settings_layout_action_inbox_hand_off
     SecondaryAction.InboxStatus -> R.string.settings_layout_action_inbox_status
     SecondaryAction.InboxReplyQuote -> R.string.settings_layout_action_inbox_reply_quote
@@ -90,6 +94,9 @@ internal val SecondaryAction.layoutLabel: Int get() = when (this) {
     SecondaryAction.TerminalNew -> R.string.settings_layout_action_terminal_new
     SecondaryAction.TerminalSettings -> R.string.settings_layout_action_terminal_settings
     SecondaryAction.TerminalWrap -> R.string.settings_layout_action_terminal_wrap
+    SecondaryAction.TerminalFind -> R.string.settings_layout_action_terminal_find
+    SecondaryAction.TerminalLineInput -> R.string.settings_layout_action_terminal_line_input
+    SecondaryAction.TerminalShortcuts -> R.string.settings_layout_action_terminal_shortcuts
     SecondaryAction.FileViewMode -> R.string.settings_layout_action_file_view_mode
     SecondaryAction.FileReload -> R.string.settings_layout_action_file_reload
     SecondaryAction.FileHidden -> R.string.settings_layout_action_file_hidden
@@ -102,6 +109,13 @@ internal val SecondaryAction.layoutLabel: Int get() = when (this) {
     SecondaryAction.WorkspaceGit -> R.string.settings_layout_action_workspace_git
     SecondaryAction.GitRefresh -> R.string.settings_layout_action_git_refresh
     SecondaryAction.GitHistory -> R.string.settings_layout_action_git_history
+    SecondaryAction.WorkspaceReview -> R.string.settings_layout_action_workspace_review
+    SecondaryAction.GitBranches -> R.string.settings_layout_action_git_branches
+    SecondaryAction.GitStashes -> R.string.settings_layout_action_git_stashes
+    SecondaryAction.GitPush -> R.string.settings_layout_action_git_push
+    SecondaryAction.GitStageAll -> R.string.settings_layout_action_git_stage_all
     SecondaryAction.LinkCopy -> R.string.settings_layout_action_link_copy
     SecondaryAction.LinkOpen -> R.string.settings_layout_action_link_open
+    SecondaryAction.SelectMessages -> R.string.settings_layout_action_select_messages
+    SecondaryAction.ExportImage -> R.string.settings_layout_action_export_image
 }

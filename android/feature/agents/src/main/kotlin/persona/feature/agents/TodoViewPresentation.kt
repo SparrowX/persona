@@ -49,9 +49,11 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoState
+import persona.core.contracts.generated.TodoBoardDue
 import persona.core.contracts.generated.TodoLineKey
 import persona.core.contracts.generated.TodoListSection
 import persona.core.contracts.generated.TodoReason
+import persona.core.contracts.generated.TodoWaitKind
 import persona.core.contracts.hasActiveStepView
 import persona.core.designsystem.ContentTokens
 import persona.core.designsystem.Haptic
@@ -83,6 +85,7 @@ import persona.core.domain.tasks.activeSubtaskStatus
 import persona.core.domain.tasks.directionFoldKey
 import persona.core.domain.tasks.hiddenNeedsYou
 import persona.core.domain.tasks.hold
+import persona.core.domain.tasks.resolveUnmetTodoPrerequisites
 import persona.core.domain.tasks.restStatus
 import persona.core.domain.tasks.seenCanFile
 import persona.core.domain.tasks.sortedProjectedRows
@@ -98,6 +101,7 @@ private const val NEXT_CHANGE_WAKE_CAP_MS = 3_600_000L
 internal data class TodoScreenProjectionState(
     val projection: TodoViewProjection,
     val activeParentIds: Set<String>,
+    val todosById: Map<String, Todo>,
     val hiddenWaiting: Int,
     val seenOn: Boolean,
     val effectiveNow: Instant,
@@ -176,9 +180,11 @@ internal fun rememberTodoScreenProjection(
             if (reachedMs > boundaryNowMs) boundaryNowMs = reachedMs
         },
     )
+    val todosById = remember(todos) { todos.associateBy { it.id } }
     return TodoScreenProjectionState(
         projection = projection,
         activeParentIds = activeParentIds,
+        todosById = todosById,
         hiddenWaiting = hidden,
         seenOn = seenOn,
         effectiveNow = effectiveNow,
@@ -264,10 +270,12 @@ private val TodoProjectedRow.awaitsClose: Boolean
         else legacyTriage[todo.id]?.section == TriageSection.Check
     )
 
-/** Emits server-authoritative `todo_view` sections (and optional Direction grouping) into [LazyColumn]. */
+/** Emits server-authoritative `todo_view` sections (and optional Due date or Direction grouping) into [LazyColumn]. */
 internal fun LazyListScope.todoViewListSections(
     projection: TodoViewProjection,
     tree: DirectionTree?,
+    boardDue: TodoBoardDue? = null,
+    narrowed: Boolean = false,
     listSort: TodoListSort,
     zone: ZoneId,
     forceOpenSections: Boolean,
@@ -290,13 +298,41 @@ internal fun LazyListScope.todoViewListSections(
     bulk: TodoBulkState? = null,
     history: TodoHistoryControls? = null,
     unfilteredDoneCount: Int? = null,
+    todosById: Map<String, Todo> = emptyMap(),
 ) {
-    val directionRows = if (tree == null) emptyList() else {
+    val drawnDueIds = if (boardDue != null) {
+        val needsYouRows = sortedProjectedRows(projection.rows(TodoListSection.NeedsYou), listSort, zone)
+        todoDueNeedsYouSection(projectedNeedsYouEntries(needsYouRows), onOpenTodo = onOpenTodo)
+        todoViewDueSections(
+            due = boardDue,
+            projection = projection,
+            narrowed = narrowed,
+            forceOpenSections = forceOpenSections,
+            toggled = toggled,
+            onToggleSection = onToggleSection,
+            sessionLookup = sessionLookup,
+            machines = machines,
+            cards = cards,
+            pendingCards = pendingCards,
+            activeParentIds = activeParentIds,
+            now = now,
+            seenOn = seenOn,
+            onOpenTodo = onOpenTodo,
+            onDone = onDone,
+            onSwipeDone = onSwipeDone,
+            onRestore = onRestore,
+            onSeen = onSeen,
+            bulk = bulk,
+            todosById = todosById,
+        )
+    } else emptySet()
+
+    val directionRows = if (boardDue != null || tree == null) emptyList() else {
         val placed = projection.sections.values.flatten()
             .flatMap { row -> row.members.map { member -> member.id to row } }.toMap()
         tree.todoRows(placed) { row -> row.section == TodoListSection.Done }
     }
-    if (tree != null) {
+    if (boardDue == null && tree != null) {
         for ((direction, rows) in directionRows) {
             val foldKey = directionFoldKey(direction.id)
             val folded = !forceOpenSections && (foldKey in toggled)
@@ -344,13 +380,25 @@ internal fun LazyListScope.todoViewListSections(
                         { onSeen(row.todo, row.last, row.byView) }
                     } else null,
                     bulk = bulk,
+                    todosById = todosById,
                 )
             }
         }
     }
 
-    val rest = projection.without(directionRows.flatMap { (_, rows) -> rows.flatMap { r -> r.members.map { it.id } } }.toSet())
-    for ((section, check) in todoViewSectionOrder) {
+    val omittedIds = if (boardDue != null) drawnDueIds else directionRows.flatMap { (_, rows) -> rows.flatMap { r -> r.members.map { it.id } } }.toSet()
+    val rest = projection.without(omittedIds)
+    val sectionsToDraw = if (boardDue != null) {
+        // Under By due date, closed-unseen Just finished rows (classified as closed on the hub, so in no due bucket)
+        // stay visible below the buckets; open rows already drawn in due buckets were removed via drawnDueIds.
+        // Someday stays folded below, and Done / Cancelled keep their usual position (#23786).
+        listOf(
+            TodoListSection.JustFinished to false,
+            TodoListSection.Someday to false,
+            TodoListSection.Done to false,
+        )
+    } else todoViewSectionOrder
+    for ((section, check) in sectionsToDraw) {
         val sectionRows = rest.rows(section)
         val rows = sortedProjectedRows(
             if (section == TodoListSection.Todo) sectionRows.filter { it.awaitsClose == check } else sectionRows,
@@ -416,6 +464,7 @@ internal fun LazyListScope.todoViewListSections(
                         { onSeen(row.todo, row.last, row.byView) }
                     } else null,
                     bulk = bulk,
+                    todosById = todosById,
                 )
                 if (open && row.members.size > 1) {
                     for (member in row.members.drop(1)) {
@@ -450,6 +499,7 @@ internal fun TodoViewRow(
     onRestore: () -> Unit,
     onSeen: (() -> Unit)?,
     bulk: TodoBulkState? = null,
+    todosById: Map<String, Todo> = emptyMap(),
 ) {
     val todo = row.todo
     val res = agentResources()
@@ -524,6 +574,7 @@ internal fun TodoViewRow(
                     hasActiveSubtasks = hasActiveSubtasks,
                     lastMoved = lastMoved,
                     now = now,
+                    todosById = todosById,
                 )
                 TodoViewRowFooter(
                     row = row,
@@ -650,6 +701,7 @@ private fun TodoViewRowBody(
     hasActiveSubtasks: Boolean,
     lastMoved: Instant?,
     now: Instant,
+    todosById: Map<String, Todo> = emptyMap(),
 ) {
     val todo = row.todo
     val res = agentResources()
@@ -704,7 +756,14 @@ private fun TodoViewRowBody(
         todo.hold?.takeIf { row.section != TodoListSection.Working && row.section != TodoListSection.NeedsYou }?.let {
             TodoHoldLine(it, Modifier.padding(start = Tokens.Space.xxl))
         }
-        todo.wait?.let { TodoWaitLine(it, now) }
+        todo.wait?.let { TodoWaitLine(it, now, todosById = todosById) }
+        val unmetBlockers = resolveUnmetTodoPrerequisites(todo, todosById)
+        val handoffDuplicatesSingle = todo.wait?.kind == TodoWaitKind.TodoHandoff &&
+            unmetBlockers.size == 1 &&
+            unmetBlockers.first().id == todo.wait?.handoffTodoId?.raw
+        if (unmetBlockers.isNotEmpty() && !handoffDuplicatesSingle) {
+            TodoBlockedByRowLine(unmetBlockers)
+        }
         TodoPlanLine(todo, Modifier.padding(start = Tokens.Space.xxl))
         if (todo.ask?.forBriefing == true && row.view?.line?.key != TodoLineKey.DecisionDefault.raw) {
             Text(

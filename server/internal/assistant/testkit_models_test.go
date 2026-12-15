@@ -156,51 +156,6 @@ func send(t *testing.T, s *Service, sid string, params map[string]any) (map[stri
 	return s.SendParams(context.Background(), SendParams{MachineID: "server", SessionID: sid, Lang: "en", Params: params})
 }
 
-type modelProbeTestResult struct {
-	Index               int            `json:"index"`
-	ID                  string         `json:"id"`
-	Label               string         `json:"label"`
-	OK                  bool           `json:"ok"`
-	MS                  int64          `json:"ms"`
-	HTTPStatus          int            `json:"http_status"`
-	Error               string         `json:"error"`
-	RetryAfter          string         `json:"retry_after"`
-	BlockTypes          []string       `json:"block_types"`
-	Text                string         `json:"text"`
-	TextTruncated       bool           `json:"text_truncated"`
-	GenerationTruncated bool           `json:"generation_truncated"`
-	Usage               map[string]int `json:"usage"`
-	Attempts            int            `json:"attempts"`
-	Effort              string         `json:"effort"`
-}
-type modelProbeTestOutput struct {
-	Provider              string                 `json:"provider"`
-	API                   string                 `json:"api"`
-	Model                 string                 `json:"model"`
-	Effort                string                 `json:"effort"`
-	RuntimeEffortEncoding string                 `json:"runtime_effort_encoding"`
-	Results               []modelProbeTestResult `json:"results"`
-	Total                 int                    `json:"total"`
-	Succeeded             int                    `json:"succeeded"`
-	Failed                int                    `json:"failed"`
-	TotalMS               int64                  `json:"total_ms"`
-}
-
-func runModelProbeTest(t *testing.T, s *Service, args string) (modelProbeTestOutput, string) {
-	t.Helper()
-	raw, err := s.runTool(context.Background(), "server", "main", "model_probe", json.RawMessage(args))
-	if err != nil {
-		t.Fatalf("model_probe: %v", err)
-	}
-	if strings.Contains(raw, fakeKey) || strings.Contains(raw, "hdr-secret-value") {
-		t.Fatalf("model_probe leaked a credential: %s", raw)
-	}
-	var out modelProbeTestOutput
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		t.Fatalf("decode model_probe result: %v: %s", err, raw)
-	}
-	return out, raw
-}
 func managedProfileService(t *testing.T) (*Service, *fakeHub, *downStore) {
 	t.Helper()
 	s, f, st := modelService(t)
@@ -277,9 +232,17 @@ func managedProfile(t *testing.T, s *Service, id string) models.ModelProfileView
 // profileTaskStore adds only the plan operations needed by task dispatch to the existing settings fake.
 type profileTaskStore struct {
 	*memStore
-	planMu sync.Mutex
-	plans  map[string]db.TaskPlanRow
-	feed   []db.FeedRow
+	planMu  sync.Mutex
+	plans   map[string]db.TaskPlanRow
+	feed    []db.FeedRow
+	failKey string // the setting whose reads fail ("": none)
+}
+
+func (st *profileTaskStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if st.failKey != "" && key == st.failKey {
+		return false, errors.New("simulated store outage")
+	}
+	return st.memStore.Setting(ctx, key, out)
 }
 
 func (st *profileTaskStore) CreateTaskPlan(_ context.Context, p db.TaskPlanRow) error {
@@ -463,6 +426,7 @@ type memOver struct {
 	putSettings            func(ctx context.Context, values map[string]any) error
 	insertChannelAdmission func(ctx context.Context, row db.ChannelAdmission, settings map[string]any) (int64, error)
 	feedByRef              func(ctx context.Context, ref string, kinds []string, limit int) ([]db.FeedRow, error)
+	feedConversations      func(ctx context.Context, refs, kinds []string) (map[string][]string, error)
 }
 
 func (o *memOver) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -495,6 +459,12 @@ func (o *memOver) FeedByRef(ctx context.Context, ref string, kinds []string, lim
 	}
 	return o.memStore.FeedByRef(ctx, ref, kinds, limit)
 }
+func (o *memOver) FeedConversations(ctx context.Context, refs, kinds []string) (map[string][]string, error) {
+	if o.feedConversations != nil {
+		return o.feedConversations(ctx, refs, kinds)
+	}
+	return o.memStore.FeedConversations(ctx, refs, kinds)
+}
 func profilesOf(t *testing.T, s *Service) models.ModelProfilesView {
 	t.Helper()
 	v, err := s.models().ModelProfilesView(context.Background())
@@ -522,9 +492,15 @@ type usageStore struct {
 	*downStore
 	mu    sync.Mutex
 	calls []db.ModelCall
+	wait  func(context.Context) error // runs first in each AddModelCall, failing it with its error (nil: none)
 }
 
-func (u *usageStore) AddModelCall(_ context.Context, _ time.Time, c db.ModelCall) error {
+func (u *usageStore) AddModelCall(ctx context.Context, _ time.Time, c db.ModelCall) error {
+	if u.wait != nil {
+		if err := u.wait(ctx); err != nil {
+			return err
+		}
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.calls = append(u.calls, c)
@@ -1019,29 +995,6 @@ func withFreshGatewayCatalog(t *testing.T, launcher models.StoredLauncher) model
 
 func ptr[T any](v T) *T { return &v }
 
-// runDevs answers model.run as a node would, or with err.
-type runDevs struct {
-	viaDevs
-	saw   []proto.ModelRunParams
-	usage ai.Usage
-	text  string // the run's answer, "": "answer to <prompt>"
-}
-
-func (d *runDevs) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
-	if method != proto.MethodModelRun || id != "server" {
-		return nil, fmt.Errorf("unexpected %s on %s", method, id)
-	}
-	var p proto.ModelRunParams
-	if err := json.Unmarshal(params, &p); err != nil {
-		return nil, err
-	}
-	d.saw = append(d.saw, p)
-	if d.err != nil {
-		return nil, d.err
-	}
-	return json.Marshal(proto.ModelRunAnswer{Text: cmp.Or(d.text, "answer to "+p.Prompt), Model: "m-run", Usage: d.usage})
-}
-
 // rawSetting is key's value as the store holds it.
 func rawSetting(t *testing.T, s *Service, key string) string {
 	t.Helper()
@@ -1138,13 +1091,18 @@ func putLaunchers(t *testing.T, s *Service, list ...models.StoredLauncher) {
 	}
 }
 
-// viaDevs answers model.http as a node would, or with err.
+// viaDevs answers model.http as a node would, or with err. With run set it answers model.run instead, as a node
+// would, or with err, and keeps the params of each run in runs.
 type viaDevs struct {
 	Devices
 	calls atomic.Int32
 	viaMu sync.Mutex
 	err   error
 	saw   proto.ModelHTTPParams
+	run   bool
+	runs  []proto.ModelRunParams // under viaMu
+	usage ai.Usage               // each run's usage
+	text  string                 // each run's answer, "": "answer to <prompt>"
 }
 
 func (d *viaDevs) getErr() error                { d.viaMu.Lock(); defer d.viaMu.Unlock(); return d.err }
@@ -1153,6 +1111,9 @@ func (d *viaDevs) Canonical(id string) string   { return id }
 func (d *viaDevs) List() []devices.Summary      { return nil }
 func (d *viaDevs) ConnectedAt(string) time.Time { return time.Time{} }
 func (d *viaDevs) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
+	if d.run {
+		return d.answerRun(id, method, params)
+	}
 	d.calls.Add(1)
 	if method != proto.MethodModelHTTP || id != "server" {
 		return nil, fmt.Errorf("unexpected %s on %s", method, id)
@@ -1181,16 +1142,29 @@ func (d *viaDevs) CallNode(ctx context.Context, id, method string, params json.R
 	return json.Marshal(proto.ModelHTTPAnswer{Status: resp.StatusCode, Header: resp.Header, Body: body})
 }
 
+func (d *viaDevs) answerRun(id, method string, params json.RawMessage) (json.RawMessage, error) {
+	if method != proto.MethodModelRun || id != "server" {
+		return nil, fmt.Errorf("unexpected %s on %s", method, id)
+	}
+	var p proto.ModelRunParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, err
+	}
+	d.viaMu.Lock()
+	d.runs = append(d.runs, p)
+	d.viaMu.Unlock()
+	if d.err != nil {
+		return nil, d.err
+	}
+	return json.Marshal(proto.ModelRunAnswer{Text: cmp.Or(d.text, "answer to "+p.Prompt), Model: "m-run", Usage: d.usage})
+}
+
 // resultText is a tool result's text.
 func resultText(res proto.ToolResult) string {
 	if len(res.Content) == 0 {
 		return ""
 	}
 	return res.Content[0].Text
-}
-func jsonInt(n int64) string {
-	raw, _ := json.Marshal(n)
-	return string(raw)
 }
 
 // pickerService is an assistant on machine server, which lists claude and fast, with one profile in use.

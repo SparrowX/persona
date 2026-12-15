@@ -1,113 +1,110 @@
 # Core UI governance
 
-**A normal upgrade must not silently change an existing user's experience without their explicit choice.**
-This applies to additions, modifications, moves and removals. Compare what the same person sees and can do
-before and after upgrading, with the same data and preferences. An unchanged list of IDs is not proof:
-moving Share from More to the toolbar changes the experience too.
+This guide serves developers and reviewers changing Persona clients
+([#28869](https://github.com/nwverse/persona/issues/28869)). Name the people the change serves. Keep
+Assistant approachable for everyday users and specialist workflows in Agents or advanced settings.
+The [super rules](../SUPER_RULES.md) apply on every path, including older-hub fallbacks.
 
-This is the policy for contributors and reviewers of Core UI on every client ([#28869](https://github.com/nwverse/persona/issues/28869)).
-Name the people a change serves. Keep Assistant approachable for everyday users and specialist workflows in
-Agents or advanced settings. [Super rules](../SUPER_RULES.md) take precedence, including on rollback paths.
+**A normal upgrade must preserve what people see and can reach with their existing choices.** Compare
+the same person's data and preferences before and after the change. Moving Share from More to the toolbar
+increases exposure even when the action ID stays the same.
 
 ## What to register
 
-Govern the entry a person can independently use, not every widget that draws it. Cover all Core-owned surfaces,
-including routes outside the main shell and native system integrations. **Pages maintained by plugins or
-extensions are out of scope.** A shortcut Core adds to its own toolbar is still in scope, even if it opens one.
+Every new optional Core entry is governed by default. This includes page and card actions, dialog tools,
+conditional controls, system integrations and features available on a single client. Follow a feature through
+its container, the builders that supply it and the final display or binding. Include caller props, menus,
+attachments and fallback renderers. One filtered occurrence cannot authorize a second copy.
 
-`classification` describes the purpose of an entry. `owner` names the one runtime authority for the decision,
-not the team or the wire's `UIPlacementOwnerRef`. Registration does not imply a layout switch. For example,
-hiding a shortcut to a setting must not reset the setting.
+Only these changes are outside optional-entry review.
 
-| Core surface or action | `classification` | `owner` and what it controls |
-| --- | --- | --- |
-| Send, Stop, approval, Back, recovery, Assistant and Agents home destinations, Settings access | `required` | `page`: the host keeps the path reachable; test reachability, not a visibility preference |
-| Shell, top bar, sidebar, bottom bar, Composer, message or card shortcuts | `optional` | `ui_placements`: where and whether the action appears |
-| Independent route, standalone window or Core-owned external page | `page` | `page`: destination and access rules; classify each independent launcher separately |
-| Configurable top-level navigation, start page, tabs and Overview cards | `optional` | `navprefs`: existing navigation and Overview choices, not a second layout record |
-| Ordinary Settings or SettingsV2 row | `preference` | `settings`: the value, independent of any shortcut to it |
-| Labs trial of a different workflow or presentation | `experiment` | `labs`: participation and rollback, not menu placement |
-| Native system entry such as a widget, app shortcut or share action | `optional` | `page`: native host activation; use `ui_placements` for a separate in-app shortcut |
-| Jump to a related record that exists only for specific business data | `contextual` | `page`: the local relationship, not a general command |
-
-**No separate registration** for dialog confirm, cancel or close buttons, form controls, in-card expand, copy
-or source inspection, or genuine contextual links. For example, `TaskCoveredByBanner` opens the covering task
-only when that relationship exists. A general command behind a capability check is still an independent entry.
-Layout-only, copy and accessibility fixes need no entry. Mandatory safety and permission fixes must apply on
-every path; do not put them behind an opt-in.
+- Ordinary configuration rows and Labs internals. Keep top-level Settings categories registered and check
+  the route groups and recovery destination together.
+- Business pages owned by plugins or extensions. Use the
+  [module classification](../../schema/module-classification.txt) to establish ownership.
+  The Web extensions view is Core. A directory name alone gives no exemption.
+- Optional business module internals, including the eleven Web modules and Apple Knowledge, Glasses,
+  Recording and Voice. The most specific classification wins. A launcher contributed to a Core shell
+  or attachment surface stays governed even when its implementation lives in a module.
+- Atomic confirmation, cancellation, dismissal, form input, expand or collapse, plain copy, Back and Retry.
+  Check what the control actually does. A switch that chooses a different delivery mode is a feature.
+- Copy, color, icon or accessibility edits and equivalent refactors that preserve reachability and targets.
+- Required host paths for sending, necessary stopping and approvals, pairing, recovery and opening Settings.
+  Keep these paths reachable. A shortcut to an individual setting has its own exposure decision.
 
 ## Upgrade decisions
 
-1. **New optional Core entries start `hidden`, never in More.** More is visible. This holds on fresh installs,
-   before adoption and on older-hub fallback. Do not inject new entries through legacy feeds, overflow or host
-   defaults. Only a user choice can surface them. Preserve the accepted layout and explicit overrides across
-   upgrades; a new recommendation is not consent. Keep stable IDs across moves and never reuse retired IDs.
-2. **Ordinary settings are discoverable in their existing category.** People can find a row by opening that
-   category. Leave behavior unchanged by default, with no automatic badge, red dot or home recommendation.
-   A new top-level category or a default-on setting needs separate approval.
-3. **Labs graduation is not consent.** Neither an upgrade nor rollout eligibility switches existing users.
-   An approved new default can apply to new users. Keep existing users on their current experience until they
-   accept the change or a separate product decision explicitly approves migration. If a default can flip, store
-   `unset`, `explicit_on` and `explicit_off` separately. Resolve `unset` against the user's applicable baseline,
-   not the latest release default. Preserve explicit choices and a lossless way back. Follow the
-   [reversible rollout rules](../design/PRINCIPLES.md#reversible-rollout-for-existing-ui-interaction-changes)
-   for significant changes to familiar interactions.
+New optional actions start hidden in **every** supported scope. More is visible. Check fresh installs,
+upgrades, unadopted layouts, unsupported clients and older hubs. Preserve existing IDs, overrides and
+native workflows. Keep Assistant and Agents reachable and preserve a way back from major changes.
 
-## Adding to a `pending` region
-
-`pending` describes legacy coverage, not a freeze or a waiver. Pick the existing authority first:
-
-1. **Placement region exists** (for example `core/conversation.header`): add one stable entry with default
-   `hidden` and bind it on the clients that implement it. Leave the region and its neighbors alone.
-2. **Another owner exists**: register a navigation item with `navprefs`, a setting in its category, or a trial
-   in Labs. Use that owner's native representation and the defaults above. Do not mirror it into placements.
-3. **Legacy host with no placement region**: declare the region ID and just the new `hidden` entry. Bind that
-   entry only. Do not migrate the other actions in the file or mark the whole region migrated.
-
-Today, placement declarations live in the [Go recommendation catalog](../../server/internal/assistant/uiplacements/uiplacementshttp/)
-and matching client registries. Check the [host inventory](../../scripts/ci/ui_placement_regions.json) and run
-`python3 scripts/ci/ui_placement_ratchet.py`. Test the effective host output as well as ID parity.
-
-## Target architecture
-
-The target is one logical build-time registry, split by domain and host. The paths below describe the destination,
-not a requirement to create parallel catalogs during migration.
-
-```text
-spec/ui-governance/
-  registry.schema.json       Record shape, identity, classification and owner
-  core/*.json                Stable entries, regions and default policy by domain
-  hosts/*.json               Platform bindings, entry boundaries and migration status
-  exemptions.json            Existing local exclusions bound to their original targets; shrink only
-  exceptions.json            Approved policy deviations with scope, reason, decision link and expiry
-scripts/ci/ui_governance/    Registry validation, host extraction, semantic comparison and diagnostics
-scripts/ci/ui_placement_ratchet.py  Thin compatibility CLI for the same engine
-scripts/gen/ui_governance.py        Deterministic projections for runtime owners and Studio
-spec/fixtures/ui-placements/        Independent behavior contracts, not generated expectations
-```
-
-The registry is the source of governance facts. Generate projections rather than editing copies. Runtime owners
-remain authoritative for user state. Keep `UIPlacementEntry` in the [wire schema](../../schema/wire/ui-placements.schema.json)
-at five fields: `id`, `binding`, `visibility`, `slot`, `variant`. No governance metadata belongs on the wire.
-Replay the [behavior fixtures](../../spec/fixtures/ui-placements/README.md) across versions and clients.
-
-**Web budget: 0 additional bytes of governance metadata on the first screen or in `client-early`.** Validate and
-generate at build time. Load Studio-only descriptions, previews and translations lazily when Studio opens;
-startup must neither import the ledger nor fetch it.
+Reuse the [Go placement catalog](../../server/internal/assistant/uiplacements/uiplacementshttp/), its
+projections and existing client readers. Web navigation preferences own sidebar pages and Overview.
+Apple, Android and HarmonyOS keep their native placement bindings. System menus, widgets, shortcuts and
+extension commands use their host's existing registration and enablement mechanisms. When the host cannot
+project a placement, require explicit enablement before exposing a new optional entry. Do not add a
+parallel preferences store, protocol or client state machine.
 
 ## Incremental enforcement
 
-Compare the base and candidate at declared host boundaries by stable identity and effective exposure, not by
-changed lines or a repository-wide button count. Block newly unregistered independent entries, new or retargeted
-self-approved `ui-placement-ok:` markers and new non-`hidden` optional defaults. Count a newly exposed host
-binding even when the ID already exists. Removing an old exemption is not credit for another one.
+The [PR workflow](../../.github/workflows/ui-governance.yml) runs the first merge parent's trusted
+[checker](../../scripts/ci/changed_ratchets.py) on the proposed merge tree. The merge hook and lightweight
+review checks use the same comparison. There are **zero historical control exemptions**. Unchanged
+existing entries incur no new finding. The separate [legacy exposure baseline](../../scripts/ci/ui_placement_baseline.json)
+for older sidebar, Overview and manifest defaults can only decrease.
 
-Editing existing code, formatting, behavior-preserving refactors and data-dependent jumps do not trigger a
-migration or a finding. Review actual changes to visibility, order, reachability and behavior, including moves
-and deletions. For example, extracting an unchanged menu is safe; pinning one of its actions is not equivalent.
-Check an existing profile before and after upgrade, an unadopted recommendation, an older hub and explicit
-opt-in and rollback. Report a concrete difference, not the presence of legacy code.
+1. **Declared slots.** [slots.json](../../spec/ui-governance/slots.json) is the only static directory.
+   The checker compares both trees under both catalogs. Removing a declaration fails, and a new supplier
+   is checked on the PR that registers it. Compare stable IDs, operations, selector targets, display
+   positions, visibility sources and multiplicity. Check for missing filters, unbound actions, direct
+   pass branches and additions after ordering.
+2. **Unregistered entries.** Use trusted ownership and inspect changed production sources across Web,
+   Apple (including watchOS, visionOS, widgets and Persona Link), Android (including SpacePro), HarmonyOS,
+   Electron and the browser extension. A registered file can contain uncovered siblings. Compare controls,
+   mounts, links, functional badges, menu and filter collections, conditional appends and wider visibility.
+   TypeScript syntax trees and native tokens describe local structure. Reviewers follow indirect dispatch
+   and runtime conditions that static analysis cannot prove.
 
-PR checks, `guards.sh`, `changed_ratchets.py`, the merge hook, PR watcher and main verification must share the
-same trusted comparison. A candidate cannot authorize its own exception or weaken its own check. If relevant
-inputs cannot be verified, block or retry rather than reporting zero violations.
+The checker accepts the existing client map and a four-dimensional format. A top-level `slots` array
+contains records such as this illustrative supplier.
+
+```json
+{
+  "slots": [{
+    "client": "watchos",
+    "surface": "quick-actions",
+    "adapter": "swift",
+    "binding": {
+      "apple/PersonaWatch/Example.swift": {
+        "containers": ["QuickBar"],
+        "builders": ["menuItems"],
+        "bindings": ["ActionRow"]
+      }
+    }
+  }]
+}
+```
+
+Keep the client, surface, adapter, path and role together. Use the existing Web graph as the binding
+for the conversation header, including its named arrays, callers and renderers. The trusted reader must
+land before a catalog migration. Migrate declarations in a later change and clean up retired inputs
+separately. Never ship governance metadata in the Web bundle or change the
+[wire schema](../../schema/wire/ui-placements.schema.json) to carry it.
+
+## Maintaining a change
+
+1. Identify the audience, owner, affected clients and surfaces. If claiming an exclusion, name the exact
+   operation or classification. For a new optional entry, bind a stable ID to the existing authority,
+   register the supplier and final renderer, and show how a user can enable it. Keep labels, icons and
+   test selectors out of identity.
+2. When a runtime adds a device scope, explicitly map it to its own declaration reader in
+   [parity.py](../../scripts/ci/ui_governance/parity.py), include its source files and verify the public
+   Go projections and [behavior fixtures](../../spec/fixtures/ui-placements/README.md). An unmapped scope
+   must fail. A static-only host needs no invented Go scope.
+3. Test a new action, a same-size replacement, a visibility bypass and a harmless edit in the same source.
+   For an extraction, verify both the new file and the mount site. Exercise protected paths and existing
+   choices directly. Include the evidence and any untested runtime paths in the PR.
+4. Install the pinned TypeScript parser with `npm ci --ignore-scripts` in the trusted Web checkout. Run
+   the affected host and parity tests and `python3 scripts/ci/changed_ratchets.py --ui-only --base origin/main --head HEAD`
+   from the repository root. Run the [normal verification](../operations/development-workflow.md#build-and-verify)
+   for every affected area. A missing parser or merge conflict requires a retry.

@@ -3,6 +3,12 @@
 # package named *wire must be listed (the test checks), other contracts (nodeproto, proto, relayproto, rpc) are listed
 # by hand: proxyproto, say, is a protocol implementation, not a contract. The SDK's wire types (generated from the
 # protocol's schema, another module) are named by their full import path.
+extensions/github/internal/wire
+extensions/imessage/reader/internal/wire
+extensions/lark/botcodec/internal/wire
+extensions/lark/larkauth/internal/wire
+extensions/lark/syncalgo/internal/wire
+extensions/mail/internal/wire
 internal/agentviewwire
 internal/aiwire
 internal/assistant/askround/askroundwire
@@ -14,10 +20,13 @@ internal/collabwire
 internal/connectorwire
 internal/devicewire
 internal/dialogwire
+internal/extension/hostmodule
+internal/extension/negotiation
 internal/extwire
 internal/githubwire
 internal/imessagewire
 internal/kbwire
+internal/larkcommentwire
 internal/larkmeetingwire
 internal/larksyncwire
 internal/linkwire
@@ -27,10 +36,13 @@ internal/nodegraphwire
 internal/nodeproto
 internal/noderunner/runnerproto
 internal/proto
+internal/readonlycmd/readonlywire
 internal/recordingwire
 internal/relayproto
 internal/repositorywire
 internal/rpc
 internal/sessionhost
 internal/wireids
+github.com/nwverse/persona/sdk/go/history
+github.com/nwverse/persona/sdk/go/mailwire
 github.com/nwverse/persona/sdk/go/wire

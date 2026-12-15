@@ -14,11 +14,12 @@ import { markLabsSeen } from "../../lib/labs-seen-write";
 import { agentsHighlightsLabsSource } from "../../lib/labs-agents-highlights";
 import { KB_TOPIC_TREE_ID, kbTopicTreeLabsSource } from "../../lib/labs-kb-topic-tree";
 import { collaborationRolesLabsSource } from "../../lib/labs-collaboration-roles";
+import { collaborationWorkspaceLabsSource } from "../../lib/labs-collaboration-workspace";
 import { coveredByTaskLabsSource } from "../../lib/labs-covered-by-task";
-import { SIDEBAR_KEEP_PLACE_ID, sidebarKeepPlaceLabsSource } from "../../lib/labs-sidebar-keep-place";
-import { CODE_PROJECTS_LABS_ID, codeProjectsLabsSource } from "../../lib/labs-code-projects";
+import { sidebarKeepPlaceLabsSource } from "../../lib/labs-sidebar-keep-place";
+import { codeProjectsLabsSource } from "../../lib/labs-code-projects";
 import { SIDEBAR_DERIVED_NAV_ID, sidebarDerivedNavLabsSource } from "../../lib/labs-sidebar-derived-nav";
-import { VERIFY_DRAWER_LABS_ID, verifyDrawerLabsSource } from "../../lib/labs-verify-drawer";
+import { verifyDrawerLabsSource } from "../../lib/labs-verify-drawer";
 import { uiLabSource } from "../../lib/ui-lab-source";
 import { todoDetailLayoutLabsSource } from "../../lib/labs-todo-detail-layout";
 import { reviewReportLabsSource } from "../../lib/labs-review-report";
@@ -26,16 +27,21 @@ import { sessionInsightsLabsSource } from "../../lib/labs-session-insights";
 import { GRAPH_NARROW_ID, graphNarrowLabsSource } from "../../lib/labs-graph-narrow";
 import { readableWorkRowsLabsSource } from "../../lib/labs-readable-work-rows";
 import { timelineHighlightsLabsSource } from "../../lib/labs-timeline-highlights";
+import { mainContextMenuLabsSource } from "../../lib/labs-main-context-menu";
 import { normalizeVisualAnswersDensity, visualAnswersLabsSource } from "../../lib/labs-visual-answers";
 import { healthStrengthAtlasLabsSource } from "../../lib/labs-health-strength-atlas";
 import { worktreeBuildCacheLabsSource } from "../../lib/labs-worktree-build-cache";
 import { useChosenManager, useKnownDefault, useShownManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
+import { WORKSPACE_LABS_ID, workspaceLabsSource } from "../../lib/labs-workspace";
+import { SELECTION_MENU_LABS_ID, selectionMenuLabsSource } from "../../lib/labs-selection-menu";
 import { TERMINAL_LABS_FIELD, TERMINAL_LOCAL_OUTPUT_FIELD, terminalLabsSource, terminalLocalOutputLabsSource } from "../../lib/labs-terminal";
 import { Icon } from "../../ui/icons";
 import { Dialog, Loading } from "../../ui/atoms";
 import { ConfigurationForm, ConfigurationFormView } from "./configuration/ConfigurationForm";
 import { VisualCardStylePreview, VisualDensityPreview } from "./VisualAnswerPreviews";
+import { HEALTH_DASHBOARD_ID, healthDashboardLabsSource } from "../../lib/labs-health-dashboard";
+import { HealthDashboardPreview } from "./HealthDashboardPreview";
 import { HealthWorkspaceLab } from "./HealthWorkspaceLab";
 import { GraphNarrowPreview } from "./GraphNarrowPreview";
 import { Group, Pill, SettingsHint } from "./SettingsParts";
@@ -47,17 +53,15 @@ export interface LabsModule {
 
 const terminal = terminalLabsSource();
 const terminalLocalOutput = terminalLocalOutputLabsSource();
-const keepPlace = sidebarKeepPlaceLabsSource();
 const kbTopicTree = kbTopicTreeLabsSource();
-const codeProjects = codeProjectsLabsSource();
-const verifyDrawer = verifyDrawerLabsSource();
-const todoDetail = todoDetailLayoutLabsSource();
-const reviewReport = reviewReportLabsSource();
+const sideWorkspace = workspaceLabsSource();
 const sessionInsights = sessionInsightsLabsSource();
 const graphNarrow = graphNarrowLabsSource();
+const selectionMenu = selectionMenuLabsSource();
 const assistantSources = {
   timeline_highlights: timelineHighlightsLabsSource,
   collaboration_roles: collaborationRolesLabsSource,
+  collaboration_workspace: collaborationWorkspaceLabsSource,
   agents_highlights: agentsHighlightsLabsSource,
 };
 
@@ -188,8 +192,8 @@ const RoleIconOverridesPanel = lazy(() => import("./RoleIconOverridesPanel"));
 
 function LabCards({ manager, newIds = [] }: { manager: string; newIds?: readonly LabId[] }) {
   const healthManager = useKnownDefault();
-  const card = (id: LabId, source: ConfigurationSource, field: string = id) => (
-    <div key={source.key} className="mb-6">
+  const card = (id: LabId, source: ConfigurationSource, field: string = id, group?: string) => (
+    <div key={source.key} data-settings-group={group} className="mb-6">
       <ConfigurationForm
         source={source}
         tocTitle={labTocTitle}
@@ -230,6 +234,11 @@ function LabCards({ manager, newIds = [] }: { manager: string; newIds?: readonly
           <div key={`labs:assistant-worktree-build-cache:${manager}`} className="mb-6">
             <ConfigurationForm source={worktreeBuildCacheLabsSource(manager)} tocTitle={labTocTitle} />
           </div>
+          <div key={`labs:assistant-main-context-menu:${manager}`} data-settings-group="main-context-menu-lab" className="mb-6">
+            <ConfigurationForm source={mainContextMenuLabsSource(manager)} tocTitle={labTocTitle}
+              fieldBadge={newIds.includes("main_context_menu") ? { id: "main_context_menu", content: <Pill tone="accent">{t("settings-labs.new_badge")}</Pill> } : undefined}
+            />
+          </div>
           <div key={`labs:assistant-readable-work-rows:${manager}`} data-settings-group="readable-work-rows-lab" className="mb-6">
             <ConfigurationForm source={readableWorkRowsLabsSource(manager)} tocTitle={labTocTitle} />
           </div>
@@ -240,18 +249,29 @@ function LabCards({ manager, newIds = [] }: { manager: string; newIds?: readonly
           <ConfigurationForm source={healthStrengthAtlasLabsSource(healthManager)} tocTitle={labTocTitle} />
         </div>
       )}
-      <div data-settings-group="todo-detail-layout-lab" className="mb-6"><ConfigurationForm source={todoDetail} tocTitle={labTocTitle} /></div>
+      {card("todo_detail_layout", todoDetailLayoutLabsSource(manager), "layout", "todo-detail-layout-lab")}
       <div data-settings-group="health-workspace-lab" className="mb-6"><HealthWorkspaceLab /></div>
+      <div data-settings-group="health-dashboard-lab" className="mb-6 ml-3">
+        <ConfigurationForm
+          source={healthDashboardLabsSource}
+          tocTitle={() => t("settings-labs.health_dashboard_title")}
+          fieldExtra={(field, _ctl, state) => field.id === HEALTH_DASHBOARD_ID && (
+            <HealthDashboardPreview on={(state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true} />
+          )}
+        />
+      </div>
       {card(TERMINAL_LABS_ID, terminal, TERMINAL_LABS_FIELD)}
       {card(TERMINAL_LOCAL_OUTPUT_LABS_ID, terminalLocalOutput, TERMINAL_LOCAL_OUTPUT_FIELD)}
-      <div key={SIDEBAR_KEEP_PLACE_ID} className="mb-6"><ConfigurationForm source={keepPlace} tocTitle={labTocTitle} /></div>
+      {card("sidebar_keep_place", sidebarKeepPlaceLabsSource(manager), "keep_place")}
       <div key={KB_TOPIC_TREE_ID} className="mb-6"><ConfigurationForm source={kbTopicTree} tocTitle={labTocTitle} /></div>
-      <div key={CODE_PROJECTS_LABS_ID} className="mb-6"><ConfigurationForm source={codeProjects} tocTitle={labTocTitle} /></div>
+      {card("code_projects", codeProjectsLabsSource(manager), "enabled")}
       <div key={`${SIDEBAR_DERIVED_NAV_ID}:${manager}`} className="mb-6"><ConfigurationForm source={sidebarDerivedNavLabsSource(manager)} tocTitle={labTocTitle} /></div>
-      <div key={VERIFY_DRAWER_LABS_ID} data-settings-group="verify-drawer-lab" className="mb-6"><ConfigurationForm source={verifyDrawer} tocTitle={labTocTitle} /></div>
-      <div key={reviewReport.key} data-settings-group="review-report-lab" className="mb-6"><ConfigurationForm source={reviewReport} tocTitle={labTocTitle} /></div>
+      {card("verify_drawer", verifyDrawerLabsSource(manager), "enabled", "verify-drawer-lab")}
+      <div key={WORKSPACE_LABS_ID} data-settings-group="side-workspace-lab" className="mb-6"><ConfigurationForm source={sideWorkspace} tocTitle={labTocTitle} /></div>
+      {card("review_report", reviewReportLabsSource(manager), "review_report", "review-report-lab")}
       <div key={sessionInsights.key} data-settings-group="session-insights-lab" className="mb-6"><ConfigurationForm source={sessionInsights} tocTitle={labTocTitle} /></div>
       <div key={GRAPH_NARROW_ID} data-settings-group="graph-narrow-lab" className="mb-6"><GraphNarrowLab /></div>
+      <div key={SELECTION_MENU_LABS_ID} data-settings-group="selection-menu-lab" className="mb-6"><ConfigurationForm source={selectionMenu} tocTitle={labTocTitle} /></div>
     </>
   );
 }

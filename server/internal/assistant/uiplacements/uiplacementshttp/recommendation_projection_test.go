@@ -96,6 +96,39 @@ func TestChatWidthIsOptInOnRegularWebOnly(t *testing.T) {
 	check(client.get(t, legacyPath), more)
 }
 
+func TestOptionalHeaderUpgradePreservesPinsAndOverflow(t *testing.T) {
+	fixture := readComposerBehavior(t).HeaderUpgrade
+	scope := fixture.Addition.Scope
+	addition := composerBucket(publicRecommendation().Baseline, scope, ConversationHeader)
+	if !reflect.DeepEqual(addition, fixture.Addition) {
+		t.Fatalf("recommended header addition = %+v, want %+v", addition, fixture.Addition)
+	}
+	layout := assistantwire.UIPlacementLayout{
+		Baseline:  []assistantwire.UIPlacementBucket{fixture.Previous},
+		Overrides: []assistantwire.UIPlacementBucket{fixture.Override},
+	}
+	var expected []assistantwire.UIPlacementEntry
+	for _, id := range fixture.Expected.Pinned {
+		expected = append(expected, web(id, pinned))
+	}
+	for _, id := range fixture.Expected.More {
+		expected = append(expected, web(id, more))
+	}
+	check := func() {
+		t.Helper()
+		bucket := composerBucket(projectPublic(t, layout, scope), scope, ConversationHeader)
+		if !reflect.DeepEqual(bucket.Entries, expected) || !reflect.DeepEqual(bucket.Limit, fixture.Previous.Limit) {
+			t.Fatalf("header = %+v, want entries %+v and the original limit", bucket, expected)
+		}
+	}
+	check()
+	layout.Baseline = append(layout.Baseline, addition)
+	for _, id := range fixture.Expected.Hidden {
+		expected = append(expected, web(id, hidden))
+	}
+	check()
+}
+
 func TestPublicRecommendationPreservesAcceptedLayouts(t *testing.T) {
 	for _, region := range []assistantwire.UIPlacementRegionID{"", "core/composer.actions", "core/composer.status-bar"} {
 		name := "unadopted"
@@ -155,5 +188,86 @@ func TestLegacyPublicProjectionKeepsOrderAndScopedOverrides(t *testing.T) {
 		if got := placementsOn(view, scope, ConversationHeader, "web"); len(view) != 1 || !slices.Equal(got, want) {
 			t.Errorf("%s: got %v, want %v", scope, got, want)
 		}
+	}
+}
+
+func TestWebActionAdoptionKeepsExistingSlotsAndOtherWidths(t *testing.T) {
+	const (
+		agents = "core/navigation.sidebar-agents"
+		tasks  = "core/tasks.detail-toolbar"
+		menu   = "core/message.more"
+	)
+	client := composerFixture(t,
+		assistantwire.UIPlacementBucket{Scope: "global", RegionID: agents, Entries: []assistantwire.UIPlacementEntry{web("core/navigation.sidebar-agents-display", pinned)}},
+		assistantwire.UIPlacementBucket{Scope: "global", RegionID: tasks, Entries: []assistantwire.UIPlacementEntry{web("core/tasks.refresh", more)}},
+	)
+	before := client.get(t, presentationPath)
+	targets := []assistantwire.UIPlacementTarget{
+		{Scope: "web:compact", RegionID: menu, ID: "core/message.send-to-parent"},
+		{Scope: "web:compact", RegionID: agents, ID: "core/navigation.sidebar-agents-archives"},
+		{Scope: "web:compact", RegionID: tasks, ID: "core/tasks.add-gate"},
+		{Scope: "web:compact", RegionID: tasks, ID: "core/tasks.split"},
+	}
+	adopt := assistantwire.UIPlacementOp{Op: "adopt_recommendation", Revision: before.Layout.Revision, RecommendationDigest: before.Recommendation.Digest}
+	var edits []assistantwire.UIPlacementOp
+	for _, target := range targets {
+		adopt.Confirmed = append(adopt.Confirmed, assistantwire.UIPlacementConfirmation{Target: target, Leaf: "binding"})
+		edits = append(edits, assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: more})
+	}
+	client.patch(t, presentationPath, before.Layout.Revision, http.StatusOK, append([]assistantwire.UIPlacementOp{adopt}, edits...)...)
+	for _, path := range []string{presentationPath, legacyPath} {
+		after := client.get(t, path)
+		for _, scope := range []assistantwire.UIPlacementScope{"web:compact", "web:regular"} {
+			for _, target := range targets {
+				if got := composerEntry(composerBucket(before.Effective, scope, target.RegionID), target.ID); got.ID != "" {
+					t.Fatalf("recommendation changed the accepted %s layout: %+v", scope, got)
+				}
+				var want assistantwire.UIPlacementEntry
+				if scope == target.Scope {
+					want = web(target.ID, more)
+				}
+				if got := composerEntry(composerBucket(after.Effective, scope, target.RegionID), target.ID); !reflect.DeepEqual(got, want) {
+					t.Errorf("%s %s: got %+v, want %+v", path, scope, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestAndroidMessageSelectionAdoptionPreservesForwardAndCopy(t *testing.T) {
+	// The existing layout puts Forward ahead of Copy. Each new action is adopted separately.
+	client := composerFixture(t, assistantwire.UIPlacementBucket{
+		Scope: "global", RegionID: messageFooter, Entries: []assistantwire.UIPlacementEntry{
+			hostedPlacement("core/message.forward", more, "android"),
+			hostedPlacement(messageCopy, pinned, "android"),
+		},
+	})
+	existing := []string{"core/message.forward=more", "core/message.copy=pinned"}
+	check := func(want []string) {
+		t.Helper()
+		for _, path := range []string{presentationPath, legacyPath} {
+			state := client.get(t, path)
+			for _, scope := range []assistantwire.UIPlacementScope{"android:compact", "android:regular"} {
+				expected := existing
+				if scope == "android:compact" {
+					expected = want
+				}
+				if got := placementsOn(state.Effective, scope, messageFooter, "android"); !slices.Equal(got, expected) {
+					t.Fatalf("%s %s: got %v, want %v", path, scope, got, expected)
+				}
+			}
+		}
+	}
+	check(existing)
+	want := slices.Clone(existing)
+	for _, id := range []assistantwire.UIPlacementID{"core/message.select-messages", "core/message.export-image"} {
+		before := client.get(t, presentationPath)
+		target := assistantwire.UIPlacementTarget{Scope: "android:compact", RegionID: messageFooter, ID: id}
+		adopt := assistantwire.UIPlacementOp{Op: "adopt_recommendation", Revision: before.Layout.Revision, RecommendationDigest: before.Recommendation.Digest,
+			Confirmed: []assistantwire.UIPlacementConfirmation{{Target: target, Leaf: "binding"}}}
+		set := assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: more}
+		client.patch(t, presentationPath, before.Layout.Revision, http.StatusOK, adopt, set)
+		want = append(want, id.String()+"=more")
+		check(want)
 	}
 }

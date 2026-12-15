@@ -11,12 +11,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/herdrcore"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -348,8 +346,7 @@ func (h *herdrCoreHost) Close(ctx context.Context, pane host.PaneRef, _, _ strin
 	return nil
 }
 
-// PaneProcesses: the terminal's foreground process (claude's own pid, which names its sessions/<pid>.json), then its
-// first process.
+// PaneProcesses returns the foreground PID resolved by agentForegrounds, then the terminal's initial PID.
 func (h *herdrCoreHost) PaneProcesses(ctx context.Context, pane host.PaneRef) ([]int, error) {
 	t, err := h.get(ctx, pane.ID)
 	if err != nil {
@@ -452,10 +449,10 @@ func fromTerminal(t herdrcore.Terminal) host.Agent {
 	}
 	fgAgent := ""
 	if len(t.Foreground.Argv) > 0 {
-		fgAgent = hcAgentProgram(t.Foreground.Argv[0])
+		fgAgent = host.AgentProgram(t.Foreground.Argv[0])
 	}
 	if fgAgent == "" && t.Foreground.Name != "" {
-		fgAgent = hcAgentProgram(t.Foreground.Name)
+		fgAgent = host.AgentProgram(t.Foreground.Name)
 	}
 	a.OSC7501 = hcProgramStatus(t.Status)
 	if t.Status != nil && t.Status.App != "" {
@@ -503,21 +500,6 @@ func withAgyPresence(a host.Agent, fg *herdrcore.Foreground) host.Agent {
 	return a
 }
 
-// hcAgentProgram is the agent a program name or path is ("claude", "codex", "agy", "traex", also with .exe), else "".
-func hcAgentProgram(name string) string {
-	switch strings.ToLower(strings.TrimSuffix(filepath.Base(name), ".exe")) {
-	case "claude":
-		return "claude"
-	case "codex":
-		return "codex"
-	case agyAgent:
-		return agyAgent
-	case "traex", "traecli", "trae-cli", "trae_cli":
-		return traexAgent
-	}
-	return ""
-}
-
 // shells are the programs a terminal returns to when its agent exits.
 var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "fish": true, "dash": true, "ksh": true, "tcsh": true,
 	"csh": true, "nu": true, "pwsh": true, "elvish": true, "xonsh": true}
@@ -533,7 +515,7 @@ func isShell(fg *herdrcore.Foreground) bool {
 func hcShell(name string) bool { return shellProgram(name) || windowsPowerShellProgram(name) }
 
 // shellProgram reports whether a foreground program's name or path identifies a shell.
-func shellProgram(name string) bool { return nodekit.ShellProgram(name) }
+func shellProgram(name string) bool { return host.ShellProgram(name) }
 
 // nestedHerdr: the terminal's foreground program is classic herdr's client. The claude in one of herdr's panes may
 // report its OSC 7501 state through it, so this terminal would look like claude's own; it is not an agent here.
@@ -545,10 +527,4 @@ func nestedHerdr(fg *herdrcore.Foreground) bool {
 }
 
 // stripSpinner drops the glyph a busy TUI puts before its title ("✳ fix the build", "⠸ fix the build").
-func stripSpinner(title string) string {
-	r := []rune(title)
-	if len(r) >= 2 && r[1] == ' ' && !unicode.IsLetter(r[0]) && !unicode.IsDigit(r[0]) && r[0] > unicode.MaxASCII {
-		return strings.TrimSpace(string(r[2:]))
-	}
-	return title
-}
+func stripSpinner(title string) string { return host.StripSpinner(title) }

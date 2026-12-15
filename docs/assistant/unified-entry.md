@@ -629,7 +629,10 @@ and an open task's PR conflicts keep their direct routes under the automatic sup
 
 In **Settings › Assistant profile › Agent follow-up**, **Review routine follow-ups in briefings** is off by default because model-based
 deferral and its background model calls are opt-in. When enabled, Persona asks the configured **Sorting** model
-(`inbox.triage`) about eligible routine reminders and PR side signals in batches. It uses the verdict immediately.
+(`inbox.triage`) about eligible routine reminders, stale to-dos without a next step and PR side signals in batches.
+For a stale to-do the sorting request carries the clipped title, the reason and the elapsed minutes.
+The saved verdict applies to one period of inactivity. A wake checks again for a new next step before delivery.
+Direct owner escalation keeps its own deadline regardless of that verdict.
 An inconclusive, unavailable, or invalid result goes to the briefing. The model can choose only whether to wake the
 supervisor or save the signal for review. The manager records each verdict with the signal, destination, reason, and
 time in Postgres (`supervision_triage`). A delivery can retry without changing a recorded verdict.
@@ -663,6 +666,7 @@ The planning direction lead or live side conversation **supervises its own dispa
   A task that takes a to-do over with a new Agent (`todo_id` or `continues`) starts a new round (#11553). An earlier `accepted` or `cancelled` review stays in `reviews`, while `state` goes back to in progress and `round` to 0. No client or hub rule then reads the earlier round's acceptance as the current one (`docs/assistant/todo-status-sop.md`, "Accepted tasks").
 - **Delivery, never automatic closure**: when the hub judges a to-do `done`, it leaves `done_at` empty and marks it **Delivered · awaiting review** (`pending_review`), with its conclusion and result link still visible in the open / attention surface. Only explicit user completion or an authorized supervisor's `task_review accepted` closes it. A final reply requiring owner action, or a `needs_user` verdict, records an owner wait and goes to the task's supervisor, not the owner (decision rights, `noteOwnerWait`): no push, no Needs you, and the work cannot be accepted while the wait holds. The supervisor passes it on with `task_review needs_user` only when it is the owner's (goals, what only they know, speaking as them, spending, an irreversible step not agreed, an action only they can do); otherwise it decides and tells the Agent, or withdraws it (`withdraw_needs_user`). Other unfinished verdicts stay open for follow-up.
 - **A stop that waits on the owner is not accepted** (#1277): when the judge says a stretch of work stopped on a decision only the owner can make (`needs_user`, such as drafts waiting for the owner to pick one), the ledger keeps it as `waits` (`{work, at, reason}`, persisted with the ledger, `todo_supervision.waits`) and sets its state to `needs_user`. While it holds, `task_review accepted` is refused (`user_check` included), because closing the task would lose the decision. The refusal tells the supervisor to review it `needs_user` as a decision the owner can answer, to send the owner's answer to the Agent if they already gave it, or to cancel it. The Agent working again, or any review written, clears it. The live snapshot labels such a task "等你处理" ("waiting for you"), and the hub sends one deduplicated push with its reason and task link.
+- **An acceptance from an out-of-date message is refused** (#10839): once a supervision message is composed, it can sit in the relay queue while its supervisor is busy or reach more than one conversation (#4262). When an Agent starts a new turn after prior judged or reviewed work (non-empty ledger state, existing reviews, or an owner wait), the ledger records `resumed_at` (`todo_supervision.resumed_at`). While `resumed_at` holds, `task_review accepted` on the open task (`user_check` and task-leader reviews included) is refused under the completion/ledger write boundary so a stale review message cannot close the to-do underneath the running round; `rework`, `needs_user`, `parked`, `cancelled` and manual owner close still apply. Only judgment of the resumed work (including `pending_review`, `not_done`, `unsure`, owner waits, judge failures, or independent review completion) clears `resumed_at`; non-judgment transitions such as `rehomeWorker` preserve it, and tasks never judged or reviewed remain unaffected.
   Completion is about the assigned task and its `done_when`, not whichever side question the Agent answered last. A known peer, cross-conversation or inspection turn cannot enter pending review on its answer alone. Only a fresh, successful `report_to_supervisor` done call with evidence tied to this task can establish the completion candidate from such a turn; the supervisor must still verify it. Unknown-source fallbacks never imply that a new question replaced a finished task. Ordinary delivery turns continue through the existing judge without requiring that tool.
   Ordinary `agent_send` from a conversation other than the task's supervisor carries a `side-conversation` context marker; the supervisor's instructions and explicit task handoffs retain their existing behavior. A text of only `/exit` / `/quit` (no attachments) from such a conversation, as `agent_send` or as `agent_interrupt`'s `then`, is refused before anything is stopped, sent or confirmed on the phone, and again after the phone answers should the agent have become such a task meanwhile (#3537): the node closes an agent only for the bare command, and the agent a task runs on is not another conversation's to close (the user can close it in the app, or with `agent_archive` and `close` once it is idle).
 - **Supervisor loop** (`server/internal/assistant/supervise_signals.go`, no model calls): every 30 seconds, inspect supervised tasks plus task events and derive signals:
@@ -984,12 +988,58 @@ its creation time, its conversation, its ledger's criteria; `reconstructed: true
 
 ### Leader conversations (#3133)
 
-With no leaders, only the main chat supervises. A direction lead supervises the tasks it plans or starts from their first dispatch (#13362). Main supervises its own work and ordinary side-chat work; it receives a lead’s owner-decision escalations rather than driving that lead’s Agents.
+Audience: Assistant users who delegate work to a direction or a space and need a clear path back to the main chat.
+
+**One authoritative registry** (#31969): `assistant_supervisors` is the sole source of supervisor membership and
+jurisdiction. Both `direction` and `space` seats use the existing `leader` role; the process protocol still sends only
+`main`, `leader`, `background` and `side`. `assistant.leaders` is a direction-only compatibility interface, not a
+second registry. Runtime decisions go through `supervisionRoleOf`, `activeSupervisor`, `spaceSupervisorOf`,
+`supervisionChainAbove`, `canGovern` and `ActiveSupervisors`, never a separate settings list or track override.
+
+A direction seat has an empty space slug and may retain its existing computer or outside-direction metadata.
+A space seat belongs to one active non-main space, has no fixed computer (`machine_id` is empty and there is no
+outside binding), and resolves execution through its logical conversation and the device inventory. It keeps the
+space's short context, `SPACE.md` and memory boundaries while receiving the shared leader instructions and tools.
+One conversation has at most one active seat and one space has at most one active space supervisor. Appointment
+requires an eligible, active conversation belonging to that space; a reserved, restricted or dispatched worker
+conversation cannot be promoted. Archiving/deleting the conversation or archiving the space ends the seat and
+hands off its open work through the supervisor lifecycle.
+
+The server's `canGovern` matrix applies to supervision, adoption and transfer, after explicit privacy restrictions:
+
+| Actor | Work it may govern |
+| --- | --- |
+| Main | Global work, subject to cross-space privacy and confirmation boundaries |
+| Direction supervisor | Work whose origin or current supervisor is itself, plus unassigned work in the main space |
+| Space supervisor | All work in its space, including work dispatched by other conversations there, plus work whose origin or current supervisor is itself |
+| Ordinary side conversation | Only work whose origin or current supervisor is itself |
+| Background supervisor | Only work whose origin or current supervisor is itself |
+
+This matrix does not replace an operation's own checks: `task_review` still requires the task's current supervisor.
+Transfers persist the new assignment and move its pending cards and queued signals; main can explicitly take over
+or reassign work rather than silently reviewing another supervisor's task.
+
+**Escalation to main.** A side conversation's card chain is itself → its space supervisor, when present → main.
+A space supervisor's chain is itself → main, as for a main-space direction. With no space supervisor, the side
+conversation goes straight to main. Permission, plan and question cards climb this chain on escalation or timeout.
+Both kinds of leader raise owner decisions with `needs_user` and `sigEscalated`, including decisions released later
+from briefing. A decision-bearing relay still unable to reach its assigned supervisor after 30 minutes becomes
+`sigDecide` with `Unreachable=true`, addressed to main; informational entries remain with their supervisor.
+`sigLeaderStuck` and continued-stuck escalation reach main for space supervisors too. A space supervisor is not
+subject to the ordinary side conversation's timed unreviewed-work takeover. All-stopped, orphaned, failed-start,
+delivery-hold, acceptance-recheck, dependency-ready and parent-closeout events keep the current supervisor's route.
+
+Both scopes can call `leader_progress`. Main's snapshot, briefings, progress overview and subscribed work log
+include space supervision alongside directions. Supervision rounds for space leaders hold their finish pushes,
+just as direction leaders do: owner decisions go through main and the standard decision cards, with no ordinary
+side-conversation push bypass. Private-space reporting follows the status-only boundary below.
+
+A supervisor owns the tasks it plans or starts from their first dispatch (#13362). An ordinary live side conversation supervises its own dispatched work; main supplies the fallback and receives explicit owner-decision escalations. Main supervises its own work rather than driving another supervisor’s Agents.
 
 - **Opening one.** A New chat is an ordinary conversation. Ask the main chat to open one on an Agent preset with `conversation_new {text, tier}`. To request a direction, include `pin: true`. This does not create an ordinary pin. After its first turn the owner gets the usual `assistant.leaders` approval card. The conversation becomes a direction only on approval. The owner can make an eligible side conversation a direction or end it (below, "Ordinary pins and directions"). The owner's choice takes effect immediately. The assistant can also propose a change to `assistant.leaders` through `persona_settings` (`set` with the full list of conversation IDs from `conversations_list`), which requires the owner's approval on the phone. Up to 20 directions can be active, including directions on offline computers and outside directions. Archiving a direction’s chat ends the direction. Restoring it brings the chat back unpinned. When a lead is removed (Archive, End direction, or an approved `assistant.leaders` without it), its open tasks go to the main chat's supervision, as the end confirmation says (#11394): each moves as `agent_transfer` moves one ("Transfers and cards" below), so the ledger names main with `supervisor_source: "explicit"`, its supervisor-held cards and queued signals go along, and a restart keeps it. Its open tasks are those whose ledger names it (planned by it, moved to it, or assigned to it by hand), a failed start that still waits included. Closed tasks, other leads' and main's own tasks, the legacy background supervisor's and the owner's own to-dos stay as they are; a task leader's workers stay with their leader Agent, and what it sends up goes to main with its task. Making it a direction again does not take them back: main or the owner moves one back with Move to. A task that cannot be moved then (its ledger or the card checkpoint not writable) keeps its supervisor and is logged; the direction ends all the same, and Move to moves it.
 - **Directions for work already running elsewhere (#8236)**: an authorized automation or a person using the local script CLI can create a direction for an existing knowledge-base project without opening a Persona conversation. `POST /api/v1/assistant/directions` requires `name` and `project`; an optional `machine_id` / `session_id` pair names an existing coding Agent on this manager, and the pair must be supplied together. The manager generates an opaque `dir_…` id instead of reusing that Agent's session id, so it cannot collide with a Persona conversation or the same session id on another computer. Creation starts no model turn, conversation or to-do. `leaders.write` opens this create and the progress write only; `leaders.read` remains the scope for reads and events, and neither scope implies the other. The local equivalents are `personad create-direction` and `personad write-progress` (`docs/integrations/script-cli.md`).
   This is the **reporting level**, not outside leadership: the referenced Agent is not made the direction's leader or supervisor, receives no supervision messages, and its linked to-dos are not newly aggregated under the direction. A targetless direction is valid too. The optional Agent pair is navigation metadata. Only a direction with a Persona conversation can be chosen to supervise an Agent. If a task already records an outside direction as its supervisor, the main chat receives its review reminders and the task keeps its recorded supervisor and review permissions. A temporarily offline supervisor conversation keeps its own queue. The direction record, outside marker and current-leader membership commit together (manager table `assistant_outside_directions`), and survive ordinary settings rewrites and manager restarts.
-- **What a leader gets**: its context identifies it as a direction lead. Its `task_plan` work, direct starts and task hand-offs are supervised by that lead from creation, including ordinary signals, question/permission/plan cards, failed starts, `task_start_screen`, `task_start_keys`, `task_retry`, `task_review` and cancellation. Another side conversation has no authority over them. Main may explicitly select a current lead with `task_plan(supervisor=...)`; otherwise main-created work stays with main. Ordinary side conversations still use main. A persisted `supervisor_source: "plan"` distinguishes current planned ownership from old unmarked ledgers.
+- **What a leader gets**: its context identifies it as a direction lead. Its `task_plan` work, direct starts and task hand-offs are supervised by that lead from creation, including ordinary signals, question/permission/plan cards, failed starts, `task_start_screen`, `task_start_keys`, `task_retry`, `task_review` and cancellation. Another side conversation has no authority over them. Main may explicitly select a current lead with `task_plan(supervisor=...)`; otherwise main-created work stays with main. Ordinary side conversations keep their own dispatched work, with main as fallback. A persisted `supervisor_source: "plan"` distinguishes current planned ownership from old unmarked ledgers.
 - **What goes to main**: main’s own tasks, a lead’s explicit `needs_user` escalations, the open tasks of a direction that ended ("Opening one" above), and tasks handed over once when a side conversation is archived or gone (#13657). An ordinary signal does not change recipient merely because a task waits for the owner. A temporarily unavailable assigned lead keeps its queue. Main keeps a read-only overview of tasks supervised by other conversations and cannot call `task_review` on them.
 - **Transfers and cards** (#13344): `agent_transfer` persists `supervisor_source: "explicit"`. Immediate signals, queue rechecks, retries and restart recovery honor the new supervisor. Supervisor-held unanswered question, permission and plan cards rebuild their route, including cards already delivered to the former supervisor; owner-escalated cards retain their state. Repeated transfers create no signal, queued asks are reused on restart, and moves never extend approval deadlines. Current assigned leads receive cards directly; timeout handling does not turn main into another worker supervisor. The lead uses `ask_escalate` when an owner decision is needed.
 - **Repeated final failures**: the first final failed start is immediate. For different tasks of one current manual leader with the same canonical computer, actual launcher and whitespace-normalized reason, later final failures accepted within 30 minutes wait in the versioned `assistant.supervision_failed_batches` manager setting and join one supplementary digest at the fixed boundary, with every affected task listed. A new attempt of an already notified task, a remediable kept tab, and main or ordinary side conversations stay immediate and ungrouped. Unknown machine, launcher or reason fails open to the old per-task behavior. Deferred members recover after a manager restart; accepted relay members stay the relay's responsibility.
@@ -1381,7 +1431,7 @@ to-do with an origin, a piece nothing touches for 48 h is shelved by the To-dos 
 started is never reported stuck (it has nothing to be stuck on) unless it waits on the owner.
 The main chat and other conversations still create the owner's own to-dos.
 
-**Ordinary pins and directions (#31269).** Pinning keeps a chat easy to find across devices. Making it a direction
+**Ordinary pins and directions (#31269, #32533).** Pinning keeps a chat easy to find across devices. Making it a direction
 lets it supervise work. Filing a chat under a direction or in a tag group is independent of both choices.
 Show a pinned chat once in the sidebar, but keep it in direction details and tag filters. Unpinning returns
 it to its current place under the usual grouping, ordering and visibility rules, not necessarily to Recent.
@@ -1393,13 +1443,13 @@ make and end a direction (#4331); upgrading leaves those directions and their su
 | Owner action | Endpoint | Result |
 | --- | --- | --- |
 | Pin or unpin | `POST` or `DELETE /api/v1/assistant/conversations/{id}/pin` | Changes navigation and explicit node retention only. Tasks, tags, conversation order and direction filings do not move. |
-| Make a direction | `POST /api/v1/assistant/directions/{id}/make` | Makes an eligible side conversation a leader and removes its pin. Accepts an optional `project` and `title`. |
-| End a direction | `POST /api/v1/assistant/directions/{id}/end` | Removes the leader and starts the usual handback of open tasks. The chat is not pinned. |
-| End and pin | `POST /api/v1/assistant/directions/{id}/end-and-pin` | Replaces a conversation-backed direction with an ordinary pin. A full list leaves the direction and its tasks intact. |
+| Make a direction | `POST /api/v1/assistant/directions/{id}/make` | Makes an eligible side conversation a leader. With `conversation_pins_orthogonal`, it keeps an existing pin or adds one if space permits. Accepts an optional `project` and `title`. |
+| End a direction | `POST /api/v1/assistant/directions/{id}/end` | Removes the leader and starts the usual handback of open tasks. The chat keeps its pin state. |
+| End and pin | `POST /api/v1/assistant/directions/{id}/end-and-pin` | Ends supervision and ensures a pin for older clients. A full list blocks conversion only when the chat needs a new pin. |
 
 The last action commits both identities before preserving the title and handing back tasks. These follow-up
 steps are not part of the identity transaction. If a transfer fails, that task keeps its supervisor and can be
-moved separately. Repeating the action on an already pinned chat does not run the handback again.
+moved separately. Repeating the action on a pinned former direction leaves tasks alone.
 
 The direction records the owner's choice as `by: "user"`. The owner's filing stays in effect and changes emit
 `leader.changed`. A direction created without a project stays that way until the owner chooses one.
@@ -1661,7 +1711,10 @@ HTTP route exists: the app route and the tool share persistence, sanitation, con
   send records that, so a direction ended and made again does not bring back the block it had before. The node can
   see work before the manager's session row shows it (a moment, or longer on a computer with many sessions); in that
   window its refusal stays as the safety net, and a block counts as in effect only once the node took the send that
-  carried it (`notesSendOutcome`).
+  carried it (`notesSendOutcome`). A switch to another engine or computer (#31715) prepares its new segment, a new
+  process, with the notes as they are now, as a send that finds the leader idle would (`advanceLogicalSwitch`): the
+  move counts once the node has the prepared policy or may have it, is put back when the preparation never went, and
+  the first input after the switch keeps that policy (`applyPreparedLeadPolicy`), so the new process is not restarted.
 - **Settled by the send that carried it** (#11392): the moves of the block still in flight are kept per conversation,
   each with the sends that carry its block, and an outcome settles only its own send's move. A send the node took
   keeps its block, and the moves before it stay too. A send not taken drops its move once no other send in flight
@@ -1747,13 +1800,13 @@ HTTP route exists: the app route and the tool share persistence, sanitation, con
 
 ### Agent tasks (#3617)
 
-Assistant-dispatched tasks (`task_plan`, `agent_start`, and `agent_send` with a new `task`) are supervised by their planning direction lead or live side conversation — falling back to main only when the side conversation is gone, archived, or not an assistant conversation — regardless of this legacy switch (#13362, #13657). **Agent tasks** now covers only manually linked user to-dos and reporting-Agent compatibility; it no longer adopts an Agent opened by hand on the Agents page after that Agent did work. Code: `server/internal/assistant/agent_tasks.go`.
+Assistant-dispatched tasks (`task_plan`, `agent_start`, and `agent_send` with a new `task`) are supervised by their planning direction or space supervisor, or eligible live side conversation — falling back to main when that conversation cannot supervise — regardless of this legacy switch (#13362, #13657). **Agent tasks** now covers only manually linked user to-dos and reporting-Agent compatibility; it no longer adopts an Agent opened by hand on the Agents page after that Agent did work. Code: `server/internal/assistant/agent_tasks.go`.
 
 - **Switch**: `agent_tasks` in the assistant's settings (`GET/PUT /api/v1/assistant`, `persona_settings` key `assistant.agent_tasks`, approved on the phone), **off by default**. It controls the legacy manually linked user-to-do supervision below; assistant-dispatched tasks do not depend on it. Supervising a manual to-do costs model calls the user pays for, so it remains the user's choice. To-dos that already have a supervisor keep it when the switch goes off.
 - **`agent_start` from any chat** makes the quiet to-do at once, as from the main chat (`origin` the calling chat, its card in that chat, title from the prompt), also when `main_tasks_quiet` is off. A reporting chat's start (#3192) is unchanged.
 - **An app's New Agent** (`POST /api/v1/sessions` without `todo_id`) is not automatically adopted, even after a turn edits files or runs commands. The owner can explicitly put it under a leader, or main can deliberately adopt it with `agent_supervise`; an ordinary turn end creates no to-do and no second card (#5732).
 - **Left alone**: Agents the user starts by hand in a terminal (not `started_by_persona`), assistant conversations, sessions an agent runtime or another source lists, a review's reviewer, archived sessions, and an Agent that is or ever was on a to-do (a closed task's Agent stays that task's: an accepted one reopens when its Agent works again, a cancelled one stays closed). An assistant conversation is told by more than the row's `assistant` flag, which is true only in this manager's directory as the computer's home names it (#10801): a headless row in any manager's assistant or health directory (another manager's, left on a computer that moved here) and every conversation this manager's assistant started (the main chat, the background supervisor, any with a noted origin: the apps' new chats, `POST /api/v1/assistant/conversations`, a channel's or an extension's `/agent`, scheduled tasks, guests) are left alone, and `agent_supervise`, `agent_send` with a task and the other adoptions refuse them (`assistantsConversation`).
-- **Supervisor**: assistant-dispatched work goes to main, with only the explicit manual-leader and task-leader-worker exceptions. A legacy user-created to-do linked to an Agent likewise gets main when the switch is on. An app-opened manual Agent gets no ledger merely because it did work.
+- **Supervisor**: assistant-dispatched work belongs to its planning direction or space supervisor, or eligible live side conversation; main is the fallback when the dispatching conversation cannot supervise. Explicit transfers and task-leader workers retain their assigned supervisor. A legacy user-created to-do linked to an Agent gets main when the switch is on. An app-opened manual Agent gets no ledger merely because it did work.
 - **A to-do the user made** gets a supervisor when an Agent is linked to it (`PUT /api/v1/todos/{id}/agents/{mid}/{sid}`, a start or message with `todo_id`): the ledger's `supervisor` only, no `done_when`. It stays the user's: not quiet, `origin` empty, closed only by the user (the done judge still skips it, and `task_review` and `agent_supervise` still refuse it); the supervisor gets its signals (stopped unfinished, waiting for an answer, stalled) and its Agent's reports.
 - **`report_to_supervisor` has a receiver** for an Agent on any open to-do: an ordinary to-do without a supervisor gets one on the first report (as above, no `done_when`). An active reporting chat's task (#3192) stays unsupervised, but its Agent's report returns through that chat's own machine and notice queue, without a ledger that would change its quiet notices or stop behavior; an expired reporting registration falls back to the ordinary main-chat supervisor. A question with `urgent:false` waits in the reporting chat's own feed without waking it, not in the main briefing queue. "Nobody receives this" remains for an Agent on no to-do, and for a stopped reporting chat whose notices stay suppressed.
 - **Not noisier**: assistant-created quiet to-dos stay quiet ("Quiet tasks" above): no pushes, no Live Activity, not counted in global badges; their signals go to the supervisor, which decides what the user hears (`notify_user`, `ask_user`). This includes an app-started Agent's own completion and needs-you pushes once it is explicitly adopted as a task. A manually opened Agent that was not adopted keeps its ordinary notifications.
@@ -1765,7 +1818,7 @@ Assistant-dispatched tasks (`task_plan`, `agent_start`, and `agent_send` with a 
 
 Each direction (a leader conversation, or an outside direction created for reporting) opens into the open tasks it supervises, each task into the Agents doing it, each Agent into the Agents under it. The hub builds this one tree (`server/internal/assistant/direction_tree.go`, `GET /api/v1/assistant/directions/tree`, `docs/protocol/protocol.md`); the sidebar, the To-dos page's grouping by direction and the Agents page's direction grouping on iOS and Android (the web's went with #6662: its Directions rows unfold to the same tree) all draw it and never work out the grouping or a task's state themselves. An ordinary pin never creates a direction or changes a task grouping.
 
-- **Directions**: every current leader (`assistant.leaders` without the main chat), in the order `GET /api/v1/assistant/leaders` lists the current ones, named as it names them; then the secretary group (书记官, en "Secretary", ja 書記官), always last and always present, with the main chat's id and no name. An outside direction adds `external: true` and, when bound, its `machine_id` / `session_id` target; these fields only identify its kind and navigation target. Its external Agent's existing task links do not change tree ownership or aggregation. Ended directions are not listed: their open tasks are the secretary's again, as their signals are (leader reports).
+- **Directions**: every current direction-scope supervisor (the direction-only `assistant.leaders` compatibility projection, without the main chat), in the order `GET /api/v1/assistant/leaders` lists the current ones, named as it names them; then the secretary group (书记官, en "Secretary", ja 書記官), always last and always present, with the main chat's id and no name. An outside direction adds `external: true` and, when bound, its `machine_id` / `session_id` target; these fields only identify its kind and navigation target. Its external Agent's existing task links do not change tree ownership or aggregation. Ended directions are not listed: their open tasks are the secretary's again, as their signals are (leader reports).
 - **Tasks**: exactly the to-dos the To-dos page counts open (`triageCountsAsOpen`, the #3340 rule; quiet tasks, a failed start still waiting, ask to-dos and concerns included, as the page includes them). Closed, cancelled, accepted and shelved ones are never listed. An unaccepted `live` delivery is still open and remains listed until main accepts it or the user explicitly completes it (#5732).
 - **Whose**: the ledger's `supervisor`. A current leader's id → that direction. The main chat's id, `""`, no ledger, an ended or unknown conversation → the secretary. A task leader's Agent (`"machine/session"`, "Task leaders" above) → a worker: it is not listed or counted as a task of its own, and its active Agents are the `children` of that leader Agent inside the leader's task (a leader started again: the current leader Agent of the task its worker row names). When the leader's task is not open, the worker is listed as an ordinary task of the conversation above the leader (`supervisorAboveTask`). Workers whose leaders lead one another in a loop are each listed on their own (the same on every build).
 - **State** (first match wins): `needs_you` — the SOP's Waiting on you (an Agent asks or was interrupted, the owner decides, incl. `needs_user`, a failed start); `review` — waits for acceptance (`pending_review`, or an open acceptance ask) with nothing of it running; `planned` — no Agent has ever been on it and it is not a concern (shown as 未开始, en "Not started", ja 未着手; #5846: a leader's piece not handed out yet); `stuck` — the leader reports' stuck rule (`taskStuck`: Waiting on you, PR to merge, Other open or Shelved, nothing moved for 24 h, every machine of its Agents answered; a task no Agent has worked on counts only while it waits on you); `working` — every other open task (shown as 在做).
@@ -1782,6 +1835,44 @@ Each direction (a leader conversation, or an outside direction created for repor
 - **Sessions in the tree**: each current direction gains additive `sessions`, omitted when empty: its placed sessions whose computer is connected and lists them as `working` or `needs_you`. Quiet sessions, and those whose computer is offline or gone or whose list is not known or lacks them, remain in the single-direction read instead. When what places sessions cannot be read for a while, the tree keeps the sessions it told last. `counts`, `running` and `tasks` are unchanged by filings. A session the tree lists under a task (an Agent, one under it, its sub-agent sessions) is not repeated in `sessions`. An Agent on the owner's own to-do may be filed and appears in the direction read, but in the tree it remains only under that to-do in the secretary group.
 - **Lifecycle**: permanently deleting an assistant conversation deletes its filing with its other per-conversation records, whichever computer it is on. The hub's reversible Agent deletion hides the session from manager reads (above) without removing its direction filing, so that filing survives. Ending a direction keeps its filings and its ended read; filing another session into it is refused while ended, and making the same conversation a direction again restores the placements. While it is ended its sessions are not kept listed and the automatic archive may take its filed Agents again. Made a direction again, its sessions are kept again (Kept listed, above): the ones that only dropped out of a computer's list are listed again, while a filed Agent the automatic archive took while the direction was ended, or before #11515, stays archived until the owner restores it. A deleted filing never decides placement by folder or project afterward.
 - **Push**: `{"type":"directions"}` whenever the tree's content changed: a to-do, the sessions of a computer one of its Agents, a filed session or a conversation a current direction's leader opened is on, such a computer disconnecting or no longer being shown as before, a direction, its name or the leader list changed, an owner filing or leader-opened placement changed, or (every 10 minutes) a task may have become stuck; gathered for one second, compared with a digest of the last tree told, so an unchanged tree tells nothing. Clients read the tree again on it and on (re)connect; a hub without the route answers 404 and the clients keep the flat direction rows.
+
+
+#### Space supervisor overview
+
+Audience: everyday Assistant users who want optional supervision inside a space and one place to see its progress.
+New spaces have no supervisor. Web's space page marks the appointed conversation with a supervisor badge and lets
+the owner assign an eligible conversation, replace it or remove its assignment through the existing `PUT` / `DELETE /api/v1/assistant/spaces/{slug}/supervisor` endpoints. A pending
+write disables duplicate actions, failures remain retryable, and success refreshes the track and progress tree.
+The sidebar Directions section continues to contain only main-space directions.
+
+`GET /api/v1/assistant/leaders` without a scope, or with `scope=direction`, preserves the existing direction response,
+including direction history. `scope=space` returns only active space supervisors; `scope=all` returns active supervisors
+in both scopes. The opt-in combined response adds `scope` and `space_slug` (empty for a main-space direction).
+Other scope values return 400. `scope=space` and `scope=all` require full owner access or an extension explicitly
+granted `spaces`; a leaders-only grant is insufficient (403). Private-space rows in these scoped lists set
+`private: true` and clear the ID, space slug, name and title.
+
+The tree preserves the existing `directions` and `conversations` contracts and adds optional `space_supervisors` rows.
+Each active space supervisor carries its opaque ID, scope, space slug, server-computed display counts, activity mark,
+open task and Agent tree, and latest reported progress when present. Space work uses the same task-state builder
+and governance rules as the existing tree. It is an additional scoped overview, so consumers must not sum counts
+across the old and new projections. Private rows retain only routing identities and aggregate state; their name is
+empty, tasks are empty and progress is omitted. Privacy applies to the whole response: private tasks, conversation
+rows, sessions and nested Agents are removed from every legacy home in `directions` and `conversations` before
+the secretary projection is built, with counts and running state recomputed. Redacting only `space_supervisors`
+would leave the same private work visible through the legacy groups. Extension-scoped tree reads retain their
+existing projection and information-policy restrictions.
+Web Overview renders Directions followed by Spaces when this optional list is present and nonempty; a private
+space is a status-only privacy row with no task expansion or progress text. Older hubs and spaces without an
+assigned supervisor add no empty placeholder. The SDK contract is defined in
+`schema/extension/leaders.schema.json` and generated for Go, TypeScript and Web from the same definitions.
+
+**Private spaces.** The effective `space_privacy` flag permits only aggregate status to leave the space for main's
+context, briefing, supervision escalation and global progress: a generic private-space label, counts and state.
+Task titles, decision text, progress prose, evidence links, conversation content and memory remain inside the
+space. Opaque routing identities retained by the tree are not display text. Missing track information is treated
+as private. The user follows the space's own entry to inspect details; this reporting path does not grant main
+access to its memory or authorize a cross-space operation. Ordinary spaces can report their usual summaries.
 
 ## Data and APIs (hub)
 

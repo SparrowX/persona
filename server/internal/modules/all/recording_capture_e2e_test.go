@@ -153,11 +153,11 @@ func (h *captureE2EHost) FeishuPushKeyed(context.Context, string, string, string
 func (h *captureE2EHost) ChannelPushTo(context.Context, string, string, string, string, string, func(string) bool) (map[string]error, error) {
 	return nil, nil
 }
-func (h *captureE2EHost) ActionTodos(context.Context, []kb.MinutesAction, []string, string, string, int, func(kb.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
+func (h *captureE2EHost) ActionTodos(context.Context, []recordingwire.MinutesAction, []string, string, string, int, func(recordingwire.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
 	return nil, nil, nil, nil
 }
 func (h *captureE2EHost) ActionTodo(context.Context, string) string { return "" }
-func (h *captureE2EHost) Model(string) kb.Model                     { return h.model }
+func (h *captureE2EHost) MeetingAnswerModel() recordingwire.Model   { return h.model }
 func (h *captureE2EHost) ModelUnavailable(error) bool               { return false }
 
 func (h *captureE2EHost) TranscriptionTarget(context.Context) (string, string, error) {
@@ -255,7 +255,7 @@ func newCaptureE2EEnv(t *testing.T, voiceCfg voice.Config, minutesJSON string) *
 		ModelFor:           func(string) kb.Model { return model },
 	}
 	host.eng = eng
-	layer.Hook(eng, kb.RecordingCore(eng))
+	eng.HookRecording(layer.Hook)
 	eng.ObserveChanges()
 
 	// Wire through extmgr exactly as assistant/main.go does, verifying core/extmgr callers obtain Capture cleanly.
@@ -458,14 +458,14 @@ func TestCapturePortEndToEndFakeTranscriptionDialect(t *testing.T) {
 		t.Fatalf("ActiveCaptures after complete: %+v %v", active, err)
 	}
 
-	// Wait for the real final pass (replay through the fake dialect) and the KBWake-triggered minutes round.
-	waitUntil(t, "final pass and minutes ready", func() bool {
+	// MinutesReady is published before the writer removes the audio and records AudioGoneAt.
+	waitUntil(t, "final pass, minutes and audio cleanup", func() bool {
 		r, ok := env.host.eng.Store.Recording(id)
 		if !ok || r.Conv == nil || r.Conv.Transcription == nil {
 			return false
 		}
 		return r.Conv.Transcription.State == recordingwire.TranscriptionFinal &&
-			r.MinutesState == recordingwire.MinutesReady
+			r.MinutesState == recordingwire.MinutesReady && !r.Conv.Transcription.AudioGoneAt.IsZero()
 	})
 
 	// Verify final transcript, minutes prompt input, persisted capture block, and audio cleanup.

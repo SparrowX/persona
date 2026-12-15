@@ -28,35 +28,24 @@ jobs:
           persist-credentials: false
       - name: Check the merge tree with its base parent's guards
         env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PERSONA_UI_FETCH_TYPESCRIPT: '1'
         shell: bash
         run: |
           set -euo pipefail
-          base=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^1)
-          head=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^2)
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && ( "$base" != "$PR_BASE" || "$head" != "$PR_HEAD" ) ]]; then
-            echo 'The merge parents do not match the event. Retry with the current PR.' >&2
+          # The target branch can advance between the PR event and the synthetic merge.
+          if ! base=$(git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD^1) ||
+             ! head=$(git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD^2) ||
+             git -C "$GITHUB_WORKSPACE" rev-parse --verify -q HEAD^3 >/dev/null; then
+            echo 'Expected a merge commit with exactly two parents.' >&2
+            exit 2
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$head" != "$PR_HEAD" ]]; then
+            echo 'The second merge parent does not match the PR head. Retry with the current PR.' >&2
             exit 2
           fi
           echo "Checking $base + $head with guards from $base"
           git -C "$GITHUB_WORKSPACE" archive --prefix=scripts/ci/ "$base:scripts/ci" | tar -x -C "$RUNNER_TEMP"
           git -C "$GITHUB_WORKSPACE" archive --prefix=scripts/test/ "$base:scripts/test" core_paths.py module_classification.py | tar -x -C "$RUNNER_TEMP"
-          python3 -I -B - "$RUNNER_TEMP/scripts/ci" "$base" "$GITHUB_WORKSPACE" <<'PY'
-          import sys
-          sys.path.insert(0, sys.argv[1])
-          import changed_ratchets as guard
-
-          try:
-              change = guard.Change(guard.Repository(sys.argv[3]), sys.argv[2], "HEAD")
-              failures, notes = guard.ui_placement_failures(change)
-          except (guard.CheckError, OSError) as error:
-              print(f"Cannot verify Core UI Governance; retry after resolving: {error}", file=sys.stderr)
-              sys.exit(2)
-          if notes:
-              print("Cannot verify Core UI Governance; resolve and retry:", *notes, sep="\n", file=sys.stderr)
-              sys.exit(2)
-          if failures:
-              sys.exit("\n".join(failures))
-          print("Core UI Governance: no new violations")
-          PY
+          python3 -I -B "$RUNNER_TEMP/scripts/ci/changed_ratchets.py" --ui-only \
+            --root "$GITHUB_WORKSPACE" --base "$base" --head HEAD

@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
+	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -75,9 +76,10 @@ type convArchived struct {
 	By        string    `json:"by"` // user | assistant
 }
 type archiveBook struct {
-	mu     sync.Mutex
-	loaded bool
-	m      map[string]*convArchived // by session id
+	projects convproject.Book // each conversation's knowledge-base project (#31854), under its own lock
+	mu       sync.Mutex
+	loaded   bool
+	m        map[string]*convArchived // by session id
 }
 
 // archivedLocked reads the set once; b.mu is held. A failed read leaves it unloaded (nothing is saved over it).
@@ -177,7 +179,7 @@ func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, 
 			convpins.End(&v.Leaders, id)
 		}
 		return nil
-	}, profileEditOptions{save: func(ctx context.Context, w settings.ProfileEdit, profile storedSettings) error {
+	}, profileEditOptions{sideRowOnly: func(Settings) bool { return !ended && !pinChanged }, save: func(ctx context.Context, w settings.ProfileEdit, profile storedSettings) error {
 		err := convpins.SaveArchive(ctx, w, profile, next, changed, ended || pinChanged)
 		s.archived.mu.Lock()
 		if err == nil {
@@ -189,6 +191,11 @@ func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, 
 	}})
 	if err != nil {
 		return false, err
+	}
+	if on && !ended {
+		if err := s.supervisors(ctx).EndSpaceConversation(ctx, id, "archived"); err != nil {
+			return changed, err
+		}
 	}
 	if ended {
 		s.finishEndedDirection(context.WithoutCancel(ctx), id)
@@ -794,7 +801,7 @@ func (s *Service) relayRouteFor(ctx context.Context, self string) relayRoute {
 	if cfg.Main == "" || cfg.Main != self {
 		return relayRoute{}
 	}
-	return relayRoute{fromMain: true, leaders: slices.Clone(cfg.Leaders)}
+	return relayRoute{fromMain: true, leaders: s.supervisors(ctx).ActiveIDs(ctx)}
 }
 
 // relayAllowed checks the hop and rate limits for a message from → to and counts it when allowed. It returns the
@@ -1578,7 +1585,9 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 		if c.Agent == "codex" {
 			marks = append(marks, "codex")
 		}
-		if sp := spaceOf(c); sp != callerSpace {
+		if seat, ok := s.activeSupervisor(ctx, c.SessionID); ok && seat.IsSpace() {
+			marks = append(marks, "leader", "space:"+seat.Space)
+		} else if sp := spaceOf(c); sp != callerSpace {
 			marks = append(marks, "space:"+cmp.Or(sp, "main"))
 		}
 		fmt.Fprintf(&b, "- %s 「%s」", c.SessionID, name)
@@ -1587,6 +1596,9 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 		}
 		if c.Tags != nil && len(*c.Tags) > 0 {
 			fmt.Fprintf(&b, " · tags: %s", strings.Join(*c.Tags, ", "))
+		}
+		if p := s.archived.projects.Project(ctx, s.store(), c.SessionID); p != "" {
+			fmt.Fprintf(&b, " · project: %s", p)
 		}
 		if !c.UpdatedAt.IsZero() {
 			fmt.Fprintf(&b, " · last active %s (%s)", c.UpdatedAt.In(loc).Format("01-02 15:04"), ago(c.UpdatedAt))
@@ -1666,7 +1678,7 @@ func (s *Service) toolConversationRename(ctx context.Context, self string, args 
 	if c.SessionID == s.settings(ctx).Main {
 		return "", errors.New("the main conversation is always shown as 主对话: it has no title to change")
 	}
-	if s.isLeader(ctx, c.SessionID) {
+	if seat, _ := s.activeSupervisor(ctx, c.SessionID); seat.IsDirection() {
 		if d := s.directionOf(c.SessionID); d != nil && d.NameBy == directionByUser && !a.UserAsked {
 			return "", errors.New("the user named this direction themselves: rename it only when they ask you to, and then pass user_asked")
 		}
@@ -2141,6 +2153,9 @@ func (s *Service) queuedFor(id string) int {
 func (s *Service) selfSpace(ctx context.Context, self string) (string, bool) {
 	if self == "" {
 		return "", true
+	}
+	if seat, _ := s.activeSupervisor(ctx, self); seat.IsSpace() {
+		return seat.Space, true
 	}
 	machine := s.directionMachine(ctx, s.settings(ctx), self)
 	c, ok := s.callerSpaceSession(ctx, machine, self)

@@ -94,6 +94,7 @@ var trackTemplates = []string{trackTemplateAssistant, trackTemplateSpace, trackT
 
 // trackEntry is one registered track.
 type trackEntry struct {
+	Supervisor  string
 	Slug        string
 	Kind        string
 	Title       string
@@ -279,7 +280,7 @@ func (s *Service) registry(ctx context.Context) ([]trackEntry, []kindEntry) {
 		if row.Builtin || row.Slug == SpaceHealth {
 			continue // the built-in ones are the manager's
 		}
-		e := trackEntry{Slug: row.Slug, Kind: row.Kind, Title: row.Title, Icon: row.Icon, Description: row.Description,
+		e := trackEntry{Supervisor: row.Supervisor, Slug: row.Slug, Kind: row.Kind, Title: row.Title, Icon: row.Icon, Description: row.Description,
 			DefaultCategories: row.DefaultCategories, Template: row.Template, DirName: row.DirName,
 			Archived: row.ArchivedAt != nil, ArchivedAt: row.ArchivedAt, Revision: row.Revision, Override: row.ConfigOverride}
 		if e.Kind == "" {
@@ -320,6 +321,8 @@ func kindOf(kinds []kindEntry, slug string) (kindEntry, bool) {
 
 // tracksChanged drops what the manager read of the registry, so the next lookup reads it again.
 func (s *Service) tracksChanged() {
+	s.directionTreeSoon()
+	s.directions.seats.Invalidate()
 	r := &s.trackReg
 	r.mu.Lock()
 	r.list = nil

@@ -44,7 +44,8 @@ type Registry struct {
 	autoConfirm []AutoConfirmPolicy
 	off         map[string]bool // switched off by the user (SetEnabled)
 	// feedsOff are the feeds the user turned off, by connector (SetFeed).
-	feedsOff map[string]map[Feed]bool
+	feedsOff        map[string]map[Feed]bool
+	archiveRevision map[string]uint64
 	// run is what Start was given. Each registered ID tracks its workers through cancellation.
 	run     *starter
 	running map[string]*connectorRun
@@ -73,7 +74,8 @@ type connectorRun struct {
 
 // NewRegistry holds no connector yet; rules are the write gate's (hub.json connector_gate, ValidateRules).
 func NewRegistry(rules []Rule) *Registry {
-	return &Registry{rules: rules, off: map[string]bool{}, feedsOff: map[string]map[Feed]bool{}, running: map[string]*connectorRun{}}
+	return &Registry{rules: rules, off: map[string]bool{}, feedsOff: map[string]map[Feed]bool{},
+		archiveRevision: map[string]uint64{}, running: map[string]*connectorRun{}}
 }
 
 // SetUserRules sets the rules the user made from the ledger ("don't ask again in this chat", ChatRuleFor), replacing
@@ -205,6 +207,7 @@ func (r *Registry) SetEnabled(id string, on bool) error {
 		r.startOneLocked(c)
 	} else {
 		r.off[id] = true
+		r.archiveRevision[id]++
 		switchedOff.Store(c, true)
 		cancel = r.takeCancelLocked(id)
 	}
@@ -225,16 +228,31 @@ func CheckSwitch(c Connector) error {
 
 // StartOff marks a connector not registered yet as switched off, so adding it after Start does not run it first.
 func (r *Registry) StartOff(id string) {
+	r.startOff(id)
+}
+
+// StartOffAndWait keeps the slot registered for an atomic replacement, but
+// joins the old Run and Watch first. Serialize with enabling the same id.
+func (r *Registry) StartOffAndWait(id string) {
+	if running := r.startOff(id); running != nil {
+		running.workers.Wait()
+	}
+}
+
+func (r *Registry) startOff(id string) *connectorRun {
 	r.mu.Lock()
 	r.off[id] = true
+	r.archiveRevision[id]++
 	if c := r.currentLocked(id); comparableConnector(c) {
 		switchedOff.Store(c, true)
 	}
+	running := r.running[id]
 	cancel := r.takeCancelLocked(id)
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	return running
 }
 
 // Enabled says whether a connector is switched on (every one is, until SetEnabled says otherwise).
@@ -274,6 +292,9 @@ func (r *Registry) SetFeed(id string, f Feed, on bool) error {
 			r.feedsOff[id] = map[Feed]bool{}
 		}
 		r.feedsOff[id][f] = true
+		if f == FeedArchive {
+			r.archiveRevision[id]++
+		}
 	}
 	return nil
 }
@@ -289,6 +310,15 @@ func CheckFeed(c Connector, f Feed) error {
 		return fmt.Errorf("%s has no %s", c.Name(), cp)
 	}
 	return nil
+}
+
+// ArchiveRevision changes when an outstanding archive read loses its source.
+// Switching back on or installing another connector under the same ID cannot
+// restore permission for a response already in flight.
+func (r *Registry) ArchiveRevision(id string) uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.archiveRevision[id]
 }
 
 // Feeds says whether a connector's feed is on (every one is, until SetFeed says otherwise).
@@ -354,6 +384,7 @@ func (r *Registry) remove(id string) *connectorRun {
 	}
 	c := r.list[i]
 	r.list = slices.Delete(r.list, i, i+1)
+	r.archiveRevision[id]++
 	if comparableConnector(c) {
 		switchedOff.Delete(c)
 	}
@@ -387,6 +418,7 @@ func (r *Registry) Replace(c Connector) (Connector, error) {
 	if old != nil {
 		i := slices.IndexFunc(r.list, func(o Connector) bool { return o.ID() == id })
 		r.list = slices.Delete(r.list, i, i+1)
+		r.archiveRevision[id]++
 		if comparableConnector(old) {
 			switchedOff.Delete(old)
 		}

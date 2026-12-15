@@ -567,6 +567,8 @@ type assistantPrepareState struct {
 	// said them (assistant.prepare categories): its processes' PERSONA_CATEGORIES when categoriesKnown is true.
 	categories      string
 	categoriesKnown bool
+	// guidedReference is set only by a manager preparing slim guided instructions.
+	guidedReference string
 	// direct: the manager's direct prompt profile for this directory (assistant.prepare prompt_profile, direct_prompt.go).
 	direct bool
 }
@@ -677,7 +679,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 					line := lineage(pid, parentPID)
 					var inRuntime bool
 					if session, inRuntime = n.runtimeAgentCaller(line, req, ""); !inRuntime {
-						session = n.runtimeClaudeCaller(line)
+						session = n.runtimeClaudeCaller(line, req.Name == "report_to_supervisor" && req.CodexThreadID == "" && req.SessionID == "")
 					}
 				}
 			}
@@ -701,6 +703,9 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			}
 			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
 				"assistant": assistant, "guest": isGuest}
+			if assistantwire.IsResourceLaneTool(req.Name) {
+				params["verified_lane_caller"] = true
+			}
 			if req.Name == assistantwire.ExpandEventTool {
 				params["verified_event_caller"] = true
 			}
@@ -872,12 +877,12 @@ func (n *Node) claudeCallerSession(c claudeProc, parent func(int) (int, error)) 
 	return c.SessionID, true
 }
 
-// runtimeClaudeCaller is the T3 Code thread whose claude is the nearest one above an Agent tool's caller in line; ""
-// otherwise: the Agent tools need a session Persona lists, and a Claude session alone is none.
-func (n *Node) runtimeClaudeCaller(line []int) string {
+// runtimeClaudeCaller resolves the nearest live Claude ancestor in line: its T3 Code thread, or when allowOutside
+// is true (only report_to_supervisor with no claimed session/Codex thread), its verified outside Claude session.
+func (n *Node) runtimeClaudeCaller(line []int, allowOutside bool) string {
 	for _, pid := range line {
 		if c, ok := n.liveClaudeForPID(pid); ok {
-			if id, ok := n.claudeCallerSession(c, parentPID); ok && id != c.SessionID {
+			if id, ok := n.claudeCallerSession(c, parentPID); ok && (allowOutside || id != c.SessionID) {
 				return id
 			}
 			return ""

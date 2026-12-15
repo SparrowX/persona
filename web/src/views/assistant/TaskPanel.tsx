@@ -13,11 +13,11 @@ import { statusWord } from "../../lib/todo-wait-reason";
 import { TodoAskLine } from "../TodoAsk";
 import { decisionDismissed, progressLine, reportText, reviewState } from "../../lib/supervision";
 import { VerificationReport } from "./VerificationReport";
-import { getPanel, openPanel, type TaskPanelAgent } from "../../lib/panel";
+import { getPanel, openPanel, useSidePanelHeader, type TaskPanelAgent } from "../../lib/panel";
 import { leaveChat } from "../../lib/handoff";
 import { TaskWaitInfo } from "./TaskWaitInfo";
 import { LatestReport } from "./Supervision";
-import { taskSessionLookup, useStore } from "../../lib/store";
+import { getSession, taskSessionLookup, useStore } from "../../lib/store";
 import { Button, cx, IconButton, Loading, Menu, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
@@ -26,7 +26,7 @@ import { PanelHeader } from "../../ui/PanelHeader";
 import { place, TaskMark, useTaskLookup, useTaskNow, useTodo } from "./Tasks";
 import { NeedsYouBody, removeTaskNow, retryTaskNow, taskMeterLabel, useRetrying, useTaskState } from "./TaskRows";
 import { retryOnLauncherNow, useFailedStart } from "./FailedTaskRow";
-import { stateOf } from "../../lib/format";
+import { sessionTitle, stateOf } from "../../lib/format";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowTone } from "../../lib/task-row-status";
 import { taskSubtaskMeter } from "../../lib/task-cards";
 import { usageLimitLabel } from "../../lib/usage-limit";
@@ -45,6 +45,8 @@ import { projectTasksBoardToolbar, TASKS_OPEN_DETAIL } from "../tasks/tasks-boar
 // development Vite turns `import { lazy }` into a const at its place, which a call above it would read too early.
 const ShellQuestion = lazy(() => import("../ShellQuestionCard"));
 const TaskPanelDetails = lazy(() => import("./TaskPanelDetails"));
+// The collaboration-role stage rail (Labs: collaboration_roles); it renders nothing, and requests nothing, while off.
+const RolePipelineRail = lazy(() => import("./RolePipelineRail"));
 
 /** ⋯'s "Open in new tab" (in the desktop app "Open in new window"): the page the panel shows, on its own (⌘-click on the
  *  link does the same). */
@@ -69,6 +71,9 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const { task: failedTask, instead } = useFailedStart(todo);
   const [showDetails, setShowDetails] = useState(false);
   const [lastAgent, setLastAgent] = useState<TaskPanelAgent>();
+  // under the workspace's tabs (#30419): the slim bar names the task (beside a Persona chat, the Agent picker does) and
+  // holds Details, the Agent's own page and ⋯; the Agent's chat has no header of its own under it
+  const { compact } = useSidePanelHeader();
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(ONE_PANE);
   const boardPlacement = useMemo(
@@ -87,6 +92,11 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const plans = useFeed((s) => s.plans);
   const deferred = useFeed((s) => todo?.part_of ? s.later[decisionLaterKey(todo)] : undefined);
   const planned = Object.values(plans).flatMap((p) => p.tasks).find((t) => t.todo_id === todoId);
+  // The collaboration-role stage rail (Labs: collaboration_roles). Read before any early return: hooks run in order.
+  const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
+  const pipelineRail = rolesOn && todo
+    ? <Suspense fallback={null}><RolePipelineRail todoId={todo.id} manager={todo.manager} title={todo.title} /></Suspense>
+    : null;
   const detailFeedback = listed?.notes === undefined && (detail.error != null || (listed && detail.data === null))
     ? <div role="alert" className="flex items-center gap-2 px-4 py-2 text-meta text-ink-2">
         {t("todos.detail_load_failed")}
@@ -110,6 +120,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
         { key: "todo-detail", label: t("chat-chatview.todo_label", { title: todo.title }), icon: "todo", onSelect: () => navigate({ name: "todos", id: todo.id, manager: todo.manager }) },
       ]} /> : undefined} onClose={onClose} />
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        {pipelineRail}
         {detailFeedback}
         <VerificationReport allowDirectCompletion todo={todo} onOpenWorker={(mid, sid) => openPanel({ kind: "agent", mid, sid }, { push: true })} />
         <Suspense fallback={<Loading />}><TaskPanelDetails todo={todo} verification /></Suspense>
@@ -172,6 +183,47 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
     </div>
   ) : null;
   const waitInfo = todo.wait != null && <div className="border-b border-line px-4 py-2"><TaskWaitInfo todo={todo} /></div>;
+  const detailsButton = boardPlacement.showOpenDetail && (
+    <span data-ui-placement={TASKS_OPEN_DETAIL} className="inline-flex">
+      {/* ui-placement-ok: renders projected core/tasks.open-detail button in the task panel header */}
+      <Button size="sm" tone="quiet" className="touch-hit" expanded={showDetails} aria-controls={detailsId}
+        onClick={() => setShowDetails((open) => !open)}>
+        {t("assistant-taskpanel.details")}
+      </Button>
+    </span>
+  );
+  // what the task's result waits on from the user (#2056), and what its agent last reported, as it wrote it (#3181),
+  // over its agent's chat
+  const banner = showDetails ? (
+    <section id={detailsId} aria-label={t("assistant-taskpanel.details")} className="max-h-[50vh] shrink-0 overflow-y-auto overscroll-contain border-b border-line">
+      {pipelineRail}
+      {detailFeedback}
+      {stepAction}
+      <Suspense fallback={<Loading />}><TaskPanelDetails todo={todo} /></Suspense>
+    </section>
+  ) : pipelineRail || detailFeedback || waitInfo || ask || reportText(todo.supervision) || planned?.workspace ? (
+    <>
+      {pipelineRail}
+      {detailFeedback}
+      {waitInfo}
+      {planned?.workspace && <div className={compactReport ? "border-b border-line px-4 py-1.5" : "border-b border-line px-4 py-2"}><TaskWorkspaceLine task={planned} compact={compactReport} /></div>}
+      {stepAction ?? (ask && <TodoAskLine todo={todo} className="border-b border-line bg-inset px-4 py-2.5" />)}
+      <LatestReport todo={todo} banner />
+    </>
+  ) : undefined;
+  if (target && compact) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <PanelHeader icon="todo" title={todo.title} onClose={onClose} actions={<>
+          {detailsButton}
+          {page && <OpenAgentPage page={page} onClose={onClose} />}
+          <PanelMore items={taskItems} />
+        </>} />
+        {banner}
+        <ChatView key={`${target.mid}/${target.sid}`} mid={target.mid} sid={target.sid} embedded embeddedPanel="task" />
+      </div>
+    );
+  }
   if (target) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
@@ -182,33 +234,9 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
           panel={{ kind: "task", onClose, openPage: page && <OpenAgentPage page={page} onClose={onClose} />, title: todo.title, sub: subtitle, items: taskItems, beside: <>
             {switcher.length > 1 && <AgentSwitch agents={switcher} />}
             {head && <span data-task-panel-status className="ml-1.5 max-w-28 shrink-0 truncate text-label text-ink-3">{head}</span>}
-            {boardPlacement.showOpenDetail && (
-              <span data-ui-placement={TASKS_OPEN_DETAIL} className="inline-flex">
-                {/* ui-placement-ok: renders projected core/tasks.open-detail button in the task panel header */}
-                <Button size="sm" tone="quiet" className="touch-hit" expanded={showDetails} aria-controls={detailsId}
-                  onClick={() => setShowDetails((open) => !open)}>
-                  {t("assistant-taskpanel.details")}
-                </Button>
-              </span>
-            )}
+            {detailsButton}
           </> }}
-          // what the task's result waits on from the user (#2056), and what its agent last reported, as it wrote it (#3181),
-          // over its agent's chat
-          banner={showDetails ? (
-            <section id={detailsId} aria-label={t("assistant-taskpanel.details")} className="max-h-[50vh] shrink-0 overflow-y-auto overscroll-contain border-b border-line">
-              {detailFeedback}
-              {stepAction}
-              <Suspense fallback={<Loading />}><TaskPanelDetails todo={todo} /></Suspense>
-            </section>
-          ) : detailFeedback || waitInfo || ask || reportText(todo.supervision) || planned?.workspace ? (
-            <>
-              {detailFeedback}
-              {waitInfo}
-              {planned?.workspace && <div className={compactReport ? "border-b border-line px-4 py-1.5" : "border-b border-line px-4 py-2"}><TaskWorkspaceLine task={planned} compact={compactReport} /></div>}
-              {stepAction ?? (ask && <TodoAskLine todo={todo} className="border-b border-line bg-inset px-4 py-2.5" />)}
-              <LatestReport todo={todo} banner />
-            </>
-          ) : undefined}
+          banner={banner}
         />
       </div>
     );
@@ -218,6 +246,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
     <>
       <PanelHeader icon="todo" title={todo.title} subtitle={subtitle} actions={<PanelMore items={taskItems} />} onClose={onClose} />
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {pipelineRail}
         {detailFeedback}
         {planned?.workspace && <div className="border-b border-line px-4 py-2"><TaskWorkspaceLine task={planned} /></div>}
         {stepAction ?? (ask && <TodoAskLine todo={todo} className="border-b border-line bg-inset px-4 py-2.5" />)}
@@ -435,8 +464,26 @@ function PanelMore({ items }: { items: MenuItem[] }) {
  * own chat, whose header is the panel's (its state, title and machine; ⋯ opens it in a new window). */
 export function AgentPanel({ mid, sid, onClose }: { mid: string; sid: string; onClose: () => void }) {
   const page: Route = { name: "session", mid, sid };
+  const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
+  const todo = useStore((s) => s.todos.find((t) => t.agents?.some((a) => a.machine_id === mid && a.session_id === sid)));
+  const pipelineRail = rolesOn && todo
+    ? <Suspense fallback={null}><RolePipelineRail todoId={todo.id} manager={todo.manager} title={todo.title} /></Suspense>
+    : null;
+  // under the workspace's tabs (#30419): a slim bar (the Agent's name, or beside a Persona chat its picker; its own page,
+  // ⋯) over its chat, which has no header of its own
+  const { compact } = useSidePanelHeader();
+  const session = useStore(() => getSession(mid, sid));
+  if (compact) return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <PanelHeader icon="robot" title={session ? sessionTitle(session) : t("sidepanel.agent")} onClose={onClose}
+        actions={<><OpenAgentPage page={page} onClose={onClose} /><PanelMore items={[openInWindow(page)]} /></>} />
+      {pipelineRail}
+      <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="agent" />
+    </div>
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {pipelineRail}
       <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} panel={{ kind: "agent", onClose, openPage: <OpenAgentPage page={page} onClose={onClose} />, items: [openInWindow(page)] }} />
     </div>
   );

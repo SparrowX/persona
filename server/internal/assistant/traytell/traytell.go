@@ -30,22 +30,23 @@ type kept struct {
 
 // Teller keeps this run's trays. The zero Teller is ready: it draws its epoch at its first round.
 type Teller struct {
-	mu    sync.Mutex
-	epoch assistantwire.ConversationTrayEpoch
-	known bool // a round has sorted the trays since the manager started
-	gen   uint64
-	todos []assistantwire.TrayTodo
-	plans map[string]assistantwire.TrayPlan
-	trays map[wireids.ConversationID]*kept
+	mu       sync.Mutex
+	epoch    assistantwire.ConversationTrayEpoch
+	known    bool // a round has sorted the trays since the manager started
+	gen      uint64
+	todos    []assistantwire.TrayTodo
+	plans    map[string]assistantwire.TrayPlan
+	analysis *tray.Analysis
+	trays    map[wireids.ConversationID]*kept
 }
 
 // Round sorts this round's trays and answers those whose entries changed, each a rev up, as the messages that tell
-// them. gen is the to-do list rows was read from, rows the list's rows as GET /api/v1/todos sends them (nil before the
-// manager first read its list: the round sorts nothing); plans loads the plans the to-dos name, by id, as JSON, and is
-// called only for a new list. in carries the round's main conversation, background supervisor, cards and moment (its
-// conversation, to-dos and plans are the teller's); sessions are the round's agents, pointers into its own lists, only
-// read; zone is the owner's.
-func (t *Teller) Round(gen uint64, rows []byte, plans func([]string) []byte, in assistantwire.TrayInput, sessions []*proto.Session, zone *time.Location) []assistantwire.ConversationTrayEvent {
+// them. gen is the to-do list the rows were read from, rows lazily encodes the complete list rows (nil before the
+// manager first read its list: the round sorts nothing); rows is called only for a new generation. plans loads the
+// plans the to-dos name, by id, as JSON, and is called only for a new list. in carries the round's main conversation,
+// background supervisor, cards and moment (its conversation, to-dos and plans are the teller's); sessions are the
+// round's agents, pointers into its own lists, only read; zone is the owner's.
+func (t *Teller) Round(gen uint64, rows func() []byte, plans func([]string) []byte, in assistantwire.TrayInput, sessions []*proto.Session, zone *time.Location) []assistantwire.ConversationTrayEvent {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if rows == nil {
@@ -56,17 +57,21 @@ func (t *Teller) Round(gen uint64, rows []byte, plans func([]string) []byte, in 
 	}
 	if !t.known || gen != t.gen {
 		var todos []assistantwire.TrayTodo
-		if err := json.Unmarshal(rows, &todos); err != nil {
+		if err := json.Unmarshal(rows(), &todos); err != nil {
 			return nil // a list this build cannot read: keep the trays told
 		}
 		t.todos, t.gen, t.plans = todos, gen, t.loadPlans(todos, plans)
+		t.analysis = nil
 	}
 	t.known = true
 	in.SideFold, in.Todos, in.Plans = true, t.todos, t.plans
+	if !t.analysis.ValidAt(in.Now) {
+		t.analysis = tray.Analyze(t.todos, in.Now)
+	}
 	var out []assistantwire.ConversationTrayEvent
 	for _, c := range t.conversations(in.Main, in.Now) {
 		in.Conversation = c
-		entries := tray.SortWith(in, sessions, zone)
+		entries := tray.SortWithAnalysis(in, sessions, zone, t.analysis)
 		b, err := json.Marshal(entries)
 		if err != nil {
 			continue
@@ -79,7 +84,7 @@ func (t *Teller) Round(gen uint64, rows []byte, plans func([]string) []byte, in 
 			k = &kept{}
 			t.trays[c] = k
 		}
-		k.tray = assistantwire.ConversationTray{Epoch: t.epoch, Rev: k.tray.Rev + 1, AsOf: int(in.Now.UnixMilli()), Entries: entries}
+		k.tray = assistantwire.ConversationTray{Epoch: t.epoch, Rev: k.tray.Rev + 1, AsOf: in.Now.UnixMilli(), Entries: entries}
 		k.entries, k.empty = b, emptyEntries(entries)
 		out = append(out, assistantwire.ConversationTrayEvent{Type: assistantwire.ConversationTrayChanged, Conversation: c, Tray: k.tray})
 	}
@@ -99,6 +104,19 @@ func (t *Teller) Of(conversation wireids.ConversationID) (assistantwire.Conversa
 	}
 	empty := tray.Sort(assistantwire.TrayInput{Conversation: conversation}, time.UTC)
 	return assistantwire.ConversationTray{Epoch: t.epoch, Entries: empty}, true
+}
+
+// RunningOf returns conversation's last sorted In progress tray entry, or nil when conversation is empty or before a
+// round has sorted the trays (#23240, #25810 D6).
+func (t *Teller) RunningOf(conversation string) *assistantwire.ConversationTrayEntry {
+	if conversation == "" {
+		return nil
+	}
+	tr, ok := t.Of(wireids.ConversationID(conversation))
+	if !ok {
+		return nil
+	}
+	return tr.Entries.Running
 }
 
 // liveFor is how long after it closed a to-do still keeps its conversation's tray sorted: Finished lists it for a day.

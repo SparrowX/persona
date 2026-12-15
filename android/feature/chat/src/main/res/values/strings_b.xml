@@ -15,6 +15,16 @@
         <item quantity="one">%1$d time in a row</item>
         <item quantity="other">%1$d times in a row</item>
     </plurals>
+    <string name="chat_api_error_context_too_long_hint">Persona can compact the earlier messages and resend your last message.</string>
+    <string name="chat_api_error_compact_and_resend">Compact and send again</string>
+    <string name="chat_api_error_compacting">Compacting…</string>
+    <string name="chat_api_error_resending">Sending again…</string>
+    <string name="chat_compact_resend_unrecoverable">Couldn\'t recover the original attachments. Compact and resend manually.</string>
+    <string name="chat_compact_resend_text_unavailable">Couldn\'t load the full original message. Compact and resend manually.</string>
+    <string name="chat_compact_resend_start_failed">Couldn\'t start compaction: %1$s</string>
+    <string name="chat_compact_resend_failed">Compaction didn\'t finish, so your message wasn\'t sent again. Try again or compact manually.</string>
+    <string name="chat_compact_resend_failed_reason">Compaction failed: %1$s. Your message wasn\'t sent again.</string>
+    <string name="chat_compact_resend_timeout">Compaction took too long, so your message wasn\'t sent again. Try again once it finishes.</string>
     <string name="chat_recap_title">While you were away</string>
     <string name="chat_recap_written">Written %1$s</string>
     <plurals name="chat_recap_count">
@@ -66,6 +76,11 @@
     <string name="chat_chrome_mute">Mute notifications</string>
     <string name="chat_chrome_copy_resume">Copy resume command</string>
     <string name="chat_chrome_resume_copied">Resume command copied</string>
+    <string name="chat_chrome_copy_folder_path">Copy folder path</string>
+    <string name="chat_chrome_folder_path_copied">Folder path copied</string>
+    <string name="chat_chrome_copy_session_id">Copy session ID</string>
+    <string name="chat_chrome_session_id_copied">Session ID copied</string>
+    <string name="chat_chrome_developer">Developer</string>
     <string name="chat_chrome_close_agent">Close agent</string>
     <string name="chat_chrome_delete_chat">Delete chat</string>
     <string name="chat_chrome_notice_verify">Check</string>
@@ -222,6 +237,7 @@
     <string name="chat_request_unsupported">This request can\'t be handled on the phone yet. Check and handle it on the computer.</string>
     <string name="chat_request_terminal_help">Using the terminal</string>
     <string name="chat_request_dismiss">Leave to computer</string>
+    <string name="chat_request_dismiss_hint">Closes this card without answering or declining. Reply in your computer\'s terminal.</string>
     <string name="chat_terminal_help_title">Handle on the computer</string>
     <string name="chat_terminal_help_text">Open the terminal on this session\'s computer, check the current question, then act.</string>
     <string name="chat_terminal_help_ok">Got it</string>
@@ -396,6 +412,7 @@
     </plurals>
     <string name="chat_queue_deleted">Removed from the queue</string>
     <string name="chat_queue_restored">Moved back to the input box. Edit it and send again.</string>
+    <string name="chat_withdrawn_restored">Interrupted before %1$s replied. Your message is back in the input box.</string>
     <plurals name="chat_queue_photos_lost">
         <item quantity="one">Moved back to the input box. %1$d photo couldn\'t be put back.</item>
         <item quantity="other">Moved back to the input box. %1$d photos couldn\'t be put back.</item>
