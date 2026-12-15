@@ -25,6 +25,9 @@ whole batch leaves the second session's cache incomplete. Reading the same sessi
 count for a task linking both. Preserve independent snapshots and match request identities only within the
 task being measured. Test both batch orders, separate cold reads, a refresh of just one fork and restart offline.
 
+Distinguish an excluded file from a failed read. A blocked primary transcript clears its snapshot, while a
+blocked subagent or older rollout only excludes that file. A read failure must leave the previous snapshot intact.
+
 ## Scope requested reconnects to the peer that closed (2026-12-10, #28449)
 
 An SSH update closes its current RPC peer before waiting for the replacement. Treat that close as planned using a

@@ -161,6 +161,85 @@ func TestSessionUsageScopeAndLimit(t *testing.T) {
 	}
 }
 
+func TestSessionUsageBlockedSubagent(t *testing.T) {
+	n, home := testNode(t)
+	proj := filepath.Join(home, ".claude", "projects", "-work")
+	dir := filepath.Join(proj, usageSession, "subagents")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeUsageLines(t, filepath.Join(proj, usageSession+".jsonl"), `{"type":"user","cwd":"`+filepath.ToSlash(filepath.Join(home, "work"))+`"}`, usageReply("main", "base", `{"input_tokens":3}`))
+	child := filepath.Join(dir, "agent-hidden.jsonl")
+	writeUsageLines(t, child, `{"type":"user","cwd":"`+filepath.ToSlash(filepath.Join(home, "private"))+`"}`, usageReply("child", "base", `{"input_tokens":20}`))
+	checkUsageExclusions(t, n, usageSession, child)
+}
+
+func TestSessionUsageBlockedRolloutSegment(t *testing.T) {
+	n, home := testNode(t)
+	const id = "019a0000-0000-7000-8000-000000012938"
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "11", "12")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, cwd, tokens string) {
+		t.Helper()
+		writeUsageLines(t, path,
+			`{"type":"session_meta","payload":{"id":"`+id+`","cwd":"`+filepath.ToSlash(filepath.Join(home, cwd))+`"}}`,
+			`{"timestamp":"2026-11-12T08:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":`+tokens+`},"total_token_usage":{"total_tokens":`+tokens+`}}}}`)
+	}
+	old := filepath.Join(dir, "rollout-2026-11-12T08-00-00-"+id+".jsonl")
+	write(old, "private", "20")
+	write(filepath.Join(dir, "rollout-2026-11-12T09-00-00-"+id+"_"+usageSession+".jsonl"), "work", "3")
+	checkUsageExclusions(t, n, id, old)
+}
+
+// Warm both files before changing the rules. Only excluding the main transcript is a definitive miss.
+func checkUsageExclusions(t *testing.T, n *Node, id wireids.SessionID, extra string) {
+	t.Helper()
+	check := func(stage string, found bool, count int) {
+		t.Helper()
+		got := querySessionUsage(t, n, id)
+		if len(got) != 1 || got[0].Found != found || len(got[0].Rows) != count ||
+			(count == 1 && (got[0].Rows[0].Input != 3 || got[0].Rows[0].Subagent != "")) {
+			t.Fatalf("%s: %+v", stage, got)
+		}
+	}
+	check("both allowed", true, 2)
+	n.setBlockedAgentDirs([]string{"~/private"})
+	check("secondary blocked", true, 1)
+	n.setBlockedAgentDirs([]string{"~/work"})
+	check("main blocked", false, 0)
+	n.setBlockedAgentDirs(nil)
+	check("unblocked", true, 2)
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(extra, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check("non-regular secondary", true, 1)
+}
+
+func TestSessionUsageRolloutReadFailure(t *testing.T) {
+	n, home := testNode(t)
+	const id = "019a0000-0000-7000-8000-000000012939"
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "11", "12")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	header := `{"type":"session_meta","payload":{"id":"` + id + `","cwd":"/work"}}`
+	record := `{"timestamp":"2026-11-12T08:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3},"total_token_usage":{"total_tokens":3}}}}`
+	writeUsageLines(t, filepath.Join(dir, "rollout-2026-11-12T09-00-00-"+id+"_"+usageSession+".jsonl"), header, record)
+	old := filepath.Join(dir, "rollout-2026-11-12T08-00-00-"+id+".jsonl.zst")
+	valid := encodeZst(t, header+"\n"+record+"\n")
+	if err := os.WriteFile(old, append(valid, []byte("broken zstd frame")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := querySessionUsage(t, n, id); len(got) != 0 {
+		t.Fatalf("read failure should omit the snapshot: %+v", got)
+	}
+}
+
 func TestSessionUsageCorruptArchive(t *testing.T) {
 	var cache sessionUsageFiles
 	path := filepath.Join(t.TempDir(), "rollout.jsonl.zst")

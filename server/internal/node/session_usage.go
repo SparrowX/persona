@@ -50,29 +50,29 @@ func (n *Node) sessionUsage(ctx context.Context, p proto.SessionUsageParams) ([]
 	return out, ctx.Err()
 }
 
-func (n *Node) collectSessionUsage(ctx context.Context, s *proto.SessionUsage, pass *codexListPass, segments map[string]map[string][]string) (readErr error) {
+func (n *Node) collectSessionUsage(ctx context.Context, s *proto.SessionUsage, pass *codexListPass, segments map[string]map[string][]string) error {
 	id := s.SessionID.String()
 	path := n.transcriptPathIn(id, pass)
 	if path == "" {
-		return
+		return nil
 	}
 	byID := make(map[string]int)
-	read := func(file, sub string, ad usageAdapter) bool {
-		if ctx.Err() != nil {
-			return false
+	// An excluded file (false, nil) is a miss only for the primary transcript.
+	// Any read error omits the whole answer so the manager keeps its previous snapshot.
+	read := func(file, sub string, ad usageAdapter) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
 		}
 		info, err := os.Lstat(file)
 		if err != nil {
-			readErr = err
-			return false
+			return false, err
 		}
 		if !info.Mode().IsRegular() || n.sessionBlocked(id, headCwd(file)) {
-			return false
+			return false, nil
 		}
 		rows, err := n.sessionFiles.read(ctx, file, ad)
 		if err != nil {
-			readErr = err
-			return false
+			return false, err
 		}
 		s.Agent = ad.agent()
 		for _, r := range rows {
@@ -86,19 +86,26 @@ func (n *Node) collectSessionUsage(ctx context.Context, s *proto.SessionUsage, p
 			r.Subagent = sub
 			s.Rows = append(s.Rows, r)
 		}
-		return true
+		return true, nil
 	}
 	if strings.HasPrefix(filepath.Base(path), "rollout-") && rolloutID(path) != "" {
 		home := codexHomeOf(path)
 		if dir := filepath.Dir(path); filepath.Base(dir) == "archived_sessions" {
 			home = filepath.Dir(dir)
 		}
-		if home == "" {
-			return
+		if home == "" || !sessionScopeWithin(home, path) {
+			return nil
 		}
 		ad := codexUsage{name: tokenuse.Codex}
 		if home == n.traexHome() {
 			ad.name = tokenuse.Traex
+		}
+		thread := rolloutThreadID(home, path)
+		if thread == "" {
+			return nil
+		}
+		if ok, err := read(path, "", ad); err != nil || !ok {
+			return err
 		}
 		// The transcript lookup gives only the newest segment. Index filenames once per home and batch,
 		// then check the headers of this thread's candidates (including archived and compressed files).
@@ -109,24 +116,22 @@ func (n *Node) collectSessionUsage(ctx context.Context, s *proto.SessionUsage, p
 				segments[home][key] = append(segments[home][key], p)
 			}
 		}
-		thread := rolloutThreadID(home, path)
-		if thread == "" {
-			return
-		}
 		for _, p := range segments[home][rolloutID(path)] {
-			if !sessionScopeWithin(home, p) || !n.scopedTranscriptAllows(p) || rolloutThreadID(home, p) != thread {
+			if p == path || !sessionScopeWithin(home, p) || !n.scopedTranscriptAllows(p) || rolloutThreadID(home, p) != thread {
 				continue
 			}
-			if !read(p, "", ad) {
-				s.Rows = nil
-				return
+			if _, err := read(p, "", ad); err != nil {
+				return err
 			}
 		}
-		s.Found = s.Agent != ""
-		return
+		s.Found = true
+		return nil
 	}
-	if !isClaudeTranscript(path, id) || !read(path, "", claudeUsage{}) {
-		return
+	if !isClaudeTranscript(path, id) {
+		return nil
+	}
+	if ok, err := read(path, "", claudeUsage{}); err != nil || !ok {
+		return err
 	}
 	dir := subagentsDirOf(path)
 	for _, pattern := range []string{filepath.Join(dir, "agent-*.jsonl"), filepath.Join(dir, "workflows", "*", "agent-*.jsonl")} {
@@ -139,9 +144,8 @@ func (n *Node) collectSessionUsage(ctx context.Context, s *proto.SessionUsage, p
 			if parent := filepath.Dir(file); parent != dir {
 				sub = filepath.Base(parent) + "/" + sub
 			}
-			if !read(file, sub, claudeUsage{}) {
-				s.Rows = nil
-				return
+			if _, err := read(file, sub, claudeUsage{}); err != nil {
+				return err
 			}
 		}
 	}
