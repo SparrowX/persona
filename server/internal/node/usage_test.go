@@ -136,12 +136,29 @@ func TestUsageStartOffset(t *testing.T) {
 	}
 }
 
-func TestEachLineSkipsHugeLines(t *testing.T) {
-	huge := strings.Repeat("y", usageMaxLine+10)
-	var got []string
-	n := eachLine(strings.NewReader("a\n"+huge+"\nb\npartial"), func(l []byte) { got = append(got, string(l)) })
-	if strings.Join(got, ",") != "a,b" || n != int64(len("a\n"+huge+"\nb\n")) {
-		t.Fatalf("lines = %v, consumed %d", got, n)
+func TestLRU(t *testing.T) {
+	c := newLRU[string, int](3)
+	for i, k := range []string{"a", "b", "c"} {
+		c.put(k, i)
+	}
+	c.get("a")     // a is used again: b is now the oldest
+	c.put("d", 3)  // drops b
+	c.put("c", 20) // an update, not an addition
+	c.put("e", 4)  // drops a: c and d were used since
+	c.peek("d")    // peeking does not count as a use
+	c.put("f", 5)  // drops d
+	if c.len() != 3 {
+		t.Fatalf("len %d", c.len())
+	}
+	for k, want := range map[string]int{"c": 20, "e": 4, "f": 5} {
+		if v, ok := c.peek(k); !ok || v != want {
+			t.Fatalf("%s = %d %v, want %d", k, v, ok, want)
+		}
+	}
+	for _, k := range []string{"a", "b", "d"} {
+		if _, ok := c.get(k); ok {
+			t.Fatalf("%s is still there", k)
+		}
 	}
 }
 

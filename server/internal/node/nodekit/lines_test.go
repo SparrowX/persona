@@ -1,4 +1,4 @@
-package node
+package nodekit
 
 import (
 	"bytes"
@@ -28,7 +28,7 @@ func (r *midScanShrinkReader) ReadAt(p []byte, off int64) (int, error) {
 	return n, io.EOF
 }
 
-// linesBackWant is what eachLineBack must give for data[lo:hi]: its complete lines shorter than maxLine (with their
+// linesBackWant is what EachLineBack must give for data[lo:hi]: its complete lines shorter than maxLine (with their
 // newline), trimmed, the last one first, and where the complete lines end.
 func linesBackWant(data []byte, lo, hi int64, maxLine int) ([]string, int64) {
 	part := data[lo:hi]
@@ -72,7 +72,7 @@ func TestEachLineBack(t *testing.T) {
 		maxLine := backChunk + rng.IntN(backChunk)
 		want, wantEnd := linesBackWant(data, lo, hi, maxLine)
 		var got []string
-		end := eachLineBack(bytes.NewReader(data), lo, hi, maxLine, func(line []byte) bool {
+		end := EachLineBack(bytes.NewReader(data), lo, hi, maxLine, func(line []byte) bool {
 			got = append(got, string(line))
 			return true
 		})
@@ -80,7 +80,7 @@ func TestEachLineBack(t *testing.T) {
 			t.Fatalf("case %d [%d, %d) max %d: end %d (want %d), %d lines (want %d)", i, lo, hi, maxLine, end, wantEnd, len(got), len(want))
 		}
 		// It ends as the forward reader does.
-		if fwd := lo + eachLine(bytes.NewReader(data[lo:hi]), func([]byte) {}); fwd != end {
+		if fwd := lo + EachLine(bytes.NewReader(data[lo:hi]), func([]byte) {}); fwd != end {
 			t.Fatalf("case %d: forward ends at %d, backward at %d", i, fwd, end)
 		}
 	}
@@ -90,14 +90,14 @@ func TestEachLineBack(t *testing.T) {
 func TestEachLineBackStops(t *testing.T) {
 	data := []byte("one\ntwo\nthree\nfour\npartial")
 	var got []string
-	end := eachLineBack(bytes.NewReader(data), 0, int64(len(data)), usageMaxLine, func(line []byte) bool {
+	end := EachLineBack(bytes.NewReader(data), 0, int64(len(data)), UsageMaxLine, func(line []byte) bool {
 		got = append(got, string(line))
 		return string(line) != "three"
 	})
 	if end != int64(len(data)-len("partial")) || !slices.Equal(got, []string{"four", "three"}) {
 		t.Fatalf("end %d, lines %q", end, got)
 	}
-	if end := eachLineBack(bytes.NewReader(data), 0, 3, usageMaxLine, func([]byte) bool { t.Fatal("a line without its newline"); return true }); end != 0 {
+	if end := EachLineBack(bytes.NewReader(data), 0, 3, UsageMaxLine, func([]byte) bool { t.Fatal("a line without its newline"); return true }); end != 0 {
 		t.Fatalf("no complete line: end %d", end)
 	}
 }
@@ -105,11 +105,11 @@ func TestEachLineBackStops(t *testing.T) {
 func TestEachLineBackShortReadAt(t *testing.T) {
 	// Prime backBufs with stale lines from a larger file, then scan a shorter file with stale hi.
 	stale := []byte("alpha\nstale-secret-line-1\nstale-secret-line-2\nstale-secret-line-3\n")
-	eachLineBack(bytes.NewReader(stale), 0, int64(len(stale)), usageMaxLine, func([]byte) bool { return true })
+	EachLineBack(bytes.NewReader(stale), 0, int64(len(stale)), UsageMaxLine, func([]byte) bool { return true })
 
 	short := []byte("real-one\nreal-two\npart")
 	var got []string
-	end := eachLineBack(bytes.NewReader(short), 0, int64(len(stale)), usageMaxLine, func(line []byte) bool {
+	end := EachLineBack(bytes.NewReader(short), 0, int64(len(stale)), UsageMaxLine, func(line []byte) bool {
 		got = append(got, string(line))
 		return true
 	})
@@ -121,7 +121,7 @@ func TestEachLineBackShortReadAt(t *testing.T) {
 	// File shrinks across chunk boundaries (hi > actualSize across multiple backChunk blocks).
 	multi := []byte("first\nsecond\n")
 	got = nil
-	end = eachLineBack(bytes.NewReader(multi), 0, int64(2*backChunk+128), usageMaxLine, func(line []byte) bool {
+	end = EachLineBack(bytes.NewReader(multi), 0, int64(2*backChunk+128), UsageMaxLine, func(line []byte) bool {
 		got = append(got, string(line))
 		return true
 	})
@@ -138,7 +138,7 @@ func TestEachLineBackShortReadAt(t *testing.T) {
 		upper0: backChunk,
 	}
 	got = nil
-	end = eachLineBack(shrinking, 0, int64(2*backChunk), usageMaxLine, func(line []byte) bool {
+	end = EachLineBack(shrinking, 0, int64(2*backChunk), UsageMaxLine, func(line []byte) bool {
 		got = append(got, string(line))
 		return true
 	})
@@ -148,13 +148,13 @@ func TestEachLineBackShortReadAt(t *testing.T) {
 	}
 }
 
-// eachLineAt tells where each line is, as withLineAt reads it again.
+// EachLineAt tells where each line is, as WithLineAt reads it again.
 func TestEachLineAt(t *testing.T) {
 	data := []byte("first\n  second  \n\nfourth\nhalf")
 	r := bytes.NewReader(data)
 	var got []string
-	n := eachLineAt(r, func(line []byte, at, size int64) bool {
-		withLineAt(r, at, size, func(again []byte) {
+	n := EachLineAt(r, func(line []byte, at, size int64) bool {
+		WithLineAt(r, at, size, func(again []byte) {
 			if !bytes.Equal(again, line) {
 				t.Fatalf("line at %d+%d reads %q again, was %q", at, size, again, line)
 			}
@@ -168,28 +168,11 @@ func TestEachLineAt(t *testing.T) {
 	}
 }
 
-func TestLRU(t *testing.T) {
-	c := newLRU[string, int](3)
-	for i, k := range []string{"a", "b", "c"} {
-		c.put(k, i)
-	}
-	c.get("a")     // a is used again: b is now the oldest
-	c.put("d", 3)  // drops b
-	c.put("c", 20) // an update, not an addition
-	c.put("e", 4)  // drops a: c and d were used since
-	c.peek("d")    // peeking does not count as a use
-	c.put("f", 5)  // drops d
-	if c.len() != 3 {
-		t.Fatalf("len %d", c.len())
-	}
-	for k, want := range map[string]int{"c": 20, "e": 4, "f": 5} {
-		if v, ok := c.peek(k); !ok || v != want {
-			t.Fatalf("%s = %d %v, want %d", k, v, ok, want)
-		}
-	}
-	for _, k := range []string{"a", "b", "d"} {
-		if _, ok := c.get(k); ok {
-			t.Fatalf("%s is still there", k)
-		}
+func TestEachLineSkipsHugeLines(t *testing.T) {
+	huge := strings.Repeat("y", UsageMaxLine+10)
+	var got []string
+	n := EachLine(strings.NewReader("a\n"+huge+"\nb\npartial"), func(l []byte) { got = append(got, string(l)) })
+	if strings.Join(got, ",") != "a,b" || n != int64(len("a\n"+huge+"\nb\n")) {
+		t.Fatalf("lines = %v, consumed %d", got, n)
 	}
 }

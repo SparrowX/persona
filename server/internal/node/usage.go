@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/usagezst"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sysmon"
@@ -31,8 +32,8 @@ import (
 const (
 	usageWindow  = 26 * time.Hour // "today" in any time zone, and the hour before
 	usageEvery   = 10 * time.Second
-	usageMaxRead = 64 << 20 // per file and scan; a backlog continues on the next scan
-	usageMaxLine = 16 << 20 // longer lines (pictures) are skipped: usage lines are small
+	usageMaxRead = 64 << 20             // per file and scan; a backlog continues on the next scan
+	usageMaxLine = nodekit.UsageMaxLine // longer lines (pictures) are skipped: usage lines are small
 )
 
 var usageOpen = os.Open // replaceable in tests to assert zero re-opens
@@ -359,3 +360,24 @@ func firstTime(b []byte) time.Time { return usagezst.FirstTime(b) }
 // `sysctl -n vm.loadavg` and parsed its text, which under a decimal-comma locale (de_DE, fr_FR) made ParseFloat
 // fail and the usage notification report a load of 0.
 func loadAverage() float64 { return sysmon.LoadAverage() }
+
+// The meter and transcript readers share nodekit's pooled line scans with per-session snapshots.
+func eachLine(r io.Reader, fn func([]byte)) int64 {
+	return nodekit.EachLine(r, fn)
+}
+
+func eachLineAt(r io.Reader, fn func([]byte, int64, int64) bool) int64 {
+	return nodekit.EachLineAt(r, fn)
+}
+
+func withLineAt(r io.ReaderAt, off, size int64, fn func([]byte)) {
+	nodekit.WithLineAt(r, off, size, fn)
+}
+
+func eachLineBack(r io.ReaderAt, lo, hi int64, maxLine int, fn func([]byte) bool) int64 {
+	return nodekit.EachLineBack(r, lo, hi, maxLine, fn)
+}
+
+func eachLineBackAt(r io.ReaderAt, lo, hi int64, maxLine int, fn func([]byte, int64) bool) int64 {
+	return nodekit.EachLineBackAt(r, lo, hi, maxLine, fn)
+}

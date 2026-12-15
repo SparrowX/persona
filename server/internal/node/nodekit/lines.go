@@ -1,4 +1,4 @@
-package node
+package nodekit
 
 import (
 	"bufio"
@@ -8,37 +8,40 @@ import (
 	"sync"
 )
 
+// UsageMaxLine bounds a single transcript record. Larger lines usually carry images.
+const UsageMaxLine = 16 << 20
+
 // Reading transcripts line by line, forward (what a file gained since the last read) and backward (its latest lines
 // first, stopping once the caller has what it looks for). The session list does this every few seconds for many
 // files, so the buffers are reused.
 
-// lineReaders are eachLine's 1 MiB buffers.
+// lineReaders are EachLine's 1 MiB buffers.
 var lineReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 1<<20) }}
 
-// eachLine calls fn for every complete line and returns the bytes those lines take (a partial last line is left
+// EachLine calls fn for every complete line and returns the bytes those lines take (a partial last line is left
 // for the next scan).
-func eachLine(r io.Reader, fn func([]byte)) int64 {
-	return eachLineAt(r, func(line []byte, _, _ int64) bool { fn(line); return true })
+func EachLine(r io.Reader, fn func([]byte)) int64 {
+	return EachLineAt(r, func(line []byte, _, _ int64) bool { fn(line); return true })
 }
 
-// eachLineAt is eachLine telling fn where in r each line starts and how long it is (with its newline), and stopping
-// after the line fn returns false for (the bytes returned include that line). Lines longer than usageMaxLine are
+// EachLineAt is EachLine telling fn where in r each line starts and how long it is (with its newline), and stopping
+// after the line fn returns false for (the bytes returned include that line). Lines longer than UsageMaxLine are
 // skipped, but counted.
-func eachLineAt(r io.Reader, fn func(line []byte, at, size int64) bool) int64 {
-	done, _ := scanLines(r, fn)
+func EachLineAt(r io.Reader, fn func(line []byte, at, size int64) bool) int64 {
+	done, _ := ScanLines(r, fn)
 	return done
 }
 
-// withLineAt calls fn with the line of size bytes at off in r (one eachLineAt gave).
-func withLineAt(r io.ReaderAt, off, size int64, fn func([]byte)) {
+// WithLineAt calls fn with the line of size bytes at off in r (one EachLineAt gave).
+func WithLineAt(r io.ReaderAt, off, size int64, fn func([]byte)) {
 	buf := make([]byte, size)
 	if n, err := r.ReadAt(buf, off); int64(n) == size || err == nil {
 		fn(bytes.TrimSpace(buf[:n]))
 	}
 }
 
-// scanLines also reports IO and decompression failures to readers that cache complete results.
-func scanLines(r io.Reader, fn func(line []byte, at, size int64) bool) (int64, error) {
+// ScanLines also reports IO and decompression failures to readers that cache complete results.
+func ScanLines(r io.Reader, fn func(line []byte, at, size int64) bool) (int64, error) {
 	br := lineReaders.Get().(*bufio.Reader)
 	br.Reset(r)
 	defer func() {
@@ -51,7 +54,7 @@ func scanLines(r io.Reader, fn func(line []byte, at, size int64) bool) (int64, e
 	for {
 		chunk, err := br.ReadSlice('\n')
 		if errors.Is(err, bufio.ErrBufferFull) {
-			if !skipping && len(long)+len(chunk) <= usageMaxLine {
+			if !skipping && len(long)+len(chunk) <= UsageMaxLine {
 				long = append(long, chunk...)
 			} else {
 				skipping, long = true, long[:0]
@@ -67,7 +70,7 @@ func scanLines(r io.Reader, fn func(line []byte, at, size int64) bool) (int64, e
 		}
 		at := done
 		done += pending + int64(len(chunk))
-		if len(long)+len(chunk) > usageMaxLine {
+		if len(long)+len(chunk) > UsageMaxLine {
 			skipping = true
 		}
 		line := chunk
@@ -81,24 +84,24 @@ func scanLines(r io.Reader, fn func(line []byte, at, size int64) bool) (int64, e
 	}
 }
 
-// backChunk is how much eachLineBack reads at a time (more for a line that does not fit).
+// backChunk is how much EachLineBack reads at a time (more for a line that does not fit).
 const backChunk = 64 << 10
 
-// backBufs are eachLineBack's buffers; one grown past backBufKeep for a long line is not kept.
+// backBufs are EachLineBack's buffers; one grown past backBufKeep for a long line is not kept.
 var backBufs = sync.Pool{New: func() any { b := make([]byte, 0, 2*backChunk); return &b }}
 
 const backBufKeep = 1 << 20
 
-// eachLineBack calls fn for the complete lines of [lo, hi) in r, the last one first, until fn returns false, and
+// EachLineBack calls fn for the complete lines of [lo, hi) in r, the last one first, until fn returns false, and
 // returns where the complete lines end: just past the last newline (lo when there is none). What follows it is a line
-// still being written, as eachLine leaves it. lo must be where a line starts. Lines of maxLine bytes or more (with
-// their newline) are skipped, as eachLine skips them. A read error ends it early.
-func eachLineBack(r io.ReaderAt, lo, hi int64, maxLine int, fn func([]byte) bool) int64 {
-	return eachLineBackAt(r, lo, hi, maxLine, func(line []byte, _ int64) bool { return fn(line) })
+// still being written, as EachLine leaves it. lo must be where a line starts. Lines of maxLine bytes or more (with
+// their newline) are skipped, as EachLine skips them. A read error ends it early.
+func EachLineBack(r io.ReaderAt, lo, hi int64, maxLine int, fn func([]byte) bool) int64 {
+	return EachLineBackAt(r, lo, hi, maxLine, func(line []byte, _ int64) bool { return fn(line) })
 }
 
-// eachLineBackAt also gives the byte offset where the complete line starts.
-func eachLineBackAt(r io.ReaderAt, lo, hi int64, maxLine int, fn func([]byte, int64) bool) int64 {
+// EachLineBackAt also gives the byte offset where the complete line starts.
+func EachLineBackAt(r io.ReaderAt, lo, hi int64, maxLine int, fn func([]byte, int64) bool) int64 {
 	bp := backBufs.Get().(*[]byte)
 	buf := (*bp)[:0]
 	defer func() {

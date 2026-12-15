@@ -28,7 +28,7 @@ func (c *Component) SpendingCapRoutesWith(lim *spendcap.Limiter) {
 		lim = spendcap.Default()
 	}
 	lim.Configure(
-		spendcap.WithPricer(c.modelPrice),
+		spendcap.WithPricer(c.ReferencePrice),
 		spendcap.WithLocation(func() *time.Location {
 			if c.host == nil {
 				return time.UTC

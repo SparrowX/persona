@@ -49,23 +49,13 @@ const (
 func (h *Hub) todoViewFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	view, places, usage := true, true, true
+	features := []string{featureTodoView, featureTodoPlaces, assistantwire.CapabilityTodoUsage}
 	for _, id := range h.listManagers(ctx) {
-		view = view && h.archiveManagerHas(id, assistantwire.CapabilityTodoView) == http.StatusOK
-		places = places && h.archiveManagerHas(id, assistantwire.CapabilityTodoPlaces) == http.StatusOK
-		usage = usage && h.archiveManagerHas(id, assistantwire.CapabilityTodoUsage) == http.StatusOK
+		features = slices.DeleteFunc(features, func(feature string) bool {
+			return h.archiveManagerHas(id, feature) != http.StatusOK
+		})
 	}
-	out := []string{}
-	if view {
-		out = append(out, featureTodoView)
-	}
-	if places {
-		out = append(out, featureTodoPlaces)
-	}
-	if usage {
-		out = append(out, assistantwire.CapabilityTodoUsage)
-	}
-	return out
+	return features
 }
 
 // todoRevisionFeatures promises the cheap merged read only when every manager has it. Otherwise the web sends no extra

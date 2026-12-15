@@ -215,56 +215,39 @@ func todoCountsJSON(open, needsYou, inProgress int, sections map[string]int) str
 	return string(b)
 }
 
-func TestTodoUsageRequiresAllManagers(t *testing.T) {
-	h, _, a, b, _, _ := todoViewHub(t)
-	todoViewCapabilities(t, a, assistantwire.CapabilityTodoUsage)
-	if slices.Contains(h.features(), assistantwire.CapabilityTodoUsage) {
-		t.Fatal("advertised usage for a mixed-version list")
-	}
-	todoViewCapabilities(t, b, assistantwire.CapabilityTodoUsage)
-	if !slices.Contains(h.features(), assistantwire.CapabilityTodoUsage) {
-		t.Fatal("usage absent when both managers support it")
-	}
-}
-
 // Each feature is listed only while every manager whose to-dos the list merges is connected and names it.
 func TestTodoViewFeaturesWhileEveryManagerNamesThem(t *testing.T) {
 	h, _, a, b, _, _ := todoViewHub(t)
-	listed := func() (view, places bool) {
-		f := h.features()
-		return slices.Contains(f, featureTodoView), slices.Contains(f, featureTodoPlaces)
+	const usage = assistantwire.CapabilityTodoUsage
+	check := func(want ...string) {
+		t.Helper()
+		listed := h.features()
+		for _, feature := range []string{featureTodoView, featureTodoPlaces, usage} {
+			if slices.Contains(listed, feature) != slices.Contains(want, feature) {
+				t.Fatalf("unexpected %s availability: got %v, want %v", feature, listed, want)
+			}
+		}
 	}
-	if v, p := listed(); v || p {
-		t.Fatalf("listed before any manager named them: view %v, places %v", v, p)
-	}
-	todoViewCapabilities(t, a, assistantwire.CapabilityTodoView, assistantwire.CapabilityTodoPlaces)
-	if v, p := listed(); v || p {
-		t.Fatalf("listed while m-0c0c0c names neither: view %v, places %v", v, p)
-	}
-	todoViewCapabilities(t, b, assistantwire.CapabilityTodoView)
-	if v, p := listed(); !v || p {
-		t.Fatalf("both name todo_view, one todo_places: view %v, places %v", v, p)
-	}
-	todoViewCapabilities(t, b, assistantwire.CapabilityTodoView, assistantwire.CapabilityTodoPlaces)
-	if v, p := listed(); !v || !p {
-		t.Fatalf("every manager names both: view %v, places %v", v, p)
-	}
+	check()
+	todoViewCapabilities(t, a, featureTodoView, featureTodoPlaces, usage)
+	check()
+	todoViewCapabilities(t, b, featureTodoView)
+	check(featureTodoView)
+	todoViewCapabilities(t, b, featureTodoView, featureTodoPlaces)
+	check(featureTodoView, featureTodoPlaces)
+	todoViewCapabilities(t, b, usage)
+	check(usage)
+	todoViewCapabilities(t, b, featureTodoView, featureTodoPlaces, usage)
+	check(featureTodoView, featureTodoPlaces, usage)
 	todoViewCapabilities(t, a)
-	if v, p := listed(); v || p {
-		t.Fatalf("the default stopped naming them: view %v, places %v", v, p)
-	}
-	// The default names both again, then goes offline: its to-dos are part of the list, so both are hidden.
-	todoViewCapabilities(t, a, assistantwire.CapabilityTodoView, assistantwire.CapabilityTodoPlaces)
-	if v, p := listed(); !v || !p {
-		t.Fatalf("every manager names both again: view %v, places %v", v, p)
-	}
+	check()
+	todoViewCapabilities(t, a, featureTodoView, featureTodoPlaces, usage)
+	check(featureTodoView, featureTodoPlaces, usage)
 	if err := h.busConnOf(a.id).ws.CloseNow(); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, 5*time.Second, "the default offline", func() bool { return h.busConnOf(a.id) == nil })
-	if v, p := listed(); v || p {
-		t.Fatalf("listed with the default offline: view %v, places %v", v, p)
-	}
+	check()
 }
 
 // todo_timeline (#10465) is listed only while every manager whose to-dos the list merges is connected and names it,
