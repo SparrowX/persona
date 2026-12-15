@@ -31,6 +31,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agycompact"
 	"github.com/nwverse/persona/server/internal/node/clipshare"
 	"github.com/nwverse/persona/server/internal/node/hookreceipt"
 	"github.com/nwverse/persona/server/internal/node/hubwatch"
@@ -434,19 +435,16 @@ type Node struct {
 	// (assistant_usage.go): once in a while at most. Under mu; nil until the first.
 	usageRetried map[string]time.Time
 
-	// agyIdle*: Antigravity idle auto-compaction policy, per-session idle tracking, and hub-reported pending
-	// interaction session IDs (agy_idle_compact.go). agyIdlePolicyMu serializes policy disk load/persist and is
-	// always acquired before agyIdleMu.
-	agyIdlePolicyMu     sync.Mutex
-	agyIdleMu           sync.Mutex
-	agyIdleClock        func() time.Time // nil uses time.Now (tests override per-node)
-	agyIdlePolicy       *assistantwire.AgyIdleCompaction
-	agyIdlePolicyLoaded bool
-	agyIdleSessions     map[string]*agyIdleState
-	agyIdleInFlight     int
-	agyQuota            agyIdleQuotaGate
-	agyAttemptSeq       uint64
-	pendingIxSessions   map[string]bool
+	// Antigravity automatic compaction. Policy and account reservations each
+	// own their synchronization. agyIdleMu protects per-session tracking.
+	agyIdlePolicy     agycompact.Policy
+	agyQuota          agycompact.Gate
+	agyIdleMu         sync.Mutex
+	agyIdleClock      func() time.Time // nil uses time.Now (tests override per-node)
+	agyIdleSessions   map[string]*agyIdleState
+	agyIdleInFlight   int
+	agyAttemptSeq     uint64
+	pendingIxSessions map[string]bool
 	// recoveries: a conversation's bounded model-failure recovery, surviving the process replaced by a model switch.
 	// recoveryClosed stops the ended connection's Node from starting another attempt while its processes hand over.
 	recoveries     map[string]*assistantTurnRecovery
@@ -1048,7 +1046,7 @@ func (n *Node) fetchState(ctx context.Context) bool {
 		n.logger.Printf("load state from hub: %v", err)
 		return false
 	}
-	n.agyQuota.restore(res.AgyIdleQuotas)
+	n.agyQuota.Restore(res.AgyIdleQuotas, n.peer, n.logger)
 	n.restoreBackendOrcaStarts(res.Sessions)
 	n.state.merge(res.Sessions)
 	n.state.rememberOlderStarts(res.OlderStarts)

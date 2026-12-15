@@ -1,16 +1,17 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/modelretry"
+	"github.com/nwverse/persona/server/internal/node/agycompact"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -27,21 +28,7 @@ const (
 	// The reaper sweeps once a minute. Allow an extra sweep while the last turn is still recent.
 	agyWarmCompactGrace  = time.Minute
 	agyWarmCompactMaxAge = 3 * time.Minute
-
-	// Proactive idle sweeps skip dormant sessions older than this so lowering thresholds or
-	// restarting the node does not wake multi-day-old finished sessions, burn tokens, and refresh
-	// their updated_at timestamps into the top of the runtime's bounded recent session list.
-	// When IdleMinutes is near MaxAgyIdleAutoCompactMinutes (1440m = 24h), retain a bounded
-	// grace window past IdleMinutes so periodic sweeps still have time to run.
-	agyIdleCompactMaxAge      = 24 * time.Hour
-	agyIdleCompactMaxAgeGrace = time.Hour
 )
-
-// agyIdleMaxAge returns the upper idle-age bound for proactive idle sweeps.
-func agyIdleMaxAge(idleMinutes int) time.Duration {
-	minIdle := time.Duration(idleMinutes) * time.Minute
-	return max(agyIdleCompactMaxAge, minIdle+agyIdleCompactMaxAgeGrace)
-}
 
 // agyIdleRetryDelay is the wait after failures failed attempts in a row.
 func agyIdleRetryDelay(failures int) time.Duration {
@@ -114,7 +101,7 @@ type agyIdleState struct {
 }
 
 type agyIdleAttempt struct {
-	quota             agyQuotaPermit
+	quota             agycompact.Permit
 	token             uint64
 	previousAttempted bool
 	previousAt        time.Time
@@ -288,127 +275,12 @@ type agyRuntimeSnapshot struct {
 	row  proto.Session
 }
 
-func (n *Node) agyIdlePolicyPath() string {
-	if n == nil || n.dir == "" {
-		return ""
-	}
-	return filepath.Join(n.dir, "agy-idle-compaction.json")
-}
-
-var (
-	agyIdleReadFile        = os.ReadFile
-	agyIdleWritePolicyFile = writeAgyIdlePolicyFile
-)
-
-func writeAgyIdlePolicyFile(path string, raw []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".agy-idle-compaction-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
-
-func (n *Node) persistAgyIdlePolicy(p assistantwire.AgyIdleCompaction) {
-	path := n.agyIdlePolicyPath()
-	if path == "" {
-		return
-	}
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return
-	}
-	_ = agyIdleWritePolicyFile(path, raw)
-}
-
-func (n *Node) loadPersistedAgyIdlePolicy() *assistantwire.AgyIdleCompaction {
-	path := n.agyIdlePolicyPath()
-	if path == "" {
-		return nil
-	}
-	raw, err := agyIdleReadFile(path)
-	if err != nil {
-		return nil
-	}
-	var p assistantwire.AgyIdleCompaction
-	if json.Unmarshal(raw, &p) != nil {
-		return nil
-	}
-	norm := p.Normalize()
-	return &norm
-}
-
 func (n *Node) setAgyIdleCompaction(p assistantwire.AgyIdleCompaction) {
-	norm := p.Normalize()
-	n.agyIdlePolicyMu.Lock()
-	defer n.agyIdlePolicyMu.Unlock()
-	n.agyIdleMu.Lock()
-	n.agyIdlePolicy = &norm
-	n.agyIdlePolicyLoaded = true
-	n.agyIdleMu.Unlock()
-	n.persistAgyIdlePolicy(norm)
+	n.agyIdlePolicy.Set(n.dir, p)
 }
 
 func (n *Node) agyIdleCompactionPolicy() assistantwire.AgyIdleCompaction {
-	n.agyIdleMu.Lock()
-	if n.agyIdlePolicy != nil {
-		p := n.agyIdlePolicy.Normalize()
-		n.agyIdleMu.Unlock()
-		return p
-	}
-	if n.agyIdlePolicyLoaded {
-		n.agyIdleMu.Unlock()
-		return assistantwire.DefaultAgyIdleCompaction()
-	}
-	n.agyIdleMu.Unlock()
-
-	n.agyIdlePolicyMu.Lock()
-	defer n.agyIdlePolicyMu.Unlock()
-	n.agyIdleMu.Lock()
-	if n.agyIdlePolicy != nil {
-		p := n.agyIdlePolicy.Normalize()
-		n.agyIdleMu.Unlock()
-		return p
-	}
-	if n.agyIdlePolicyLoaded {
-		n.agyIdleMu.Unlock()
-		return assistantwire.DefaultAgyIdleCompaction()
-	}
-	n.agyIdleMu.Unlock()
-
-	persisted := n.loadPersistedAgyIdlePolicy()
-	n.agyIdleMu.Lock()
-	defer n.agyIdleMu.Unlock()
-	n.agyIdlePolicyLoaded = true
-	if persisted != nil {
-		n.agyIdlePolicy = persisted
-		return persisted.Normalize()
-	}
-	return assistantwire.DefaultAgyIdleCompaction()
+	return n.agyIdlePolicy.Current(n.dir)
 }
 
 // agyIdleAssistant recognizes assistant conversations that run in project directories, including scheduled ones
@@ -773,6 +645,33 @@ func (n *Node) updateAgyIdleState(h *runtimeConn, row proto.Session, safe bool, 
 	return idleSince, warmSince
 }
 
+func agyIdleQuotaScope(h *runtimeConn, row proto.Session) string {
+	launcher := cmp.Or(row.Launcher, h.helloLauncher(), agyAgent)
+	return proto.AgyAccountScope(launcher, runtimeQuotaScope(h.id(), launcher))
+}
+
+func agyQuotaFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		switch strings.ToLower(re.Code) {
+		case proto.TurnErrorUsageLimit, "resource_exhausted", "resourceexhausted", "quota_exhausted", "insufficient_quota", "429":
+			return true
+		}
+	}
+	message := err.Error()
+	if message == "" || assistantwire.GatewayCapacityText(message) {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(message))
+	return classifyAgyTurnErrorKind(message) == proto.TurnErrorUsageLimit || modelretry.RateLimited(message) ||
+		strings.Contains(lower, "resource_exhausted") || strings.Contains(lower, "resourceexhausted") ||
+		strings.HasPrefix(lower, "quota exceeded") || strings.HasPrefix(lower, "quota exhausted") ||
+		strings.HasPrefix(lower, "usage_limit")
+}
+
 type agyIdleMatch struct {
 	scope     string
 	idleFor   time.Duration
@@ -789,7 +688,7 @@ func (n *Node) agyIdleReady(h *runtimeConn, row proto.Session, policy agyIdleThr
 	if !policy.Enabled || (!warm && tokens < policy.ContextTokens) {
 		return agyIdleMatch{}
 	}
-	maxAge := agyIdleMaxAge(policy.IdleMinutes)
+	maxAge := agycompact.MaxIdleAge(policy.IdleMinutes)
 	// Skip dormant sessions (or rows with unknown last activity) before running disk I/O in
 	// agySessionSafeIdle on every periodic sweep. Pre-input compaction (proactive == false)
 	// still runs when the session is explicitly woken by a new message.
@@ -803,7 +702,7 @@ func (n *Node) agyIdleReady(h *runtimeConn, row proto.Session, policy agyIdleThr
 		return agyIdleMatch{}
 	}
 	scope := agyIdleQuotaScope(h, row)
-	ready, retry := n.agyQuota.ready(scope, row, now)
+	ready, retry := n.agyQuota.Ready(scope, row, now)
 	if !ready {
 		return agyIdleMatch{}
 	}
@@ -847,14 +746,14 @@ func (n *Node) agyIdleReady(h *runtimeConn, row proto.Session, policy agyIdleThr
 }
 
 func (n *Node) beginAgyIdleAttempt(h *runtimeConn, id string, now time.Time, match agyIdleMatch) (agyIdleAttempt, bool) {
-	permit, ok := n.reserveAgyQuota(match.scope, now)
+	permit, ok := n.agyQuota.Reserve(match.scope, now)
 	if !ok {
 		return agyIdleAttempt{}, false
 	}
 	// A reservation can cross a manager round trip. Recheck the owner before
 	// marking the session or dispatching work to a superseded companion.
 	if runtimeConnClosed(h) || (n.runtimes != nil && n.runtimes.ownerOf(id) != h) {
-		n.finishAgyQuota(permit, id, false, false)
+		n.agyQuota.Finish(permit, id, n.agyNow(), false, false)
 		return agyIdleAttempt{}, false
 	}
 	attempt := n.markAgyIdleAttempt(h, id, now, match.warm)
@@ -891,7 +790,7 @@ func (n *Node) markAgyIdleAttempt(h *runtimeConn, id string, now time.Time, warm
 
 func (n *Node) recordAgyIdleSuccess(h *runtimeConn, id string, attempt agyIdleAttempt, rowUpdatedAt time.Time) {
 	staleOwner := runtimeConnClosed(h) || (n.runtimes != nil && n.runtimes.ownerOf(id) != h)
-	n.finishAgyQuota(attempt.quota, id, !staleOwner, false)
+	n.agyQuota.Finish(attempt.quota, id, n.agyNow(), !staleOwner, false)
 	watermark := rowUpdatedAt
 	if !staleOwner && h != nil {
 		if cur, ok := h.row(id); ok && cur.UpdatedAt.After(watermark) {
@@ -942,7 +841,7 @@ func (n *Node) recordAgyIdleFailure(h *runtimeConn, id string, now time.Time, at
 
 func (n *Node) recordAgyIdleFailureWithCause(h *runtimeConn, id string, now time.Time, attempt agyIdleAttempt, permanent, quota bool, rowUpdatedAt time.Time) {
 	staleOwner := runtimeConnClosed(h) || (n.runtimes != nil && n.runtimes.ownerOf(id) != h)
-	n.finishAgyQuota(attempt.quota, id, false, quota && !staleOwner)
+	n.agyQuota.Finish(attempt.quota, id, now, false, quota && !staleOwner)
 	persist := false
 	n.agyIdleMu.Lock()
 	st := n.agyIdleSessions[id]
@@ -962,7 +861,7 @@ func (n *Node) recordAgyIdleFailureWithCause(h *runtimeConn, id string, now time
 		st.uncompactable = true
 		st.uncompactableRowAt = rowUpdatedAt
 		persist = true
-	} else if quota || attempt.quota.probe {
+	} else if quota || attempt.quota.IsProbe() {
 		// The account cooldown owns this retry. The ordinary session delay
 		// could otherwise grow past the two-hour quota ceiling.
 		st.attempted = false
@@ -1062,7 +961,7 @@ func (n *Node) sweepAgyIdleCompactions(ctx context.Context, now time.Time) {
 	if n.runtimes == nil || n.reload.Preparing() {
 		return
 	}
-	n.flushAgyQuota()
+	n.agyQuota.Flush()
 	snaps := n.runtimes.agySnapshots()
 	n.pruneStaleAgyIdleStates(snaps)
 	policy := n.agyIdleCompactionPolicy()

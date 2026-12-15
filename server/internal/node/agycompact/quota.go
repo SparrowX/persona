@@ -1,37 +1,38 @@
-package node
+package agycompact
 
 import (
-	"cmp"
 	"context"
-	"errors"
+	"log"
 	"maps"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const (
-	agyQuotaProbeLease = assistantCompactTimeout + 5*time.Minute
-	agyQuotaSpacing    = 10 * time.Minute
+	// Give the ten-minute compact timeout five more minutes to settle after a crash.
+	probeLease      = 15 * time.Minute
+	recoverySpacing = 10 * time.Minute
 )
 
-// Keep account backoff separate from per-session latches. Sessions may be
+// Gate keeps account backoff separate from per-session latches. Sessions may be
 // refreshed, pruned or replaced during a quota outage. Only a probe can close it.
-type agyIdleQuotaGate struct {
+type Gate struct {
 	mu      sync.RWMutex
 	state   devicewire.AgyIdleQuotas
 	durable bool
+	peer    *rpc.Peer
+	logger  *log.Logger
 	pending map[string]devicewire.AgyIdleQuota
 	probing map[string]bool
 }
 
-func (g *agyIdleQuotaGate) restore(state *devicewire.AgyIdleQuotas) {
+// Restore installs the snapshot and connection that supplied it. An absent
+// snapshot denotes an older manager. A new snapshot requires acknowledged saves.
+func (g *Gate) Restore(state *devicewire.AgyIdleQuotas, peer *rpc.Peer, logger *log.Logger) {
 	if state == nil {
 		return // Older manager. Still enforce backoff for the lifetime of this node.
 	}
@@ -39,61 +40,37 @@ func (g *agyIdleQuotaGate) restore(state *devicewire.AgyIdleQuotas) {
 	defer g.mu.Unlock()
 	g.state = *state
 	g.durable = true
+	g.peer, g.logger = peer, logger
 }
 
 // Keep unacknowledged terminal results effective locally. Reservations only
 // take effect after the manager confirms the write.
-func (g *agyIdleQuotaGate) history(scope string) devicewire.AgyIdleQuota {
+func (g *Gate) history(scope string) devicewire.AgyIdleQuota {
 	if q, ok := g.pending[scope]; ok {
 		return q
 	}
 	return g.state.Scopes[scope]
 }
 
-func agyIdleQuotaScope(h *runtimeConn, row proto.Session) string {
-	launcher := cmp.Or(row.Launcher, h.helloLauncher(), agyAgent)
-	return proto.AgyAccountScope(launcher, runtimeQuotaScope(h.id(), launcher))
-}
-
-func agyQuotaFailure(err error) bool {
-	if err == nil {
-		return false
-	}
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		switch strings.ToLower(re.Code) {
-		case proto.TurnErrorUsageLimit, "resource_exhausted", "resourceexhausted", "quota_exhausted", "insufficient_quota", "429":
-			return true
-		}
-	}
-	message := err.Error()
-	if message == "" || assistantwire.GatewayCapacityText(message) {
-		return false
-	}
-	lower := strings.ToLower(strings.TrimSpace(message))
-	return classifyAgyTurnErrorKind(message) == proto.TurnErrorUsageLimit || modelretry.RateLimited(message) ||
-		strings.Contains(lower, "resource_exhausted") || strings.Contains(lower, "resourceexhausted") ||
-		strings.HasPrefix(lower, "quota exceeded") || strings.HasPrefix(lower, "quota exhausted") ||
-		strings.HasPrefix(lower, "usage_limit")
-}
-
-func agyQuotaCooldown(failures int) time.Duration {
+func cooldown(failures int) time.Duration {
 	return 15 * time.Minute << min(3, max(0, failures-1))
 }
 
 // canStart is called both before spending a sweep slot and under the admission
 // lock. The lease bounds a crashed probe. A live one owns its slot until done,
 // even if the clock jumps forward or the runtime reports a checkpoint.
-func (g *agyIdleQuotaGate) canStart(scope string, now time.Time) bool {
+func (g *Gate) canStart(scope string, now time.Time) bool {
 	q := g.history(scope)
 	if q.Failures > 0 {
-		return !g.probing[scope] && now.Sub(q.FailedAt) >= agyQuotaCooldown(q.Failures) &&
-			now.Sub(q.LastStart) >= agyQuotaProbeLease
+		return !g.probing[scope] && now.Sub(q.FailedAt) >= cooldown(q.Failures) &&
+			now.Sub(q.LastStart) >= probeLease
 	}
-	return now.Sub(q.LastStart) >= agyQuotaSpacing && now.Sub(q.PreviousStart) >= time.Hour
+	return now.Sub(q.LastStart) >= recoverySpacing && now.Sub(q.PreviousStart) >= time.Hour
 }
 
-func (g *agyIdleQuotaGate) ready(scope string, row proto.Session, now time.Time) (ready, retry bool) {
+// Ready checks admission without consuming a start and reports whether a failed
+// session can still use its previous idle qualification.
+func (g *Gate) Ready(scope string, row proto.Session, now time.Time) (ready, retry bool) {
 	// An optional pre-input compact must never queue behind a manager write.
 	if !g.mu.TryRLock() {
 		return false, false
@@ -106,35 +83,40 @@ func (g *agyIdleQuotaGate) ready(scope string, row proto.Session, now time.Time)
 		!row.UpdatedAt.After(q.FailedAt.Add(5*time.Second))
 }
 
-type agyQuotaPermit struct {
+// Permit identifies an admitted automatic compact until it settles.
+type Permit struct {
 	scope string
 	probe bool
 	start time.Time
 }
 
-func (n *Node) reserveAgyQuota(scope string, now time.Time) (agyQuotaPermit, bool) {
-	g := &n.agyQuota
+// IsProbe reports whether recovery needs the final result of this compact.
+func (p Permit) IsProbe() bool { return p.probe }
+
+// Reserve admits healthy work locally. A probe or paced recovery start must
+// first win its revision at the manager.
+func (g *Gate) Reserve(scope string, now time.Time) (Permit, bool) {
 	if !g.mu.TryRLock() {
-		return agyQuotaPermit{}, false
+		return Permit{}, false
 	}
 	q := g.history(scope)
 	g.mu.RUnlock()
-	permit := agyQuotaPermit{scope: scope, start: now}
+	permit := Permit{scope: scope, start: now}
 	if q.Failures == 0 && now.Sub(q.LastStart) >= time.Hour {
 		return permit, true // Healthy traffic needs no manager round trip.
 	}
 	if !g.mu.TryLock() {
-		return agyQuotaPermit{}, false
+		return Permit{}, false
 	}
 	defer g.mu.Unlock()
 	if !g.canStart(scope, now) {
-		return agyQuotaPermit{}, false
+		return Permit{}, false
 	}
 	q = g.history(scope)
 	permit.probe = q.Failures > 0
 	q.PreviousStart, q.LastStart = q.LastStart, now.UTC()
-	if !n.writeAgyQuota(scope, q) {
-		return agyQuotaPermit{}, false
+	if !g.write(scope, q) {
+		return Permit{}, false
 	}
 	if permit.probe {
 		if g.probing == nil {
@@ -145,14 +127,12 @@ func (n *Node) reserveAgyQuota(scope string, now time.Time) (agyQuotaPermit, boo
 	return permit, true
 }
 
-// finishAgyQuota sees only the terminal result, never a send acknowledgement
+// Finish sees only the terminal result, never a send acknowledgement
 // or checkpoint. Late failures of parallel pre-outage starts count just once.
-func (n *Node) finishAgyQuota(p agyQuotaPermit, id string, success, quota bool) {
+func (g *Gate) Finish(p Permit, id string, now time.Time, success, quota bool) {
 	if !p.probe && !quota {
 		return
 	}
-	now := n.agyNow()
-	g := &n.agyQuota
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	q := g.history(p.scope)
@@ -173,13 +153,12 @@ func (n *Node) finishAgyQuota(p agyQuotaPermit, id string, success, quota bool) 
 		g.pending = make(map[string]devicewire.AgyIdleQuota)
 	}
 	g.pending[p.scope] = q
-	n.writeAgyQuota("", devicewire.AgyIdleQuota{})
+	g.write("", devicewire.AgyIdleQuota{})
 }
 
-// writeAgyQuota runs under the quota gate only, never the session-state lock.
+// write runs under the quota gate only, never the session-state lock.
 // Save pending results together with an optional reservation.
-func (n *Node) writeAgyQuota(scope string, reservation devicewire.AgyIdleQuota) bool {
-	g := &n.agyQuota
+func (g *Gate) write(scope string, reservation devicewire.AgyIdleQuota) bool {
 	next := g.state
 	next.Scopes = maps.Clone(next.Scopes)
 	if next.Scopes == nil {
@@ -190,11 +169,16 @@ func (n *Node) writeAgyQuota(scope string, reservation devicewire.AgyIdleQuota) 
 		next.Scopes[scope] = reservation
 	}
 	if g.durable {
+		if g.peer == nil {
+			return false
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		var reply devicewire.SaveAgyIdleQuotasReply
-		if err := n.peer.Call(ctx, devicewire.MethodSaveAgyIdleQuotas, next, &reply); err != nil {
-			n.logger.Printf("agy: persisting idle compaction quota: %v", err)
+		if err := g.peer.Call(ctx, devicewire.MethodSaveAgyIdleQuotas, next, &reply); err != nil {
+			if g.logger != nil {
+				g.logger.Printf("agy: persisting idle compaction quota: %v", err)
+			}
 			return false
 		}
 		if !reply.Saved {
@@ -215,11 +199,11 @@ func (n *Node) writeAgyQuota(scope string, reservation devicewire.AgyIdleQuota) 
 	return true
 }
 
-func (n *Node) flushAgyQuota() {
-	g := &n.agyQuota
+// Flush retries unacknowledged terminal results on the next sweep.
+func (g *Gate) Flush() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if len(g.pending) != 0 {
-		n.writeAgyQuota("", devicewire.AgyIdleQuota{})
+		g.write("", devicewire.AgyIdleQuota{})
 	}
 }

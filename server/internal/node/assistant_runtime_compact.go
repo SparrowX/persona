@@ -45,7 +45,7 @@ func (c *runtimeCompaction) result() error {
 	return c.failure
 }
 
-func (n *Node) assistantCompactRuntime(ctx context.Context, id string, onlyRunning bool) error {
+func (n *Node) assistantCompactRuntime(ctx context.Context, id string, onlyRunning bool, origin ...string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -72,8 +72,54 @@ func (n *Node) assistantCompactRuntime(ctx context.Context, id string, onlyRunni
 			return errRuntimeAway(label)
 		}
 	}
+	if !onlyRunning && len(origin) != 0 && origin[0] == "auto" && host.agent() == agyAgent {
+		return n.autoCompactAgyRuntime(ctx, host, id)
+	}
 	_, err := n.startRuntimeCompactionLocked(ctx, host, id, true, false, onlyRunning)
 	return err
+}
+
+// The manager decides when the main conversation and direction leads are due.
+// Share the account gate with silent compacts. A busy refusal lets queued
+// messages through immediately.
+func (n *Node) autoCompactAgyRuntime(ctx context.Context, host *runtimeConn, id string) error {
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return err
+	}
+	if n.runtimes.compacting(id) {
+		return runtimeCompactingRefusal(ctx)
+	}
+	busy := func() error {
+		return refusal("busy", i18n.T(i18n.From(ctx), "assistant-conversation_segments.busy"), nil)
+	}
+	row, ok := host.row(id)
+	if !ok || row.Starting || (row.Status != proto.StatusIdle && row.Status != proto.StatusDone) || !n.runtimes.ownsLive(host, id) {
+		return busy()
+	}
+	permit, ok := n.agyQuota.Reserve(agyIdleQuotaScope(host, row), n.agyNow())
+	if !ok {
+		return busy()
+	}
+	finish := func(err error) {
+		live := n.runtimes.ownsLive(host, id)
+		n.agyQuota.Finish(permit, id, n.agyNow(), live && err == nil, live && agyQuotaFailure(err))
+	}
+	if !n.runtimes.ownsLive(host, id) {
+		n.agyQuota.Finish(permit, id, n.agyNow(), false, false)
+		return busy()
+	}
+	// Visible compactions settle at the first checkpoint. A probe uses the
+	// silent protocol so a checkpoint admits input without releasing the account.
+	c, err := n.startRuntimeCompactionLocked(ctx, host, id, true, permit.IsProbe(), false)
+	if err != nil {
+		finish(err)
+		return err
+	}
+	go func() {
+		<-c.done
+		finish(c.result())
+	}()
+	return nil
 }
 
 func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeConn, id string, isAssistant, silent, onlyRunning bool) (*runtimeCompaction, error) {
