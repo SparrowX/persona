@@ -3808,7 +3808,8 @@ loads, and omit the line for a task with no linked sessions.
 
 In the task's Agents section, the same line opens a `DisclosureSection` with the four token counts, the
 one-hour share of cache writes, model estimates and sessions. Indent subagents under their session. Show
-tokens for unpriced models and explain the missing price in the breakdown. Rate editing sits in a second fold.
+tokens for unpriced models and explain the missing price in the breakdown. A second fold loads the manager's
+rate settings inline for people who can edit them. Expanding the breakdown alone never loads the settings.
 The basic list and the optional workspace use the same line. Older servers leave the layout unchanged.
 
 ### Tasks page panes (web, #30043)

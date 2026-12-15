@@ -3062,6 +3062,7 @@ describe("Task usage estimates", () => {
       const { pathname } = new URL(input, location.origin);
       if (pathname.endsWith("/usage/prices")) {
         managers.push(new Headers(init?.headers).get(MANAGER_HEADER));
+        if (managers.length === 1) return json({ error: "temporary_failure" }, 503);
         if (init?.method === "PUT") writes.push(JSON.parse(String(init.body)));
         return json({ ...table, prices: writes.at(-1) ?? table.prices });
       }
@@ -3089,6 +3090,11 @@ describe("Task usage estimates", () => {
     await act(async () => { await vi.dynamicImportSettled(); });
     await flush();
     expect(managers).toEqual([manager]);
+    expect(detail.querySelector('[data-testid="task-usage-prices"]')).toBeNull();
+    await click(t("tasks-core.retry"));
+    await flush();
+    expect(managers).toEqual([manager, manager]);
+    expect(writes).toEqual([]);
     act(() => detail.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!.click());
     const model = "claude-opus-5-5";
     act(() => [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((b) => b.textContent?.includes(model))!.click());
@@ -3105,7 +3111,7 @@ describe("Task usage estimates", () => {
     await flush();
     expect(writes[2]).toEqual(writes[0]);
     expect(reads).toBe(4);
-    expect(managers).toEqual([manager, manager, manager, manager]);
+    expect(managers).toEqual([manager, manager, manager, manager, manager]);
   });
 
   it("does not request usage from an older hub", async () => {

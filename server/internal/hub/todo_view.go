@@ -43,17 +43,30 @@ const (
 	todoPlacesRoute = "GET /api/v1/todos/places"
 )
 
-// todoViewFeatures are todo_view, todo_places and todo_usage_v1, each while every manager whose to-dos the list merges (listManagers)
-// is connected and names it in its hello: a hub-wide feature cannot promise the view for part of the list, so an older
-// or offline manager hides it until it is ready, and clients keep their own rules until then.
+func (h *Hub) todoManagersHave(managers []string, capability string) bool {
+	for _, id := range managers {
+		if h.archiveManagerHas(id, capability) != http.StatusOK {
+			return false
+		}
+	}
+	return true
+}
+
+// A merged list can offer each feature only while every contributing manager is connected and names it.
+// Check the same set of managers for the view, places and usage.
 func (h *Hub) todoViewFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	features := []string{featureTodoView, featureTodoPlaces, assistantwire.CapabilityTodoUsage}
-	for _, id := range h.listManagers(ctx) {
-		features = slices.DeleteFunc(features, func(feature string) bool {
-			return h.archiveManagerHas(id, feature) != http.StatusOK
-		})
+	managers := h.listManagers(ctx)
+	features := []string{}
+	if h.todoManagersHave(managers, featureTodoView) {
+		features = append(features, featureTodoView)
+	}
+	if h.todoManagersHave(managers, featureTodoPlaces) {
+		features = append(features, featureTodoPlaces)
+	}
+	if h.todoManagersHave(managers, assistantwire.CapabilityTodoUsage) {
+		features = append(features, assistantwire.CapabilityTodoUsage)
 	}
 	return features
 }
@@ -63,10 +76,8 @@ func (h *Hub) todoViewFeatures() []string {
 func (h *Hub) todoRevisionFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoRevision) != http.StatusOK {
-			return nil
-		}
+	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoRevision) {
+		return nil
 	}
 	return []string{featureTodoRevision}
 }
@@ -74,10 +85,8 @@ func (h *Hub) todoRevisionFeatures() []string {
 func (h *Hub) todoListNotesFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoListNotes) != http.StatusOK {
-			return nil
-		}
+	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoListNotes) {
+		return nil
 	}
 	return []string{assistantwire.CapabilityTodoListNotes}
 }
@@ -85,10 +94,8 @@ func (h *Hub) todoListNotesFeatures() []string {
 func (h *Hub) todoRelatedConversationFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoRelatedConversation) != http.StatusOK {
-			return nil
-		}
+	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoRelatedConversation) {
+		return nil
 	}
 	return []string{assistantwire.CapabilityTodoRelatedConversation}
 }
@@ -96,10 +103,8 @@ func (h *Hub) todoRelatedConversationFeatures() []string {
 func (h *Hub) todoDecisionLaterFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoDecisionLater) != http.StatusOK {
-			return nil
-		}
+	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoDecisionLater) {
+		return nil
 	}
 	return []string{assistantwire.CapabilityTodoDecisionLater}
 }
@@ -129,10 +134,8 @@ func writeUnsupportedTodoNotes(w http.ResponseWriter, answers []listAnswer) bool
 func (h *Hub) todoAsksFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoAsks) != http.StatusOK {
-			return nil
-		}
+	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoAsks) {
+		return nil
 	}
 	return []string{featureTodoAsks}
 }
@@ -143,10 +146,8 @@ func (h *Hub) todoAsksFeatures() []string {
 func (h *Hub) todoTimelineFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoTimeline) != http.StatusOK {
-			return nil
-		}
+	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoTimeline) {
+		return nil
 	}
 	return []string{featureTodoTimeline}
 }
@@ -157,10 +158,8 @@ func (h *Hub) todoTimelineFeatures() []string {
 func (h *Hub) todoImageFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoImages) != http.StatusOK {
-			return nil
-		}
+	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoImages) {
+		return nil
 	}
 	return []string{featureTodoImages}
 }

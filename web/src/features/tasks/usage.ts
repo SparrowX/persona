@@ -6,9 +6,12 @@ import { hubHas, useStore } from "../../lib/store";
 import type { TodoUsageDetail, TodoUsageList, TodoUsagePrices, TodoUsagePriceTable, TodoUsageSummary } from "../../lib/todo-usage-wire";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
 
-export interface UsageTarget {
+export interface UsageManager {
   owner: string;
   manager: string;
+}
+
+export interface UsageTarget extends UsageManager {
   id: string;
 }
 
@@ -18,11 +21,11 @@ function options(owner: string, manager: string, signal?: AbortSignal) {
 
 const priceChanges = new EventTarget();
 
-export function readUsagePrices({ owner, manager }: UsageTarget, signal: AbortSignal) {
+export function readUsagePrices({ owner, manager }: UsageManager, signal: AbortSignal) {
   return api<TodoUsagePriceTable>("/usage/prices", options(owner, manager, signal));
 }
 
-export async function saveUsagePrices({ owner, manager }: UsageTarget, prices: TodoUsagePrices) {
+export async function saveUsagePrices({ owner, manager }: UsageManager, prices: TodoUsagePrices) {
   const saved = await api<TodoUsagePriceTable>("/usage/prices", { ...options(owner, manager), method: "PUT", json: prices });
   if (owner === credentialOwner()) priceChanges.dispatchEvent(new Event(manager));
   return saved;
