@@ -67,8 +67,8 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
         "type": "object",
         "required": ["met"],
         "properties": {
-          "criterion": {"type": "string", "description": "done_when text or unique prefix"},
-          "index": {"type": "integer", "minimum": 1, "description": "1-based done_when index"},
+          "criterion": {"type": "string", "description": "exact text or unique prefix…"},
+          "index": {"type": "integer", "minimum": 1, "description": "done_when, 1-based"},
           "met": {"type": "boolean"},
           "evidence": {"type": "string"},
           "artifacts": {"type":"array","maxItems":8,"items":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["pr","file","image","url","deploy"]},"url":{"type":"string"},"machine_id":{"type":"string"},"path":{"type":"string"},"label":{"type":"string"},"head_oid":{"type":"string"},"build":{"type":"string"}}}}
@@ -110,11 +110,11 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
     },
     "until": {
       "type": "string",
-      "description": "duration/RFC3339; default 2h for URLs, else 24h"
+      "description": "duration/RFC3339"
     },
     "recheck_url_if_approval_required": {
       "type": "string",
-      "description": "Job URL for recheck; requires until."
+      "description": "job URL; set until"
     },
     "link": {
       "type": "string"
@@ -124,11 +124,11 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
     },
     "prior_decision": {
       "type": "string",
-      "description": "needs_user: earlier owner decision and date, or \"none\""
+      "description": "prior owner decision/date or none"
     },
     "new_context": {
       "type": "string",
-      "description": "needs_user: what changed or why the prior decision does not cover this"
+      "description": "what changed since prior decision"
     },
     "why_owner": {
       "type": "string",
@@ -183,7 +183,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
       "type": "boolean",
       "description": "close silently"
     },
-    "delivery_review_key": { "type":"string", "description":"Latest changed-delivery key; keeps owner Pass" },
+    "delivery_review_key": { "type":"string", "description":"changed-delivery key" },
     "user_check": {
       "type": "boolean",
       "description": "owner Pass"
@@ -191,9 +191,13 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
     "deferred_scope": {
       "type": "string",
       "maxLength": 600,
-      "description": "Accepted only; no follow-up unless user_check."
+      "description": "accepted only"
     },
     "follow_up_todo_id": { "type": "string" },
+    "follow_up_mode": {
+      "type": "string",
+      "enum": ["done", "fix_now", "decide", "scheduled", "dropped"]
+    },
     {{if .CoveredByTask}}"covered_by_todo_id": {
       "type": "string",
       "description": "Optional: the id of another open task that is already actively carrying the remaining work. Use with accepted (name the target in note) or parked. The source is recorded as covered by that task, no postponement card is sent, and you are woken for a look-back when the covering task closes or is cancelled. The target must exist, be open and differ from this task."
@@ -211,7 +215,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
         },
         "target": {"type": "string", "maxLength": 200},
         "wake": {"type": "string", "maxLength": 600},
-        "next_actor": {"type": "string", "enum": ["external", "internal", "owner"], "description": "date needs consent; owner: card or needs_user"},
+        "next_actor": {"type": "string", "enum": ["external", "internal", "owner"], "description": "owner: card ID or needs_user"},
         "url": {"type": "string", "maxLength": 2000},
         "interaction_id": {"type": "string", "maxLength": 200},
         "pr_event": {
@@ -229,8 +233,8 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
             "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
             "exit_code": {"type": "integer", "enum": [0, 1]},
             "match": {"type": "string", "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},
-            "match_any": {"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":2048},"description":"Any literal substring"},
-            "match_regex": {"type":"string","minLength":1,"maxLength":2048,"description":"Go RE2; output <= 1 MiB"}
+            "match_any": {"type":"array","items":{"type":"string"}},
+            "match_regex": {"type":"string","description":"Go RE2"}
           },
           "description": "read-only check"
         },
@@ -265,7 +269,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
             "thread": {"type": "string"},
             "from": {"type": "array", "items": {"type": "string"}}
           },
-          "description": "wake on reply (from req in groups)"
+          "description": "reply wake; from req in groups"
         },
         "reply": {
           "type": "object",

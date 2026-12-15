@@ -146,7 +146,23 @@ func (codexUsage) session(path string) string {
 	if id := rolloutID(path); id != "" {
 		return id
 	}
-	return strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	return strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), ".zst"), ".jsonl")
+}
+
+// codexUsageSource uses the registry's public ID for a live report. Two
+// registered homes can contain the same raw thread ID. As in the session
+// list the header takes precedence over a continued segment's filename.
+func codexUsageSource(path, legacy string) string {
+	for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if base := filepath.Base(dir); base == "sessions" || base == "archived_sessions" {
+			home := canonicalCodexHome(filepath.Dir(dir), "")
+			if id := rolloutThreadID(home, path); id != "" && home != "" {
+				return codexSourceID(home, id, legacy)
+			}
+			break
+		}
+	}
+	return ""
 }
 
 // piUsageFiles: the sessions of pi or of omp (the same format) under the agent's directory,

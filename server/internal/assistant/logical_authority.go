@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/toolnodewait"
@@ -13,6 +14,13 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func checkReservedWebBundleSessions(ids ...string) error {
+	if slices.ContainsFunc(ids, extwire.IsWebBundleReviewSession) {
+		return i18n.Err("web-bundle.restricted_session")
+	}
+	return nil
+}
 
 type logicalAuthenticatedKey struct{}
 
@@ -123,7 +131,9 @@ func (s *Service) logicalNodeRequest(ctx context.Context, machine, method string
 		if err == nil {
 			authorized := context.WithValue(ctx, logicalAuthenticatedKey{}, verified)
 			if method == "assistant.context" && current.ClearFloorSeq != nil {
-				authorized, err = directionClearContext(authorized, st, current)
+				if seat, _ := s.activeSupervisor(ctx, rootSession); !seat.IsSpace() {
+					authorized, err = directionClearContext(authorized, st, current)
+				}
 			}
 			if err == nil {
 				out, handled, err = next(authorized, rootMachine, method, projected)

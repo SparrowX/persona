@@ -15,6 +15,7 @@ import { useReviewSourceContext } from "./review-source-context";
 import remarkMath from "remark-math";
 import { copyText, toast } from "./atoms";
 import { tableHtml, tableToTsv } from "./tableCopy";
+import { pinTableScrollbar } from "./table-scrollbar";
 import { writeRichClipboard } from "./richClipboard";
 import { t } from "../i18n";
 import { Icon, type IconName } from "./icons";
@@ -27,7 +28,8 @@ import { ReplyPicturesContext } from "./reply-pictures-context";
 import { LocalImageRun, ReplyImagesRun, useReplyImages } from "./reply-images-lazy";
 import { AssistantCard, CARD_LANGUAGES, CardItem } from "./AssistantCard";
 import { assistantBlocks, cardTooLarge, type AssistantBlock } from "../lib/assistant-blocks";
-import { MachinePathLink, openPathRef, pathHref, prefixGlyph, rehypePathLinks, textPaths, writtenText } from "./PathLinks";
+import { MachinePathLink, openPathRef, pathHref, prefixGlyph, textPaths, writtenText } from "./PathLinks";
+import { rehypePathLinks } from "./markdown-path-links";
 import { usePathLinks } from "../lib/path-presence";
 import { StreamChunk } from "./stream/Chunk";
 import { longMarkdownBlocks, splitChunks, type LongMarkdownBlock } from "./stream/chunks";
@@ -694,13 +696,13 @@ export function MermaidPre({ children }: { children?: React.ReactNode }) {
 // rehype-katex turns those into formulas before they get here.
 const hasClass = (cls: string | undefined, name: string) => (cls ?? "").split(/\s+/).includes(name);
 
-function renderPre(children: React.ReactNode) {
+function renderPre(children: React.ReactNode, pending = false) {
   const code = () => textOf(children).replace(/\n$/, "");
   if (hasClass(codeClass(children), "math-display")) return <div className="whitespace-pre-wrap" data-math-pending="display">{`$$\n${code()}\n$$`}</div>;
   const lang = codeLanguage(children);
   if (lang === "mermaid" && canHighlightCode(textOf(children))) return <MermaidPre>{children}</MermaidPre>;
   // the assistant's cards (#1850): drawn with the extensions' components; a block that does not read stays code
-  if (CARD_LANGUAGES.includes(lang)) return <AssistantCard lang={lang} code={textOf(children)} fallback={<CodeBlock lang={lang}>{children}</CodeBlock>} />;
+  if (CARD_LANGUAGES.includes(lang)) return <AssistantCard lang={lang} code={textOf(children)} fallback={<CodeBlock lang={lang}>{children}</CodeBlock>} pending={pending} />;
   return <CodeBlock lang={lang}>{children}</CodeBlock>;
 }
 
@@ -708,7 +710,7 @@ export const markdownComponents: Components = {
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
   // third-party images stay unloaded until tapped (#8162); the hub's own images render inline
   img: (props) => <ExternalImage {...props} />,
-  pre: ({ children }) => renderPre(children),
+  pre: ({ children, ...props }) => renderPre(children, "data-assistant-card-pending" in props),
   code: ({ className, children, node: _node, "data-linked": linked, ...rest }: React.ComponentProps<"code"> & { node?: unknown; "data-linked"?: unknown }) =>
     hasClass(className, "math-inline") ? (
       <span data-math-pending="inline">${children}$</span>
@@ -1018,6 +1020,8 @@ function CodeBlock({ children, lang = "" }: { children: React.ReactNode; lang?: 
 // The first placement is the ResizeObserver's first report (after layout, before paint), not a read in the effect: that
 // read laid out every table's exchange when a long chat opened, the ones skipped off screen too (#2905). A table in a
 // skipped exchange is placed when the exchange is drawn; the button only shows on hover, so it is there before it is seen.
+// The same report says whether the table overflows its column; a wide one in a chat gets a horizontal scrollbar pinned to
+// the chat's bottom edge while its own is below it (table-scrollbar.ts).
 function TableBlock({ children, ref: _ref, ...rest }: React.ComponentProps<"table">) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
@@ -1029,9 +1033,11 @@ function TableBlock({ children, ref: _ref, ...rest }: React.ComponentProps<"tabl
     const table = tableRef.current;
     const cap = capRef.current;
     if (!table || !cap) return;
+    const pin = pinTableScrollbar(table);
     const place = () => {
       const host = cap.parentElement;
       if (!host) return;
+      pin?.update(table.scrollWidth - table.clientWidth > 1);
       const gap = Math.max(0, host.clientWidth - table.offsetWidth);
       cap.style.top = `${table.offsetTop}px`;
       cap.style.right = `${gap}px`;
@@ -1041,12 +1047,15 @@ function TableBlock({ children, ref: _ref, ...rest }: React.ComponentProps<"tabl
     };
     if (typeof ResizeObserver === "undefined") {
       place();
-      return;
+      return pin?.stop;
     }
     const obs = new ResizeObserver(place);
     obs.observe(table);
     if (cap.parentElement) obs.observe(cap.parentElement);
-    return () => obs.disconnect();
+    return () => {
+      obs.disconnect();
+      pin?.stop();
+    };
   }, []);
   const tableTool = "flex size-6 shrink-0 items-center justify-center rounded-chip bg-surface text-ink-3 shadow-btn pointer-events-none group-hover/table:pointer-events-auto hover:text-ink focus-visible:pointer-events-auto [@media(hover:none)]:pointer-events-auto";
   return (
@@ -1151,7 +1160,8 @@ function componentsFor(mid: string, cwd: string | undefined, readOnly = false): 
 // `streaming`: the text is still being written (the assistant's delta): rendered at most every 100 ms or so, in chunks
 // (only the last is parsed again), what the growing end leaves open closed for the moment, its words fading in.
 // `fade`: a block that just arrived whole: its words fade in once, then it is rendered plain. Neither fades with
-// "Reply animation" off or reduced motion; once streaming ends it is plain Markdown again, without the fade's spans.
+// "Reply animation" off or reduced motion; at settlement the growing tail is plain, while sealed chunks keep their
+// existing fade DOM instead of parsing again.
 // `lineBreaks`: a reply, read line by line as it was written (#2088, `reply-breaks.ts`): a single line break is one,
 // and steps numbered on from 5 right under a line of text are a list.
 // `outward`: words a card will send for others to read once allowed (a GitHub comment, #24195): drawn so that nothing
@@ -1292,6 +1302,11 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
     const lines = lineBreaks ? replyBreaks(text) : text;
     return linkify(normalizeMath(streaming ? repairStreamingMarkdown(lines) : lines), { math: true });
   }, [text, streaming, lineBreaks, sharePreview]);
+  const pendingCard = useMemo(() => {
+    if (!streaming || sharePreview || !/persona-(?:view|card)/i.test(text)) return undefined;
+    const last = assistantBlocks(text).at(-1);
+    return last && !last.complete ? last.language : undefined;
+  }, [text, streaming, sharePreview]);
   const remarkPlugins = sharePreview ? REMARK_SHARE_PREVIEW : lineBreaks ? REMARK_LINES : REMARK;
   const wantsMath = useMemo(() => !sharePreview && hasMath(md), [md, sharePreview]);
   const katex = useMath(wantsMath);
@@ -1348,8 +1363,8 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
         }}
       >
         {chunks ? (
-          chunks.map((c) => (
-            <StreamChunk key={c.start} start={c.start} content={c.content} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={urlTransform} fade={wordFade} plain={Boolean(wordFade && !streaming)} wholeDocument={chunks.length === 1} />
+          chunks.map((c, index) => (
+            <StreamChunk key={c.start} start={c.start} content={c.content} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={urlTransform} fade={wordFade} plain={Boolean(wordFade && !streaming)} wholeDocument={chunks.length === 1} streaming={Boolean(streaming)} sealed={index < chunks.length - 1} pendingCard={index === chunks.length - 1 ? pendingCard : undefined} />
           ))
         ) : tree ? (
           tree

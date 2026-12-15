@@ -1,5 +1,16 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- Supervisor privacy must cover every projection of the same work (#31969). Redacting only
+  `space_supervisors` leaves private tasks, sessions or nested Agents visible through legacy direction,
+  conversation and secretary groups. Filter those groups before deriving the legacy response and recompute
+  counts and running state. Supervisor membership comes from `assistant_supervisors`; kind-level
+  `supervision: none` controls background patrols and must not become an appointment gate.
+
+- Check both `hooks/list` views before moving a Codex hook (#31306). On 0.177.4 and 0.178.0-alpha.5 a thread-only
+  declaration also reports `sessionFlags` **after** start, but the directory lookup before start cannot see it to
+  attest its hash. Keep the declaration at startup and add `hooks.state` to the thread config without replacing it.
+  For the frozen field check, use `codex features list` too: 0.177.4's `app-server` alone accepts unknown overrides.
+
 - Keep pending worker reports across reconnects without changing the worker’s permissions (#30130). A missing reply
   can follow a successful write. Reuse the same report identity for the entry and the retry, and describe a queued
   report as pending until it has confirmation.
@@ -259,6 +270,12 @@
 - When adding a second compact Assistant scene (#30172), forward the MCP peer's scene capability through the node and
   preserve Main as the fallback for older replies. Use the same selector for discovery, usage and inspection. The
   direction-wide usage projection uses reference limits because several direction chats can negotiate different budgets.
+
+- Text outside a `{{if .Sota}}…{{else}}…{{end}}` split lands on the compact surface too (#31524). #30368 rewrote
+  `agents_list`'s `state` description as one shared string: Main's compact startup grew 215 B, past
+  `toolfold.MainSOTABudget`, and `list_followups` dropped off it. The hub goldens, `mcp_legacy.json` and the size ratchet
+  hold only the full render, so they cannot see this. When changing a core tool's schema text, keep a short compact branch
+  and run `foldadapt` `TestSOTASurfaceBudgetAndSchemas` and `mcpserver` `TestSOTAThroughAntigravityProxy` too.
 
 - Include the node build in the assistant prepare cache (#24286). An independent node upgrade can change embedded
   skills while the hub's rendered instructions stay byte-for-byte the same. Reuse the refresh sweep's inventory
@@ -838,6 +855,13 @@ and the stuck rule must not count a piece that never started, or every planned p
 For `agent_read` and `conversation_read` (#24564), a host can cut tool text at about 10 KB. Set the byte budget on
 the complete rendered result, including the header and omission notice, and keep the newest text. Clipping each
 reply from the front can discard its final conclusion or PR link before the result budget is applied.
+
+Two budgets in a row cut the middle out of a read (#31561). An Antigravity session asked `conversation_read` for
+35,000 bytes of a long chat; the hub returned the newest 35,000 bytes behind its notice, then the Antigravity MCP
+proxy cut that to its 9,600-byte result cap, keeping head and tail around a marker in the middle. The caller saw
+the notice, the start and the end, and took it for the whole. A layer that caps results lowers the budget it
+forwards instead of cutting again, and a cut read says on its first line what it left out and the `offset` that
+reads it.
 
 Claude Code refuses an MCP tool's output past 25,000 tokens (`MAX_MCP_OUTPUT_TOKENS`, which Persona does not set) and
 saves it to a file instead, so a result over it costs the call and the reads that recover it: on one install, 54 `kb_get`

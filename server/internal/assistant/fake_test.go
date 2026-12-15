@@ -170,7 +170,7 @@ type fakeHub struct {
 	infoTagModelDelay         time.Duration
 	outboundPrivacyModelDelay time.Duration
 	infoTagAsked              []modelCall
-	// captureSort answers sorting a quick capture (capture_sort.go): it fails when empty.
+	// captureSort answers sorting a quick capture (captures/capture_sort.go): it fails when empty.
 	captureSort      string
 	captureSortAsked []modelCall
 	// The Progress row's paraphrase of a report (report_line.go): its answer (none: an error), and what was asked.
@@ -1362,6 +1362,22 @@ func (noPlans) FeedConversations(context.Context, []string, []string) (map[strin
 	return map[string][]string{}, nil
 }
 
+// logCounter keeps s's log lines and answers how many contain part.
+func logCounter(s *Service) func(part string) int {
+	var mu sync.Mutex
+	var lines []string
+	s.logf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+	}
+	return func(part string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return !strings.Contains(l, part) }))
+	}
+}
+
 // newTestService is an assistant on f with an in-memory store.
 // testLogf is t.Logf until the test ends, nothing after: the service's goroutines (a run's watcher, a snapshot being
 // published) can still log when the test is over, and t.Logf then panics and fails the whole package.
@@ -1467,7 +1483,7 @@ func withSettings(t testing.TB, f *fakeHub, s *Service) *Service {
 	}
 	s.handoffs = newFailingHandoffStore(nil, nil, nil)
 	installTestTrackKinds(s)
-	if s.backgroundComponents.briefing != nil && !s.moduleRuntime.Current().SwitchedOff("briefing") {
+	if briefingCompiled() && !s.moduleRuntime.Current().SwitchedOff("briefing") {
 		s.backgroundComponents.briefing = s.newBriefing(testBriefing)
 	}
 	f.fakeModel(t)
@@ -1769,7 +1785,7 @@ func (f *fakeHub) fakeModel(t testing.TB) {
 			if strings.Contains(in.System, "proposed for delivery outside Persona") {
 				delay = f.outboundPrivacyModelDelay
 			}
-		case strings.HasPrefix(in.System, "You sort a note the owner jotted down"): // quick capture (capture_sort.go)
+		case strings.HasPrefix(in.System, "You sort a note the owner jotted down"): // quick capture (captures/capture_sort.go)
 			f.captureSortAsked = append(f.captureSortAsked, modelCall{in.System, user})
 			reply, fail = f.captureSort, f.captureSort == ""
 		case strings.Contains(in.System, "起一个待办标题"): // a task's todo (todo_titles.go): none unless the test gives one

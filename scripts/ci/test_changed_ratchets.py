@@ -8,9 +8,11 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -19,13 +21,23 @@ import changed_ratchets  # noqa: E402
 import docs_english_ratchet  # noqa: E402
 import everyday_copy_ratchet  # noqa: E402
 import sleep_ratchet  # noqa: E402
+import ui_placement_ratchet as placement
 import web_font_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
+from ui_governance import discovery, native_host_guard as native, registry, slots, web_host_guard as web
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 GO = "server/internal/demo/demo_test.go"
 NEW_GO = "server/internal/demo/new_test.go"
 WEB = "web/src/views/Demo.tsx"
 NEW_WEB = "web/src/views/DemoPart.tsx"
+ROOT = Path(__file__).resolve().parents[2]
+HEADER_PATH = slots.local().web["container"]["path"]
+WEB_TS = ROOT / "web/node_modules/typescript/lib/typescript.js"
+ANCHOR = '<ChatHeaderActions actions={toolbar} />'
+HEADER = 'function Header() { return <header>' + ANCHOR + '</header>; }'
 
 
 def go(first, second=0, note=False):
@@ -40,7 +52,7 @@ def go(first, second=0, note=False):
 def tsx(sizes):
     """A web component with that many hard-coded px font sizes."""
     spans = "".join("    <span className=\"text-[13px]\">a</span>\n" for _ in range(sizes))
-    return "export function Demo() {\n  return (\n" + spans + "  );\n}\n"
+    return "export function Demo() {\n  return (<>\n" + spans + "  </>);\n}\n"
 
 
 class RepositoryCase(unittest.TestCase):
@@ -54,18 +66,22 @@ class RepositoryCase(unittest.TestCase):
         self.git("config", "commit.gpgSign", "false")
         self.write(GO, go(1))
         self.write(WEB, tsx(2))
+        self.write(placement.BASELINE_REL, "{}")
+        self.write(slots.PATH, (ROOT / slots.PATH).read_text(encoding="utf-8"))
+        for path in (discovery.CLASSIFICATION, web.LOCK):
+            self.write(path, (ROOT / path).read_text(encoding="utf-8"))
         self.baselines(sleeps={GO: 1}, fonts={WEB: 2})
         self.commit("main")
         self.git("checkout", "-q", "-b", "change")
 
     def git(self, *args):
-        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True,
+        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, encoding="utf-8",
                               timeout=30).stdout.strip()
 
     def write(self, path, text):
         file = self.repo / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text)
+        file.write_text(text, encoding="utf-8")
 
     def baselines(self, sleeps=None, fonts=None):
         if sleeps is not None:
@@ -410,6 +426,29 @@ class BaselineRaiseTests(RepositoryCase):
         self.assertEqual(self.raised(), ["scripts/test/apple_module_refs_baseline.json: adds "
                                          "apple/Persona/App/Signpost.swift = 1"])
 
+    def test_internal_temp_cannot_admit_a_module_in_the_same_change(self):
+        inventory = "server/internal/archguard/testdata/internal_temp.txt"
+        voice = "voice internal/modules/voice\n"
+        self.on_main(lambda: self.write(inventory, voice))
+        self.git("merge", "-q", "main")
+        self.write("server/internal/modules/weather/module.json", '{"id":"weather"}')
+        self.write("server/internal/modules/weather/module.go", """package weather
+import "github.com/nwverse/persona/server/internal/modapi"
+type Module struct{}
+func (Module) Register(modapi.Host) error { return nil }
+""")
+        self.write(inventory, voice + "weather internal/modules/weather\n")
+        self.commit("Add a temporary implementation and list it")
+        self.assertEqual(self.raised(), [inventory + ': adds "weather internal/modules/weather"'])
+
+        self.write(inventory, "voice internal/modules/voice/alias\n")
+        self.commit("Move the allowance")
+        self.assertEqual(self.raised(), [inventory + ': adds "voice internal/modules/voice/alias"'])
+
+        self.write(inventory, "# All retired\n")
+        self.commit("Remove the last entry")
+        self.assertEqual(self.raised(), [])
+
     def test_lines_list_items_and_lint_issues_never_grow(self):
         self.write(SHOTS, "# only shrinks\ndocs/a.png\ndocs/c.png\n")
         self.json("scripts/ci/migration_enum_baseline.json", {"hub": ["devices.kind", "devices.role"]})
@@ -466,6 +505,9 @@ class BaselineRaiseTests(RepositoryCase):
         self.assertEqual(code, 1)
         self.assertIn("the merge raises a baseline", err.getvalue())
         self.assertIn('adds "docs/c.png"', err.getvalue())
+        self.assertTrue(err.getvalue().startswith("Violated: "))
+        self.assertRegex(err.getvalue(), r"\nFix: .*Never raise baselines\.\nVerify: "
+                                         r"python3 scripts/ci/changed_ratchets.py --base origin/main --head HEAD\n$")
 
     def test_the_discovery_skips_files_that_hold_no_counts(self):
         for path in ("android/app/src/main/baseline-prof.txt", "spec/fixtures/screen-tiers/signals/baseline_window.json",
@@ -543,9 +585,9 @@ class DomainCarryTests(RepositoryCase):
             raise AssertionError("TestDomainCarry ran")
         self.calls.append(server)
         for side in ("base", "merged"):
-            self.trees[side] = {str(path.relative_to(Path(work, side))): path.read_text()
+            self.trees[side] = {str(path.relative_to(Path(work, side))): path.read_text(encoding="utf-8")
                                 for path in Path(work, side).rglob("*") if path.is_file()}
-        self.trees["renames"] = Path(work, "renames").read_text()
+        self.trees["renames"] = Path(work, "renames").read_text(encoding="utf-8")
         if isinstance(self.carry, Exception):
             raise self.carry
         return self.carry
@@ -829,7 +871,7 @@ class DomainCarryTests(RepositoryCase):
             self.assertIn("does not read as a carry", str(raised.exception))
 
     def read(self, path):
-        return (self.repo / path).read_text()
+        return (self.repo / path).read_text(encoding="utf-8")
 
 
 class DomainCarryRunnerTests(unittest.TestCase):
@@ -847,7 +889,7 @@ class DomainCarryRunnerTests(unittest.TestCase):
         """run_domain_carry with go, if script, a shell script that logs its directory and arguments."""
         if script is not None:
             go = self.dir / "bin" / "go"
-            go.write_text("#!/bin/sh\necho \"$PWD $*\" > '{0}'\n".format(self.dir / "log") + script)
+            go.write_text("#!/bin/sh\necho \"$PWD $*\" > '{0}'\n".format(self.dir / "log") + script, encoding="utf-8")
             go.chmod(0o755)
         with mock.patch.dict(os.environ, {"PATH": str(self.dir / "bin")}):
             return changed_ratchets.run_domain_carry(str(self.dir / "server"), str(self.dir / "work"))
@@ -868,18 +910,695 @@ class DomainCarryRunnerTests(unittest.TestCase):
     def test_its_carry_is_read_from_the_work_directory(self):
         text = self.run_with("printf '1\\tinternal/x internal/y\\t\\t\\t\\n' > \"$8/carry.txt\"\n")
         self.assertEqual(text, "1\tinternal/x internal/y\t\t\t\n")
-        self.assertEqual((self.dir / "log").read_text(), "{0} test -count=1 -run ^TestDomainCarry$ "
+        self.assertEqual((self.dir / "log").read_text(encoding="utf-8"), "{0} test -count=1 -run ^TestDomainCarry$ "
                          "./internal/archguard/ -args -domain-carry {1}\n".format(self.dir / "server",
                                                                                    self.dir / "work"))
 
 
-class MainTests(RepositoryCase):
+class CommandCase(RepositoryCase):
     def run_main(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = changed_ratchets.main(["--root", str(self.repo), "--base", "main", *args])
         return code, out.getvalue(), err.getvalue()
 
+
+class StaticPRTests(CommandCase):
+    def test_advisories_skip_ui_but_cannot_hide_a_baseline_raise(self):
+        self.on_main(lambda: self.write(everyday_copy_ratchet.BASELINE_REL, everyday_copy_ratchet.render({})))
+        self.git("merge", "-q", "main")
+        self.write(WEB, "export const Demo = () => <p>herdr</p>;\n")
+        self.write("server/internal/demo/demo_review8_test.go", go(0))
+        self.commit("copy and naming heuristics")
+        with mock.patch.object(changed_ratchets, "ui_governance_failures", side_effect=AssertionError("UI")):
+            code, _, error = self.run_main("--pr-static", "--head", "change")
+        self.assertEqual(code, 0, error)
+        self.assertEqual(error.count("::warning::"), 2, error)
+        self.assertEqual(self.run_main("--head", "change")[0], 1)
+        self.write(everyday_copy_ratchet.BASELINE_REL, everyday_copy_ratchet.render({WEB: 1}))
+        self.commit("raise the copy baseline")
+        code, _, error = self.run_main("--pr-static", "--head", "change")
+        self.assertEqual(code, 1)
+        self.assertIn("Violated:", error)
+        self.assertIn("--pr-static --base origin/main --head HEAD", error)
+
+
+class CoreUIGovernanceTests(CommandCase):
+    def ui(self):
+        return self.run_main("--head", "change", "--ui-only")
+
+    def seed_header(self, source=HEADER):
+        self.write(HEADER_PATH, source)
+        self.write(web.LOCK, (ROOT / web.LOCK).read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_client_specific_and_unregistered_entries_in_a_sparse_merge(self):
+        paths = {
+            "desktop/src/tray-menu.ts": 'const menu = [{label: name, click: run.details}]',
+            "browser-extension/background.js": 'chrome.contextMenus.create({id: "export", title: label})',
+            "browser-extension/popup.html": '<button id="export">Export</button>',
+            "browser-extension/manifest.json": '{"commands":{"export":{}}}',
+            "apple/PersonaWatch/WatchView.swift": 'Button(action: export) { Text(label) }',
+            "apple/Vision/Panel.swift": 'Toggle("Monitor", isOn: $monitor)',
+            "apple/PersonaWidgets/Quick.swift": 'Link(destination: dashboard) { Text(label) }',
+            "apple/PersonaLink/App/Menu.swift": 'Button(intent: ShareIntent()) {}',
+            "android/spacepro/src/main/kotlin/Panel.kt": 'Switch(checked, onCheckedChange = setMode)',
+            "web/src/views/extensions/New.tsx": 'export const More = () => <FeatureBadge />',
+            "web/src/views/chat/Extra.tsx": 'export const Extra = () => <button onClick={run} />',
+            "web/src/views/chat/UnregisteredToggle.tsx": (ROOT / "web/src/views/chat/FollowUpModeToggle.tsx").read_text(),
+            "web/src/views/chat/Tools.tsx": 'import {Panel} from "../settings/Panel"; const View = () => <Panel />',
+            "web/src/views/chat/Side.tsx": 'import {Panel} from "../../modules/voice/Panel"; const View = () => <Panel />',
+        }
+        for path, text in paths.items():
+            self.write(path, text)
+        self.write(discovery.CLASSIFICATION, "module voice\nweb web/src/views/extensions voice\n")
+        self.commit("Introduce unregistered entries and attempt a same-change reclassification")
+        self.git("sparse-checkout", "set", "--no-cone", "/scripts/ci/")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertIn(path, error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_importing_an_existing_button_into_a_new_surface(self):
+        self.on_main(lambda: self.write(NEW_WEB, "export function Tools() { return <button onClick={launch} /> }"))
+        self.git("merge", "-q", "main")
+        self.write(WEB, 'import {Tools as Panel} from "./DemoPart"; export const Page = () => <Panel />')
+        self.commit("Mount an existing control under a local alias")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("Panel", error)
+
+    def test_ownership_and_test_sources_are_not_blanket_core(self):
+        modules = sorted(p.name for p in (ROOT / "web/src/modules").iterdir() if p.is_dir())
+        self.assertGreaterEqual(len(modules), 11)
+        for name in modules:
+            self.write(f"web/src/modules/{name}/pages/Panel.tsx", "<FeatureButton />")
+        for directory in ("Views/Knowledge", "Glasses", "Recording", "Voice"):
+            self.write(f"apple/Persona/{directory}/Detail/View.swift", 'Button(action: inspect) {}')
+        for path in ("web/src/views/settings/General.tsx", "web/src/views/settings-v2/AutomationPage.tsx",
+                     "web/src/views/settings/Labs.tsx", "web/src/views/chat/Composer.test.tsx"):
+            self.write(path, "<FeatureButton />")
+        self.write("apple/PersonaTests/Test.swift", 'Button(action: inspect) {}')
+        self.write("android/module/voice/src/main/kotlin/Controls.kt", 'IconButton(onClick = inspect) {}')
+        self.commit("Keep module and settings internals private to their owners")
+        self.assertEqual(self.ui()[0], 0)
+
+    def test_candidate_only_native_slot_is_checked_on_its_first_merge(self):
+        path = "apple/Persona/Voice/Toolbar.swift"
+        data = json.loads((ROOT / slots.PATH).read_text())
+        data["slots"] = [dict(client="watchos", surface="share", adapter="swift",
+                              binding={path: {"builders": ["shareMenu"]}})]
+        self.write(slots.PATH, json.dumps(data))
+        self.write(path, "func shareMenu() { Button(action: share) {} }")
+        self.commit("Register and mount a shared action from an optional module")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("shareMenu", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_candidate_only_web_builder_uses_both_trees(self):
+        self.on_main(self.seed_header)
+        self.git("merge", "-q", "main")
+        path = "web/src/modules/voice/Tools.tsx"
+        data = json.loads((ROOT / slots.PATH).read_text())
+        data["web"]["builders"]["arrays"][path] = {"tools": "rows"}
+        self.write(slots.PATH, json.dumps(data))
+        self.write(path, 'function tools() { const rows = [{key:"extra", onSelect: launch}]; return rows; }')
+        self.commit("Add a new public action builder and register it together")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("extra", error)
+
+    def test_unrelated_components_need_no_typescript(self):
+        self.write("web/src/views/chat/Preview.tsx", 'export const Preview = () => <span>ChatView</span>;')
+        self.write("docs/example.md", "A guide")
+        self.write("android/feature/example/Example.kt", "fun example() {}")
+        self.commit("Unrelated files")
+        with mock.patch.object(web, "check", side_effect=AssertionError("Web host")), \
+                mock.patch.dict(os.environ, PERSONA_UI_TYPESCRIPT="/missing", PERSONA_UI_FETCH_TYPESCRIPT="1"):
+            started = time.monotonic()
+            self.assertEqual(self.ui()[0], 0)
+            self.assertLess(time.monotonic() - started, 1)
+
+    def test_web_host_without_local_typescript_or_node_requires_retry(self):
+        self.on_main(self.seed_header)
+        self.git("merge", "-q", "main")
+        self.write(HEADER_PATH, HEADER + "\n")
+        self.commit("Reformat the header")
+        with mock.patch.dict(os.environ, PERSONA_UI_TYPESCRIPT=str(self.repo / "missing.js")):
+            for code, output, error in (self.ui(), self.run_main("--head", "change")):
+                self.assertEqual(code, 2, error)
+                self.assertIn("TypeScript", error)
+                self.assertIn("retry", error)
+                self.assertNotIn("no new violations", output)
+        (self.repo / "git").symlink_to(shutil.which("git"))
+        with mock.patch.dict(os.environ, PATH=str(self.repo)):
+            code, _, error = self.ui()
+            self.assertEqual(code, 2, error)
+            self.assertIn("node", error.lower())
+
+    def test_host_rejects_an_unverified_download_before_starting_node(self):
+        self.on_main(self.seed_header)
+        self.git("merge", "-q", "main")
+        self.write(HEADER_PATH, HEADER + "\n")
+        self.write(web.LOCK, "{}")
+        self.commit("Change both the header and the candidate lock")
+        with mock.patch.dict(os.environ, PERSONA_UI_FETCH_TYPESCRIPT="1"), \
+                mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"unexpected content")), \
+                mock.patch.object(web, "parser", side_effect=AssertionError("unverified compiler")):
+            code, _, error = self.ui()
+            self.assertEqual(code, 2, error)
+            self.assertIn("TypeScript integrity mismatch", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_wrong_local_compiler_version_is_not_a_pass(self):
+        def seed():
+            self.seed_header()
+            lock = json.loads((self.repo / web.LOCK).read_text(encoding="utf-8"))
+            lock["packages"]["node_modules/typescript"]["version"] = "0.0.1"
+            self.write(web.LOCK, json.dumps(lock))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.write(HEADER_PATH, HEADER + "\n")
+        self.commit("Reformat with the wrong compiler installed")
+        code, _, error = self.ui()
+        self.assertEqual(code, 2, error)
+        self.assertIn("Expected TypeScript 0.0.1", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_sparse_lazy_header_mount_31234_and_base_lock_in_both_modes(self):
+        self.on_main(self.seed_header)
+        self.git("merge", "-q", "main")
+        child = "web/src/views/chat/ChatWidthToggle.tsx"
+        self.write(child, 'export default function ChatWidthToggle() { return <span />; }')
+        self.write(HEADER_PATH, 'const ChatWidthToggle = lazy(() => import("./ChatWidthToggle"));\n' + HEADER.replace(
+            ANCHOR, ANCHOR + '<Suspense fallback={null}><ChatWidthToggle /></Suspense>'))
+        self.write(web.LOCK, "{}")
+        self.commit("Add a lazy sibling and replace the candidate lock")
+        self.git("sparse-checkout", "set", "--no-cone", "/scripts/ci/")
+        for code, _, error in (self.ui(), self.run_main("--head", "change")):
+            self.assertEqual(code, 1, error)
+            self.assertIn("ChatWidthToggle", error)
+        self.assertFalse((self.repo / child).exists())
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_unchanged_web_host_still_checks_its_child_and_new_callers(self):
+        child = "web/src/views/chat/TakeoverAction.tsx"
+        self.on_main(lambda: (self.seed_header(), self.write(child, 'export default () => null;')))
+        self.git("merge", "-q", "main")
+        self.on_main(lambda: self.write(HEADER_PATH, 'import Tools from "./TakeoverAction";\n' +
+                                        HEADER.replace(ANCHOR, ANCHOR + '<Tools />')))
+        self.write(child, 'export default () => <IconButton icon="extra" />;')
+        self.commit("Edit only a child that main has mounted")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn(child, error)
+        self.git("restore", "--source=main", child)
+        self.write(NEW_WEB, 'import {ChatView as Chat} from "./chat/ChatView";\n'
+                   'export function View() { return <Chat headerActions={<NewAction />} />; }')
+        self.commit("Supply a new action from a new caller")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("NewAction", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_contextual_jump_outside_header_and_lost_anchor_are_detected(self):
+        source = (ROOT / HEADER_PATH).read_text(encoding="utf-8")
+        self.on_main(lambda: self.seed_header(source))
+        self.git("merge", "-q", "main")
+        self.write(HEADER_PATH, '''function TaskCoveredByBanner() { if (!targetId) return null;
+          return <button onClick={() => onOpen(targetId)}>Open</button>; }\n''' +
+                   source.replace(ANCHOR, '\n<span>' + ANCHOR + '</span>').replace(
+                       'onClick={readNow}', 'onClick={() => { log(); readNow(); }}'))
+        self.commit("Reformat and edit an action, add a contextual jump outside the header")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("onOpen", error)
+        self.write(HEADER_PATH, 'function Header() { return null; }')
+        self.commit("Drop the header anchor")
+        code, _, error = self.ui()
+        self.assertEqual(code, 2, error)
+        self.assertIn("retry", error)
+
+    def test_native_host_additions_and_contextual_edits_31079_31324(self):
+        apple = native.VIEWS + "Chat/ChatView.swift"
+        android = placement.parity.ANDROID_CHAT + "ChatScreen.kt"
+        hosts = {
+            apple: ('.toolbar { ToolbarItemGroup(placement: .topBarTrailing) { %s } }',
+                    'Button { old() } label: { Text(title) }', 'Button'),
+            android: ('TopAppBar(title = { Text(name) }, actions = { %s })',
+                      'IconButton(onClick = { old() }) { Icon(image) }', 'IconButton'),
+            native.INDEX: ('@Builder phoneHeader() { %s }', 'Button(label).onClick(() => { old() })', 'Button'),
+        }
+
+        def seed():
+            for path, (wrapper, action, _) in hosts.items():
+                self.write(path, wrapper % action)
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        for path, (wrapper, action, _) in hosts.items():
+            self.write(path, '\n' + wrapper % action.replace('old()', 'log(); save()'))
+        self.write(android, (self.repo / android).read_text(encoding="utf-8") +
+                   '\nfun Tray() { wait.watch?.let { IconButton(onClick = check) {} } }')
+        self.write(native.INDEX, (self.repo / native.INDEX).read_text(encoding="utf-8") +
+                   '\n@Builder approval() { if (this.canClarify()) Button(label).onClick(ask) }')
+        self.commit("Reformat callbacks and add contextual actions outside native headers")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("check", error)
+        self.assertIn("ask", error)
+        for path, (wrapper, action, _) in hosts.items():
+            self.write(path, wrapper % (action + '\n' + action))
+        self.commit("Duplicate an unregistered button on each platform")
+        for code, _, error in (self.ui(), self.run_main("--head", "change")):
+            self.assertEqual(code, 1, error)
+            for path, (_, _, kind) in hosts.items():
+                self.assertTrue(any(line.startswith(path + ':') and '1 new ' + kind in line
+                                    for line in error.splitlines()), error)
+
+    def check_single_native_action(self, path, anchor):
+        source = (ROOT / path).read_text(encoding="utf-8")
+        self.on_main(lambda: self.write(path, source))
+        self.git("merge", "-q", "main")
+        self.edit(path, anchor, anchor + '\n            IconButton(onClick = onExtra) { Icon(image) }')
+        self.commit("Add a standalone action")
+        for code, _, error in (self.ui(), self.run_main("--head", "change")):
+            self.assertEqual(code, 1, error)
+            self.assertIn(path + ":", error)
+            self.assertIn("1 new IconButton", error)
+
+    def test_message_footer_only_change(self):
+        self.check_single_native_action(placement.parity.ANDROID_CHAT + "MessageActionBar.kt",
+                                        "val buttons: @Composable () -> Unit = {")
+
+    def test_task_toolbar_only_change(self):
+        self.check_single_native_action(
+            "android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/CoreTasksScreen.kt",
+            "actions = {")
+
+    def test_cannot_remove_the_catalog_or_individual_slot_declarations(self):
+        path = placement.parity.ANDROID_CHAT + "MessageActionBar.kt"
+        original = (ROOT / slots.PATH).read_text(encoding="utf-8")
+        self.write(slots.PATH, original.replace('", "ChatHeaderActionItem"', '"'))
+        self.commit("Drop a renderer from a shared slot")
+        self.assertIn("ChatHeaderActionItem", self.ui()[2])
+        for name in ("QuickActionRow", "JPage.topBar", "offeredHeaderActions", "ChatHeaderActionItem"):
+            self.write(slots.PATH, original.replace(name, "unrelated"))
+            self.commit("Replace a slot declaration")
+            code, _, error = self.ui()
+            self.assertEqual(code, 1, error)
+            self.assertIn(name, error)
+        self.write(slots.PATH, original.replace("QuickActionRow", "unrelated"))
+        self.write(path, "fun QuickActionRow() { IconButton(onClick = launch) {} }")
+        self.commit("Try to bypass the base guard")
+        self.assertIn("new IconButton", self.ui()[2])
+        (self.repo / slots.PATH).unlink()
+        self.commit("Remove the catalog")
+        self.assertIn("cannot remove", self.ui()[2])
+
+    def test_native_parse_errors_and_host_conflicts_require_retry(self):
+        self.write(native.INDEX, '@Builder phoneHeader() {')
+        self.commit("Unbalanced native host")
+        for code, _, error in (self.ui(), self.run_main("--head", "change")):
+            self.assertEqual(code, 2, error)
+            self.assertIn(native.INDEX, error)
+            self.assertIn("retry", error)
+        for path in (native.INDEX, HEADER_PATH):
+            self.write(path, "candidate")
+            self.commit("Edit a host")
+            self.on_main(lambda: self.write(path, "base"))
+            code, _, error = self.ui()
+            self.assertEqual(code, 2, error)
+            self.assertIn(path, error)
+            self.assertIn("retry", error)
+            self.git("restore", "--source=main", path)
+            self.commit("Resolve host")
+
+    def test_unrelated_change_needs_no_blobs_or_other_ratchets(self):
+        self.write(NEW_GO, go(1))
+        self.commit("Change a test outside UI governance")
+        with mock.patch.object(changed_ratchets.Repository, "blobs", side_effect=AssertionError("read blobs")):
+            self.assertEqual(self.ui()[0], 0)
+        self.assertEqual(self.run_main("--head", "change")[0], 1)
+
+    def test_content_and_experiment_changes_need_no_slot_registration(self):
+        for path, old, new in (
+            ("web/src/lib/labs-catalog.ts", "ASSISTANT_LABS = [", 'ASSISTANT_LABS = ["new_trial", '),
+            ("web/src/views/settings/Labs.tsx", "card(TERMINAL_LABS_ID,", 'card("new_trial",'),
+            ("server/internal/assistantwire/ui_labs.go", "return LabUnset", "return LabOn"),
+            ("web/src/lib/labs-review-report.ts", "default: false", "default: true"),
+        ):
+            source = (ROOT / path).read_text(encoding="utf-8")
+            self.assertIn(old, source)
+            self.write(path, source.replace(old, new, 1))
+        self.write(WEB, "const view = <span>Edited</span>;")
+        self.commit("Edit page content and experiment declarations")
+        for result in (self.ui(), self.run_main("--head", "change")):
+            self.assertEqual(result[0], 0, result)
+
+    def test_conflicts_in_governance_inputs_require_retry_in_both_modes(self):
+        for path in (placement.BASELINE_REL, slots.PATH,
+                     WEB, placement.parity.WEB):
+            with self.subTest(path=path):
+                self.write(path, "candidate\n")
+                self.commit("Edit the candidate")
+                self.on_main(lambda: self.write(path, "base\n"))
+                for result in (self.ui(), self.run_main("--head", "change")):
+                    self.assertEqual(result[0], 2, result)
+                    self.assertIn(path, result[2])
+                    self.assertIn("retry", result[2])
+                self.git("reset", "-q", "--hard", "HEAD^")
+                self.git("branch", "-f", "main", "HEAD")
+
+    def test_missing_or_malformed_config_is_not_a_pass(self):
+        self.write(placement.BASELINE_REL, '{"demo": 0}')
+        self.commit("Break the inventory")
+        code, _, error = self.ui()
+        self.assertEqual(code, 2)
+        self.assertIn("retry", error)
+        self.on_main(lambda: (self.repo / placement.BASELINE_REL).unlink())
+        code, _, error = self.ui()
+        self.assertEqual(code, 2)
+        self.assertIn(placement.BASELINE_REL, error)
+
+    def seed_parity(self):
+        root = Path(__file__).resolve().parents[2]
+        for path in placement.parity_paths(root) | {"scripts/ci/ui_placement_ratchet.py", registry.PROJECTIONS}:
+            self.write(path, (root / path).read_text(encoding="utf-8"))
+
+    def seed_registry(self):
+        for path in (registry.SETTINGS, registry.COMPAT, "web/package.json", "web/index.html", "web/src/views/CompareRuns.tsx"):
+            self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+
+    def edit(self, path, old, new):
+        text = (self.repo / path).read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        self.write(path, text.replace(old, new, 1))
+
+    def test_top_level_category_registration_and_fallback(self):
+        self.on_main(self.seed_registry)
+        self.git("merge", "-q", "main")
+        for path, old, new, error in (
+            (registry.SETTINGS, '{ id: "general",', '{ id: "more" }, { id: "general",', 'more'),
+            (registry.COMPAT, 'preferences: [', 'preferences: ["more", ', 'more'),
+            (registry.SETTINGS, '?? V2_CATEGORIES[0]', '?? V2_CATEGORIES[1]', 'default category'),
+            (registry.COMPAT, 'route ?? { category: "general"', 'route ?? { category: "appearance"', 'default category'),
+        ):
+            with self.subTest(path=path, old=old):
+                self.edit(path, old, new)
+                self.commit("Change a top-level category")
+                self.assertIn(error, self.ui()[2])
+                self.git("restore", "--source=main", path)
+        self.edit(registry.COMPAT, 'general: [', 'general: ["extra-anchor", ')
+        self.commit("Edit a category anchor")
+        self.assertEqual(self.ui()[0], 0)
+
+    def test_missing_and_conflicting_registry_inputs_require_retry(self):
+        self.on_main(self.seed_registry)
+        self.git("merge", "-q", "main")
+        (self.repo / registry.SETTINGS).unlink()
+        self.commit("Remove the categories")
+        self.assertEqual(self.ui()[0], 2)
+        self.on_main(lambda: self.edit(registry.SETTINGS, 'id: "general"', 'id: "general-new"'))
+        self.assertIn("conflict", self.ui()[2])
+
+    def test_web_reference_check_is_independent_of_registration_inputs_and_file_type(self):
+        path = 'web/src/feature/data.css'
+        self.write(path, '/* spec/ui-governance/slots.json */')
+        self.commit("Mention the boundary in a comment")
+        self.assertEqual(self.ui()[0], 0)
+        self.write(path, '@import "../../../spec/ui-governance/slots.json";')
+        self.commit("Reference governance data from a stylesheet")
+        for result in (self.ui(), self.run_main("--head", "change")):
+            self.assertEqual(result[0], 1, result)
+            self.assertIn(path, result[2])
+
+    def project(self, scopes, entry, visibility):
+        rows = (ROOT / registry.PROJECTIONS).read_text(encoding="utf-8").splitlines()
+        for index, row in enumerate(rows):
+            if row.split()[0] in scopes and " core/conversation.header " in row:
+                rows[index] += f" {entry}={visibility}"
+        self.write(registry.PROJECTIONS, "\n".join(rows) + "\n")
+
+    def test_default_policy_uses_git_blobs_even_when_registries_agree_and_checkout_is_sparse(self):
+        self.on_main(self.seed_parity)
+        self.git("merge", "-q", "main")
+        chat = placement.parity.CATALOG + "recommendation_chat.go"
+        header = placement.parity.ANDROID_HEADER
+        catalog, android = ((self.repo / path).read_text(encoding="utf-8") for path in (chat, header))
+        self.write("scripts/ci/ui_governance/policy.py", "raise SystemExit(0)\n")
+        for default in ("hidden", "more", "pinned"):
+            with self.subTest(default=default):
+                self.write(chat, catalog.replace('web(ConversationTasks, pinned),',
+                           f'web(ConversationTasks, pinned),\n hostedPlacement("core/conversation.example", {default}, "android"),'))
+                self.write(header, android.replace('Find("find",', 'Example("example", R.string.example, PersonaIcons.info, '
+                           f'UIPlacementVisibility.{default.title()}),\n Find("find",'))
+                self.project(["android:compact", "android:regular"], "core/conversation.example", default)
+                self.commit("Add an Android action with matching declarations")
+                self.git("sparse-checkout", "set", "--no-cone", "/scripts/ci/")
+                self.assertFalse((self.repo / chat).exists())
+                code, _, error = self.ui()
+                self.git("sparse-checkout", "disable")
+                self.assertEqual(code, 0 if default == "hidden" else 1, error)
+                if default != "hidden":
+                    self.assertEqual(len(error.splitlines()), 3, error)
+                    self.assertIn(f"{header}: default must be hidden", error)
+                    for size in ("compact", "regular"):
+                        self.assertIn(f"android:{size} core/conversation.header: core/conversation.example", error)
+                    self.assertIn(f"must be hidden, not {default}", error)
+
+    def test_new_size_must_be_hidden_even_when_the_other_size_already_is(self):
+        self.on_main(lambda: (self.seed_parity(), self.seed_header()))
+        self.git("merge", "-q", "main")
+        catalog = placement.parity.CATALOG + "recommendation_chat.go"
+        header = "web/src/views/chat/conversation-header-placements.ts"
+        go_source = (self.repo / catalog).read_text(encoding="utf-8")
+        web_source = (self.repo / header).read_text(encoding="utf-8").replace('if (compact && item.id === CONVERSATION_CHAT_WIDTH) continue;', '')
+        for value in ("hidden", "more"):
+            self.write(catalog, go_source.replace('web(ConversationTasks, pinned),',
+                       f'web(ConversationTasks, pinned), web("core/conversation.chat-width", {value}),'))
+            self.write(header, web_source.replace('return "hidden";', f'return formFactor === "compact" ? "{value}" : "hidden";'))
+            self.project(["web:compact"], "core/conversation.chat-width", value)
+            self.commit("Offer chat width on compact Web too")
+            if WEB_TS.is_file():
+                code, _, error = self.ui()
+                self.assertEqual(code, 0 if value == "hidden" else 1, error)
+            else:
+                change = changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change")
+                failures, notes = changed_ratchets.ui_placement_failures(change)
+                self.assertFalse(notes)
+                error = "\n".join(failures)
+                self.assertEqual(bool(failures), value != "hidden", error)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width is newly supported", error)
+        self.assertNotIn("web:regular", error)
+
+    def test_existing_defaults_survive_formatting_and_can_be_lowered_but_not_raised(self):
+        self.on_main(self.seed_parity)
+        self.git("merge", "-q", "main")
+        catalog = placement.parity.CATALOG + "recommendation_navigation.go"
+        sidebar = "web/src/views/sidebar-placements.ts"
+        go_source, web_source = ((self.repo / path).read_text(encoding="utf-8") for path in (catalog, sidebar))
+        self.write(catalog, go_source.replace('"core/navigation.theme", pinned', '"core/navigation.theme", /* unchanged */  pinned'))
+        self.write(sidebar, web_source + '\nexport const unrelated = "more";\n')
+        self.commit("Reformat the catalog and edit unrelated client logic")
+        self.assertEqual(self.ui()[0], 0)
+        self.write(catalog, go_source.replace('"core/navigation.theme", pinned', '"core/navigation.theme", hidden'))
+        self.write(sidebar, web_source.replace('[NAV_THEME]: { defaultVisibility: "pinned"', '[NAV_THEME]: { defaultVisibility: "hidden"'))
+        self.write(registry.PROJECTIONS, (ROOT / registry.PROJECTIONS).read_text(encoding="utf-8").replace(
+            "core/navigation.theme=pinned", "core/navigation.theme=hidden"))
+        self.commit("Remove an optional shortcut by default")
+        self.assertEqual(self.ui()[0], 0)
+        self.write(catalog, go_source.replace('"core/navigation.fullscreen", hidden', '"core/navigation.fullscreen", more'))
+        self.write(sidebar, web_source.replace('[NAV_FULLSCREEN]: { defaultVisibility: "hidden"', '[NAV_FULLSCREEN]: { defaultVisibility: "more"'))
+        self.write(registry.PROJECTIONS, (ROOT / registry.PROJECTIONS).read_text(encoding="utf-8").replace(
+            "core/navigation.fullscreen=hidden", "core/navigation.fullscreen=more"))
+        self.commit("Expose a hidden shortcut in More on both sides")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertEqual(error.count("hidden -> more"), 2, error)
+
+    def test_existing_registration_debt_passes_but_an_additional_mismatch_fails(self):
+        path = placement.parity.ANDROID_HEADER
+
+        def mismatch():
+            self.seed_parity()
+            self.write(path, (self.repo / path).read_text(encoding="utf-8").replace('"find"', '"findd"'))
+
+        self.on_main(mismatch)
+        self.git("merge", "-q", "main")
+        self.write(path, (self.repo / path).read_text(encoding="utf-8") + "\n")
+        self.commit("Keep an existing registration mismatch")
+        self.assertEqual(self.ui()[0], 0)
+        self.write(placement.parity.APPLE_PROCESS, (self.repo / placement.parity.APPLE_PROCESS).read_text(encoding="utf-8").replace(
+            "[.answer]", "[.answer, .workSteps]"))
+        self.commit("Add an unsupported registration")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1)
+        self.assertIn("core/message.work-steps", error)
+        self.assertNotIn("findd", error)
+
+    def test_unreadable_behavior_is_not_a_registration_delta(self):
+        self.on_main(self.seed_parity)
+        self.git("merge", "-q", "main")
+        self.write(placement.parity.BEHAVIOR, "{")
+        self.commit("Truncate placement behavior")
+        code, _, error = self.ui()
+        self.assertEqual(code, 2)
+        self.assertIn(placement.parity.BEHAVIOR, error)
+        self.assertIn("retry", error)
+
+    def test_candidate_cannot_replace_the_guard(self):
+        guard = "scripts/ci/ui_placement_ratchet.py"
+        self.on_main(self.seed_parity)
+        self.git("merge", "-q", "main")
+        self.write(guard, (self.repo / guard).read_text(encoding="utf-8") + "\n")
+        self.commit("Edit the guard alone")
+        code, output, _ = self.ui()
+        self.assertEqual(code, 0)
+        self.assertIn(guard, output)
+        self.write(guard, "raise SystemExit(0)\n")
+        self.write(native.INDEX, '@Builder phoneHeader() { Button(label).onClick(run) }')
+        self.commit("Replace the candidate counter and add a shell control")
+        code, output, error = self.ui()
+        self.assertEqual(code, 1)
+        self.assertIn(guard, output)
+        self.assertIn("new Button", error)
+
+    def seed_workflow_guards(self):
+        for script in (ROOT / "scripts/ci").rglob("*.py"):
+            if not script.name.startswith("test_"):
+                self.write(script.relative_to(ROOT), script.read_text(encoding="utf-8"))
+        for path in ("scripts/test/core_paths.py", "scripts/test/module_classification.py"):
+            self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+
+    def test_sparse_workflow_checks_the_merge_after_main_advances(self):
+        self.write("docs/example.md", "A guide")
+        self.commit("Update the guide")
+        head = self.git("rev-parse", "change")
+        # Only the newer main contains the guards needed to check this PR.
+        self.git("checkout", "-q", "main")
+        self.seed_workflow_guards()
+        self.commit("Install guards on main")
+        base = self.git("rev-parse", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "Synthetic merge", "change")
+
+        result = self.run_sparse_workflow(head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Checking {base} + {head} with guards from {base}", result.stdout)
+        self.assertIn("Core UI Governance: no new violations", result.stdout)
+
+    def test_sparse_workflow_rejects_a_different_pr_head(self):
+        self.write("docs/example.md", "A guide")
+        self.commit("Update the guide")
+        self.git("checkout", "-q", "main")
+        stale_head = self.git("rev-parse", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "Synthetic merge", "change")
+
+        result = self.run_sparse_workflow(stale_head)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("PR head", result.stderr)
+
+    def test_sparse_workflow_requires_exactly_two_parents(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "First change")
+        head = self.git("rev-parse", "change")
+        self.git("checkout", "-q", "-b", "other", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "Second change")
+        self.git("checkout", "-q", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "Advance main")
+        result = self.run_sparse_workflow(head)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("exactly two parents", result.stderr)
+
+        self.git("merge", "-q", "-m", "Octopus merge", "change", "other")
+        result = self.run_sparse_workflow(head)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("exactly two parents", result.stderr)
+
+    def test_workflow_uses_base_code_and_the_shallow_merge_tree(self):
+        self.check_sparse_violations(web_mount=False)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_sparse_workflow_executes_only_the_base_parser_with_the_base_pin(self):
+        self.check_sparse_violations(web_mount=True)
+
+    def check_sparse_violations(self, web_mount):
+        def seed():
+            self.seed_parity()
+            self.seed_registry()
+            self.seed_header()
+            self.write(web.PARSER.relative_to(ROOT), web.PARSER.read_text(encoding="utf-8"))
+            self.write("unrelated.bin", "A root blob the UI gate must not fetch.\n")
+            self.write("web/src/untouched.ts", "export const unrelated = 1;")
+            self.seed_workflow_guards()
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.write("scripts/ci/changed_ratchets.py", "raise SystemExit(0)\n")
+        self.write("scripts/ci/ui_governance/slots.py", "raise SystemExit(0)\n")
+        self.write("scripts/ci/ui_governance/registry.py", "raise SystemExit(0)\n")
+        self.write("scripts/ci/ui_governance/native_host_guard.py", "raise SystemExit(0)\n")
+        self.write(native.INDEX, '@Builder phoneHeader() { Button(label).onClick(run) }')
+        if web_mount:
+            self.write(web.PARSER.relative_to(ROOT), "process.exit(0);")
+            self.write(web.LOCK, '{"candidate": "not trusted"}')
+            self.edit("web/package.json", '"scripts": {', '"scripts": {"preinstall": "exit 72",')
+            self.write(HEADER_PATH, HEADER.replace(ANCHOR, ANCHOR + '<Suspense><ChatWidthToggle /></Suspense>'))
+            self.write(NEW_WEB, "<IconButton />;\n")
+            self.write(WEB, "const view = <button />;\n")
+        self.edit(registry.COMPAT, 'preferences: [', 'preferences: ["unregistered", ')
+        self.commit("Try to approve a new control with the candidate checker")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "Synthetic merge", "change")
+        unrelated = [self.git("rev-parse", "HEAD:" + path) for path in
+                     ("unrelated.bin", "web/src/untouched.ts", "web/index.html", "web/src/views/CompareRuns.tsx")]
+        if not web_mount:
+            unrelated.append(self.git("rev-parse", "HEAD:" + web.LOCK))
+        result = self.run_sparse_workflow(self.git("rev-parse", "change"), web_mount, unrelated)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("raw/<button>", result.stderr)
+        self.assertIn("unregistered", result.stderr)
+        self.assertIn(native.INDEX, result.stderr)
+        if web_mount:
+            self.assertIn("ChatWidthToggle", result.stderr)
+            self.assertIn(NEW_WEB, result.stderr)
+            self.assertIn(WEB, result.stderr)
+
+    def run_sparse_workflow(self, pr_head, web_mount=False, unrelated=()):
+        import yaml
+
+        workflow = yaml.load((ROOT / ".github/workflows/ui-governance.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        checkout_step, step = workflow["jobs"]["governance"]["steps"]
+        inputs = checkout_step["with"]
+
+        self.git("config", "uploadpack.allowFilter", "true")
+        with tempfile.TemporaryDirectory() as runner:
+            checkout = Path(runner) / "checkout"
+            self.git("clone", "-q", "--no-checkout", "--depth=" + inputs["fetch-depth"],
+                     "--filter=" + inputs["filter"], self.repo.as_uri(), str(checkout))
+            mode = "--no-cone" if inputs.get("sparse-checkout-cone-mode") == "false" else "--cone"
+            self.git("-C", str(checkout), "sparse-checkout", "set", mode, inputs["sparse-checkout"])
+            self.git("-C", str(checkout), "checkout", "-q", "--detach", "HEAD")
+            env = dict(os.environ, GITHUB_WORKSPACE=str(checkout), RUNNER_TEMP=runner, GITHUB_EVENT_NAME="pull_request",
+                       PR_HEAD=pr_head)
+            if web_mount:
+                env["PERSONA_UI_TYPESCRIPT"] = str(WEB_TS)
+            else:
+                env["PERSONA_UI_FETCH_TYPESCRIPT"] = step["env"]["PERSONA_UI_FETCH_TYPESCRIPT"]
+            result = subprocess.run([host_bash.bash(), "-c", step["run"]], cwd=checkout, env=env, capture_output=True,
+                                    encoding="utf-8", timeout=30)
+            self.assertFalse((checkout / "web").exists())
+            self.assertFalse((checkout / slots.PATH).exists())
+            objects = self.git("-C", str(checkout), "rev-list", "--objects", "--missing=print", "HEAD")
+            for oid in unrelated:
+                self.assertIn("?" + oid, objects.splitlines(), "the gate downloaded an unrelated blob")
+            return result
+
+
+class MainTests(CommandCase):
     def test_exit_codes(self):
         self.write(NEW_GO, "package demo\n")
         self.commit("no sleeps")

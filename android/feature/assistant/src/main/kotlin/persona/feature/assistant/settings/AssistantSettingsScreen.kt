@@ -41,6 +41,7 @@ import persona.feature.assistant.R
 import persona.feature.assistant.assistantAttempt
 import persona.feature.assistant.conversationTime
 import persona.feature.assistant.proactive.AssistantProactiveScreen
+import persona.feature.assistant.watches.AssistantWatchesScreen
 import kotlinx.coroutines.launch
 
 /** Debug builds open one part of the page directly for captures (`debug.assistantSettings`); release never sets it. */
@@ -51,8 +52,8 @@ object AssistantSettingsPreview {
 internal enum class AssistantSettingsStart { Home, Repositories, Skills }
 
 private enum class SettingsPart {
-    Home, Notes, Memory, MemoryFile, MemoryDreamHistory, MemoryDreamRun, Places, PlaceEditor, Proactive, Skills, Prompts,
-    TaskTrust, DirectionNotes, DirectionNotesEditor, Repositories, RepositoryEditor,
+    Home, Notes, Memory, MemoryFile, MemoryDreamHistory, MemoryDreamRun, Places, PlaceEditor, Proactive, Watches, Skills, Prompts,
+    TaskTrust, DirectionNotes, DirectionNotesEditor, Repositories, RepositoryEditor, AutoCompact,
 }
 private enum class SettingsSheet { Machine, Zone }
 
@@ -108,6 +109,10 @@ private fun AssistantSettingsDetails(
             recentTaskChatsChanged = { conversations?.recentTaskChatsUpdater() ?: { _ -> } }) { moved() }
     }
     val state by controller.state.collectAsStateWithLifecycle()
+    val capabilitiesController = remember(management, owner) {
+        SkillsCapabilitiesController(management.skillsCapabilitiesApi(), owner)
+    }
+    val capabilitiesState by capabilitiesController.state.collectAsStateWithLifecycle()
     val dreamModel = remember(management) { MemoryDreamFeedbackModel(management) }
     val dreamFeedback by dreamModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -125,11 +130,13 @@ private fun AssistantSettingsDetails(
         "places", "places-empty", "places-delete", "place" -> SettingsPart.Places
         "new-place" -> SettingsPart.PlaceEditor
         "proactive" -> SettingsPart.Proactive
+        "watches" -> SettingsPart.Watches
         "skills" -> SettingsPart.Skills
         "prompts" -> SettingsPart.Prompts
         "task-trust" -> SettingsPart.TaskTrust
         "direction-notes" -> SettingsPart.DirectionNotes
         "repositories" -> SettingsPart.Repositories
+        "auto-compact" -> SettingsPart.AutoCompact
         else -> rootPart
     }) }
     var memoryName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -156,7 +163,10 @@ private fun AssistantSettingsDetails(
     }
     // Read each time the page opens, like iOS: a skill put on the machine shows up without a refresh.
     LaunchedEffect(part == SettingsPart.Skills) {
-        if (part == SettingsPart.Skills) controller.loadSkills()
+        if (part == SettingsPart.Skills) {
+            launch { controller.loadSkills() }
+            launch { capabilitiesController.loadAll() }
+        }
     }
     LaunchedEffect(part == SettingsPart.Memory) {
         if (part == SettingsPart.Memory) {
@@ -198,6 +208,11 @@ private fun AssistantSettingsDetails(
         val style = if (notice.error) FeedbackStyle.Error else FeedbackStyle.Info
         if (feedback?.notice(notice.text.resolve(resources), style) == true) controller.clearNotice()
     }
+    LaunchedEffect(capabilitiesState.notice) {
+        val notice = capabilitiesState.notice ?: return@LaunchedEffect
+        val style = if (notice.error) FeedbackStyle.Error else FeedbackStyle.Info
+        if (feedback?.notice(notice.text.resolve(resources), style) == true) capabilitiesController.clearNotice()
+    }
     BackHandler(part != rootPart || inPlace) {
         when (part) {
             rootPart -> onBack()
@@ -211,6 +226,7 @@ private fun AssistantSettingsDetails(
     }
     // With the shell's notice the page draws none of its own (not even for the frame before it is handed over).
     val shown = if (feedback == null) state else state.copy(notice = null)
+    val shownCapabilities = if (feedback == null) capabilitiesState else capabilitiesState.copy(notice = null)
     val machine = machines.firstOrNull { it.id == state.config?.machineId }
     val machineName = machine?.displayName ?: state.config?.machineId?.takeIf { it.isNotBlank() } ?: stringResource(R.string.assistant_settings_machine_unknown)
     fun refresh() {
@@ -241,6 +257,9 @@ private fun AssistantSettingsDetails(
         onReadonlyMode = { mode -> scope.launch { val _ = controller.setReadonlyMode(mode) } },
         onStartRequestedTasks = { on -> scope.launch { val _ = controller.setStartRequestedTasks(on) } },
         onDeliveryGate = { gate -> scope.launch { val _ = controller.setDeliveryGate(gate) } },
+        onAcceptLandingGuard = { guard, on ->
+            scope.launch { val _ = controller.setAcceptLandingGuard(guard, on, expectedOwner = owner) }
+        },
         onWorkspacePreference = { pref -> scope.launch { val _ = controller.setTaskWorkspacePreference(pref) } },
         onTaskLessons = { on -> scope.launch { val _ = controller.setTaskLessons(on, expectedOwner = owner) } },
         onAgentTasks = { on -> scope.launch { val _ = controller.setAgentTasks(on) } },
@@ -328,12 +347,33 @@ private fun AssistantSettingsDetails(
             onSave = { place -> controller.savePlace(place) },
             onDelete = { place -> controller.deletePlace(place) },
         )
-        SettingsPart.Skills -> SkillsPart(shown.skills, machineName,
+        SettingsPart.Skills -> SkillsPart(
+            skillsState = shown.skills,
+            capState = shownCapabilities,
+            machineName = machineName,
             onBack = { if (rootPart == SettingsPart.Skills) onBack() else part = SettingsPart.Home },
-            onRefresh = { scope.launch { controller.loadSkills() } })
+            onRefresh = {
+                scope.launch {
+                    launch { controller.loadSkills() }
+                    launch { capabilitiesController.loadAll() }
+                }
+            },
+            onWindowChange = { window -> scope.launch { capabilitiesController.selectWindow(window) } },
+            onSceneChange = { scene -> scope.launch { capabilitiesController.selectScene(scene) } },
+            onToolSurfaceChange = { mode -> scope.launch { capabilitiesController.setToolSurfaceMode(mode) } },
+            onToolPinChange = { entry, mode -> scope.launch { capabilitiesController.setToolPin(entry, mode) } },
+            onToolVisibilityToggle = { name, on -> scope.launch { capabilitiesController.toggleToolVisibility(name, on) } },
+            onResetAllPins = { scope.launch { capabilitiesController.resetAllPins() } },
+            onSaveMcpServer = { update, clearPin -> capabilitiesController.saveMcpServer(update, clearPin) },
+            onRetryUsage = { scope.launch { capabilitiesController.loadUsage() } },
+            onRetrySurface = { scope.launch { capabilitiesController.loadToolSurface() } },
+            onRetryMcp = { scope.launch { capabilitiesController.loadMcpServers() } },
+        )
         // Keeps its own sub-pages and back; back on its first page returns here (the handler above).
         SettingsPart.Proactive -> AssistantProactiveScreen(onBack = { part = SettingsPart.Home }, onOpenConversation = onOpenConversation,
-            onModelConfiguration = onModelConfiguration?.let { open -> { purpose -> open(purpose, owner) } }, management = management, machines = machines)
+            onModelConfiguration = onModelConfiguration?.let { open -> { purpose -> open(purpose, owner) } }, management = management, machines = machines,
+            owner = owner)
+        SettingsPart.Watches -> AssistantWatchesScreen(onBack = { part = SettingsPart.Home }, management = management, owner = owner)
         SettingsPart.TaskTrust -> TaskTrustPart(
             state = shown,
             machines = machines,
@@ -377,6 +417,12 @@ private fun AssistantSettingsDetails(
             onSave = { id, input -> controller.saveRepository(id, input) },
             onDelete = { repo -> controller.deleteRepository(repo) },
         )
+        SettingsPart.AutoCompact -> AutoCompactPart(
+            config = shown.config,
+            owner = owner,
+            onBack = { part = SettingsPart.Home },
+            onSave = { patch -> controller.saveAutoCompact(patch, owner) },
+        )
     }
     when (sheet) {
         SettingsSheet.Machine -> MachineSheet(machines, state.config?.machineId, onDismiss = { sheet = null }) {
@@ -411,8 +457,8 @@ internal fun dashboardsShown(features: Set<String>, owner: String, defaultManage
     AssistantPagesFeature in features && owner == (defaultManager ?: persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER)
 
 @Composable
-internal fun Caption(text: String) {
-    Text(text, Modifier.padding(top = Tokens.Space.s, start = Tokens.Space.xs, end = Tokens.Space.xs),
+internal fun Caption(text: String, modifier: Modifier = Modifier) {
+    Text(text, modifier.padding(top = Tokens.Space.s, start = Tokens.Space.xs, end = Tokens.Space.xs),
         style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink3)
 }
 
@@ -555,7 +601,17 @@ private fun SettingsHome(
                 }
                 row
             }
-            rows("proactive", if (standing == null) listOf(proactive) else listOf(proactive, standing))
+            val watches: @Composable () -> Unit = {
+                JRow(
+                    title = stringResource(R.string.assistant_watches_title),
+                    subtitle = stringResource(R.string.assistant_watches_settings_hint),
+                    leadingIcon = PersonaIcons.view,
+                    titleLines = 2,
+                    modifier = Modifier.testTag("assistant-settings-watches"),
+                    onClick = { open(SettingsPart.Watches) },
+                )
+            }
+            rows("proactive", listOfNotNull(proactive, standing, watches))
             item("proactive-caption") { Caption(stringResource(R.string.assistant_settings_proactive_caption)) }
 
             item("data") { JSectionHeader(stringResource(R.string.assistant_settings_data_header)) }
@@ -753,6 +809,10 @@ private fun SettingsHome(
                 busy = state.busy,
                 onToggle = parkWatchAutoApprove,
             )
+            autoCompactEntrySection(
+                config = config,
+                onOpen = { open(SettingsPart.AutoCompact) },
+            )
 
             item("zone") { JSectionHeader(stringResource(R.string.assistant_settings_zone)) }
             val hubZone = config.timezone?.takeIf { it.isNotBlank() }
@@ -939,30 +999,6 @@ private fun MemoryPart(
             }
         }
 
-    }
-}
-
-/** The skills on the assistant's machine, read only (iOS SkillsPage): name, description, built in or the user's. */
-@Composable
-private fun SkillsPart(state: SkillsState, machineName: String, onBack: () -> Unit, onRefresh: () -> Unit) {
-    val skills = state.list?.skills.orEmpty()
-    val machine = state.list?.machine?.takeIf { it.isNotBlank() } ?: machineName
-    JListPage(title = stringResource(R.string.assistant_settings_skills), onBack = onBack, refreshing = state.loading && state.list != null, onRefresh = onRefresh) {
-        if (state.list == null && state.loading) item("loading") { JLoading(text = stringResource(R.string.assistant_settings_loading)) }
-        if (state.empty) item("empty") {
-            if (state.failed) JEmptyState(stringResource(R.string.assistant_settings_skills_failed_title),
-                state.reason ?: stringResource(R.string.assistant_settings_skills_failed_text), icon = PhIcons.PuzzlePiece,
-                action = { JButton(stringResource(R.string.assistant_settings_retry), onRefresh, kind = JButtonKind.Secondary) })
-            else JEmptyState(stringResource(R.string.assistant_settings_skills_empty_title),
-                stringResource(R.string.assistant_settings_skills_empty_text, machine), icon = PhIcons.PuzzlePiece)
-        }
-        itemsIndexed(skills, key = { _, skill -> "skill-${skill.name}" }) { index, skill ->
-            JGroupItem(GroupPosition.of(index, skills.size)) {
-                JRow(skill.name, subtitle = skill.description?.takeIf { it.isNotBlank() }, subtitleLines = 3, leadingIcon = PhIcons.PuzzlePiece,
-                    trailing = { JTag(stringResource(if (skill.builtin) R.string.assistant_settings_skills_builtin else R.string.assistant_settings_skills_user)) })
-            }
-        }
-        if (skills.isNotEmpty()) item("caption") { Caption(stringResource(R.string.assistant_settings_skills_caption, machine)) }
     }
 }
 

@@ -19,7 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/cliport"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/extmgr/githubport"
+	"github.com/nwverse/persona/server/internal/extmgr/mailhost"
 	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
@@ -43,10 +43,7 @@ func (h *Manager) addConnector(c connector.Connector) error {
 	return h.connectors.Add(c)
 }
 
-// replaceConnector registers c by atomically replacing the connector already holding its id. It is the hand-off
-// path for a reserved id whose previous provider is the compiled-in module (the imessage module Remote -> the
-// official package's proc.Conn, #16271 T16271-5 follow-up): the hub-tool shadow check and the registry swap both
-// complete before the incumbent is dropped, so a refused replacement leaves the previous connector serving.
+// Check tool names before switching the registered Messages program atomically.
 func (h *Manager) replaceConnector(c connector.Connector) error {
 	if err := h.checkConnectorTools(c); err != nil {
 		return err
@@ -120,7 +117,15 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	// Snapshot the authenticated call context before any card waits: Apply may run later under the owner-resolution
 	// or durable-replay context, which carries neither (connector_call_origin.go).
 	origin := snapshotConnectorCallOrigin(ctx)
-	if inSpace(h.askerCwd(by)) { // a space conversation's writes: on the phone each time (hubglue.go inSpace)
+	// The pending write must own its inputs across detachment. Neither the
+	// caller's buffer nor the displayed card can change the approved targets.
+	if isMailAction(name) {
+		args = slices.Clone(args)
+	}
+	// A standing send rule never releases files. Ask about this send first,
+	// then confirm the exact files and recipients in the mail connector.
+	files := mailHasAttachments(name, args)
+	if inSpace(h.askerCwd(by)) || files {
 		ctx = connector.ConfirmEach(ctx)
 	}
 	// The ledger of what went out (sent_ledger.go) is told of the write with this ctx: who asked, and the card the user answered.
@@ -166,8 +171,11 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 		ID: "ix_" + randomHex(6), MachineID: by.machine, SessionID: by.session,
 		Kind: proto.IxPermission, ToolName: name, Summary: summary, Format: prep.Format(), ToolInput: prep.Input(),
 		SessionTitle: "Persona", Cwd: h.askerCwd(by),
-		DecisionClass: class, OutwardWrite: class == proto.DecisionOutward, Private: privacyReview,
+		DecisionClass: class, OutwardWrite: class == proto.DecisionOutward, Private: privacyReview || files,
 		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute),
+	}
+	if isMailAction(name) {
+		ix.ToolInput = slices.Clone(ix.ToolInput)
 	}
 	var (
 		followRule connector.UserRule
@@ -180,7 +188,7 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 		yes := true
 		ix.AlwaysLabel = clubFollowAlwaysLabel
 		ix.AlwaysHonored = &yes
-	} else if !workspace {
+	} else if !workspace && !files {
 		ix.AutoAllowOptions = h.autoAllowOptions(ctx, by, name, prep.Input(), privacyReview)
 	}
 	confirmEach := connector.ConfirmsEach(ctx)
@@ -210,7 +218,7 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 			if !r.UserAllowed() && !proto.MaintenanceAllowed(ix, r, time.Now()) && !(!privacyReview && !confirmEach && !inSpace(ix.Cwd) && proto.AutonomousAllowed(ix, r, time.Now())) {
 				return "", fmt.Errorf("%w: owner confirmation is required", approval.ErrNotApplied)
 			}
-			if privacyReview && r.Remembered {
+			if (privacyReview || files) && r.Remembered {
 				return "", fmt.Errorf("%w: outbound privacy review requires a fresh owner decision", approval.ErrNotApplied)
 			}
 			// Restore call context values needed by connector execution and sent-ledger recording.
@@ -798,7 +806,7 @@ func (h *Manager) startConnectors(ctx context.Context) {
 	if h.cfg.Lark.CLI != nil {
 		h.larkCLIRecovery.preferencesUnread.Store(true)
 	}
-	h.registerConnectors()
+	h.registerConfiguredConnectors()
 	h.attachExtensions(ctx) // the plugins' connectors, after the hub's own: those ids are taken
 	h.migrateIMessage(ctx)  // manager.json's imessage.machine into Settings › Extensions › Messages, once (imessage_extension.go)
 	h.applyIMessage()       // Messages on the Mac picked there, else manager.json's
@@ -806,20 +814,8 @@ func (h *Manager) startConnectors(ctx context.Context) {
 	h.connectors.Start(db.Background(ctx), h.connectorChanged, h.logf) // GitHub's old muted repositories move when the manager connects
 }
 
-// registerConnectors registers the connectors hub.json sets up.
-func (h *Manager) registerConnectors() {
-	if h.mail != nil {
-		if err := h.addConnector(mailConnector{h}); err != nil {
-			h.logf("mail connector: %v", err)
-		}
-	}
-	// GitHub on every hub that has its module (githubport): hub.json's github.auth.from_machine reads that computer's
-	// gh login; without it (or before it) the user signs in from the app with the device flow.
-	if factory := githubport.Factory(h.modules()); factory != nil {
-		if err := h.addConnector(h.newGitHubConnector(context.Background(), factory)); err != nil {
-			h.logf("github connector: %v", err)
-		}
-	}
+// registerConfiguredConnectors registers the connectors hub.json sets up.
+func (h *Manager) registerConfiguredConnectors() {
 	// lark-cli is a separate source from the optional Lark gateway extension. It
 	// is deliberately absent when lark.cli is unset, preserving existing hubs.
 	if h.cfg.Lark.CLI != nil && cliport.Available(h.modules()) {
@@ -873,4 +869,122 @@ func (h *Manager) ghToken(machine string) githubwire.TokenSource {
 		}
 		return out.Token, nil
 	}
+}
+
+// The host gate uses the same verified process for the preview and write.
+// The program owns the tool catalog, IMAP session and move tokens.
+type hostedMail struct {
+	h *Manager
+	*mailhost.Client
+}
+
+func (c hostedMail) Describe(ctx context.Context, name string, args json.RawMessage) (connector.Action, string, error) {
+	return describeMail(ctx, c, name, args)
+}
+
+func (c hostedMail) DoRef(ctx context.Context, name string, args json.RawMessage) (connector.DoResult, error) {
+	return c.h.applyMail(ctx, c, name, args)
+}
+
+func isMailAction(name string) bool { return name == mailwire.ToolSend || name == mailwire.ToolMove }
+
+// mailMoveCall carries the prepared move from Describe to DoRef within this connector call. The registry invokes
+// them synchronously around the confirmation step. Ungated paths never acquire a prepared move.
+type mailMoveCall struct {
+	apply   mailwire.PreparedMove
+	summary string
+}
+type mailMoveKey struct{}
+
+// describeMail refuses an invalid write before the user is asked.
+func describeMail(ctx context.Context, client Mail, name string, args json.RawMessage) (connector.Action, string, error) {
+	act := connector.Action{Name: name}
+	if name == mailwire.ToolMove {
+		call, _ := ctx.Value(mailMoveKey{}).(*mailMoveCall)
+		if call == nil {
+			return act, "", mailMoveNeedsApproval(ctx)
+		}
+		summary, move, err := client.PrepareMove(ctx, args)
+		if err != nil {
+			return act, "", mailMoveError(ctx, err)
+		}
+		call.apply = move
+		call.summary = summary
+		return act, summary, nil
+	}
+	summary, err := client.SendSummary(args)
+	return act, summary, err
+}
+
+func mailMoveNeedsApproval(ctx context.Context) error {
+	return errors.New(i18n.T(i18n.From(ctx), "mail-errors.move_approval_required"))
+}
+
+func mailMoveError(ctx context.Context, err error) error {
+	text := i18n.Localize(err, i18n.From(ctx))
+	var coded interface{ Code() string }
+	if errors.As(err, &coded) {
+		return fmt.Errorf("%s: %s", coded.Code(), text)
+	}
+	return errors.New(text)
+}
+
+func mailHasAttachments(name string, args json.RawMessage) bool {
+	if name != mailwire.ToolSend {
+		return false
+	}
+	var req struct {
+		Attachments []json.RawMessage `json:"attachments"`
+	}
+	return json.Unmarshal(args, &req) == nil && len(req.Attachments) > 0
+}
+
+func (h *Manager) applyMail(ctx context.Context, client Mail, name string, args json.RawMessage) (connector.DoResult, error) {
+	if name == mailwire.ToolMove {
+		call, _ := ctx.Value(mailMoveKey{}).(*mailMoveCall)
+		if call == nil || call.apply == nil || ctx.Err() != nil {
+			return connector.DoResult{}, mailMoveNeedsApproval(ctx)
+		}
+		apply := call.apply
+		call.apply = nil
+		result, err := apply(ctx)
+		if err != nil {
+			return connector.DoResult{}, mailMoveError(ctx, err)
+		}
+		raw, err := json.Marshal(result)
+		if err != nil {
+			return connector.DoResult{}, mailMoveError(ctx, err)
+		}
+		return connector.DoResult{Text: string(raw)}, nil
+	}
+
+	if name != mailwire.ToolSend {
+		return connector.DoResult{}, errors.New("unknown mail action")
+	}
+	var files func(context.Context, string, json.RawMessage) bool
+	if mailHasAttachments(name, args) {
+		trace, _ := ctx.Value(sentTraceKey{}).(*sentTrace)
+		if trace == nil || trace.card == "" || trace.answeredBy != "" || !connector.ConfirmsEach(ctx) {
+			return connector.DoResult{}, errors.New(i18n.T(i18n.From(ctx), "mail-errors.attachments_declined"))
+		}
+		files = func(ctx context.Context, summary string, input json.RawMessage) bool {
+			answer, _ := h.approveCardWithClass(ctx, trace.by, name, summary, input, proto.DecisionOutward, true)
+			return answer.UserAllowed() && !answer.Remembered
+		}
+	}
+	res, messageID := client.CallApprovedSend(ctx, args, files)
+	text, err := toolText(res)
+	return connector.DoResult{Text: text, MessageRef: messageID}, err
+}
+
+// toolText is a tool result as text, its error as an error (connector.ReadTools / Actions return them that way).
+func toolText(r proto.ToolResult) (string, error) {
+	var b strings.Builder
+	for _, c := range r.Content {
+		b.WriteString(c.Text)
+	}
+	if r.IsError {
+		return "", errors.New(b.String())
+	}
+	return b.String(), nil
 }

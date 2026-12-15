@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -13,10 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// heldBy is the card that holds the conversation's turn, if any. Not one asked without waiting (its turn ended when it
-// went up, and its closing words are the answer: ask_later.go), nor a prepared approval whose original tool call was
-// released (kept waiting a day after its initial wait: a detachable command or message_send card, #29260) or ended. In
-// its initial wait, or with no local coordinator state (a restart before journal restoration), a card holds the run.
+// heldBy is the card that holds the conversation's turn: not one asked without waiting (ask_later.go), nor a released prepared approval (#29260) or an ended one.
 func (s *Service) heldBy(ctx context.Context, machine, session string) *proto.Interaction {
 	var res struct {
 		Interactions []proto.Interaction `json:"interactions"`
@@ -106,17 +104,15 @@ func (s *Service) checkChannelRun(id string) (unrelated bool) {
 		return
 	case channel.Finish:
 		if step.End == channel.EndGone {
-			// The run ends without reading the conversation: its answer, and those of the messages folded into it, never
-			// go out. Said in the log, so a conversation its node does not list (a session scope it runs outside of) can
-			// be told from one that was really closed.
+			// The run ends without reading the conversation: its answer never goes out. Said in the log, so a conversation
+			// its node does not list can be told from one that was really closed.
 			s.logf("channels: %s: %s/%s is not listed while its machine is online, %s after it was asked: ending the run (%d messages) as gone",
 				snap.ID, snap.MachineID, snap.SessionID, look.Now.Sub(snap.WaitFrom()).Round(time.Second), max(len(snap.MsgIDs), 1))
 		}
 		s.finishChannelRun(r, &channel.Result{Note: step.Note, Quiet: step.Note == "", End: step.End})
 		return
 	}
-	// The end was not seen (it came before the watch, or never), or the message was not there last time: look now and
-	// then, not every second.
+	// The end was not seen, or the message was not there last time: look now and then, not every second.
 	c.mu.Lock()
 	if (!snap.Seen || prog.notFound) && look.Now.Sub(prog.checked) < 10*time.Second {
 		c.mu.Unlock()
@@ -146,8 +142,15 @@ func (s *Service) checkChannelRun(id string) (unrelated bool) {
 	if rd.Stopped == "" && !look.Working {
 		rd.Stopped = channel.StopReason(sess.TurnError) // a Codex turn the model service failed writes no line of it
 	}
+	if rd.InFlight && !look.Working && !prog.inFlightNoted { // the row contradicts the transcript: say which, once (#31323)
+		prog.inFlightNoted = true
+		s.logf("channels: %s: session %s status=%s starting=%v compacting=%v offline=%v exists=%v (seen working=%v) while its transcript ends in a tool call; waiting", r.ID, r.SessionID, sess.Status, sess.Starting, sess.Compaction.Running(), look.Offline, look.Exists, snap.Seen)
+	}
 	res := snap.Decide(rd, look)
 	if res == nil {
+		c.mu.Lock()
+		prog.unsettled = time.Time{} // still waiting: a settle mark from before the wait must not end the turn early
+		c.mu.Unlock()
 		return
 	}
 	if res.Note != "" && channel.Placeholder(res.Answer) {
@@ -155,8 +158,7 @@ func (s *Service) checkChannelRun(id string) (unrelated bool) {
 	}
 	if !res.Quiet && res.Note == "" && res.End == "" {
 		empty := strings.TrimSpace(res.Answer) == "" || channel.Placeholder(res.Answer)
-		// The node says a turn is over a moment before its last words are in the transcript: a turn read as over
-		// without words at its end is read again for a few seconds before it counts as one without an answer.
+		// The node can say the turn is over just before its last words are in: a wordless end is re-read for a few seconds.
 		c.mu.Lock()
 		unsure := !rd.Words || empty
 		if !unsure {
@@ -184,9 +186,7 @@ func (s *Service) checkChannelRun(id string) (unrelated bool) {
 	return s.finishChannelRun(r, res)
 }
 
-// askAgain sends the conversation of a turn that ended without an answer (nothing, or a placeholder like "No
-// response requested.") a message asking for it, once; the run then waits for that turn. False when it was not
-// sent (a coding agent's conversation is not asked: the message would land in its work).
+// askAgain asks a turn that ended without an answer for one, once; false when not sent (a coding agent's conversation).
 func (s *Service) askAgain(ctx context.Context, r *channel.Run, prog *chanLive, last int, history string, renumbered bool) bool {
 	if r.TargetKind == channel.TargetAgent {
 		return false
@@ -261,19 +261,16 @@ func (s *Service) readTurn(ctx context.Context, r *channel.Run) (channel.Reading
 }
 
 // finishChannelRun sends a run's answer and ends it, or — held — keeps it for the turn its background work starts.
-// The run stays until its answer is handed to the hub: a sink that can't be reached now (the bus, the hub, a
-// plugin's program restarting) is tried again on the next look, for a while (channelAnswerTries), with the same
-// refs (a plugin sends a ref once).
-// It reports an unrelated end only after its cleanup completed; a pending retry still owns the turn.
+// A sink that can't be reached now is tried again on the next look (channelAnswerTries), with the same refs. Giving
+// up, an end that sends nothing, and an answer whose run is over or has no live progress are logged.
 func (s *Service) finishChannelRun(r *channel.Run, res *channel.Result) (unrelated bool) {
 	c := &s.chans
 	c.mu.Lock()
 	prog := c.live[r.ID]
 	if prog != nil {
 		// Its answer is about to go out, so a later message must not fold this run in. It is marked before waiting
-		// for prog.mu: a progress update may hold that lock for a while. When it was marked only after the lock, a
-		// message that came in that time folded this run in, and the same answer went out twice: here, under its own
-		// message, and again in the later message's answer.
+		// for prog.mu: a progress update may hold that lock for a while; marked after it, a message that came in
+		// that time folded this run in and the same answer went out twice.
 		if c.answering == nil {
 			c.answering = map[string]bool{}
 		}
@@ -281,6 +278,9 @@ func (s *Service) finishChannelRun(r *channel.Run, res *channel.Result) (unrelat
 	}
 	c.mu.Unlock()
 	if prog == nil {
+		if res != nil && res.Answer != "" { // its progress is gone (a restart, or it ended just now): said, not silent (#31323)
+			s.logf("channels: %s: the run has no live progress; its answer (%d bytes) is not sent", r.ID, len(res.Answer))
+		}
 		return
 	}
 	defer func() {
@@ -291,6 +291,9 @@ func (s *Service) finishChannelRun(r *channel.Run, res *channel.Result) (unrelat
 	prog.mu.Lock()
 	defer prog.mu.Unlock()
 	if prog.finished {
+		if res != nil && res.Answer != "" {
+			s.logf("channels: %s: the run had already ended; its answer (%d bytes) is not sent", r.ID, len(res.Answer))
+		}
 		return
 	}
 	c.mu.Lock()
@@ -306,12 +309,15 @@ func (s *Service) finishChannelRun(r *channel.Run, res *channel.Result) (unrelat
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	sink, err := s.sinkFor(ctx, r.Channel)
+	if err == nil && sink == nil {
+		err = errNoChannel // not listed now: uninstalled, or between two starts of its extension. Not dropped unsaid.
+	}
 	if err != nil {
 		if s.answerAgain(prog, now) {
 			s.logf("channels: %s: where to answer: %v; trying again", r.ID, err)
 			return
 		}
-		s.logf("channels: %s: where to answer: %v; giving up on it", r.ID, err)
+		s.logf("channels: %s: where to answer: %v; giving up on it: its answer (%d bytes) is not sent", r.ID, err, len(res.Answer))
 	}
 	if sink != nil {
 		quiet := res.Quiet || strings.TrimSpace(res.Answer) == "" && res.Note == "" && snap.Held
@@ -366,6 +372,9 @@ func (s *Service) finishChannelRun(r *channel.Run, res *channel.Result) (unrelat
 	if res.Held {
 		return
 	}
+	if res.End == channel.EndUnrelated {
+		s.logf("channels: %s: an ordinary user turn took over the conversation it waited on: ended with nothing more sent", r.ID)
+	}
 	close(prog.done)
 	if id := r.Ext["clarify"]; id != "" {
 		s.clarificationChannelEnded(id, r.ID)
@@ -392,19 +401,9 @@ func (s *Service) answerAgain(prog *chanLive, now time.Time) bool {
 	return now.Sub(prog.failing) < channelAnswerTries
 }
 
-func cloneExt(m map[string]string) map[string]string {
-	if m == nil {
-		return nil
-	}
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
-}
+func cloneExt(m map[string]string) map[string]string { return maps.Clone(m) }
 
-// channelAnswered: the conversation's turn is (or just was) answered in a channel, so the sync mirror leaves it
-// alone (the hub's finished push goes by the same, from the snapshot). "Just": within the finished push's delay.
+// channelAnswered: the conversation's turn is (or just was, within the finished push's delay) answered in a channel, so the sync mirror leaves it alone.
 func (s *Service) channelAnswered(ctx context.Context, machine, session string) bool {
 	window := 30*time.Second + time.Duration(s.hello(ctx).DoneDelayMS)*time.Millisecond
 	c := &s.chans
@@ -425,9 +424,8 @@ func (s *Service) transientRetryTurn(ctx context.Context, sess proto.Session) bo
 	return s.triageSwitches(ctx).transientOn() && turnErrorTransient(sess) && !modelretry.LocalNetworkFailure(sess.TurnError)
 }
 
-// channelTurnEnded: a conversation finished a turn (session.turn_ended). Its runs are checked at once rather than on
-// the next tick; a turn nobody asked for in a channel is mirrored to those that sync — not a quiet task's normal finish
-// (quietTaskTurn, #2396), whose news, if any, went out with notify_user.
+// channelTurnEnded: a conversation finished a turn (session.turn_ended). Its runs are checked at once; a turn nobody asked
+// for in a channel is mirrored to those that sync — not a quiet task's finish (quietTaskTurn, #2396).
 func (s *Service) channelTurnEnded(ctx context.Context, machine, session string) {
 	if s.meetingTurnNow(machine, session) {
 		return // a meeting's batch: neither a channel's answer nor mirrored (meeting_turns.go)
@@ -455,16 +453,14 @@ func (s *Service) channelTurnEnded(ctx context.Context, machine, session string)
 			unrelated = true
 		}
 	}
-	// An old held wait can end during these checks. Reconsider the new turn only for that confirmed unrelated end;
-	// a remaining run or an answer actually sent still suppresses its mirrors through channelAnswered.
+	// Only a confirmed unrelated end reopens the mirrors: a remaining run or an answer sent still suppresses them (channelAnswered).
 	if (len(ids) == 0 || unrelated) && !s.quietTaskTurn(ctx, machine, session) && !s.channelAnswered(ctx, machine, session) {
 		s.feishuMirrorChecked(ctx, machine, session, true)
 		s.extensionMirrorChecked(ctx, machine, session, true)
 	}
 }
 
-// emptyAnswer is what a channel is told of a turn that ended without words: why it stopped, when the conversation
-// says (an API error, an interruption), so the owner need not open the app to find out.
+// emptyAnswer tells a channel of a turn that ended without words, with why it stopped when the conversation says.
 func emptyAnswer(l i18n.Lang, stopped string) string {
 	if stopped = strings.TrimSpace(stopped); stopped != "" {
 		return i18n.T(l, "assistant-channels_runs.no_text_stopped", i18n.Args{"reason": stopped})

@@ -14,7 +14,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { clock } from "../../lib/format";
 import { exactTime, relativeTime } from "../../lib/relative-time";
-import { Button, copyText, cx, Dialog, Menu, Spinner, toast } from "../../ui/atoms";
+import { Button, copyText, cx, Dialog, Menu, type MenuItem, Spinner, toast } from "../../ui/atoms";
 import { copyMarkdown } from "../../ui/copyMarkdown";
 import { Icon } from "../../ui/icons";
 import { REPLY_BAR_FADE_MS, REPLY_BAR_LINGER_MS } from "../../ui/motion";
@@ -23,7 +23,7 @@ import { mediaMatches, NARROW } from "../../lib/viewport";
 import { getPanel, openPanel } from "../../lib/panel";
 import type { ForwardPick } from "../../lib/forward";
 import type { Action } from "./MessageActions";
-import type { MessageFooterEntryID, ResolvedMessageFooterPlacements } from "./message-footer-placements";
+import { messageMoreVisibility, type MessageFooterEntryID, type ResolvedMessageFooterPlacements } from "./message-footer-placements";
 import { TurnUsage } from "./TurnUsage";
 import type { ReplyTranslation } from "../../lib/reply-translation";
 import { ReplyTranslationButton } from "./ReplyTranslationButton";
@@ -36,6 +36,9 @@ import type { RewindRestore } from "../../lib/rewind";
 import { rewindBlockReasonText } from "../../lib/rewind-edit";
 import { addQuote } from "../../lib/drafts";
 import { whenComposer } from "../../lib/links";
+import { checkpointInSession, chooseCheckpointTurn, clearCheckpointTurn } from "../../lib/rewind-checkpoints";
+
+export { TurnUsage };
 
 /** The left edge of what shows `el`: the nearest box that clips it sideways (the chat's scroller), or the window's. */
 function shownLeft(el: HTMLElement): number {
@@ -94,7 +97,6 @@ export function publishReviewActions(
   const publish = chat?.publishReview;
   if (!publish || !text.trim()) return [];
   return [
-    // ui-placement-ok: publication action for the separate message menu
     {
       key: "publish-review",
       label: t("review-sharing.action"),
@@ -190,12 +192,41 @@ type Rewind = NonNullable<ChatActions["rewind"]>;
 export function rewindActions(
   messageId: string | undefined,
   text: string,
-  rewind: { block: string; code?: boolean; assistant?: boolean; allowImageOnly?: boolean; run: Rewind["run"] } | undefined,
+  rewind: {
+    block: string; code?: boolean; assistant?: boolean; allowImageOnly?: boolean;
+    /** This chat's checkpoint for the message, when the Labs switch is on and the node has one. */
+    checkpoint?: { turn: number; changed: number } | null;
+    checkpointKey?: string;
+    run: Rewind["run"];
+  } | undefined,
 ): Action[] {
   if (!messageId || !rewind || (!text.trim() && !rewind.allowImageOnly)) return [];
-  const go = (restore: RewindRestore) => () => rewind.run(messageId, text, restore);
+  const go = (restore: RewindRestore) => () => {
+    if (rewind.checkpointKey) clearCheckpointTurn(rewind.checkpointKey);
+    return rewind.run(messageId, text, restore);
+  };
   const blockText = rewind.block ? rewindBlockReasonText(rewind.block) : "";
   const canCode = rewind.code !== false && !rewind.assistant;
+  const checkpoint = canCode ? rewind.checkpoint : undefined;
+  const codeChoice =
+    // ui-placement-ok: restores files and conversation from the rewind submenu
+    {
+    key: "rewind-code",
+    label: checkpoint ? t("rewind.code_checkpoint_and_conversation") : t("rewind.code_and_conversation"),
+    ...(checkpoint?.changed
+      ? { detail: t("rewind.checkpoint_detail", { turn: checkpoint.turn, files: checkpoint.changed }) }
+      : checkpoint
+        ? { detail: t("rewind.checkpoint_detail_empty", { turn: checkpoint.turn }) }
+        : {}),
+    danger: true,
+    confirm: checkpoint ? t("rewind.confirm_checkpoint_code") : t("rewind.confirm_code"),
+    inline: true,
+    onSelect: () => {
+      if (!checkpoint) return go("code_and_conversation")();
+      if (rewind.checkpointKey) chooseCheckpointTurn(rewind.checkpointKey, checkpoint.turn);
+      return rewind.run(messageId, text, "code_and_conversation");
+    },
+  };
   return [
     // ui-placement-ok: rewind submenu for the current message
     {
@@ -214,10 +245,7 @@ export function rewindActions(
           inline: true,
           onSelect: go("conversation"),
         },
-        ...(canCode ? [
-          // ui-placement-ok: restores files and conversation from the rewind submenu
-          { key: "rewind-code", label: t("rewind.code_and_conversation"), danger: true, confirm: t("rewind.confirm_code"), inline: true, onSelect: go("code_and_conversation") },
-        ] : []),
+        ...(canCode ? [codeChoice] : []),
       ],
     },
   ];
@@ -311,7 +339,7 @@ function usePinControl(pin: MessagePinSource | undefined, text: string, loadFull
   return { pinned, label, toggle, action };
 }
 
-function useSideReadAction(
+function sideReadAction(
   pin: MessagePinSource | undefined,
   text: string,
   ts: string | undefined,
@@ -378,6 +406,44 @@ function useStarAction(origin: StarOrigin | undefined, text: string, ts: string 
   ];
 }
 
+// Desktop More and the touch / context menu share eligibility. A missing choice
+// retains the released shortcuts, including the two inline side-chat buttons.
+function messageOverflowActions(
+  { placements, chat, text, isUser, itemId, load, side, pick, surface }: {
+    placements?: ResolvedMessageFooterPlacements;
+    chat: ChatActions | null;
+    text: string;
+    isUser?: boolean;
+    itemId?: string;
+    load?: () => string | Promise<string>;
+    side: Action | null;
+    pick?: ForwardPick;
+    surface: "desktop" | "context" | "side";
+  },
+) {
+  const parent = messageMoreVisibility(placements, "core/message.send-to-parent", surface);
+  const promote = messageMoreVisibility(placements, "core/message.promote-side-question", surface);
+  const select = messageMoreVisibility(placements, "core/message.pick-for-forward", surface);
+  const send = chat?.forward;
+  const sideActions = side && messageMoreVisibility(placements, "core/message.read-side-threads", surface) !== "hidden" ? [side] : [];
+  const parentActions = !isUser && parent !== "hidden" ? sendToParentActions(text, chat, load) : [];
+  const promoteActions: Action[] = !isUser && chat?.promoteSideQuestion && promote !== "hidden"
+    ? [{ key: "promote-side", label: t("side-question.promote"), icon: "fork", onSelect: chat.promoteSideQuestion }]
+    : [];
+  const reviewActions = !isUser && messageMoreVisibility(placements, "core/message.publish-review", surface) !== "hidden"
+    ? publishReviewActions(text, chat, load, itemId) : [];
+  const pickActions: MenuItem[] = send && pick && !chat?.pick && select !== "hidden"
+    ? [{ key: "pick", label: t("chat-messageactions.pick"), icon: "check", divider: true, onSelect: () => send(pick, true) }]
+    : [];
+  return {
+    sideActions,
+    replyActions: [...parentActions, ...promoteActions, ...reviewActions],
+    pickActions,
+    inlineParents: parent === "pinned" ? parentActions : [],
+    inlinePromote: promote === "pinned" && !isUser,
+  };
+}
+
 const FOOTER_KEY_TO_PLACEMENT: Readonly<Record<string, MessageFooterEntryID>> = {
   copy: "core/message.copy",
   fork: "core/message.fork",
@@ -422,7 +488,10 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
 }) {
   const chat = useChatActions();
   const pinControl = usePinControl(pin, text, loadStar);
-  const sideReadAction = useSideReadAction(pin, text, ts, loadStar, chat);
+  const { sideActions, replyActions, pickActions } = messageOverflowActions({
+    placements, chat, text, isUser, itemId, load: loadStar, pick,
+    side: sideReadAction(pin, text, ts, loadStar, chat), surface: more ? "side" : "context",
+  });
   const rewind = isUser && !chat?.viewingHistory ? chat?.rewind : undefined;
   const liveBlock = useWhileOpen(rewind?.block, true, "");
   const rewindBlock = retiredSegment ? "retired_segment" : beforeCompact ? "before_compact" : liveBlock;
@@ -477,7 +546,8 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
         code: rewind.code,
         assistant: rewind.assistant ?? chat?.assistant,
         allowImageOnly: Boolean(imageOnly && rewind.editInPlace),
-        run: rewind.run,
+        checkpoint: messageId && chat?.draftKey ? checkpointInSession(chat.draftKey, messageId) : null,
+        checkpointKey: chat?.draftKey, run: rewind.run,
       },
     )[0];
     const rewindChildPlacement = (key: string): MessageFooterEntryID | undefined =>
@@ -508,16 +578,14 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
       const found = managedById.get(id);
       if (found) managedOrdered.push(found);
     }
-    const unmanagedPrimary = basePrimary.filter((a) => !(a.key in FOOTER_KEY_TO_PLACEMENT) && !more);
-    primary = [...managedOrdered, ...unmanagedPrimary];
+    primary = managedOrdered;
     if (selectAction && !selectAdopted) {
       const insertAt = primary[0]?.key === "copy" ? 1 : 0;
       primary.splice(insertAt, 0, selectAction);
     }
     extras = [
-      ...(sideReadAction ? [sideReadAction] : []),
-      ...(isUser ? [] : sendToParentActions(text, chat, loadStar)),
-      ...(isUser ? [] : publishReviewActions(text, chat, loadStar, itemId)),
+      ...sideActions,
+      ...replyActions,
     ];
   } else {
     primary = insertShareImage(basePrimary, shareActions);
@@ -527,22 +595,18 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
     );
     extras = [
       ...(pinControl ? [pinControl.action] : []),
-      ...(sideReadAction ? [sideReadAction] : []),
+      ...sideActions,
       ...starActions,
       ...forkActions,
-      ...(isUser ? [] : sendToParentActions(text, chat, loadStar)),
-      ...(isUser ? [] : publishReviewActions(text, chat, loadStar, itemId)),
-      ...rewindActions(messageId, rewindText, rewind && { block: rewindBlock, code: rewind.code, assistant: rewind.assistant ?? chat?.assistant, allowImageOnly: Boolean(imageOnly && rewind.editInPlace), run: rewind.run }),
+      ...replyActions,
+      ...rewindActions(messageId, rewindText, rewind && { block: rewindBlock, code: rewind.code, assistant: rewind.assistant ?? chat?.assistant, allowImageOnly: Boolean(imageOnly && rewind.editInPlace),
+        checkpoint: messageId && chat?.draftKey ? checkpointInSession(chat.draftKey, messageId) : null, checkpointKey: chat?.draftKey, run: rewind.run }),
       ...saveActions,
       ...delActions,
     ];
   }
-  const items = [...primary, ...extras].map((a, i) => ({ ...a, divider: i === primary.length && i > 0 }));
-  const send = chat?.forward;
-  if (!more && send && pick && !chat?.pick) items.push(
-    // ui-placement-ok: starts multi-message selection from the message menu
-    { key: "pick", label: t("chat-messageactions.pick"), icon: "check", divider: true, onSelect: () => send(pick, true) },
-  );
+  const items: MenuItem[] = [...primary, ...extras].map((a, i) => ({ ...a, divider: i === primary.length && i > 0 }));
+  items.push(...pickActions);
   if (!items.length) return null;
   return (
     // ui-placement-ok: renders the message menu with projected footer entries
@@ -925,19 +989,14 @@ export function ReplyBar({ text, copy, plain, ts, itemId, isUser, pick, more: ac
   const chat = useChatActions();
   const branch = moreActions(itemId, chat?.fork, chat?.assistant)[0];
   const pinControl = usePinControl(pin, text, loadStar);
-  const sideReadAction = useSideReadAction(pin, text, ts, loadStar, chat);
+  const { sideActions, replyActions, pickActions, inlineParents, inlinePromote } = messageOverflowActions({
+    placements, chat, text, isUser, itemId, load: copy, pick,
+    side: sideReadAction(pin, text, ts, loadStar, chat), surface: "desktop",
+  });
   const starActions = useStarAction(star, text, ts, Boolean(isUser), loadStar);
-  const parentActions = isUser ? [] : sendToParentActions(text, chat, copy);
   const shareActions = shareImageActions(chat, pick, text);
   const saveActions = isUser && chat?.canCompose && !chat?.viewingHistory ? savePromptActions(text) : [];
   const delActions = deleteActions(onDelete);
-  const promoteActions: Action[] = !isUser && chat?.promoteSideQuestion
-    ? [
-      // ui-placement-ok: side-question action for the separate message menu
-      { key: "promote-side", label: t("side-question.promote"), icon: "fork" as const, onSelect: chat.promoteSideQuestion },
-    ]
-    : [];
-  const reviewActions = isUser ? [] : publishReviewActions(text, chat, copy, itemId);
   const ref = useRef<HTMLDivElement>(null);
   const [hovered, setHovered] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -970,7 +1029,7 @@ export function ReplyBar({ text, copy, plain, ts, itemId, isUser, pick, more: ac
   if (saveActions[0]) managedActions.set("core/message.save-as-prompt", saveActions[0]);
   if (delActions[0]) managedActions.set("core/message.delete", delActions[0]);
 
-  const more: Action[] = placements?.live
+  const more: MenuItem[] = placements?.live
     ? [
         ...placements.more.flatMap((id) => {
           const found = managedActions.get(id);
@@ -980,18 +1039,15 @@ export function ReplyBar({ text, copy, plain, ts, itemId, isUser, pick, more: ac
         ...(placements.visibility["core/message.translate"] === "pinned" && !translation && managedActions.has("core/message.translate")
           ? [managedActions.get("core/message.translate")!]
           : []),
-        ...actions.filter((a) => a.key !== "copy" && a.key !== "select" && !(a.key in FOOTER_KEY_TO_PLACEMENT)),
-        ...(sideReadAction ? [sideReadAction] : []),
-        ...parentActions,
-        ...promoteActions,
-        ...reviewActions,
+        ...sideActions,
+        ...replyActions,
+        ...pickActions,
       ]
     : [
         ...insertShareImage(actions.filter((a) => a.key !== "copy" && a.key !== "select"), shareActions),
-        ...(sideReadAction ? [sideReadAction] : []),
-        ...parentActions,
-        ...promoteActions,
-        ...reviewActions,
+        ...sideActions,
+        ...replyActions,
+        ...pickActions,
         ...saveActions,
         ...starActions,
       ];
@@ -1177,11 +1233,9 @@ export function ReplyBar({ text, copy, plain, ts, itemId, isUser, pick, more: ac
           )}
         </>
       )}
-      {parentActions.map((action) =>
-        // ui-placement-ok: returns a side reply to the parent chat
+      {inlineParents.map((action) =>
         <button key={action.key} type="button" title={action.label} aria-label={action.label} onClick={() => void action.onSelect()} className={cx(BUTTON, "whitespace-nowrap hover:text-ink")}><Icon name="quote" size={14} /></button>)}
-      {!isUser && chat?.promoteSideQuestion &&
-        // ui-placement-ok: promotes the current side question to a chat
+      {inlinePromote && chat?.promoteSideQuestion &&
         <button type="button" title={t("side-question.promote")} aria-label={t("side-question.promote")} onClick={chat.promoteSideQuestion} className={cx(BUTTON, "hover:text-ink")}><Icon name="fork" size={14} /></button>}
       {more.length > 0 && (
         // ui-placement-ok: opens overflow for the reply footer

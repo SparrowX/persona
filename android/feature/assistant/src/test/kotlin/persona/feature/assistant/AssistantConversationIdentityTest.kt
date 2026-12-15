@@ -128,7 +128,15 @@ class AssistantConversationIdentityTest {
             resolveAssistantConversationIdentity(SessionKey("mac", "lead-archived"), snapshot, words),
         )
 
-        // Tier 3: Ordinary side chat.
+        // Tier 3: Ordinary side chat (including ordinary pinned conversations — never promoted to PinnedLeader).
+        val pinnedSnapshot = snapshot.copy(
+            conversationPins = listOf(persona.core.contracts.api.ConversationPin("side-1", "mac")),
+            conversationPinsSupported = true,
+        )
+        assertEquals(
+            AssistantConversationIdentity.SideChat("Trip plan"),
+            resolveAssistantConversationIdentity(sideKey, pinnedSnapshot, words),
+        )
         assertEquals(
             AssistantConversationIdentity.SideChat("Trip plan"),
             resolveAssistantConversationIdentity(sideKey, snapshot, words),
@@ -155,6 +163,13 @@ class AssistantConversationIdentityTest {
         assertEquals("Growth", assistantTopBarTitle(AssistantConversationIdentity.PinnedLeader("Growth"), "Persona"))
         assertEquals("Persona", assistantTopBarTitle(AssistantConversationIdentity.Main, "Persona"))
         assertEquals("Persona", assistantTopBarTitle(AssistantConversationIdentity.SideChat("Trip plan"), "Persona"))
+
+        // Share titles match the shown name and omit untitled placeholders (#27823).
+        assertEquals("Persona", assistantShareTitle(mainKey, onMain = true, snapshot = snapshot, words = words, mainTitle = "Persona"))
+        assertEquals("Growth", assistantShareTitle(leaderKey, onMain = false, snapshot = snapshot, words = words, mainTitle = "Persona"))
+        assertEquals("Trip plan", assistantShareTitle(sideKey, onMain = false, snapshot = snapshot, words = words, mainTitle = "Persona"))
+        assertEquals("", assistantShareTitle(SessionKey("mac", "lead-3"), onMain = false, snapshot = snapshot, words = words, mainTitle = "Persona"))
+        assertEquals("", assistantShareTitle(SessionKey("mac", "unknown"), onMain = false, snapshot = snapshot, words = words, mainTitle = "Persona"))
     }
 
     private inner class Hub(
@@ -259,7 +274,7 @@ class AssistantConversationIdentityTest {
         rule.waitForIdle()
         rule.onNodeWithTag("assistant-conversation-identity-bar").assertExists()
         rule.onNodeWithTag("assistant-identity-pinned-badge").assertExists()
-        rule.onNodeWithText("Pinned").assertExists()
+        rule.onNodeWithText("Direction").assertExists()
         rule.onNodeWithText("Growth").assertExists()
         assertEquals("Message Growth…", capturedPlaceholder)
         assertEquals(0.dp, capturedTopInset)
@@ -455,6 +470,8 @@ class AssistantConversationIdentityTest {
         rule.waitForIdle()
         // Open title menu via top bar title ("Growth") and trigger Compact context -> CompactionStatusLine renders.
         rule.onNode(hasText("Growth") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Developer").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Compact context").performClick()
         rule.waitUntil(5_000) {

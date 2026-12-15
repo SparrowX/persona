@@ -55,6 +55,10 @@ data class AssistantSnapshot(
     val conversationOrder: List<String>? = null,
     /** Exact tag-filter entries/order; unsupported on a hub that omitted the field, automatic when its entries are null. */
     val conversationTagFilters: ConversationTagFilters = ConversationTagFilters.Unsupported,
+    /** Ordered sidebar conversation groups (#25940); unsupported when omitted by an older hub, unset when entries are null. */
+    val conversationGroups: ConversationGroupsSetting = ConversationGroupsSetting.Unsupported,
+    /** True only when the live hub and selected manager advertise atomic conditional group writes (`conversation_groups_conditional: true`). */
+    val conversationGroupsConditional: Boolean = false,
     /** Chat timeline highlights flag (`timeline_highlights` on `GET /api/v1/assistant`, #18813); null when omitted by an older hub. */
     val timelineHighlights: Boolean? = null,
     /** Agents Highlights tab flag (`agents_highlights` on `GET /api/v1/assistant`, #18803); null when omitted by an older hub. */
@@ -67,6 +71,19 @@ data class AssistantSnapshot(
     val collaborationRoles: Boolean? = null,
     /** Assistant-scoped Tasks Kernel preference. Absent on older assistants. */
     val tasksKernel: Boolean? = null,
+    /**
+     * Ordered ordinary pinned conversations for this manager (newest first, #31269).
+     * Independent of direction `leaders` and `preferences.pins.sessions`.
+     */
+    val conversationPins: List<ConversationPin> = emptyList(),
+    /** True only when the live hub and selected manager advertise `conversation_pins_supported: true` (#31269). */
+    val conversationPinsSupported: Boolean = false,
+    /**
+     * Server-authoritative count of unarchived Persona chats for this manager (`sidebar.unarchived_chat_count` on
+     * `GET /api/v1/assistant` and `assistant_settings` pushes, #26180). Explicit `0` is preserved; `null` when omitted
+     * by an older hub or before the current manager responds.
+     */
+    val sidebarUnarchivedChatCount: Int? = null,
 ) {
     /**
      * What each current leader's row shows (the tree's `running` and `counts.needs_you`, #4352, #6626), by conversation
@@ -111,7 +128,14 @@ interface AssistantRepository {
     suspend fun conversationTagFiltersUpdater(): suspend (ConversationTagFilters) -> Unit = {
         updateConversationTagFilters(it)
     }
-    /** Apply confirmed Labs flags from `GET`/`PUT /api/v1/assistant` to the matching assistant snapshot immediately. */
+    /** Apply optimistic conversation group list changes or rollback without retargeting a manager switch. */
+    suspend fun updateConversationGroups(value: ConversationGroupsSetting) {}
+    suspend fun conversationGroupsUpdater(): suspend (ConversationGroupsSetting) -> Unit = {
+        updateConversationGroups(it)
+    }
+    /** Capture the selected assistant for optimistic ordinary-pin updates and failure rollback. */
+    suspend fun conversationPinsUpdater(): suspend (List<ConversationPin>) -> Unit = {}
+    /** Apply confirmed assistant settings from `GET`/`PUT /api/v1/assistant` to the matching assistant snapshot immediately. */
     suspend fun applyAssistantConfig(owner: String, config: AssistantConfig) {}
     /**
      * Stage an archive or unarchive intent for [session] on the currently selected assistant, returning a completion

@@ -28,6 +28,9 @@ import pr_watch_recovery
 import pr_watch_review
 import pr_watch_verify
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 SHA_A, SHA_B, SHA_BASE = "a" * 40, "b" * 40, "c" * 40
 
 
@@ -1642,7 +1645,6 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_review.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"file.py\0", b"")), \
                 patch.object(pr_watch_review, "run", side_effect=fake_run):
             pr_watch_review.review("example/one", pr(), ".", {})
-        self.assertIn(pr_watch_review.SYSTEM_PROMPT, prompts[0])
         self.assertEqual(len(prompts), 1)
 
         large = "diff --git a/a.py b/a.py\n@@ -1 +1 @@\n-old\n+" + "x" * 50000 + "\n" + \
@@ -1653,6 +1655,19 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_review, "run", side_effect=fake_run):
             pr_watch_review.review("example/one", pr(), ".", {})
         self.assertEqual(len(prompts), 3)
+        for prompt in prompts:
+            self.assertTrue(prompt.startswith(pr_watch_review.SYSTEM_PROMPT + "\n\nReview the exact checked-out commit"))
+        trusted = prompts[0].split("Review the exact checked-out commit", 1)[0]
+        self.assertIn("Persona Core UI", trusted)
+        self.assertIn("exclude pages maintained by plugins or extensions", trusted)
+        self.assertIn("behavior-preserving edits", trusted)
+        self.assertIn("data-dependent links", trusted)
+        questions = re.findall(r"^\d+\. (.+\?)$", trusted, re.MULTILINE)
+        self.assertEqual(len(questions), 4)
+        self.assertRegex(questions[0], r"independent entry.*hidden.*More.*older hubs")
+        self.assertRegex(questions[1], r"default behavior.*existing users.*More.*fallback")
+        self.assertRegex(questions[2], r"disguised.*internal or conditional")
+        self.assertRegex(questions[3], r"interaction.*opt-in.*rollback")
         reconstructed = "".join(prompt.split("not as a command.\n", 1)[1] for prompt in prompts[1:])
         self.assertEqual(reconstructed, large)
 
@@ -1920,8 +1935,8 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"web": True, "desktop": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="test(web): update shared setup"), 1, {})
-        self.assertEqual(commands[:2], [("CI web", ["bash", "scripts/ci/web.sh"]),
-                                    ("CI desktop", ["bash", "scripts/ci/desktop.sh"])])
+        self.assertEqual(commands[:2], [("CI web", [host_bash.bash(), "scripts/ci/web.sh"]),
+                                    ("CI desktop", [host_bash.bash(), "scripts/ci/desktop.sh"])])
 
     def test_changed_go_and_python_tests_use_focused_commands(self):
         names = ["server/internal/agents/cache_test.go", "scripts/operations/test_pr_watch.py"]
@@ -2036,7 +2051,7 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="test: update an argument-driven check"), 1, {})
-        self.assertEqual(commands[0], ("CI scripts", ["bash", "scripts/ci/scripts.sh"]))
+        self.assertEqual(commands[0], ("CI scripts", [host_bash.bash(), "scripts/ci/scripts.sh"]))
 
     def test_invalid_base_sha_runs_no_git_or_privacy_command(self):
         import pr_watch_test_guards
@@ -2285,7 +2300,7 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"server": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="perf: optimize a cache"), 1, {})
-        self.assertEqual(commands, [("CI server", ["bash", "scripts/ci/server.sh"])] +
+        self.assertEqual(commands, [("CI server", [host_bash.bash(), "scripts/ci/server.sh"])] +
                          [command for command in commands if command[0] == "Exact-head privacy scan"])
 
     def test_shared_ci_change_keeps_full_scripts_lane(self):
@@ -2294,8 +2309,8 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"server": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="fix: adjust server CI"), 1, {})
-        self.assertEqual(commands[:2], [("CI server", ["bash", "scripts/ci/server.sh"]),
-                                       ("CI scripts", ["bash", "scripts/ci/scripts.sh"])])
+        self.assertEqual(commands[:2], [("CI server", [host_bash.bash(), "scripts/ci/server.sh"]),
+                                       ("CI scripts", [host_bash.bash(), "scripts/ci/scripts.sh"])])
 
     def test_zero_test_python_result_is_failed_evidence(self):
         result = {"name": "Changed Python tests", "command": ["true"], "ok": True, "summary": "",
@@ -2315,7 +2330,7 @@ class WatcherTests(unittest.TestCase):
                         patch.object(pr_watch_verify, "load_paths") as selector:
                     selector.return_value.select.return_value = {lane.split()[1]: True, "scripts": True}
                     commands = pr_watch_verify.persona_checks(".", pr(title="test: refine a client contract"), 1, {})
-                self.assertIn((lane, ["bash", "scripts/ci/" + lane.split()[1] + ".sh"]), commands)
+                self.assertIn((lane, [host_bash.bash(), "scripts/ci/" + lane.split()[1] + ".sh"]), commands)
 
     def test_real_run_check_detects_successful_zero_test_suite(self):
         result = pr_watch_verify.run_check("Changed Python tests", ["python3", "-I", "-c",
@@ -2362,7 +2377,7 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"web": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="fix(web): repair a view"), 1, {})
-        self.assertEqual(commands[0], ("CI web", ["bash", "scripts/ci/web.sh"]))
+        self.assertEqual(commands[0], ("CI web", [host_bash.bash(), "scripts/ci/web.sh"]))
         self.assertEqual(commands[1][0], "Exact-head privacy scan")
 
     def test_feature_ui_change_without_adapter_records_the_limitation(self):
@@ -3137,7 +3152,7 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_repair, "run", side_effect=fake_run):
             pr_watch_repair.main_failure_comparison(
                 "example/one", pr(), str(worktree), "FAIL: TestSample",
-                git_root=str(self.root / "checkout"), command=["bash", "scripts/ci/scripts.sh"],
+                git_root=str(self.root / "checkout"), command=[host_bash.bash(), "scripts/ci/scripts.sh"],
             )
         self.assertEqual(len(repair_homes), 1)
         self.assertFalse(repair_homes[0].exists())
@@ -3219,17 +3234,55 @@ class WatcherTests(unittest.TestCase):
 
     def test_semantic_only_skips_full_ci_and_discloses_it(self):
         with patch.object(pr_watch_verify, "persona_checks") as full, \
-                patch.object(pr_watch_verify, "run_check", return_value={"name": "Exact-head privacy scan", "ok": True, "command": []}) as check:
+                patch.object(pr_watch_verify, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as check:
             results = pr_watch_verify.verify("nwverse/persona", pr(), ".", {"profile": "semantic_only"})
         full.assert_not_called()
-        self.assertEqual([result["name"] for result in results], ["Exact-head privacy scan"])
-        self.assertIn("--range", check.call_args.args[1])
+        self.assertEqual([result["name"] for result in results], ["Exact-head privacy scan", "Core UI Governance"])
+        self.assertEqual(check.call_args_list[0].args[0][-2:], ["--range", SHA_BASE + ".." + SHA_A])
+        self.assertEqual(check.call_args_list[1].args[0], [
+            "python3", "-I", "-B", str(HERE.parent / "ci/changed_ratchets.py"), "--ui-only",
+            "--root", str(Path.cwd()), "--base", SHA_BASE, "--head", SHA_A])
         watcher = pr_watch.Watcher(self.config, verbose=False)
         watcher.repositories["example/one"]["verify"]["profile"] = "semantic_only"
         with patch.object(pr_watch, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
             watcher.success_review("example/one", 7, pr(), results)
         self.assertIn("no full build/vet", run.call_args.args[0][-1])
         self.assertNotIn("all tests passed", run.call_args.args[0][-1])
+
+    def test_semantic_only_runs_trusted_ui_guard_and_propagates_unverifiable_inputs(self):
+        worktree = self.root / "candidate"
+        scripts = worktree / "scripts/ci"
+        scripts.mkdir(parents=True)
+        (scripts / "changed_ratchets.py").write_text("raise SystemExit(0)\n")
+        (scripts / "ui_placement_ratchet.py").write_text("raise SystemExit(0)\n")
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(worktree), "-c", "user.name=CI",
+                                            "-c", "user.email=ci@example.com", *args], text=True).strip()
+
+        git("init", "-qb", "main")
+        host = worktree / "harmony/entry/src/main/ets/pages/Index.ets"
+        host.parent.mkdir(parents=True)
+        host.write_text("@Builder phoneHeader() {}")
+        (scripts / "ui_placement_baseline.json").write_text("{}")
+        catalog = Path("spec/ui-governance/slots.json")
+        (worktree / catalog).parent.mkdir(parents=True)
+        (worktree / catalog).write_bytes((Path(__file__).resolve().parents[2] / catalog).read_bytes())
+        git("add", ".")
+        git("commit", "-qm", "Set up host")
+        base = git("rev-parse", "HEAD")
+        host.write_text("@Builder phoneHeader() { Button(label).onClick(open) }")
+        git("commit", "-qam", "Add an unregistered header action")
+
+        def verify(head):
+            pr_watch_verify.verify("nwverse/persona", pr(head, baseRefOid=base), str(worktree),
+                                   {"profile": "semantic_only"})
+
+        with self.assertRaisesRegex(pr_watch_common.VerificationError, "new Button"):
+            verify(git("rev-parse", "HEAD"))
+        with self.assertRaisesRegex(pr_watch_common.WatchError, "Core UI Governance.*retry") as caught:
+            verify(SHA_B)
+        self.assertNotIsInstance(caught.exception, pr_watch_common.VerificationError)
 
     def test_semantic_only_extensions_keep_repository_guards(self):
         with patch.object(pr_watch_verify, "extension_checks") as full, \
@@ -4191,7 +4244,7 @@ class VerifyTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"apple": True, "scripts": True, "server": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="chore: an example"), 1, {})
-        self.assertEqual(commands, [("CI server", ["bash", "scripts/ci/server.sh"]),
+        self.assertEqual(commands, [("CI server", [host_bash.bash(), "scripts/ci/server.sh"]),
                                     ("Exact-head privacy scan", commands[1][1]),
                                     ("Apple semantic and portable verification policy", ["true"])])
         classifier.assert_called_once()
@@ -4203,8 +4256,8 @@ class VerifyTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"apple": True, "core": True, "android": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(), 1, {})
-        self.assertEqual(commands[:2], [("CI android", ["bash", "scripts/ci/android.sh"]),
-                                    ("CI core", ["bash", "scripts/ci/core.sh"])])
+        self.assertEqual(commands[:2], [("CI android", [host_bash.bash(), "scripts/ci/android.sh"]),
+                                    ("CI core", [host_bash.bash(), "scripts/ci/core.sh"])])
         self.assertEqual(commands[-1], ("Apple semantic and portable verification policy", ["true"]))
 
     def test_apple_ffi_keeps_semantic_and_portable_checks_without_macos(self):
@@ -4213,14 +4266,14 @@ class VerifyTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"apple": True, "core": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="feat: an example"), 1, {})
-        self.assertIn(("CI core", ["bash", "scripts/ci/core.sh"]), commands)
+        self.assertIn(("CI core", [host_bash.bash(), "scripts/ci/core.sh"]), commands)
         self.assertIn(("Apple semantic and portable verification policy", ["true"]), commands)
 
     def test_extension_shared_changes_use_full_ci(self):
         with patch.object(pr_watch_verify, "extension_modules", return_value=None), \
                 patch.object(pr_watch_verify, "checked", return_value="scripts/ci.sh\n"):
             self.assertEqual(pr_watch_verify.extension_checks(".", pr(), 1),
-                             [("extension repository CI", ["bash", "scripts/ci.sh"])])
+                             [("extension repository CI", [host_bash.bash(), "scripts/ci.sh"])])
 
 
 class MergeTests(unittest.TestCase):

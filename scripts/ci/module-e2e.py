@@ -97,7 +97,7 @@ SERVER = {
     # The history import (its id was knowledge-ui until #16266) shows nothing over HTTP on a hub with no connector: its
     # tools reach the MCP through a node, and the selection page's chat list answers 404 for a source without history
     # either way. Its absence is TestKnowledgeUIFollowsItsModule's; here, its flag and the manager's line.
-    "knowledge-history": {},
+    "knowledge-history": {"hot_alias": True},
     "recording": {
         "features": ["meeting_speakers"],
         "routes": ["/api/v1/recordings",
@@ -117,7 +117,7 @@ SERVER = {
     # without the module), and the lark-cli connector exists only where lark.cli is configured, which the test hub is not.
     # So what the gate sees of it is its hello flag and the manager's module list. The web app gates nothing on it.
     "lark": {},
-    "mail": {"routes": ["/api/v1/mail/accounts"]},
+    "mail": {"connectors": ["mail"], "extensions": ["mail"], "routes": ["/api/v1/mail/accounts"]},
     # its sessions run on the computers (internal/modules/all/node): nothing on the manager but its flag
     "screen-share": {},
     # opt-in (modapi.OptInModules): the on phase writes the enabled list first; off, the pool routes answer 404
@@ -487,10 +487,11 @@ def server_checks(rep, phase, hub, ids, on, loaded):
     extensions = {e["id"] for e in json.loads(body).get("extensions", [])} if status == 200 else set()
     status, body = hub.request("GET", "/api/v1/connectors?all=1")
     connectors = {c["id"] for c in (json.loads(body).get("connectors") or [])} if status == 200 else set()
+    builtin = set(smoke.module_ids(hub.checkout / "server"))
     for id in ids:
         want = on[id]
         rep.add(phase, id, f"hello {'has' if want else 'lacks'} module.{id}", (f"module.{id}" in features) == want)
-        if (hub.checkout / "server/internal/modules" / id / "module.json").exists():
+        if id in builtin:
             rep.add(phase, id, f"the manager {'loads' if want else 'leaves out'} the module (modules: loaded {loaded})",
                     (id in [m.strip() for m in loaded.split(",")]) == want)
         row = SERVER.get(id)
@@ -629,15 +630,15 @@ def main():
     a = ap.parse_args()
     DEADLINE[0] = time.monotonic() + a.timeout
     STRICT_BEFORE_HELLO[0] = a.strict_before_hello
+    checkout = a.checkout.resolve()
     if a.core_only:
         # The core-only phase checks every built-in module is off; --modules may narrow nothing, so it defaults to all.
-        compiled = [*smoke.module_ids(), *(name for name, row in SERVER.items() if row.get("hot_alias"))]
+        compiled = [*smoke.module_ids(checkout / "server"), *(name for name, row in SERVER.items() if row.get("hot_alias"))]
         ids = [m.strip() for m in (a.modules or ",".join(compiled)).split(",") if m.strip()]
     else:
         if not a.modules:
             ap.error("--modules is required without --core-only")
         ids = [m.strip() for m in a.modules.split(",") if m.strip()]
-    checkout = a.checkout.resolve()
     shots = a.shots.expanduser().resolve()
     shots.mkdir(parents=True, exist_ok=True)
     evidence = (a.evidence or shots / "evidence.json").expanduser().resolve()

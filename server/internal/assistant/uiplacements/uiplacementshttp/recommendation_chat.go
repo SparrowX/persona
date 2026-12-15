@@ -1,6 +1,8 @@
 package uiplacementshttp
 
 import (
+	"slices"
+
 	"github.com/nwverse/persona/server/internal/assistant/uiplacements/uiplacementsadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
@@ -64,6 +66,57 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 			},
 		},
 		{
+			Scope: "global", RegionID: "core/conversation.header-actions",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/conversation.team", hidden),
+				web("core/conversation.screen", hidden),
+				web("core/conversation.open-spatial", hidden),
+				web("core/conversation.terminal-switch", hidden),
+				web("core/conversation.takeover-button", hidden),
+				web("core/conversation.space-actions", hidden),
+				web("core/conversation.module-actions", hidden),
+				web("core/conversation.panel-open-page", hidden),
+				web("core/conversation.panel-beside", hidden),
+				web("core/conversation.panel-lead", hidden),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/conversation.header-overflow",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/conversation.panel-open-window", hidden),
+				web("core/conversation.panel-remove-task", hidden),
+				web("core/conversation.mark-read", hidden),
+				web("core/conversation.space-agents", hidden),
+				web("core/conversation.assistant-profile", hidden),
+				web("core/conversation.assistant-info-copy", hidden),
+				web("core/conversation.manage-reviews", hidden),
+				web("core/conversation.todo-detail", hidden),
+				web("core/conversation.link-todo", hidden),
+				web("core/conversation.relink-todo", hidden),
+				web("core/conversation.unlink-todo", hidden),
+				web("core/conversation.attach-live", hidden),
+				web("core/conversation.side-sessions", hidden),
+				web("core/conversation.resume-terminal", hidden),
+				web("core/conversation.take-over", hidden),
+				web("core/conversation.continue-takeover", hidden),
+				web("core/conversation.review-session", hidden),
+				web("core/conversation.review-session-with", hidden),
+				web("core/conversation.compare-runs", hidden),
+				web("core/conversation.preview", hidden),
+				web("core/conversation.open-in-lark", hidden),
+				web("core/conversation.important-turns", hidden),
+				web("core/conversation.session-info", hidden),
+				web("core/conversation.rename-space", hidden),
+				web("core/conversation.copy-folder", hidden),
+				web("core/conversation.copy-resume-command", hidden),
+				web("core/conversation.restore", hidden),
+				web("core/conversation.close", hidden),
+				web("core/conversation.project", hidden),
+				web("core/conversation.back-to-main", hidden),
+				web("core/conversation.mark-seen", hidden),
+			},
+		},
+		{
 			Scope: "global", RegionID: "core/conversation.chrome",
 			Entries: []assistantwire.UIPlacementEntry{
 				web("core/conversation.nav-rail", pinned),
@@ -95,7 +148,7 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement(messageCopy, pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement(messageFork, pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement(messageQuote, pinned, "web", "android", "harmony", "ios"),
-				hostedPlacement("core/message.translate", pinned, "web", "harmony", "ios"),
+				hostedPlacement("core/message.translate", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/message.turn-usage", pinned, "web", "android", "harmony", "ios"),
 				web("core/message.pin", more),
 				hostedPlacement("core/message.forward", more, "web", "android", "harmony", "ios"),
@@ -109,6 +162,16 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/message.rewind-conversation", more, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/message.rewind-code", more, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/message.delete", more, "web", "android", "ios"),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/message.more",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/message.read-side-threads", hidden),
+				web("core/message.send-to-parent", hidden),
+				web("core/message.promote-side-question", hidden),
+				web("core/message.publish-review", hidden),
+				web("core/message.pick-for-forward", hidden),
 			},
 		},
 		{
@@ -145,6 +208,22 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/composer.reference-session", more, "web", "android", "harmony", "ios"),
 				web("core/composer.reference-skill", more),
 				web("core/composer.permission-mode", pinned),
+				web("core/composer.follow-up-mode", hidden),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/composer.trailing-actions",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("module/voice/call", hidden),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/composer.attachments-menu",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/composer.reference-role", hidden),
+				web("core/composer.reference-workspace", hidden),
+				web("core/composer.reference-direction", hidden),
+				web("core/composer.reference-repository", hidden),
 			},
 		},
 		{
@@ -187,9 +266,15 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 
 		footer := assistantwire.UIPlacementBucket{Scope: scope, RegionID: messageFooter}
 		add(&footer, "core/message.turn-usage", "", menu, "summary", "compact")
-		header := assistantwire.UIPlacementBucket{Scope: scope, RegionID: ConversationHeader}
+		header := slices.IndexFunc(rec.Baseline, func(bucket assistantwire.UIPlacementBucket) bool {
+			return bucket.Scope == scope && bucket.RegionID == ConversationHeader
+		})
+		if header < 0 {
+			header = len(rec.Baseline)
+			rec.Baseline = append(rec.Baseline, assistantwire.UIPlacementBucket{Scope: scope, RegionID: ConversationHeader})
+		}
 		for _, id := range []assistantwire.UIPlacementID{ConversationTasks, conversationLocate, conversationOverview, conversationFiles, conversationNewChat, conversationTerminal} {
-			add(&header, id, "", menu, "icon", "icon-label")
+			add(&rec.Baseline[header], id, "", menu, "icon", "icon-label")
 		}
 		sidebarHeader := assistantwire.UIPlacementBucket{Scope: scope, RegionID: "core/navigation.sidebar-header"}
 		add(&sidebarHeader, "core/navigation.search-chats", "", toggle, "icon", "icon-label")
@@ -199,7 +284,7 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 		sidebarFooter := assistantwire.UIPlacementBucket{Scope: scope, RegionID: "core/navigation.sidebar-footer"}
 		add(&sidebarFooter, "core/navigation.sidebar-spaces", "", toggle, "icon-label", "icon", "icon-badge")
 		add(&sidebarFooter, "core/navigation.sidebar-usage", "", toggle, "summary", "compact", "icon")
-		rec.Baseline = append(rec.Baseline, composer, footer, header, sidebarHeader, sidebarFooter)
+		rec.Baseline = append(rec.Baseline, composer, footer, sidebarHeader, sidebarFooter)
 	}
 	for _, scope := range []assistantwire.UIPlacementScope{
 		"android:compact", "android:regular", "harmony:compact", "harmony:regular", "ios:compact", "ios:regular",
@@ -213,7 +298,7 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 	return withDigest(rec)
 }
 
-func compactHeaderDefaults() []assistantwire.UIPlacementBucket {
+func scopedHeaderDefaults() []assistantwire.UIPlacementBucket {
 	return []assistantwire.UIPlacementBucket{
 		{
 			Scope: "compact", RegionID: ConversationHeader,
@@ -225,6 +310,10 @@ func compactHeaderDefaults() []assistantwire.UIPlacementBucket {
 				{ID: conversationNewChat, Visibility: more},
 			},
 		},
+		{
+			Scope: "web:regular", RegionID: ConversationHeader,
+			Entries: []assistantwire.UIPlacementEntry{web("core/conversation.chat-width", hidden)},
+		},
 	}
 }
 
@@ -235,6 +324,10 @@ func nativeChatDefaults() []assistantwire.UIPlacementBucket {
 		{ID: messageFork, Visibility: more},
 		{ID: messageQuote, Visibility: more},
 		{ID: messageEdit, Visibility: more},
+	}
+	// Newly supported on Android: opt-in through Interface Layout (#28869).
+	androidMessageDefaults := []assistantwire.UIPlacementEntry{
+		{ID: "core/message.translate", Visibility: hidden},
 	}
 	return []assistantwire.UIPlacementBucket{
 		{
@@ -277,6 +370,8 @@ func nativeChatDefaults() []assistantwire.UIPlacementBucket {
 			Scope: "macos:regular", RegionID: ConversationHeader,
 			Entries: []assistantwire.UIPlacementEntry{{ID: conversationTerminal, Visibility: pinned}},
 		},
+		{Scope: "android:compact", RegionID: messageFooter, Entries: androidMessageDefaults},
+		{Scope: "android:regular", RegionID: messageFooter, Entries: androidMessageDefaults},
 		{Scope: "harmony:compact", RegionID: messageFooter, Entries: messageMenuDefaults},
 		{Scope: "harmony:regular", RegionID: messageFooter, Entries: messageMenuDefaults},
 		{Scope: "ios:compact", RegionID: messageFooter, Entries: messageMenuDefaults},

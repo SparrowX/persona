@@ -90,6 +90,9 @@
   "socket_not_answering": "not answering on {path}",
   "install_no_database": "No database: extensions cannot be installed",
   "extension_missing": "No extension {id}",
+  "builtin_replaced_package": "The built-in version of {name} has replaced package {version}. Your settings and the old package are saved for rollback.",
+  "identity_conflict": "{id} was disabled because its ID conflicts with a built-in extension. To delete the installed extension and its data and restore the built-in version, run personad extension uninstall {id} --purge",
+  "bootstrap_failed": "{id} failed to initialize. Check the startup logs before retrying.",
   "read_only": "{id} is defined in manager.json. Edit it there or in the admin page",
   "upgrade_not_installed": "Extension {id} is not installed (built-in extensions and those in manager.json cannot be upgraded)",
   "builtin_disable_only": "{id} is built in. It can only be turned off",
@@ -128,5 +131,7 @@
   "secret_value_or_reference": "Give either a value or a reference, not both",
   "plan_transaction": "The database cannot commit the whole installation plan atomically",
   "entry_migration_moved": "The fixed configuration or secrets changed after the migration preview. Preview again",
-  "saved_config_json": "The saved configuration is not valid JSON"
+  "saved_config_json": "The saved configuration is not valid JSON",
+  "tool_gone": "The command-line program {name} this extension uses from this machine is no longer at {path}. To set it up again, uninstall the extension (keeping its data) and install it again",
+  "tool_outside_sandbox": "The command-line program {name} this extension uses from this machine can't run in its sandbox: {path} is outside the system folders the sandbox can see. To get the extension's own copy instead, uninstall the extension (keeping its data) and install it again"
 }

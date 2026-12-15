@@ -2,7 +2,7 @@
 // Fetches only `/api/v1/tasks` (never `board`) and renders a clean flat list alongside
 // an independent `(manager, id)` cold-read `TaskDetailView`.
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { TasksPageSlot, useHasTasksSlot, useTasksSlot } from "../../core/TasksSlots";
 import { formatDate, t } from "../../i18n";
 import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
@@ -11,9 +11,10 @@ import { defaultManager, useChosenManager, useShownManager } from "../../lib/man
 import { multiManager, useRoster } from "../../lib/managers";
 import { navigate } from "../../lib/router";
 import { composing } from "../../lib/send-history";
+import { useStore } from "../../lib/store";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { ONE_PANE, useMedia } from "../../lib/viewport";
-import { Button, cx, IconButton, Loading, Spinner, toast } from "../../ui/atoms";
+import { Button, cx, IconButton, Loading, PageLoading, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { SearchField } from "../../ui/SearchField";
 import { onSegmentKey, SegmentedTrack } from "../../ui/Segmented";
@@ -42,6 +43,7 @@ import {
   taskPhaseTone,
   taskWaitWords,
   type TaskListFilter,
+  type TaskCreateRetry,
   type TaskSummary,
 } from "../../features/tasks";
 import { TaskDetailView } from "./TaskDetailView";
@@ -58,6 +60,8 @@ export interface TasksBasicPageProps {
   manager?: string;
   onToggleSidebar?: () => void;
 }
+
+const RolePipelineMiniRail = lazy(() => import("../assistant/RolePipelineMiniRail"));
 
 const LIST_PAGE_LIMIT = 50;
 // Cap consecutive cursor pages that yield zero new matching rows so rolling-upgrade
@@ -88,6 +92,7 @@ function waitSummary(task: TaskSummary): string {
 
 export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSidebar }: TasksBasicPageProps) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
   const roster = useRoster();
   const chosenManager = useChosenManager();
   const shownManager = useShownManager();
@@ -168,6 +173,8 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
   const [creating, setCreating] = useState(false);
   const [viewMode, setViewMode] = useState<TasksViewMode>(readTasksViewPref);
   const quickInputRef = useRef<HTMLInputElement>(null);
+  const quickCreateRetry = useRef<TaskCreateRetry>({});
+  const fullCreateRetry = useRef<TaskCreateRetry>({});
   const titleInputRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const detailHostRef = useRef<HTMLDivElement>(null);
@@ -179,13 +186,13 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
 
   const hasWorkspaceSlot = useHasTasksSlot("tasks.page");
   const workspaceActive = hasWorkspaceSlot && viewMode === "workspace" && !kernelUnavailable;
-  const { fillers: activeWorkspaceFillers } = useTasksSlot("tasks.page", workspaceActive);
-  const workspaceMounted = workspaceActive && activeWorkspaceFillers.length > 0;
+  const { fillers: activeWorkspaceFillers, pending: workspacePending } = useTasksSlot("tasks.page", workspaceActive);
+  const showBasic = !workspacePending && activeWorkspaceFillers.length === 0;
   const rail = useTasksRailCollapsed({ narrow });
   const isRailCollapsed = rail.collapsed;
   const splitPane = useTasksSplitWidth({
     containerRef: bodyRef,
-    observeKey: !narrow && !workspaceMounted && !isRailCollapsed,
+    observeKey: !narrow && showBasic && !isRailCollapsed,
   });
 
   // the detail and the session pane right of the tree (#30043), from the room the detail's host has
@@ -354,7 +361,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
     if (!title || quickCreating || !canWriteList) return;
     setQuickCreating(true);
     try {
-      const reply = await createTask({ title }, listCapability.manager);
+      const reply = await createTask({ title }, listCapability.manager, undefined, quickCreateRetry.current);
       setQuickTitle("");
       refreshList();
       const createdId = reply.task.id;
@@ -380,6 +387,8 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
       const reply = await createTask(
         { title, ...(newNotes.trim() ? { notes: newNotes.trim() } : {}) },
         listCapability.manager,
+        undefined,
+        fullCreateRetry.current,
       );
       setNewTitle("");
       setNewNotes("");
@@ -446,6 +455,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
     return () => io.disconnect();
   }, [
     canLoadMore,
+    showBasic,
     continueEmptyPaging,
     isInitialLoading,
     loadingMore,
@@ -840,11 +850,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                                 <span
                                   className={cx(
                                     "tasks-core-row-title truncate text-meta",
-                                    isTerminal
-                                      ? "font-normal text-ink-2"
-                                      : isNeedsYou
-                                        ? "font-semibold text-ink"
-                                        : "font-medium text-ink",
+                                    isTerminal ? "font-normal text-ink-2" : "font-medium text-ink",
                                   )}
                                 >
                                   {task.title}
@@ -882,6 +888,13 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                                 )}
                               </div>
                             </button>
+                            {rolesOn && task.role_pipeline && (
+                              <div className="px-3" onClick={(e) => e.stopPropagation()}>
+                                <Suspense fallback={null}>
+                                  <RolePipelineMiniRail todo={task} />
+                                </Suspense>
+                              </div>
+                            )}
                           </li>
                         );
                       })}
@@ -963,7 +976,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
   return (
     <div
       className="tasks-core-shell @container"
-      data-testid={workspaceMounted ? undefined : "tasks-basic-page"}
+      data-testid={showBasic ? "tasks-basic-page" : undefined}
     >
       <div ref={bodyRef} className="tasks-core-body">
         <TasksPageSlot
@@ -982,6 +995,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
           onToggleSidebar={onToggleSidebar}
           composerSlot={composerElement}
           detailPane={selectedId ? null : detailPlaceholderElement}
+          loadingFallback={showListPane ? <PageLoading className="flex-1" /> : null}
           fallback={basicFallback}
         />
 

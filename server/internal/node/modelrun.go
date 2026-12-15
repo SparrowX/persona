@@ -406,7 +406,7 @@ func (n *Node) modelRunCodex(ctx context.Context, p proto.ModelRunParams, dir st
 	defer input.Close()
 	cmd, err := n.modelRunCodexCommand(ctx, p.Launcher, codexModelRunArgs(p), dir, input)
 	if err == nil {
-		err = prepareCodexExec(ctx, cmd, home, p, false)
+		err = prepareCodexExec(ctx, cmd, home, p)
 	}
 	if ctx.Err() != nil {
 		return proto.ModelRunAnswer{}, timedOut
@@ -842,11 +842,11 @@ func (n *Node) prepareAgyIsolatedHomeFrom(dir, realData, sourceHome string, copy
 		return "", err
 	}
 	if realData != "" {
-		for _, entry := range []string{"antigravity-oauth-token", "installation_id", "bin", "builtin"} {
+		for _, entry := range []string{agyLegacyTokenFile, agyUnifiedTokenFile, agyUnifiedSessionFile, "installation_id", "bin", "builtin"} {
 			src := filepath.Join(realData, entry)
 			if st, err := os.Stat(src); err == nil {
 				dst := filepath.Join(isoData, entry)
-				if copyToken && entry == "antigravity-oauth-token" {
+				if copyToken && (entry == agyLegacyTokenFile || entry == agyUnifiedTokenFile || entry == agyUnifiedSessionFile) {
 					if err := copyAgyIsolatedEntry(src, dst, st); err != nil {
 						return "", err
 					}

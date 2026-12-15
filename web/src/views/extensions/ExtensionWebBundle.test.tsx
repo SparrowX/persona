@@ -1,24 +1,17 @@
-// Component and workflow tests for ExtensionWebRiskCard, ExtensionWebBundleHost, and ExtensionWebBundleView (#22675):
-// covers all 3 server states (unreviewed -> reviewed_pending_owner -> enabled), reviewing progress, HIGH_RISK and
-// INCOMPLETE hard blocks, plain-text risk report isolation, unforgeable native host chrome, immediate worker & frame
-// teardown on revoke, digest mismatch refusal, and declarative fallback switching.
 // @vitest-environment jsdom
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
-import { ApiError } from "../../lib/api";
 import {
   WEB_BUNDLE_GRANT_REVOKED,
   type ExtensionWebBundleClient,
   type WebBundlePageStatus,
   type WebBundlePayload,
-  type WebBundleReviewOption,
 } from "../../lib/extension-web-bundle";
 import { FRAME_SANDBOX } from "../../lib/html-runtime/sanitize";
+import { P_TOKEN_MAP, P_TOKEN_NAMES } from "../../lib/html-runtime/theme-tokens";
 import { loadPages } from "../../lib/lazy-page";
-import * as launcherModelsApi from "../../lib/launcher-models";
-import { resetModelListsForTests } from "../../lib/session-models";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -31,14 +24,6 @@ vi.hoisted(() => {
   Element.prototype.scrollIntoView ??= () => {};
 });
 
-// Stub runCard so tests exercise host chrome, digest checks, and worker teardown synchronously in jsdom without WASM.
-vi.mock("../../lib/html-runtime/host", async (orig) => {
-  const actual = await orig<typeof import("../../lib/html-runtime/host")>();
-  return {
-    ...actual,
-    runCard: vi.fn(),
-  };
-});
 const hubEvents = vi.hoisted(() => new Map<string, Set<(msg: Record<string, unknown>) => void>>());
 vi.mock("../../lib/store", async (orig) => ({
   ...await orig<typeof import("../../lib/store")>(),
@@ -49,7 +34,10 @@ vi.mock("../../lib/store", async (orig) => ({
   },
 }));
 
-import { runCard, type RunOptions } from "../../lib/html-runtime/host";
+import { ApiError } from "../../lib/api";
+import * as newAgent from "../../lib/new-agent";
+import * as atoms from "../../ui/atoms";
+import * as tierRouter from "../../lib/html-runtime/tier-router";
 import { ExtensionWebBundleHost, ExtensionWebBundleView } from "./ExtensionWebBundleHost";
 import { ExtensionWebRiskCard } from "./ExtensionWebRiskCard";
 
@@ -65,7 +53,7 @@ function baseStatus(overrides: Partial<WebBundlePageStatus> = {}): WebBundlePage
     publisher: { verified: true, name: "Persona Official" },
     tier: "static",
     entry: "index.html",
-    state: "unreviewed",
+    state: "reviewed_pending_owner",
     digest: DIGEST_V1,
     revision: "fixture-revision-1",
     allowed_actions: [],
@@ -75,7 +63,7 @@ function baseStatus(overrides: Partial<WebBundlePageStatus> = {}): WebBundlePage
       { path: "assets/tiles/5m.png", sha256: "cccc3333dddd4444", bytes: 2048, diff: "added" },
     ],
     static_findings: [
-      { id: "f1", code: "INLINE_SCRIPT", severity: "info", path: "index.html", line: 12, summary: "Local script runs inside offline QuickJS sandbox." },
+      { id: "f1", code: "INLINE_SCRIPT", severity: "info", path: "index.html", line: 12, summary: "Local script runs in the sandbox." },
     ],
     ...overrides,
   };
@@ -98,20 +86,18 @@ function enabledStatus(overrides: Partial<WebBundlePageStatus> = {}): WebBundleP
     activation_id: "active-page",
     grant_id: "active-grant",
     authorized_at: "2026-12-04T12:05:00Z",
-    receipt: {
-      receipt_id: "r-pass", digest: DIGEST_V1, revision: "fixture-revision-1",
-      verdict: "PASS", report: "Reviewed the example bundle.", reviewed_at: "2026-12-04T12:00:00Z",
-    },
     ...overrides,
   });
 }
 
 function clientFor(status: WebBundlePageStatus): ExtensionWebBundleClient {
   return {
-    getStatus: vi.fn(async () => status), startReview: vi.fn(async () => status),
+    getStatus: vi.fn(async () => status),
     authorize: vi.fn(async () => status), revoke: vi.fn(async () => status),
     loadBundle: vi.fn(async () => makePayload()),
+    queryData: vi.fn(async () => ({ data: {} })),
     invokeAction: vi.fn(async () => ({ state: "complete" })),
+    consumeCopyRef: vi.fn(async () => ({ text: "fixture-private", sensitive: true as const, clear_after_seconds: 5, label: "Code", toast: "Copied" })),
   };
 }
 
@@ -143,62 +129,12 @@ async function flushUi(ticks = 6) {
   });
 }
 
-function panelRow(key: string): HTMLElement | undefined {
-  return [...document.body.querySelectorAll<HTMLElement>("[data-panel-row]")].find(
-    (el) => el.dataset.panelRow === key,
-  );
-}
-
 async function clickAsync(el: HTMLElement) {
   await act(async () => {
     el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     await Promise.resolve();
   });
 }
-
-function modelPillButton(): HTMLButtonElement {
-  const el = container.querySelector<HTMLButtonElement>("[data-review-model-row] [data-model-pill]");
-  expect(el, "missing [data-review-model-row] [data-model-pill]").toBeTruthy();
-  return el!;
-}
-
-const REVIEW_OPTIONS: WebBundleReviewOption[] = [
-  {
-    provider: "launcher.openai-api",
-    model: "gpt-5",
-    effort: "low",
-    label: "OpenAI API",
-    agent: "codex",
-    direct: true,
-    models: [
-      { id: "gpt-5", name: "GPT-5", efforts: ["none", "low", "high"], default_effort: "low", default: true },
-      { id: "gpt-5-mini", name: "GPT-5 Mini", no_effort: true },
-    ],
-  },
-  {
-    provider: "launcher.codex",
-    model: "gpt-5.4",
-    effort: "medium",
-    label: "Codex Local",
-    agent: "codex",
-    machine_id: "mac-mini-1",
-    default: true,
-    models: [
-      { id: "gpt-5.4", name: "GPT-5.4", efforts: ["low", "medium", "high"], default_effort: "medium", default: true },
-    ],
-  },
-  {
-    provider: "launcher.agy",
-    model: "gemini-4-neon-high",
-    label: "Antigravity",
-    agent: "agy",
-    machine_id: "mac-mini-1",
-    models: [
-      { id: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)", no_effort: true },
-      { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)", no_effort: true, default: true },
-    ],
-  },
-];
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -209,41 +145,8 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
-  resetModelListsForTests();
-  vi.spyOn(launcherModelsApi, "launcherModels").mockImplementation(async (_mid, launcher) => {
-    if (launcher === "codex") {
-      return {
-        agent: "codex",
-        models: [
-          { id: "gpt-5.4", name: "GPT-5.4", default: true, efforts: ["low", "medium", "high", "ultra"], default_effort: "medium" },
-          { id: "gpt-5.3-codex", name: "GPT-5.3 Codex", efforts: ["low", "medium", "high"], default_effort: "high" },
-        ],
-      };
-    }
-    if (launcher === "agy") {
-      return {
-        agent: "agy",
-        models: [
-          { id: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)", default_effort: "low" },
-          { id: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)", default_effort: "medium" },
-          { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)", default_effort: "high", default: true },
-          { id: "gemini-orchestrator", name: "Gemini Orchestrator", orchestrator: { default_planner: "gemini-4-neon-high" } },
-        ],
-      };
-    }
-    return null;
-  });
-  vi.mocked(runCard).mockImplementation((opts: RunOptions) => {
-    const worker = opts.worker?.();
-    opts.onState({ kind: "loading" });
-    opts.onState({ kind: "running" });
-    return {
-      stop: () => {
-        worker?.terminate();
-        opts.onState({ kind: "stopped", reason: "user" });
-      },
-    };
-  });
+  vi.spyOn(tierRouter, "isVerifiedDesktopTier1").mockReturnValue(true);
+  vi.stubGlobal("navigator", { userActivation: { isActive: true } });
   container = document.createElement("div");
   document.body.appendChild(container);
   root = null;
@@ -255,393 +158,301 @@ afterEach(() => {
     root = null;
   }
   container.remove();
+  document.documentElement.className = "";
+  document.documentElement.removeAttribute("style");
+  document.documentElement.removeAttribute("data-light-theme");
+  document.documentElement.removeAttribute("data-dark-theme");
+  document.documentElement.removeAttribute("data-accent");
+  document.documentElement.removeAttribute("data-text-size");
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("ExtensionWebRiskCard", () => {
-  it("locks Authorize & Enable in unreviewed state and launches owner Agent review", () => {
-    const onStartReview = vi.fn();
+  it("frames capabilities in plain language without duplicate destructive actions, collapses technical details, and launches Agent review", () => {
     const onAuthorize = vi.fn();
-    const onFallback = vi.fn();
-    mount(
-      <ExtensionWebRiskCard
-        status={baseStatus({ publisher: { verified: false } })}
-        onStartReview={onStartReview}
-        onAuthorize={onAuthorize}
-        onSwitchToFallback={onFallback}
-      />,
-    );
+    const onSwitchToFallback = vi.fn();
+    const openNewAgentSpy = vi.spyOn(newAgent, "openNewAgent").mockImplementation(() => {});
+    const status = baseStatus({
+      extension_version: "1.2.0",
+      package_dir: "/var/lib/persona/extensions/installed/steam",
+      provenance: "third_party_signed",
+      publisher: { verified: true, name: "Fixture key" },
+      tier: "privileged",
+      allowed_actions: ["save_note", "preview", "reset", "export_all"],
+      allowed_queries: ["list_items"],
+      confirm_actions: ["reset", "preview", "export_all"],
+      destructive_actions: ["reset"],
+      biometric_actions: ["reset"],
+      biometric_or_confirm_actions: ["preview"],
+    });
+    mount(<ExtensionWebRiskCard status={status} onAuthorize={onAuthorize} onSwitchToFallback={onSwitchToFallback} />);
 
-    // Anti-phishing notice and prominent Unsigned / Local publisher badge
-    expect(container.textContent).toContain("Never enter passwords or Persona secrets");
-    expect(container.textContent).toContain("Unsigned / Local");
+    // Plain-language first-open framing & identity metadata
+    expect(container.textContent).toContain("Third-party signature · Fixture key");
+    expect(container.querySelector("[data-extension-version]")?.textContent).toBe("v1.2.0");
+    expect(container.querySelector('[data-risk-intro="first_open"]')).toBeTruthy();
+    expect(container.querySelector("[data-anti-phishing-notice]")).toBeTruthy();
 
-    // Authorize CTA strictly disabled before PASS receipt
-    const authBtn = byTestId<HTMLButtonElement>("ext-web-authorize-btn");
-    expect(authBtn.disabled).toBe(true);
-    click(authBtn);
-    expect(onAuthorize).not.toHaveBeenCalled();
+    // Deduplicated risk hierarchy: reset appears in destructive, NOT duplicated in otherConfirm; preview appears in sensitive, NOT duplicated in otherConfirm
+    expect(container.querySelector("[data-risk-destructive]")?.textContent).toBe("reset");
+    expect(container.querySelector("[data-risk-sensitive]")?.textContent).toBe("reset, preview");
+    expect(container.querySelector("[data-risk-confirm]")?.textContent).toBe("export_all");
+    expect(container.querySelector('[data-risk-tier="routine"]')).toBeTruthy();
 
-    // Primary Review CTA starts the restricted Agent review
-    const reviewBtn = byTestId<HTMLButtonElement>("ext-web-review-btn");
-    expect(reviewBtn.textContent).toContain("Review Code Risk with My Agent");
-    click(reviewBtn);
-    expect(onStartReview).toHaveBeenCalledTimes(1);
+    // Technical details start collapsed for routine info findings with a neutral trait badge
+    const techToggle = byTestId("ext-web-tech-toggle");
+    expect(techToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(techToggle.textContent).toContain("1 routine trait");
 
-    // Declarative fallback link works anytime
+    click(techToggle);
+    expect(techToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector("[data-bundle-tier='privileged']")?.textContent).toContain("Tier 2");
+    expect(container.querySelector("[data-allowed-actions]")?.textContent).toBe("save_note, preview, reset, export_all");
+    expect(container.querySelector("[data-allowed-queries]")?.textContent).toBe("list_items");
+    expect(container.querySelector("[data-package-dir]")?.textContent).toBe("/var/lib/persona/extensions/installed/steam");
+
+    // Review with Agent pre-fills cwd and read-only prompt
+    click(byTestId("ext-web-review-agent-btn"));
+    expect(openNewAgentSpy).toHaveBeenCalledTimes(1);
+    const preset = openNewAgentSpy.mock.calls[0]?.[0];
+    expect(preset).toBeDefined();
+    expect(preset?.cwd).toBe("/var/lib/persona/extensions/installed/steam");
+    expect(preset?.prompt).toContain("Steam (steam, v1.2.0)");
+    expect(preset?.prompt).toContain("Do not modify any files");
+
     click(byTestId("ext-web-fallback-btn"));
-    expect(onFallback).toHaveBeenCalledTimes(1);
+    expect(onSwitchToFallback).toHaveBeenCalledOnce();
+    click(byTestId("ext-web-authorize-btn"));
+    expect(onAuthorize).toHaveBeenCalledOnce();
   });
 
-  it("hard-blocks Authorize & Enable on HIGH_RISK and INCOMPLETE verdicts", () => {
-    const onAuthorize = vi.fn();
-    mount(
-      <ExtensionWebRiskCard
-        status={baseStatus({
-          state: "reviewed_pending_owner",
-          receipt: {
-            receipt_id: "r-high",
-            digest: DIGEST_V1,
-            revision: "fixture-revision-1",
-            verdict: "HIGH_RISK",
-            report: "Detected credential phishing form.",
-            block_reason: "Credential phishing pattern detected.",
-            reviewed_at: "2026-12-04T12:00:00Z",
-          },
-        })}
-        onStartReview={vi.fn()}
-        onAuthorize={onAuthorize}
-      />,
-    );
+  it("omits cwd when package_dir is unavailable on older servers and auto-expands technical details on high-severity findings", () => {
+    const openNewAgentSpy = vi.spyOn(newAgent, "openNewAgent").mockImplementation(() => {});
+    const status = baseStatus({
+      upgraded: true,
+      static_findings: [
+        { id: "f-high", code: "EVAL_CALL", severity: "high", path: "app.js", line: 42, summary: "Dynamic code execution detected." },
+      ],
+    });
+    mount(<ExtensionWebRiskCard status={status} onAuthorize={vi.fn()} />);
 
-    expect(container.textContent).toContain("Authorization blocked by high-risk findings");
-    expect(container.textContent).toContain("Credential phishing pattern detected.");
-    const authHigh = byTestId<HTMLButtonElement>("ext-web-authorize-btn");
-    expect(authHigh.disabled).toBe(true);
-    click(authHigh);
-    expect(onAuthorize).not.toHaveBeenCalled();
-
-    mount(
-      <ExtensionWebRiskCard
-        status={baseStatus({
-          state: "reviewed_pending_owner",
-          receipt: {
-            receipt_id: "r-inc",
-            digest: DIGEST_V1,
-            revision: "fixture-revision-1",
-            verdict: "INCOMPLETE",
-            report: "Agent session timed out.",
-            reviewed_at: "2026-12-04T12:00:00Z",
-          },
-        })}
-        onStartReview={vi.fn()}
-        onAuthorize={onAuthorize}
-      />,
-    );
-    expect(container.textContent).toContain("Agent review did not complete");
-    expect(byTestId<HTMLButtonElement>("ext-web-authorize-btn").disabled).toBe(true);
-  });
-
-  it("renders PASS report strictly as plain text and unlocks Authorize & Enable", () => {
-    const onAuthorize = vi.fn();
-    const rawReport = `Summary: Safe offline trainer.\nSuspicious literal: <img src=x onerror=alert(1)>`;
-    mount(
-      <ExtensionWebRiskCard
-        status={baseStatus({
-          state: "reviewed_pending_owner",
-          upgraded: true,
-          files: [
-            { path: "index.html", sha256: "newsha1", previous_sha256: "oldsha1", bytes: 5120, diff: "modified" },
-            { path: "assets/new.png", sha256: "newsha2", bytes: 1024, diff: "added" },
-            { path: "assets/old.png", sha256: "oldsha3", bytes: 900, diff: "removed" },
-          ],
-          receipt: {
-            receipt_id: "r-pass",
-            digest: DIGEST_V1,
-            revision: "fixture-revision-1",
-            verdict: "PASS",
-            report: rawReport,
-            reviewed_at: "2026-12-04T12:00:00Z",
-          },
-        })}
-        onStartReview={vi.fn()}
-        onAuthorize={onAuthorize}
-      />,
-    );
-
-    // Report rendered strictly as plain text (no injected <img> element!)
-    const reportEl = container.querySelector("[data-agent-risk-report]");
-    expect(reportEl?.textContent).toBe(rawReport);
-    expect(container.querySelector("img[src='x']")).toBeNull();
-
-    // Upgrade notice and expandable file diff list
     expect(container.querySelector("[data-upgrade-banner]")).toBeTruthy();
-    click(byTestId("ext-web-files-toggle"));
-    expect(container.querySelector("[data-file-diff='modified']")?.textContent).toContain("newsha1");
-    expect(container.querySelector("[data-file-diff='added']")).toBeTruthy();
-    expect(container.querySelector("[data-file-diff='removed']")).toBeTruthy();
+    const techToggle = byTestId("ext-web-tech-toggle");
+    expect(techToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(techToggle.textContent).toContain("1 warning");
 
-    // Static scan panel expands cleanly
-    click(byTestId("ext-web-scan-toggle"));
-    expect(container.querySelector("[data-scan-finding='INLINE_SCRIPT']")).toBeTruthy();
-
-    // Authorize CTA unlocked and fires callback
-    const authBtn = byTestId<HTMLButtonElement>("ext-web-authorize-btn");
-    expect(authBtn.disabled).toBe(false);
-    click(authBtn);
-    expect(onAuthorize).toHaveBeenCalledTimes(1);
-  });
-
-  it("hides the review-model picker when options are empty/omitted and renders interactive ModelPill even for a single provider", async () => {
-    const onStartReview = vi.fn();
-    mount(<ExtensionWebRiskCard status={baseStatus()} onStartReview={onStartReview} onAuthorize={vi.fn()} />);
-    expect(container.querySelector("[data-review-model-row]")).toBeNull();
-    click(byTestId("ext-web-review-btn"));
-    expect(onStartReview).toHaveBeenCalledWith();
-
-    onStartReview.mockClear();
-    mount(
-      <ExtensionWebRiskCard
-        status={baseStatus({ review_options: [REVIEW_OPTIONS[1]] })}
-        onStartReview={onStartReview}
-        onAuthorize={vi.fn()}
-      />,
-    );
-    expect(container.querySelector("select")).toBeNull();
-    const pill = modelPillButton();
-    expect(pill.disabled).toBe(false);
-    expect(pill.textContent).toContain("Codex Local");
-    expect(pill.textContent).toContain("GPT-5.4");
-    expect(pill.textContent).toContain("Medium");
-
-    // Clicking the single-provider pill opens ModelPanel so concrete model & effort can still be chosen
-    await clickAsync(pill);
-    await flushUi();
-    await vi.waitFor(() => expect(document.body.querySelector("[data-model-panel]")).toBeTruthy());
-    await vi.waitFor(() => expect(panelRow("model:launcher.codex\ngpt-5.3-codex")).toBeTruthy());
-    await clickAsync(panelRow("model:launcher.codex\ngpt-5.3-codex")!);
-    await flushUi();
-    await clickAsync(document.body.querySelector<HTMLButtonElement>('[data-panel-level="high"]')!);
-    await flushUi();
-    expect(modelPillButton().textContent).toContain("GPT-5.3 Codex");
-    expect(modelPillButton().textContent).toContain("High");
-
-    click(byTestId("ext-web-review-btn"));
-    expect(onStartReview).toHaveBeenCalledWith({
-      provider: "launcher.codex",
-      model: "gpt-5.3-codex",
-      effort: "high",
-    });
-  });
-
-  it("preloads local launcher catalogs on hover/focus without calling launcherModels for direct APIs", async () => {
-    const fetchModelsSpy = vi.mocked(launcherModelsApi.launcherModels);
-    mount(
-      <ExtensionWebRiskCard
-        status={baseStatus({ review_options: REVIEW_OPTIONS })}
-        onStartReview={vi.fn()}
-        onAuthorize={vi.fn()}
-      />,
-    );
-
-    expect(fetchModelsSpy).not.toHaveBeenCalled();
-    await act(async () => {
-      modelPillButton().focus();
-      await Promise.resolve();
-    });
-    await vi.waitFor(() => {
-      expect(fetchModelsSpy).toHaveBeenCalledWith("mac-mini-1", "codex", expect.objectContaining({ purpose: "assistant" }));
-      expect(fetchModelsSpy).toHaveBeenCalledWith("mac-mini-1", "agy", expect.objectContaining({ purpose: "assistant" }));
-    });
-    expect(fetchModelsSpy).not.toHaveBeenCalledWith(expect.anything(), "openai-api", expect.anything());
-  });
-
-  it("opens 3-column ModelPanel, switches Codex/AGY/direct API models & efforts, filters Orchestrator, supports Follow default, and disables while reviewing", async () => {
-    const onStartReview = vi.fn();
-    const fetchModelsSpy = vi.mocked(launcherModelsApi.launcherModels);
-    mount(
-      <ExtensionWebRiskCard
-        status={baseStatus({ review_options: REVIEW_OPTIONS })}
-        onStartReview={onStartReview}
-        onAuthorize={vi.fn()}
-      />,
-    );
-
-    const pill = modelPillButton();
-    expect(pill.disabled).toBe(false);
-    expect(pill.textContent).toContain("Codex Local");
-    expect(pill.textContent).toContain("GPT-5.4");
-    expect(pill.textContent).toContain("Medium");
-
-    // Open 3-column ModelPanel
-    await clickAsync(pill);
-    await flushUi();
-    await vi.waitFor(() => expect(document.body.querySelector("[data-model-panel]")).toBeTruthy());
-    expect(document.body.querySelector("[data-panel-launchers]")).toBeTruthy();
-    expect(document.body.querySelector("[data-panel-levels]")).toBeTruthy();
-
-    // Local launchers fetch live assistant model catalogs; direct API never triggers launcherModels RPC
-    await vi.waitFor(() => {
-      expect(fetchModelsSpy).toHaveBeenCalledWith("mac-mini-1", "codex", expect.objectContaining({ purpose: "assistant" }));
-      expect(fetchModelsSpy).toHaveBeenCalledWith("mac-mini-1", "agy", expect.objectContaining({ purpose: "assistant" }));
-    });
-    expect(fetchModelsSpy).not.toHaveBeenCalledWith(expect.anything(), "openai-api", expect.anything());
-
-    // 1. Switch to Antigravity: verify Orchestrator is excluded and effort variants fold cleanly
-    await clickAsync(document.body.querySelector<HTMLButtonElement>('[data-panel-side="launcher.agy"]')!);
-    await flushUi();
-    expect(document.body.querySelector("[data-model-panel]")?.textContent).not.toContain("Orchestrator");
-    const agyRow = panelRow("model:launcher.agy\ngemini-4-neon");
-    expect(agyRow).toBeTruthy();
-    await clickAsync(agyRow!);
-    await flushUi();
-    await clickAsync(document.body.querySelector<HTMLButtonElement>('[data-panel-level="low"]')!);
-    await flushUi();
-    expect(modelPillButton().textContent).toContain("Antigravity");
-    expect(modelPillButton().textContent).toContain("Gemini 4 Neon");
-    expect(modelPillButton().textContent).toContain("Low");
-
-    click(byTestId("ext-web-review-btn"));
-    // Antigravity effort variant encodes effort in model ID (no separate effort field!)
-    expect(onStartReview).toHaveBeenLastCalledWith({
-      provider: "launcher.agy",
-      model: "gemini-4-neon-low",
-    });
-
-    // 2. Switch to Direct API provider and pick model + `high` effort
-    await clickAsync(document.body.querySelector<HTMLButtonElement>('[data-panel-side="launcher.openai-api"]')!);
-    await flushUi();
-    await clickAsync(panelRow("model:launcher.openai-api\ngpt-5")!);
-    await flushUi();
-    await clickAsync(document.body.querySelector<HTMLButtonElement>('[data-panel-level="high"]')!);
-    await flushUi();
-    click(byTestId("ext-web-review-btn"));
-    expect(onStartReview).toHaveBeenLastCalledWith({
-      provider: "launcher.openai-api",
-      model: "gpt-5",
-      effort: "high",
-    });
-
-    // 3. Click "Follow default" row to reset back to Codex Local · GPT-5.4 · Medium
-    const followRow = document.body.querySelector<HTMLElement>("[data-follow-row]");
-    expect(followRow).toBeTruthy();
-    expect(followRow?.getAttribute("aria-pressed")).toBe("false");
-    await clickAsync(followRow!);
-    await flushUi();
-    expect(followRow?.getAttribute("aria-pressed")).toBe("true");
-    expect(modelPillButton().textContent).toContain("Codex Local");
-    expect(modelPillButton().textContent).toContain("Medium");
-
-    // 4. Disabled while busyAction === "review" or gateState === "reviewing" (and closes panel)
-    mount(
-      <ExtensionWebRiskCard
-        status={baseStatus({ review_options: REVIEW_OPTIONS })}
-        busyAction="review"
-        onStartReview={onStartReview}
-        onAuthorize={vi.fn()}
-      />,
-    );
-    expect(modelPillButton().disabled).toBe(true);
-    expect(document.body.querySelector("[data-model-panel]")).toBeNull();
-
-    mount(
-      <ExtensionWebRiskCard
-        status={baseStatus({
-          review_options: REVIEW_OPTIONS,
-          review_job: { job_id: "j-1", status: "running", digest: DIGEST_V1 },
-        })}
-        onStartReview={onStartReview}
-        onAuthorize={vi.fn()}
-      />,
-    );
-    expect(modelPillButton().disabled).toBe(true);
-
-    // 5. Re-run after PASS / HIGH_RISK and Retry after INCOMPLETE can open picker and re-submit
-    for (const verdict of ["INCOMPLETE", "PASS", "HIGH_RISK"] as const) {
-      mount(
-        <ExtensionWebRiskCard
-          status={baseStatus({
-            state: "reviewed_pending_owner",
-            review_options: REVIEW_OPTIONS,
-            receipt: {
-              receipt_id: `r-${verdict}`,
-              digest: DIGEST_V1,
-              revision: "fixture-revision-1",
-              verdict,
-              report: `Report for ${verdict}`,
-              reviewed_at: "2026-12-05T10:00:00Z",
-            },
-          })}
-          onStartReview={onStartReview}
-          onAuthorize={vi.fn()}
-        />,
-      );
-      const rerunPill = modelPillButton();
-      expect(rerunPill.disabled).toBe(false);
-      await clickAsync(rerunPill);
-      await flushUi();
-      await clickAsync(document.body.querySelector<HTMLButtonElement>('[data-panel-side="launcher.openai-api"]')!);
-      await flushUi();
-      await clickAsync(panelRow("model:launcher.openai-api\ngpt-5-mini")!);
-      await flushUi();
-      click(byTestId("ext-web-review-btn"));
-      expect(onStartReview).toHaveBeenLastCalledWith({
-        provider: "launcher.openai-api",
-        model: "gpt-5-mini",
-      });
-      // Close panel cleanly before next iteration
-      await clickAsync(rerunPill);
-      await flushUi();
-    }
+    click(byTestId("ext-web-review-agent-btn"));
+    expect(openNewAgentSpy).toHaveBeenCalledTimes(1);
+    const preset = openNewAgentSpy.mock.calls[0]?.[0];
+    expect(preset).toBeDefined();
+    expect(preset && "cwd" in preset).toBe(false);
+    expect(preset?.prompt).toContain("~/.persona/extensions/installed/steam/");
   });
 });
 
+function connectFrame() {
+  const frame = container.querySelector("iframe")!;
+  const nonce = /"nonce":"([\w-]+)"/.exec(frame.srcdoc)![1];
+  const port = { postMessage: vi.fn(), close: vi.fn(), onmessage: null } as unknown as MessagePort;
+  const connect = (token: string, source: Window) => window.dispatchEvent(new MessageEvent("message", {
+    data: { type: "persona.web-bundle", nonce: token }, source, origin: "null", ports: [port],
+  }));
+  connect("wrong", frame.contentWindow!);
+  connect(nonce, window);
+  expect(port.onmessage).toBeNull();
+  connect(nonce, frame.contentWindow!);
+  frame.focus();
+  let id = 0;
+  const send = (kind: string, fields: Record<string, unknown> = {}) => port.onmessage!.call(port, {
+    data: { kind, nonce, id: ++id, ...fields },
+  } as MessageEvent);
+  act(() => { void send("ready"); });
+  return { port, send, nonce, frame };
+}
+
+const privileged = () => enabledStatus({ tier: "privileged", backend_artifact_digest: "backend",
+  allowed_actions: ["solve", "reset"], destructive_actions: ["reset"], allowed_queries: ["read"] });
+
 describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
-  it("opens a Persona confirmation outside the iframe and forwards only allowlisted, confirmed actions", async () => {
-    const status = enabledStatus({ tier: "privileged", backend_artifact_digest: "backend",
-      allowed_actions: ["solve", "reset"], destructive_actions: ["reset"] });
+  it("checks the nonce, gesture and action list before opening a host confirmation", async () => {
+    const status = privileged();
     const client = clientFor(status);
-    const signal = new AbortController().signal;
     mount(<ExtensionWebBundleHost status={status} payload={makePayload()} client={client} onRevoke={vi.fn()} />);
-    const options = vi.mocked(runCard).mock.lastCall![0];
-    expect(options.info.bridge).toBe("extension_action");
-    expect(await options.onAction!("unlisted", {}, signal)).toBe(false);
+    const { send, port } = connectFrame();
+    await send("action", { name: "solve", gesture: true, nonce: "incorrect" });
+    await send("action", { name: "unlisted", gesture: true });
+    await send("action", { name: "solve", gesture: false });
     expect(client.invokeAction).not.toHaveBeenCalled();
-    expect(await options.onAction!("solve", { input: "example" }, signal)).toEqual({ state: "complete" });
+    await send("legacy", { name: "solve", gesture: true, input: JSON.stringify({ input: "example" }) });
     expect(client.invokeAction).toHaveBeenLastCalledWith("steam", "mahjong-table", "solve", expect.objectContaining({
-      grant_id: status.grant_id, activation_id: status.activation_id, backend_artifact_digest: "backend", confirmed: false,
+      grant_id: status.grant_id, activation_id: status.activation_id, backend_artifact_digest: "backend", confirmed: false, payload: { input: "example" },
     }));
-    let result: ReturnType<NonNullable<RunOptions["onAction"]>>;
-    act(() => { result = options.onAction!("reset", {}, signal); });
+    act(() => { void send("action", { name: "reset", gesture: true, input: "[1,2]" }); });
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("This action can change or remove data.");
     expect(container.querySelector("iframe")!.contains(dialog)).toBe(false);
     expect(client.invokeAction).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      (dialog.querySelector('[data-testid="ext-web-confirm-action"]') as HTMLButtonElement).click();
-      expect(await result).toEqual({ state: "complete" });
-    });
-    expect(client.invokeAction).toHaveBeenLastCalledWith("steam", "mahjong-table", "reset", expect.objectContaining({ confirmed: true }));
+    await clickAsync(dialog.querySelector('[data-testid="ext-web-confirm-action"]')!);
+    expect(client.invokeAction).toHaveBeenLastCalledWith("steam", "mahjong-table", "reset", expect.objectContaining({ confirmed: true, params: [1, 2] }));
+    expect(port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true, value: { state: "complete" } }));
+  });
+
+  it("refuses biometric-only actions locally even with guest assertions or a destructive flag", async () => {
+    const toast = vi.spyOn(atoms, "toast").mockImplementation(() => {});
+    const status = { ...privileged(), biometric_actions: ["reset"] };
+    const client = clientFor(status);
+    mount(<ExtensionWebBundleHost status={status} payload={makePayload()} client={client} onRevoke={vi.fn()} />);
+    const { send, port } = connectFrame();
+    for (const kind of ["legacy", "action"]) {
+      await send(kind, { name: "reset", gesture: true, confirmed: true, verification_method: "biometric", input: "{}" });
+      expect(port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false, code: "web_bundle_biometric_required" }));
+    }
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(client.invokeAction).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("requires biometrics"), "error");
+  });
+
+  it.each(["legacy", "action"])("reauthorizes %s in the host and sends only a clipboard receipt", async (kind) => {
+    vi.useFakeTimers();
+    try {
+      const toast = vi.spyOn(atoms, "toast").mockImplementation(() => {});
+      const clipboard = { writeText: vi.fn(async () => {}), readText: vi.fn(async () => "fixture-private") };
+      vi.stubGlobal("navigator", { userActivation: { isActive: true }, clipboard });
+      const status = { ...privileged(), biometric_or_confirm_actions: ["reset"] };
+      const client = clientFor(status);
+      vi.mocked(client.invokeAction).mockResolvedValue({ protected_copy: { ref: "private-ref", expires_at: "later", clear_after_seconds: 5 } });
+      mount(<ExtensionWebBundleHost status={status} payload={makePayload()} manager="assistant" client={client} onRevoke={vi.fn()} />);
+      const { send, port, frame } = connectFrame();
+      const invoke = () => act(() => { void send(kind, { name: "reset", input: "{}", gesture: true, verification_method: "biometric" }); });
+      invoke();
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog.textContent).toContain("Biometrics aren’t available here");
+      expect(dialog.textContent).toContain("This action can change or remove data.");
+      expect(client.invokeAction).not.toHaveBeenCalled();
+      await clickAsync(Array.from(dialog.querySelectorAll("button")).find(button => button.textContent === "Cancel")!);
+      expect(client.invokeAction).not.toHaveBeenCalled();
+      frame.focus();
+      invoke();
+      await clickAsync(document.querySelector('[data-testid="ext-web-confirm-action"]')!);
+      expect(client.invokeAction).toHaveBeenCalledWith("steam", "mahjong-table", "reset", expect.objectContaining({ confirmed: true, verification_method: "owner_confirm" }));
+      expect(client.consumeCopyRef).toHaveBeenCalledWith("steam", "mahjong-table", "private-ref", expect.objectContaining({
+        grant_id: status.grant_id, activation_id: status.activation_id, page_revision: status.revision, digest: status.digest, manager: "assistant",
+      }));
+      expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith("fixture-private");
+      expect(port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true, value: { copied: true, protectedCopyApplied: true, label: "Code", toast: "Copied" } }));
+      expect(JSON.stringify([vi.mocked(port.postMessage).mock.calls, localStorage, document.body.innerHTML, toast.mock.calls])).not.toMatch(/fixture-private|private-ref/);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(clipboard.writeText).toHaveBeenLastCalledWith("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never falls back to DOM copying or acknowledges a failed protected write", async () => {
+    const toast = vi.spyOn(atoms, "toast").mockImplementation(() => {});
+    vi.stubGlobal("navigator", { userActivation: { isActive: true }, clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    const status = privileged();
+    const client = clientFor(status);
+    vi.mocked(client.invokeAction).mockResolvedValue({ protected_copy: { ref: "private-ref", expires_at: "later", clear_after_seconds: 5 } });
+    mount(<ExtensionWebBundleHost status={status} payload={makePayload()} client={client} onRevoke={vi.fn()} />);
+    const { send, port } = connectFrame();
+    const create = vi.spyOn(document, "createElement");
+    await send("action", { name: "solve", gesture: true });
+    expect(create).not.toHaveBeenCalledWith("textarea");
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("Couldn’t copy"), "error");
+    expect(port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }));
+  });
+
+  it("never grants backend access to a static page, including an official one", async () => {
+    const status = { ...privileged(), tier: "static" as const, provenance: "official_signed" as const };
+    const client = clientFor(status);
+    mount(<ExtensionWebBundleHost status={status} payload={makePayload()} client={client} onRevoke={vi.fn()} />);
+    const { send, port } = connectFrame();
+    await send("query", { name: "read" });
+    await send("action", { name: "solve", gesture: true });
+    expect(client.queryData).not.toHaveBeenCalled();
+    expect(client.invokeAction).not.toHaveBeenCalled();
+    expect(port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }));
+  });
+
+  it("requires a current host gesture and clears only an unchanged clipboard", async () => {
+    vi.useFakeTimers();
+    try {
+      const clipboard = { writeText: vi.fn(async () => {}), readText: vi.fn(async () => "replacement") };
+      const userActivation = { isActive: false };
+      vi.stubGlobal("navigator", { userActivation, clipboard });
+      mount(<ExtensionWebBundleHost status={enabledStatus()} payload={makePayload()} onRevoke={vi.fn()} />);
+      const { send } = connectFrame();
+      const copy = (text: string) => send("copy", { gesture: true, name: "", input: JSON.stringify({ text, clearAfterSeconds: 5 }) });
+      await copy("example");
+      userActivation.isActive = true;
+      await copy("x".repeat(4097));
+      expect(clipboard.writeText).not.toHaveBeenCalled();
+      await copy("example");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith("example");
+      clipboard.readText.mockResolvedValueOnce("example");
+      await copy("example");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(clipboard.writeText).toHaveBeenLastCalledWith("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects resources outside the live file list before starting the guest", () => {
+    const payload = makePayload({ resources: { scripts: { "other.js": "" } } });
+    mount(<ExtensionWebBundleHost status={enabledStatus()} payload={payload} onRevoke={vi.fn()} />);
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector("[data-sandbox-reason=crash]")).toBeTruthy();
+  });
+
+  it.each(["revoke", "digest", "stale query"])("aborts all live requests and closes the port on %s", async cause => {
+    const status = privileged();
+    const client = clientFor(status);
+    const onUseRejected = vi.fn();
+    const props = { status, client, onRevoke: vi.fn(), onUseRejected };
+    vi.mocked(client.invokeAction).mockReturnValue(new Promise(() => {}));
+    vi.mocked(client.queryData).mockReturnValue(new Promise(() => {}));
+    mount(<ExtensionWebBundleHost {...props} payload={makePayload()} />);
+    const { send, frame, port } = connectFrame();
+    void send("action", { gesture: true, name: "solve" });
+    void send("query", { name: "read" });
+    const action = vi.mocked(client.invokeAction).mock.calls[0][3];
+    const query = vi.mocked(client.queryData).mock.calls[0][3];
+    expect(query.signal.aborted).toBe(false);
+    if (cause === "revoke") click(byTestId("ext-web-revoke-btn"));
+    if (cause === "digest") mount(<ExtensionWebBundleHost {...props} payload={makePayload({ digest: DIGEST_V2 })} />);
+    if (cause === "stale query") {
+      vi.mocked(client.queryData).mockRejectedValueOnce(new ApiError(409, "", { code: "web_bundle_stale" }));
+      await act(async () => { await send("query", { name: "read" }); });
+      expect(onUseRejected).toHaveBeenCalledWith(status.grant_id);
+    }
+    expect(query.signal.aborted && action.signal.aborted).toBe(true);
+    expect(frame.srcdoc).toBe("");
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(hubEvents.get("extension_ui")?.size).toBe(0);
   });
 
   it("synchronously clears the live frame on its Hub grant revocation and rejects a stale enabled status", async () => {
-    const status = enabledStatus();
+    const status = enabledStatus({ provenance: "official_signed" });
     const client = clientFor(status);
-    const terminate = vi.fn();
     mount(<ExtensionWebBundleView extensionId="steam" pageId="mahjong-table" manager="manager-example"
-      initialStatus={status} client={client} worker={() => ({ terminate }) as unknown as Worker} />);
+      initialStatus={status} client={client} />);
     await act(async () => {});
     const frame = container.querySelector("iframe")!;
     expect(frame).toBeTruthy();
+    expect(container.textContent).toContain("Official signature");
     frame.srcdoc = "<p>Previous drawing</p>";
     const emit = (manager: string, grant: string) => hubEvents.get(WEB_BUNDLE_GRANT_REVOKED)?.forEach(
       (receive) => receive({ manager, grant_id: grant }),
     );
     act(() => { emit("manager-other", "active-grant"); emit("manager-example", "old-grant"); });
-    expect(terminate).not.toHaveBeenCalled();
+    expect(frame.isConnected).toBe(true);
     await act(async () => {
       emit("manager-example", "active-grant");
-      expect(terminate).toHaveBeenCalledTimes(1);
       expect(frame.srcdoc).toBe("");
       expect(container.querySelector("iframe")).toBeNull();
       expect(container.querySelector("[data-extension-web-risk-card]")).toBeTruthy();
@@ -668,68 +479,63 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     expect(client.loadBundle).not.toHaveBeenCalled();
   });
 
-  it("renders unforgeable host chrome outside sandbox iframe and terminates worker immediately on revoke", () => {
-    const terminate = vi.fn();
-    const fakeWorker = () => ({ terminate, postMessage: vi.fn() }) as unknown as Worker;
+  it("renders unforgeable flush host chrome without repeating the extension title and clears immediately on revoke", () => {
     const onRevoke = vi.fn();
-    const enabledStatus = baseStatus({
-      state: "enabled",
-      authorized_at: "2026-12-04T12:05:00Z",
-      receipt: {
-        receipt_id: "r-pass",
-        digest: DIGEST_V1,
-        revision: "fixture-revision-1",
-        verdict: "PASS",
-        report: "Clean offline bundle.",
-        reviewed_at: "2026-12-04T12:00:00Z",
-      },
-    });
 
     mount(
       <ExtensionWebBundleHost
-        status={enabledStatus}
+        status={enabledStatus()}
         payload={makePayload()}
         onRevoke={onRevoke}
-        worker={fakeWorker}
       />,
     );
 
-    // Unforgeable chrome sits OUTSIDE the sandbox viewport
+    // Full-page mode renders flush without nested card borders or duplicate extension title
+    const host = container.querySelector<HTMLElement>("[data-extension-web-host]")!;
     const chrome = container.querySelector("[data-extension-web-chrome]");
     const sandbox = container.querySelector("[data-extension-web-sandbox]");
     const iframe = sandbox?.querySelector("iframe");
+    expect(host.getAttribute("data-host-presentation")).toBe("flush");
+    expect(host.className).not.toContain("rounded-card");
+    expect(host.className).not.toContain("shadow-card");
     expect(chrome).toBeTruthy();
     expect(sandbox).toBeTruthy();
     expect(iframe).toBeTruthy();
     expect(chrome?.contains(iframe!)).toBe(false);
     expect(iframe?.getAttribute("sandbox")).toBe(FRAME_SANDBOX);
-    expect(chrome?.textContent).toContain("Steam");
+    expect(chrome?.querySelector("[data-chrome-extension-name]")).toBeNull();
     expect(chrome?.textContent).toContain("Verified · Persona Official");
     expect(chrome?.textContent).toContain("Sandboxed Web View · Offline");
 
-    // Clicking Disable / Revoke immediately terminates worker and tears down the iframe
+    expect(iframe?.name).toMatch(/^persona-html-sandbox:/);
     click(byTestId("ext-web-revoke-btn"));
-    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(iframe?.srcdoc).toBe("");
     expect(onRevoke).toHaveBeenCalledTimes(1);
     expect(container.querySelector("iframe")).toBeNull();
     expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-reason")).toBe("revoked");
   });
 
-  it("refuses to mount sandbox when payload digest mismatches status digest", () => {
-    const enabledStatus = baseStatus({
-      state: "enabled",
-      receipt: {
-        receipt_id: "r-pass",
-        digest: DIGEST_V1,
-        revision: "fixture-revision-1",
-        verdict: "PASS",
-        report: "Clean.",
-        reviewed_at: "2026-12-04T12:00:00Z",
-      },
-    });
+  it("keeps boxed framing and extension identity when rendered in embedded mode", () => {
     mount(
       <ExtensionWebBundleHost
-        status={enabledStatus}
+        status={enabledStatus()}
+        payload={makePayload()}
+        embedded
+        onRevoke={vi.fn()}
+      />,
+    );
+    const host = container.querySelector<HTMLElement>("[data-extension-web-host]")!;
+    const chrome = container.querySelector("[data-extension-web-chrome]")!;
+    expect(host.getAttribute("data-host-presentation")).toBe("embedded");
+    expect(host.className).toContain("rounded-card");
+    expect(host.className).toContain("shadow-card");
+    expect(chrome.querySelector("[data-chrome-extension-name]")?.textContent).toBe("Steam");
+  });
+
+  it("refuses to mount sandbox when payload digest mismatches status digest", () => {
+    mount(
+      <ExtensionWebBundleHost
+        status={enabledStatus()}
         payload={makePayload({ digest: DIGEST_V2 })}
         onRevoke={vi.fn()}
       />,
@@ -739,85 +545,26 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
   });
 
   it("restarts the sandbox cleanly when Run again is clicked after a runtime stop", () => {
-    const enabledStatus = baseStatus({
-      state: "enabled",
-      authorized_at: "2026-12-04T12:05:00Z",
-      receipt: {
-        receipt_id: "r-pass",
-        digest: DIGEST_V1,
-        revision: "fixture-revision-1",
-        verdict: "PASS",
-        report: "Clean.",
-        reviewed_at: "2026-12-04T12:00:00Z",
-      },
-    });
-    const mockedRunCard = vi.mocked(runCard);
-    let capturedOnState: RunOptions["onState"] | null = null;
-    mockedRunCard.mockImplementation((opts) => {
-      capturedOnState = opts.onState;
-      opts.onState({ kind: "loading" });
-      opts.onState({ kind: "running" });
-      return { stop: vi.fn() };
-    });
-
-    mount(
-      <ExtensionWebBundleHost
-        status={enabledStatus}
-        payload={makePayload()}
-        onRevoke={vi.fn()}
-      />,
-    );
-    expect(mockedRunCard).toHaveBeenCalledTimes(1);
-    expect(container.querySelector("iframe")).toBeTruthy();
+    mount(<ExtensionWebBundleHost status={enabledStatus()} payload={makePayload()} onRevoke={vi.fn()} />);
+    const first = connectFrame();
     expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-state")).toBe("running");
-
-    // Simulate runtime self-stop (e.g. QuickJS time limit).
-    act(() => {
-      capturedOnState?.({ kind: "stopped", reason: "time" });
-    });
+    act(() => { void first.send("closed"); });
     expect(container.querySelector("iframe")).toBeNull();
-    expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-state")).toBe("stopped");
-    expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-reason")).toBe("time");
-
-    // Clicking Run again remounts the iframe and starts a new sandbox run.
+    expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-reason")).toBe("crash");
     click(byTestId("ext-web-retry-btn"));
-    expect(mockedRunCard).toHaveBeenCalledTimes(2);
-    expect(container.querySelector("iframe")).toBeTruthy();
+    const next = connectFrame();
+    expect(next.nonce).not.toBe(first.nonce);
     expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-state")).toBe("running");
   });
 
   it("recovers automatically when a matching digest payload arrives after a digest mismatch", () => {
-    const statusV1 = baseStatus({
-      state: "enabled",
+    const statusV1 = enabledStatus({
       digest: DIGEST_V1,
       revision: "fixture-revision-1",
-      receipt: {
-        receipt_id: "r-pass-1",
-        digest: DIGEST_V1,
-        revision: "fixture-revision-1",
-        verdict: "PASS",
-        report: "Clean v1.",
-        reviewed_at: "2026-12-04T12:00:00Z",
-      },
     });
-    const statusV2 = baseStatus({
-      state: "enabled",
+    const statusV2 = enabledStatus({
       digest: DIGEST_V2,
       revision: "fixture-revision-2",
-      receipt: {
-        receipt_id: "r-pass-2",
-        digest: DIGEST_V2,
-        revision: "fixture-revision-2",
-        verdict: "PASS",
-        report: "Clean v2.",
-        reviewed_at: "2026-12-04T12:10:00Z",
-      },
-    });
-    const mockedRunCard = vi.mocked(runCard);
-    mockedRunCard.mockImplementation((opts) => {
-      opts.onState({ kind: "loading" });
-      opts.onState({ kind: "running" });
-      return { stop: vi.fn() };
     });
 
     // 1. Mount running with matching v1 payload
@@ -828,7 +575,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
         onRevoke={vi.fn()}
       />,
     );
-    expect(mockedRunCard).toHaveBeenCalledTimes(1);
+    const first = connectFrame();
     expect(container.querySelector("iframe")).toBeTruthy();
 
     // 2. Status upgrades to v2 while payload is still v1 -> immediate teardown
@@ -850,302 +597,59 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
         onRevoke={vi.fn()}
       />,
     );
-    expect(mockedRunCard).toHaveBeenCalledTimes(2);
+    expect(connectFrame().nonce).not.toBe(first.nonce);
     expect(container.querySelector("iframe")).toBeTruthy();
     expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-state")).toBe("running");
   });
 
-  it("drives the full 3-state flow: unreviewed -> reviewing -> reviewed_pending_owner -> enabled -> revoked", async () => {
-    const passReceipt = {
-      receipt_id: "r-pass-1",
-      digest: DIGEST_V1,
-      revision: "fixture-revision-1",
-      verdict: "PASS" as const,
-      report: "Verified safe offline Mahjong table.",
-      reviewed_at: "2026-12-04T12:00:00Z",
-    };
-
-    let currentStatus = baseStatus({ state: "unreviewed" });
-    const terminate = vi.fn();
-    let acknowledgeRevoke: (status: WebBundlePageStatus) => void = () => undefined;
-    const client: ExtensionWebBundleClient = {
-      getStatus: vi.fn(async () => currentStatus),
-      startReview: vi.fn(async () => {
-        const job = { job_id: "j-1", status: "running" as const, digest: DIGEST_V1, session_id: "s-review" };
-        // Next poll returns PASS receipt in reviewed_pending_owner
-        currentStatus = baseStatus({ state: "reviewed_pending_owner", receipt: passReceipt });
-        return baseStatus({ review_job: job });
-      }),
-      authorize: vi.fn(async () => {
-        currentStatus = baseStatus({ state: "enabled", receipt: passReceipt, authorized_at: "2026-12-04T12:05:00Z" });
-        return currentStatus;
-      }),
-      revoke: vi.fn(() => new Promise<WebBundlePageStatus>((resolve) => { acknowledgeRevoke = resolve; })),
-      loadBundle: vi.fn(async () => makePayload()),
-      invokeAction: vi.fn(),
-    };
-
-    mount(
-      <ExtensionWebBundleView
-        extensionId="steam"
-        pageId="mahjong-table"
-        client={client}
-        worker={() => ({ terminate, postMessage: vi.fn() }) as unknown as Worker}
-      />,
-    );
-
-    // 1. Starts in unreviewed state with Authorize locked
-    await act(async () => {
-      await Promise.resolve();
-    });
-    await vi.waitFor(() => expect(container.querySelector('[data-testid="ext-web-review-btn"]')).toBeTruthy());
-    expect(byTestId<HTMLButtonElement>("ext-web-authorize-btn").disabled).toBe(true);
-
-    // 2. Click Review -> transitions to reviewing -> poll transitions to reviewed_pending_owner
+  it.each(["third_party_signed", "unsigned"] as const)("enables %s once without polling, then requires an explicit new grant", async (provenance) => {
     vi.useFakeTimers();
     try {
-      await act(async () => {
-        byTestId("ext-web-review-btn").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-        await Promise.resolve();
-      });
-      expect(client.startReview).toHaveBeenCalledWith("steam", "mahjong-table", { digest: DIGEST_V1, revision: "fixture-revision-1", manager: undefined });
-      expect(container.textContent).toContain("Your Agent is reviewing");
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2100);
-      });
+      const pending = baseStatus({ provenance, publisher: { verified: provenance === "third_party_signed" } });
+      const client = clientFor(pending);
+      vi.mocked(client.authorize).mockResolvedValueOnce(enabledStatus({ provenance }))
+        .mockResolvedValueOnce(enabledStatus({ provenance, grant_id: "replacement", revision: "next" }));
+      vi.mocked(client.revoke).mockResolvedValueOnce({ ...pending, revision: "next", revoked: true });
+      vi.mocked(client.loadBundle).mockResolvedValueOnce(makePayload()).mockResolvedValueOnce(makePayload({ revision: "next" }));
+      mount(<ExtensionWebBundleView extensionId="steam" pageId="mahjong-table" client={client} />);
+      await flushUi();
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(client.getStatus).toHaveBeenCalledOnce();
+      expect(client.loadBundle).not.toHaveBeenCalled();
+      expect(container.textContent).toContain(provenance === "unsigned" ? "Unsigned / Local" : "Third-party signature");
+      await clickAsync(byTestId("ext-web-authorize-btn"));
+      expect(client.authorize).toHaveBeenCalledOnce();
+      expect(container.querySelector("iframe")).toBeTruthy();
+      await clickAsync(byTestId("ext-web-revoke-btn"));
+      expect(container.querySelector("iframe")).toBeNull();
+      expect(container.textContent).toContain("Disabled");
+      expect(byTestId("ext-web-authorize-btn").textContent).toContain("Enable again");
+      await clickAsync(byTestId("ext-web-authorize-btn"));
+      expect(client.authorize).toHaveBeenLastCalledWith("steam", "mahjong-table", expect.objectContaining({ revision: "next" }));
+      expect(container.querySelector("iframe")).toBeTruthy();
+      expect(client.getStatus).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }
-
-    // 3. PASS receipt shown above the fold, Authorize now unlocked
-    await act(async () => {
-      await Promise.resolve();
-    });
-    await vi.waitFor(() => expect(byTestId<HTMLButtonElement>("ext-web-authorize-btn").disabled).toBe(false));
-    expect(container.textContent).toContain("Verified safe offline Mahjong table.");
-
-    // 4. Authorize & Enable -> loads bundle payload and mounts sandbox host
-    await act(async () => {
-      byTestId("ext-web-authorize-btn").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    await vi.waitFor(() => expect(container.querySelector('[data-testid="ext-web-revoke-btn"]')).toBeTruthy());
-    expect(client.authorize).toHaveBeenCalledWith("steam", "mahjong-table", {
-      digest: DIGEST_V1,
-      revision: "fixture-revision-1",
-      manager: undefined,
-    });
-    expect(client.loadBundle).toHaveBeenCalledWith("steam", "mahjong-table", {
-      digest: DIGEST_V1, manager: undefined, signal: expect.any(AbortSignal),
-    });
-
-    // 5. Revoke -> immediately terminates worker and returns to locked Risk Card
-    await act(async () => {
-      byTestId("ext-web-revoke-btn").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-      await Promise.resolve();
-    });
-    expect(terminate).toHaveBeenCalledTimes(1);
-    expect(client.loadBundle).toHaveBeenCalledTimes(1);
-    expect(client.revoke).toHaveBeenCalledWith("steam", "mahjong-table", {
-      digest: DIGEST_V1,
-      revision: "fixture-revision-1",
-      manager: undefined,
-    });
-    await act(async () => acknowledgeRevoke(baseStatus({ state: "reviewed_pending_owner", revision: "fixture-revision-2" })));
-    await vi.waitFor(() => expect(byTestId<HTMLButtonElement>("ext-web-authorize-btn").disabled).toBe(true));
-    expect(client.revoke).toHaveBeenCalledTimes(1);
-  });
-
-  it("preserves explicit (provider, model, effort) across polls and resets when provider disappears or digest changes", async () => {
-    const optionsV1 = REVIEW_OPTIONS;
-    const optionsWithoutAgy = REVIEW_OPTIONS.slice(0, 2);
-    let pollStatus = baseStatus({
-      review_options: optionsV1,
-      review_job: { job_id: "j-poll", status: "running", digest: DIGEST_V1 },
-    });
-    const client: ExtensionWebBundleClient = {
-      getStatus: vi.fn(async () => pollStatus),
-      // Mirrors the server's POST /review reply which omits review_options.
-      startReview: vi.fn(async () => baseStatus({ review_job: { job_id: "j-poll", status: "running", digest: DIGEST_V1 } })),
-      authorize: vi.fn(async () => baseStatus()),
-      revoke: vi.fn(async () => baseStatus()),
-      loadBundle: vi.fn(async () => makePayload()),
-      invokeAction: vi.fn(async () => ({ state: "complete" })),
-    };
-
-    mount(
-      <ExtensionWebBundleView
-        extensionId="steam"
-        pageId="mahjong-table"
-        initialStatus={baseStatus({ review_options: optionsV1 })}
-        client={client}
-      />,
-    );
-
-    expect(modelPillButton().textContent).toContain("Codex Local");
-
-    // Open ModelPanel, pick Antigravity + Gemini 4 Neon (Low), and start review
-    await clickAsync(modelPillButton());
-    await flushUi();
-    await vi.waitFor(() => expect(document.body.querySelector("[data-model-panel]")).toBeTruthy());
-    await clickAsync(document.body.querySelector<HTMLButtonElement>('[data-panel-side="launcher.agy"]')!);
-    await flushUi();
-    await clickAsync(panelRow("model:launcher.agy\ngemini-4-neon")!);
-    await flushUi();
-    await clickAsync(document.body.querySelector<HTMLButtonElement>('[data-panel-level="low"]')!);
-    await flushUi();
-    expect(modelPillButton().textContent).toContain("Antigravity");
-    expect(modelPillButton().textContent).toContain("Low");
-
-    vi.useFakeTimers();
-    try {
-      await act(async () => {
-        byTestId("ext-web-review-btn").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-        await Promise.resolve();
-      });
-      expect(client.startReview).toHaveBeenCalledWith("steam", "mahjong-table", {
-        digest: DIGEST_V1,
-        revision: "fixture-revision-1",
-        manager: undefined,
-        reviewer: { provider: "launcher.agy", model: "gemini-4-neon-low" },
-      });
-      // Pill stays visible, disabled, and keeps the user's pick even though POST /review omitted review_options
-      expect(modelPillButton().disabled).toBe(true);
-      expect(modelPillButton().textContent).toContain("Antigravity");
-      expect(modelPillButton().textContent).toContain("Low");
-
-      // First poll still includes Antigravity -> explicit model selection preserved
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2100);
-      });
-      expect(modelPillButton().textContent).toContain("Antigravity");
-      expect(modelPillButton().textContent).toContain("Low");
-
-      // Next poll drops Antigravity and completes review -> resets cleanly to server default (Codex Local)
-      pollStatus = baseStatus({
-        state: "reviewed_pending_owner",
-        review_options: optionsWithoutAgy,
-        receipt: {
-          receipt_id: "r-pass-2",
-          digest: DIGEST_V1,
-          revision: "fixture-revision-1",
-          verdict: "PASS",
-          report: "Looks safe.",
-          reviewed_at: "2026-12-05T10:05:00Z",
-        },
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2100);
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-
-    expect(modelPillButton().textContent).toContain("Codex Local");
-    expect(modelPillButton().disabled).toBe(false);
-
-    // Selecting another model then upgrading to a new digest resets cleanly to the default
-    await clickAsync(modelPillButton());
-    await flushUi();
-    await clickAsync(document.body.querySelector<HTMLButtonElement>('[data-panel-side="launcher.openai-api"]')!);
-    await flushUi();
-    await clickAsync(panelRow("model:launcher.openai-api\ngpt-5-mini")!);
-    await flushUi();
-    expect(modelPillButton().textContent).toContain("OpenAI API");
-    mount(
-      <ExtensionWebBundleView
-        extensionId="steam"
-        pageId="mahjong-table"
-        initialStatus={baseStatus({ digest: DIGEST_V2, revision: "fixture-revision-2", review_options: optionsWithoutAgy })}
-        client={client}
-      />,
-    );
-    expect(modelPillButton().textContent).toContain("Codex Local");
-  });
-
-  it("shows a localized inline error and refreshes stale options on 400 web_bundle_invalid_reviewer", async () => {
-    const staleOptions: WebBundleReviewOption[] = [
-      { provider: "launcher.codex", model: "codex-old", label: "Codex Old", agent: "codex", machine_id: "mac-mini-1", default: true },
-      { provider: "launcher.openai-api", model: "gpt-5", label: "OpenAI API", agent: "codex", direct: true },
-    ];
-    const freshOptions: WebBundleReviewOption[] = [
-      { provider: "launcher.openai-api", model: "gpt-5", label: "OpenAI API", agent: "codex", direct: true, default: true },
-      { provider: "anthropic", model: "claude-sonnet", label: "Claude Direct", agent: "claude", direct: true },
-    ];
-    const client: ExtensionWebBundleClient = {
-      getStatus: vi.fn(async () => baseStatus({ review_options: freshOptions })),
-      startReview: vi.fn()
-        .mockRejectedValueOnce(new ApiError(400, "invalid request", { code: "web_bundle_invalid_reviewer" }))
-        .mockResolvedValueOnce(baseStatus({ review_job: { job_id: "j-fresh", status: "running", digest: DIGEST_V1 } })),
-      authorize: vi.fn(async () => baseStatus()),
-      revoke: vi.fn(async () => baseStatus()),
-      loadBundle: vi.fn(async () => makePayload()),
-      invokeAction: vi.fn(async () => ({ state: "complete" })),
-    };
-
-    mount(
-      <ExtensionWebBundleView
-        extensionId="steam"
-        pageId="mahjong-table"
-        initialStatus={baseStatus({ review_options: staleOptions })}
-        client={client}
-      />,
-    );
-
-    expect(modelPillButton().textContent).toContain("Codex Old");
-
-    await act(async () => {
-      byTestId("ext-web-review-btn").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    await vi.waitFor(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain("no longer available");
-    });
-    expect(client.getStatus).toHaveBeenCalledTimes(1);
-    expect(modelPillButton().textContent).toContain("OpenAI API");
-    expect(modelPillButton().textContent).toContain("GPT-5");
-
-    // User can immediately start review with the refreshed default model
-    await act(async () => {
-      byTestId("ext-web-review-btn").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-      await Promise.resolve();
-    });
-    expect(client.startReview).toHaveBeenLastCalledWith("steam", "mahjong-table", {
-      digest: DIGEST_V1,
-      revision: "fixture-revision-1",
-      manager: undefined,
-      reviewer: { provider: "launcher.openai-api", model: "gpt-5" },
-    });
   });
 
   it("signals full-viewport mode only while the authorized sandbox host is mounted and resets on revoke, hub revocation, and unmount (#27741)", async () => {
-    const passReceipt = {
-      receipt_id: "r-pass-full",
-      digest: DIGEST_V1,
-      revision: "fixture-revision-1",
-      verdict: "PASS" as const,
-      report: "Clean offline table.",
-      reviewed_at: "2026-12-09T10:00:00Z",
-    };
-    const pending = baseStatus({ state: "reviewed_pending_owner", receipt: passReceipt });
+    const pending = baseStatus();
     let grantSeq = 0;
     let currentGrantId = "";
     let resolvePayload!: (payload: WebBundlePayload) => void;
     const onFullViewport = vi.fn();
     const client: ExtensionWebBundleClient = {
       getStatus: vi.fn(async () => pending),
-      startReview: vi.fn(async () => pending),
       authorize: vi.fn(async () => {
         currentGrantId = `active-grant-${++grantSeq}`;
-        return enabledStatus({ grant_id: currentGrantId, receipt: passReceipt });
+        return enabledStatus({ grant_id: currentGrantId });
       }),
       revoke: vi.fn(async () => pending),
       loadBundle: vi.fn(() => new Promise<WebBundlePayload>((resolve) => { resolvePayload = resolve; })),
+      queryData: vi.fn(async () => ({ data: {} })),
       invokeAction: vi.fn(async () => ({ state: "complete" })),
+      consumeCopyRef: vi.fn(),
     };
 
     mount(
@@ -1181,7 +685,10 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     const iframeEl = sandboxEl.querySelector("iframe")!;
     expect(hostEl.className).toContain("flex-1");
     expect(hostEl.className).toContain("min-h-0");
-    expect(chromeEl.className).toContain("py-1.5");
+    expect(hostEl.className).not.toContain("rounded-card");
+    expect(hostEl.className).not.toContain("shadow-card");
+    expect(chromeEl.className).toContain("min-h-8");
+    expect(chromeEl.querySelector("[data-chrome-extension-name]")).toBeNull();
     expect(chromeEl.contains(iframeEl)).toBe(false);
     expect(sandboxEl.className).toContain("isolate");
     expect(sandboxEl.className).toContain("z-0");
@@ -1214,7 +721,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
 
     // Unmounting while active also cleanly signals full-viewport off.
     const unmountSignal = vi.fn();
-    const freshActive = enabledStatus({ grant_id: "active-grant-unmount", receipt: passReceipt });
+    const freshActive = enabledStatus({ grant_id: "active-grant-unmount" });
     const activeClient = clientFor(freshActive);
     mount(
       <ExtensionWebBundleView
@@ -1232,5 +739,121 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
       root = null;
     });
     expect(unmountSignal).toHaveBeenLastCalledWith(false);
+  });
+
+  it("hot-updates all 25 tokens over one private port and disconnects on unmount", async () => {
+    P_TOKEN_NAMES.forEach((name, index) => document.documentElement.style.setProperty(P_TOKEN_MAP[name], `rgb(${index} 20 40)`));
+    mount(<ExtensionWebBundleHost status={enabledStatus({ provenance: "official_signed" })} payload={makePayload()} onRevoke={vi.fn()} />);
+    const { frame, port } = connectFrame();
+    const initial = frame.srcdoc;
+    const posted = vi.mocked(port.postMessage);
+    const vars = posted.mock.calls[0][0].vars;
+    expect(Object.keys(vars)).toHaveLength(25);
+    P_TOKEN_NAMES.forEach((name, index) => expect(vars[name]).toBe(`rgb(${index} 20 40)`));
+    expect(frame.style.colorScheme).toBe("light");
+    await act(async () => {
+      document.documentElement.classList.add("dark");
+      document.documentElement.style.setProperty("--accent", "rgb(217 119 6)");
+    });
+    expect(frame.style.colorScheme).toBe("dark");
+    expect(posted).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: "theme", dark: true, vars: expect.objectContaining({ "--p-accent": "rgb(217 119 6)" }),
+    }));
+    await act(async () => { document.documentElement.style.setProperty("--page", "rgb(18 22 38)"); });
+    expect(posted).toHaveBeenCalledTimes(3);
+    expect(posted.mock.lastCall![0].vars["--p-page"]).toBe("rgb(18 22 38)");
+    expect(container.querySelector("iframe")).toBe(frame);
+    expect(frame.srcdoc).toBe(initial);
+    act(() => { root!.unmount(); root = null; });
+    expect(port.close).toHaveBeenCalledOnce();
+    await act(async () => { document.documentElement.classList.remove("dark"); });
+    expect(posted).toHaveBeenCalledTimes(3);
+  });
+
+  it("renders distinct restrained host chrome tiers for official, third-party, and unsigned bundles with immediate revoke teardown", () => {
+    const cases: Array<{
+      label: string;
+      status: WebBundlePageStatus;
+      trust: "official" | "third_party" | "unsigned";
+      verified: "true" | "false";
+      expectedPublisher: string;
+      expectIconOnlyRevoke: boolean;
+    }> = [
+      {
+        label: "official_signed",
+        status: enabledStatus({ provenance: "official_signed", publisher: { verified: true, name: "Persona Official" } }),
+        trust: "official",
+        verified: "true",
+        expectedPublisher: "Official signature · Persona Official",
+        expectIconOnlyRevoke: true,
+      },
+      {
+        label: "third_party_signed",
+        status: enabledStatus({ provenance: "third_party_signed", publisher: { verified: true, name: "Studio Example" } }),
+        trust: "third_party",
+        verified: "true",
+        expectedPublisher: "Third-party signature · Studio Example",
+        expectIconOnlyRevoke: false,
+      },
+      {
+        label: "unsigned",
+        status: enabledStatus({ provenance: "unsigned", publisher: { verified: false } }),
+        trust: "unsigned",
+        verified: "false",
+        expectedPublisher: "Unsigned / Local",
+        expectIconOnlyRevoke: false,
+      },
+    ];
+
+    for (const tc of cases) {
+      const onRevoke = vi.fn();
+      const onSwitchToFallback = vi.fn();
+      mount(
+        <ExtensionWebBundleHost
+          status={tc.status}
+          payload={makePayload()}
+          onRevoke={onRevoke}
+          onSwitchToFallback={onSwitchToFallback}
+        />,
+      );
+
+      const chrome = container.querySelector<HTMLElement>("[data-extension-web-chrome]")!;
+      const sandbox = container.querySelector<HTMLElement>("[data-extension-web-sandbox]")!;
+      const iframe = sandbox.querySelector("iframe")!;
+      expect(chrome.getAttribute("data-chrome-trust"), tc.label).toBe(tc.trust);
+      expect(chrome.contains(iframe), tc.label).toBe(false);
+      expect(sandbox.className, tc.label).toContain("isolate");
+      expect(sandbox.className, tc.label).toContain("overflow-hidden");
+      expect(sandbox.className, tc.label).toContain("z-0");
+
+      const publisherEl = chrome.querySelector<HTMLElement>(`[data-chrome-publisher-verified="${tc.verified}"]`)!;
+      expect(publisherEl, tc.label).toBeTruthy();
+      expect(publisherEl.textContent, tc.label).toContain(tc.expectedPublisher);
+      expect(chrome.querySelector("[data-chrome-sandbox-badge]"), tc.label).toBeTruthy();
+
+      const fallbackBtn = byTestId<HTMLButtonElement>("ext-web-chrome-fallback-btn");
+      click(fallbackBtn);
+      expect(onSwitchToFallback).toHaveBeenCalledTimes(1);
+
+      const revokeBtn = byTestId<HTMLButtonElement>("ext-web-revoke-btn");
+      expect(revokeBtn.getAttribute("aria-label"), tc.label).toBe("Disable / Revoke");
+      if (tc.expectIconOnlyRevoke) {
+        expect(revokeBtn.textContent?.trim(), tc.label).toBe("");
+      } else {
+        expect(revokeBtn.textContent, tc.label).toContain("Disable");
+      }
+
+      iframe.srcdoc = "<p>Running</p>";
+      click(revokeBtn);
+      expect(onRevoke, tc.label).toHaveBeenCalledTimes(1);
+      expect(iframe.srcdoc, tc.label).toBe("");
+      expect(container.querySelector("iframe"), tc.label).toBeNull();
+      expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-reason"), tc.label).toBe("revoked");
+
+      act(() => {
+        root!.unmount();
+        root = null;
+      });
+    }
   });
 });

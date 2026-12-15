@@ -83,9 +83,8 @@ func (h *fallbackHost) MachineFallbackScheduleMachine(_ context.Context, def str
 func (h *fallbackHost) MissingAssistantMachine(context.Context) error {
 	return errors.New("no machine")
 }
-func (h *fallbackHost) TaskOwnOrigin(context.Context, Task) bool             { return true }
-func (h *fallbackHost) TitleFixed(string, string, time.Time, string, string) {}
-func (h *fallbackHost) TitleTask() string                                    { return "scheduled" }
+func (h *fallbackHost) TaskOwnOrigin(context.Context, Task) bool     { return true }
+func (h *fallbackHost) TitleFixed(string, string, time.Time, string) {}
 func (h *fallbackHost) TrainingChat(context.Context, string) (assistantwire.SessionRef, bool) {
 	return assistantwire.SessionRef{}, false
 }
@@ -129,7 +128,7 @@ func newFallbackHarness(t *testing.T, on bool, runCtx context.Context) (*Compone
 	th.models = models.New(fallbackModelsHost{&busyModelsHost{store: base.MemStore(), taskID: "job"}, base})
 	h := &fallbackHost{transientTestHost: th, on: on, starts: map[string]error{},
 		launchers: []assistantwire.ModelBinding{{Provider: "launcher.claude"}, {Provider: "launcher.codex"}}}
-	c := New(h)
+	c := NewWithFeatures(h, nil, nil, h.PushRoutine)
 	c.sched.Loaded = true
 	c.setTransientRandForTest(func(int64) int64 { return 0 })
 	c.SetTransientRetryPolicy(0, 0, time.Second, time.Second, time.Second, time.Second)

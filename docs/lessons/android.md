@@ -1,5 +1,12 @@
 # Lessons: Android
 
+## A pane that fits has no priority on a smaller screen (#32644)
+
+The Tasks workspace saved both fold flags as false on first use and after reopening a conversation. Those flags
+alone cannot tell which pane the user wants beside the list when only one fits. Keep detail visible for that old
+default. Remember a request to show the conversation when the user makes it, and never write a choice on resize.
+Test both directions across the width boundary and restore the saved state after each explicit choice.
+
 ## A responsive widget knows its page size at the point of the tap
 
 The launcher picks a RemoteViews variant from the size map. Passing the widget ID alone makes it easy to advance
@@ -116,6 +123,10 @@ nothing creates another one later. `Robolectric.setupContentProvider(FileProvide
 and `FileProvider.attachInfo` throws `Provider must grant uri permissions`. And before choosing a wait for a file a page deletes, read where it deletes:
 the camera's cancel callback does it at once on the main thread, while `discard` runs on `Dispatchers.IO`.
 
+A test that only shares a file needs the same setup (`useChatFileProvider` in `:feature:chat`): `getUriForFile` reads `sCache`, so after any
+earlier test in the same JVM had used the provider, `MediaShare.shareImageFiles` found no root for `ChatExportTest`'s PNGs and returned false. It
+showed only on Windows, where the test classes run in name order and `ChatComposerStateTest` comes first (#32440).
+
 ## Selecting a message's words in place: what `SelectionContainer` leaves to you (#4210 T5)
 
 `rememberSelectionState()` and `SelectionContainer(state, …)` are public in Compose Foundation 1.12: `selectAll()`, `clear()`
@@ -208,6 +219,60 @@ keys match, a new worktree's test task can come `FROM-CACHE` with no pictures, a
 undeclared output is only safe where the task cannot be restored, so `--tests` runs (how screenshots are captured)
 skip the build cache (`android/build-logic/convention/src/main/kotlin/persona/buildlogic/TestRuns.kt`), and a
 whole-suite capture adds `--rerun`.
+
+## Native libraries on a Windows host (#32355)
+
+Building `:core:rustcore-android` and `:core:terminal-vt-android` on Windows (`docs/android/android.md`, "Windows host")
+ran into these:
+
+- **The Windows NDK's per-target clang is a `.cmd` script** (`aarch64-linux-android30-clang.cmd`), which Rust cannot run
+  as its linker. Run `clang.exe` with the `--target=aarch64-linux-android30` the script adds: for cargo through
+  `CARGO_TARGET_<TRIPLE>_LINKER` plus `-Clink-arg=--target=…` in the target's RUSTFLAGS, with `cygpath -m` paths, since
+  cargo is not an MSYS program and does not get Git Bash's path conversion.
+- **Rust's default Windows host links with MSVC's `link.exe`**, which every build script and proc macro needs even in an
+  Android cross build. Without Visual Studio's C++ build tools, the self-contained `1.98.0-x86_64-pc-windows-gnu` links
+  them. The Android targets' standard library belongs to one toolchain, so `rustup target add --toolchain` names the one
+  in use, and Gradle's inputs read that toolchain's sysroot. Decide by linking an empty program (`RustHostToolchain`):
+  the `link.exe` Git Bash finds first is coreutils' `link`.
+- **Ghostty's header declares its API `__declspec(dllimport)` for a Windows target** unless `GHOSTTY_STATIC` is defined;
+  linking the static archive into the host DLL then fails with `undefined symbol: __declspec(dllimport) ghostty_…`. Zig
+  also names a Windows target's static library `ghostty-vt-static.lib`, not `libghostty-vt.a`.
+- **KSP refuses a processor argument with whitespace**, and `:core:data` passes `room.schemaLocation` as an absolute
+  path, so a checkout under `C:\Users\<first last>` fails while Gradle stores the configuration cache:
+  `Processor arguments not in the format \S+=\S+`. Other modules' KSP runs there fine. Build through a `subst` drive.
+- **The build scripts stay bash 3.2**: on macOS Gradle runs `/bin/bash`, which has no `mapfile`, `readarray` or
+  associative arrays. A function that runs the right compiler works in both.
+- **Check the other hosts with stubs**: a change made for Windows should leave the macOS and Linux commands as they were.
+  Running origin/main's script and the changed one with stub `cargo`, `rustup`, NDK tools and Python helpers that record
+  their arguments and environment, then diffing the two records, shows that without an NDK or Rust installed.
+
+## Robolectric tests on a Windows host (#32440)
+
+Robolectric runs Android and androidx code on the host's `java.io.File`, whose paths use `\` on Windows, while code
+written for a device may assume `/`:
+
+- **androidx `FileProvider` counts a file as inside a root only when its path starts with the root plus `/`**
+  (`SimplePathStrategy.belongsToRoot`). On Windows `getUriForFile` finds no root ("Failed to find configured root that
+  contains") and every open or delete through the provider throws "Resolved path jumped beyond configured root": 48
+  `:feature:chat` tests failed. The module registers `ShadowFileProviderPathStrategy` for all its tests in
+  `src/test/resources/persona/feature/chat/robolectric.properties`; it hands androidx's own check both paths with `\`
+  written as `/`, and passes them unchanged where the separator already is `/`. Another module whose tests go through a
+  `FileProvider` on Windows needs the same registration.
+- **The framework's `AtomicFile` cannot replace its file on Windows** (#32501): `finishWrite` moves `<name>.new` over the
+  file with `File.renameTo`, which on Windows refuses an existing target, and only logs `E/AtomicFile: Failed to rename …`.
+  So under Robolectric every write after the first was dropped and the file kept its first contents (`AdaptiveProbeTest`
+  failed 5 of 9, `ChatComposerAdaptiveProbeTest` timed out waiting for its evidence). A device, Linux and macOS replace
+  the file, so product code is fine. `ShadowAtomicFile` moves the file over the target on Windows and calls the
+  framework's own `rename` everywhere else. It lives in `android/build-logic/robolectric-shadows`, which the Android
+  conventions compile into every module's tests and register for every `persona.*` test (`persona/robolectric.properties`;
+  Robolectric adds up the shadows of every package level). Put a shadow there when framework code misbehaves on a host
+  for every module; an androidx class that only one module's tests reach can keep its shadow in that module.
+- **Compare a host path as a `File`, not as text**: a `file:` URI of a Windows path reads `file:///C:%5C…%5CDownload/name`,
+  so `endsWith("/Download/name")` never matches; `File(URI(uri.toString()))` is the file on every host.
+- **Robolectric cannot load its native runtime from a Maven repository path with a space**, the default under
+  `C:\Users\<first last>`: graphics tests fail with "Unable to load Robolectric native runtime library", caused by a
+  `NoSuchFileException` for the android-all jar under `…\<first>%20<last>\.m2\…`. Give the test JVM the same repository by
+  its 8.3 short path, for example `JAVA_TOOL_OPTIONS=-Dmaven.repo.local=<short path of %USERPROFILE%\.m2\repository>`.
 
 ## Reusing an onboarding checklist for ordinary settings (#5233)
 
@@ -614,6 +679,7 @@ memory; output isolation must not become a reason to compare against a file anot
 
 ## System capabilities
 
+- A `CancellationException` a callee throws on purpose is not this coroutine's cancellation (#28878). `WiredDeviceSettings` throws `CancellationException("Pairing changed")` when the route a preferences lookup started on was replaced, which happens at every reconnect. `HubService`'s delivery loop rethrew every non-timeout `CancellationException`, so one such lookup ended the collector without a log; `observing` stayed true, so nothing restarted it, and every later reminder was accepted by the socket and never posted. In a long-lived collector, call `currentCoroutineContext().ensureActive()` (only a real cancellation passes through), then handle the rest as one failed item: retry it within a bound, log it, and keep collecting (`deliverTo`, `NotificationReceipts`; `ReminderDeliveryTest`).
 - The notification tray has separate state and does not follow the pending list (#3401). If reconnect does not resume (`resumed=false`), missed `interaction_resolved` events are not replayed; full refresh fixes only the App list. Once `HubService` is online and the list has been stable for 1.5 seconds, compare question notifications carrying `persona.request` with the list and remove absent ones (`InteractionNotificationReconciler`). Do not infer from "list shorter than before"; leftovers from a prior process must also disappear on cold start. Skip unopened groups (disabled or IDs changed by merge), whose requests remain unanswered.
 - Hub pushes `fleet` only on change (`liveactivity.go` compares with the last broadcast), so a newly connected client gets nothing. Persistent notifications and widgets remain at 0 until an Agent changes state. Every connection must `GET /api/v1/fleet` once on connect (`FleetFeed`).
 - PendingIntent identity depends only on action, data, component, and categories, not extras or flags. If Allow on the persistent notification uses the same data URI as a Needs you notification, Android treats them as identical (one mutable with reply input, one immutable) and the later one overwrites the earlier. Persistent-notification buttons use their own `persona-notify://ongoing/…`.

@@ -357,6 +357,8 @@
     <string name="agents_model">模型</string>
     <string name="agents_model_locked">不能选择</string>
     <string name="agents_model_default">默认</string>
+    <string name="agents_model_follow_launcher">默认模型</string>
+    <string name="agents_model_follow_agents">跟随 Agents 设置</string>
     <string name="agents_model_loading">正在读取模型…</string>
     <string name="agents_model_loading_detail">「%1$s」的模型列表</string>
     <string name="agents_model_failed">读不到模型列表</string>
@@ -612,7 +614,11 @@
     <string name="agents_todos_sort_by">排序方式</string>
     <string name="agents_todos_group_by">分组方式</string>
     <string name="agents_todos_group_status">状态</string>
+    <string name="agents_todos_group_due">截止日期</string>
     <string name="agents_todos_group_direction">常驻</string>
+    <string name="agents_todos_due_overdue">已逾期</string>
+    <string name="agents_todos_due_today">今天</string>
+    <string name="agents_todos_due_later">以后</string>
     <string name="agents_todos_filter_all">全部</string>
     <string name="agents_todos_filter_no_due">无截止日期</string>
     <string name="agents_todos_filter_today">今天</string>

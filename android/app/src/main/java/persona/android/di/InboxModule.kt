@@ -11,6 +11,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import persona.android.PersonaApp
+import persona.core.contracts.InboxFolderMove
+import persona.core.contracts.InboxFolderSettingsPatch
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
@@ -34,6 +36,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import persona.core.inbox.*
 import persona.feature.inbox.InboxRepository
+import persona.feature.inbox.collab.CollabWorkspace
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -63,13 +66,15 @@ class InboxDataOwner @Inject constructor(
     interactions: InteractionCenter,
     preferences: HubPreferences,
     stacks: GroupStacks,
+    managers: ManagerRosterSource,
 ) {
     private val app = application as PersonaApp
     private data class Repositories(val data: ScopedHubData, val inbox: persona.feature.inbox.InboxRepository,
         val handOffInbox: persona.feature.inbox.InboxRepository,
         val assistant: AssistantConversations, val mail: StateFlow<MailTransport?>,
         val composers: ReplyComposers, val handOffBars: InboxHandOffBars, val reading: LarkReadingStore, val names: GroupNames,
-        val conversations: InboxConversations, val larkMessages: LarkMessagesRepository)
+        val conversations: InboxConversations, val larkMessages: LarkMessagesRepository,
+        val collaboration: Flow<CollabWorkspace?>)
     // The inbox and Persona are the selected group's (docs/android/android.md "Multiple hubs"): its own transports speak its plain
     // ids, which are moved into the merged lists' ids on the way out. Agent requests in the inbox stay merged.
     private val current = runtime.scopedData.mapLatest { data ->
@@ -175,7 +180,7 @@ class InboxDataOwner @Inject constructor(
             val handOffBars = InboxHandOffBars(data.coroutineScope, app.resources, handOffInbox)
             Repositories(data, wrapped, handOffInbox, checkNotNull(persona), mail,
                 composers, handOffBars, reading, names, InboxConversations(wrapped, data.scope.path, data.coroutineScope, composers),
-                RealLarkMessagesRepository(data.scope.path, transport))
+                RealLarkMessagesRepository(data.scope.path, transport), collabWorkspaces(stack, assistant, managers, runtime))
         }?.await()
     }.stateIn(app.scope, SharingStarted.Eagerly, null)
 
@@ -240,6 +245,7 @@ class InboxDataOwner @Inject constructor(
         override val supportsThreadOutbox = true
         override val conversationInbox = observe<InboxConversations?>(null) { flowOf(it.conversations) }
         override val larkMessages = observe<LarkMessagesRepository?>(null) { flowOf(it.larkMessages) }
+        override val collaboration = observe<CollabWorkspace?>(null) { it.collaboration }
         override val messageReads = observe(emptySet<InboxMessageRead>()) { it.inbox.messageReads }
         override val replyComposers = observe<ReplyComposers?>(null) { flowOf(it.composers) }
         override val handOffBars = observe<InboxHandOffBars?>(null) { flowOf(it.handOffBars) }
@@ -256,6 +262,8 @@ class InboxDataOwner @Inject constructor(
         override val personaOutbox = observe(emptyList<OutboxMessage>()) { it.inbox.personaOutbox }
         override val entries = observe(emptyList<InboxEntry>()) { it.inbox.entries }
         override val connectionState = runtime.state
+        override val subscriptionsShown = observe(false) { it.inbox.subscriptionsShown }
+        override val inboxSourcesShown = observe(false) { it.inbox.inboxSourcesShown }
         override val preferences = current.flatMapLatest { repositories ->
             repositories?.data?.listPreferences?.data?.map { saved ->
                 saved[stringPreferencesKey("inbox")]?.let { JsonCodec.decodeFromString<InboxPreferences>(it) }
@@ -286,6 +294,7 @@ class InboxDataOwner @Inject constructor(
         override suspend fun loadNewer(feedId: String) = use { it.inbox.loadNewer(feedId) }
         override suspend fun latestConversation(feedId: String) = use { it.inbox.latestConversation(feedId) }
         override suspend fun markVisible(feedId: String, messages: List<LarkMessage>) = use { it.inbox.markVisible(feedId, messages) }
+        override suspend fun markLatestRead(feedId: String) = use { it.inbox.markLatestRead(feedId) }
         override suspend fun setDone(itemId: String, done: Boolean) = use { it.inbox.setDone(itemId, done) }
         override suspend fun item(itemId: String) = use { repositories ->
             repositories.inbox.item(itemId)?.inGroup(repositories.names)
@@ -303,6 +312,8 @@ class InboxDataOwner @Inject constructor(
         override suspend fun saveDraft(target: ReplyTarget, draft: ReplyDraft) = use { it.inbox.saveDraft(target, draft) }
         override suspend fun reply(target: ReplyTarget, request: ReplyRequest) = use { it.inbox.reply(target, request) }
         override suspend fun downloadFile(file: LarkPart.File) = use { it.inbox.downloadFile(file) }
+        override suspend fun sendLarkAttachment(feedId: String, upload: LarkAttachmentUpload) =
+            use { it.inbox.sendLarkAttachment(feedId, upload) }
         override suspend fun replyStatus(target: ReplyTarget, clientId: String) = use { it.inbox.replyStatus(target, clientId) }
         override suspend fun verifyReply(target: ReplyTarget, clientId: String) = use { it.inbox.verifyReply(target, clientId) }
         override suspend fun askPersona(itemId: String, action: InboxAiAction) = use { it.inbox.askPersona(itemId, action) }
@@ -387,6 +398,12 @@ class InboxDataOwner @Inject constructor(
             twin: persona.core.inbox.InboxPolicyTwin,
         ) = use { it.inbox.savePolicy(target, tier, twin) }
         override suspend fun removePolicy(id: String, manager: String?) = use { it.inbox.removePolicy(id, manager) }
+        override suspend fun inboxFolders(manager: String?) = use { it.inbox.inboxFolders(manager) }
+        override suspend fun updateInboxFolders(patch: InboxFolderSettingsPatch, manager: String?) =
+            use { it.inbox.updateInboxFolders(patch, manager) }
+        override suspend fun moveInboxItemFolder(record: persona.core.inbox.InboxRecord, move: InboxFolderMove) = use { repositories ->
+            repositories.inbox.moveInboxItemFolder(record, move).inGroup(repositories.names)
+        }
         override suspend fun larkChatPins(feedId: String, accountId: String?, cursor: String?) = use { it.inbox.larkChatPins(feedId, accountId, cursor) }
         override suspend fun larkPinTarget(feedId: String, messageId: String, accountId: String, topic: Boolean) = use { it.inbox.larkPinTarget(feedId, messageId, accountId, topic) }
         override suspend fun larkChangePin(feedId: String, messageId: String, pinId: String?, accountId: String?) =
@@ -400,8 +417,20 @@ class InboxDataOwner @Inject constructor(
         override suspend fun refresh() = use { it.assistant.refresh() }
         override suspend fun updateRecentTaskChats(value: Boolean?) = use { it.assistant.updateRecentTaskChats(value) }
         override suspend fun recentTaskChatsUpdater() = use { it.assistant.recentTaskChatsUpdater() }
+        override suspend fun updateConversationOrder(value: List<String>?) = use { it.assistant.updateConversationOrder(value) }
+        override suspend fun conversationOrderUpdater() = use { it.assistant.conversationOrderUpdater() }
+        override suspend fun updateConversationTagFilters(value: persona.core.contracts.api.ConversationTagFilters) =
+            use { it.assistant.updateConversationTagFilters(value) }
+        override suspend fun conversationTagFiltersUpdater() = use { it.assistant.conversationTagFiltersUpdater() }
+        override suspend fun updateConversationGroups(value: persona.core.contracts.api.ConversationGroupsSetting) =
+            use { it.assistant.updateConversationGroups(value) }
+        override suspend fun conversationGroupsUpdater() = use { it.assistant.conversationGroupsUpdater() }
+        override suspend fun conversationPinsUpdater() = use { it.assistant.conversationPinsUpdater() }
+        override suspend fun applyAssistantConfig(owner: String, config: persona.core.contracts.api.AssistantConfig) =
+            use { it.assistant.applyAssistantConfig(owner, config) }
         override suspend fun beginConversationArchive(session: SessionKey, archived: Boolean) =
             use { it.assistant.beginConversationArchive(session, archived) }
+        override suspend fun mainConversationOrNull(manager: String) = use { it.assistant.mainConversationOrNull(manager) }
         override suspend fun mainConversationOf(manager: String) = use { it.assistant.mainConversationOf(manager) }
         override suspend fun startConversation() = use { it.assistant.startConversation() }
         override suspend fun startConversation(launcher: String) = use { it.assistant.startConversation(launcher) }

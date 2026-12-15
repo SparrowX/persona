@@ -160,7 +160,7 @@ func TestAgyProfilesRPC(t *testing.T) {
 	}
 	view := call(assistantwire.AgyProfilesPatchRPC, `{"id":"beta","display_name":"Work","enabled":false}`)
 	beta := view.Profiles[2]
-	if beta.Enabled == nil || *beta.Enabled || beta.SignedIn == nil || !*beta.SignedIn ||
+	if beta.Enabled != proto.BoolFalse || beta.SignedIn != proto.BoolTrue ||
 		beta.DuplicateOf != "agy@alpha" || beta.DisplayName != "Work" || !strings.HasSuffix(beta.HeadlessLoginCommand, "beta --no-browser") {
 		t.Fatalf("unexpected profile: %+v", beta)
 	}
@@ -180,5 +180,29 @@ func TestAgyProfilesRPC(t *testing.T) {
 	}
 	if got, err := os.ReadFile(artifact); err != nil || string(got) != "preserve" {
 		t.Fatalf("shared artifact was affected: %q, %v", got, err)
+	}
+
+	// Unified token pair (agy 1.5.31+) is detected on status and removed on delete.
+	call(assistantwire.AgyProfilesAddRPC, `{"id":"gamma"}`)
+	gammaData := agyProfileData(agyProfileHome(home, "gamma"))
+	writeAgyProfileFixture(t, filepath.Join(gammaData, agyUnifiedTokenFile),
+		`{"id_token_email":"gamma@example.test","unified":true,"token":{"refresh_token":"secret-marker-gamma"}}`)
+	writeAgyProfileFixture(t, filepath.Join(gammaData, agyUnifiedSessionFile), "")
+	view = call(assistantwire.AgyProfilesListRPC, `{}`)
+	var gamma *assistantwire.AgyProfileView
+	for i := range view.Profiles {
+		if view.Profiles[i].ID == "gamma" {
+			gamma = &view.Profiles[i]
+			break
+		}
+	}
+	if gamma == nil || gamma.SignedIn != proto.BoolTrue {
+		t.Fatalf("unified-token profile not reported signed in: %+v", view.Profiles)
+	}
+	call(assistantwire.AgyProfilesDeleteRPC, `{"id":"gamma"}`)
+	for _, name := range []string{agyUnifiedTokenFile, agyUnifiedSessionFile} {
+		if _, err := os.Stat(filepath.Join(gammaData, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s was not cleared on profile delete: %v", name, err)
+		}
 	}
 }

@@ -37,9 +37,10 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	ctx := devicewire.WithTaskExecutionWait(devicewire.WithTaskExecutionEvidence(dispatch.ctx))
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute+policy.wait)
 	defer cancel()
-	loc, kb := c.host.Location(ctx), c.host.KbReady(ctx)
+	loc := c.host.Location(ctx)
+	knowledgeDir, kb := c.host.TaskKnowledge(ctx)
 	run := ScheduleRun{Kind: t.Kind(), RefID: t.ID, Title: t.Label(), Due: due.UTC(), At: time.Now().UTC(), Manual: manual, Status: RunOK,
-		Retried: retried, Of: now.UTC(), transientAttempt: transientAttempt}
+		Retried: retried, Of: now.UTC(), transientAttempt: transientAttempt, SpaceAtRun: new(t.Space)}
 	if t.Repeat == RepeatOnce {
 		run.TodoID = t.TodoID
 	}
@@ -60,7 +61,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	}
 	run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
 	run.NoticeOriginSet = true
-	run.Kind, run.Title = t.Kind(), t.Label()
+	run.Kind, run.Title, run.SpaceAtRun = t.Kind(), t.Label(), new(t.Space)
 	if t.TodoID != "" && t.Repeat != RepeatOnce {
 		run.TodoProgress = &ScheduleTodoAssessment{TodoID: t.TodoID, State: "pending"}
 	}
@@ -76,7 +77,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		t.Report = false
 		t.Facts = false
 		t.TodoID = ""
-		header, skipErr := c.host.PreparePageRoutineRun(ctx, t)
+		header, skipErr := c.pages.PrepareRun(ctx, t)
 		if skipErr != nil {
 			run.ConditionSkipped = true
 			return taskAttemptResult{err: c.SkipRun(run, skipErr), handled: true}
@@ -101,11 +102,14 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		// (e.g. PATCH /api/v1/model-config/purposes/task.<id>) made by the pre-check apply to this run.
 		refreshed, refreshedModel, err := c.taskRunSnapshot(ctx, t, nil)
 		if err != nil {
+			if refreshed.Space != t.Space { // the old label and the new admission error have different scopes
+				run.SpaceAtRun = nil
+			}
 			return taskAttemptResult{task: t, run: run, err: err, prepareFactsOnFail: true}
 		}
 		pageHeader := t.PageHeader
 		t, model = refreshed, refreshedModel
-		run.Kind, run.Title = t.Kind(), t.Label()
+		run.Kind, run.Title, run.SpaceAtRun = t.Kind(), t.Label(), new(t.Space)
 		if t.PageID != "" {
 			t.SessionID = ""
 			t.Push = PushAsked
@@ -171,7 +175,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		}()
 	}
 	if kb {
-		t.kbDir = c.host.Knowledge().Dir() // the hint names where the knowledge base is, not the default
+		t.kbDir = knowledgeDir // the hint names where the knowledge base is, not the default
 	}
 	t.WakeText = c.TaskWakeText(ctx, t) // what answered in the chat it waited on (schedule_wake_on.go)
 	t, trainingDay := c.host.WorkoutPromptNow(ctx, t)
@@ -306,7 +310,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 			// Older snapshots without provenance may have started with explicit choices.
 			resumed.LegacyCompatible = ex.LegacyCompatible && (t.RunExecution == nil || t.RunExecution.LegacyCompatible) &&
 				c.host.TaskOwnOrigin(ctx, t) && !c.MayBeMain(ctx, t.RunSessionID)
-			params := TaskResumeParams(t, TaskPrompt(t, due, now, loc, manual, kb, true), resumed)
+			params := TaskResumeParamsFor(t, TaskPrompt(t, due, now, loc, manual, kb, true), resumed, c.followupCompact(ctx, t.RunMachineID, t.RunSessionID))
 			params["once_id"] = scheduledDispatchOnceID(dispatch, t, due, now)
 			err := c.host.Models().FinishModel(ctx, "task."+t.ID, params, assistantwire.ModelBinding{Provider: models.LauncherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort})
 			preparationFailed := err != nil // no task text has been sent while building the model parameters
@@ -363,7 +367,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	if trainingDay != "" {
 		c.host.KeepTrainingChat(ctx, trainingDay, assistantwire.SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, run.ConversationReason == "source_unavailable")
 	}
-	c.host.TitleFixed(sess.MachineID, sess.SessionID, time.Now(), c.host.TitleTask(), t.Label()) // "MMDD | scheduled | task name", the same for every run in it
+	c.host.TitleFixed(sess.MachineID, sess.SessionID, time.Now(), t.Label()) // "MMDD | scheduled | task name", the same for every run in it
 	var m *assistantwire.Device
 	if d, ok := c.host.Device(ctx, sess.MachineID); ok {
 		m = &d

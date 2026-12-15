@@ -132,6 +132,14 @@ func (s *Session) CanRefreshTerminalLauncher() bool {
 	return s.PaneID != "" && !s.Assistant && s.SourceKind == "" && (s.Agent == "claude" || s.Agent == "")
 }
 
+// BlocksSteer keeps follow-ups on the ordinary delivery path while a card or
+// session transition owns the current turn. The hub and node can see different
+// parts of this state during a send.
+func (s *Session) BlocksSteer() bool {
+	return s.State == StateNeedsYou || s.Status == StatusBlocked || s.PendingInteractions > 0 ||
+		s.PendingSwitch != nil || s.Compaction.Running()
+}
+
 // Unified agent states (docs/protocol/agent-states.md).
 const (
 	StateNeedsYou = "needs_you" // waiting for the user: a question, plan, permission or any TUI dialog
@@ -341,7 +349,7 @@ type Session struct {
 	// in its own archive (Codex's archived threads): only on GET /api/v1/sessions/archived rows, nil when the manager
 	// never asked the tool.
 	NativeArchive *NativeArchive `json:"native_archive,omitempty"`
-	// Origin is who opened an assistant conversation and OriginRef what of (docs/protocol/protocol.md"Assistant conversation origins"):
+	// Origin is who opened an assistant conversation and OriginRef what of (docs/protocol/protocol.md"Origin of assistant chats"):
 	// user, channel, inbox, task, spawned, lark_agent, extension; "" is the user's. Set by the manager's fleet from
 	// the assistant's snapshot (internal/assistant/fleet.go).
 	Origin    string `json:"origin,omitempty"`
@@ -353,7 +361,7 @@ type Session struct {
 	// The node may retain the completed run after it settles (docs/assistant/assistant.md "Manual compaction").
 	Compaction *Compaction `json:"compaction,omitempty"`
 	// Channels are the channels messages came into this conversation from, newest first ("wechat", "feishu"):
-	// the conversation list draws the latest's icon (docs/extensions/channels.md"Source labels"). Set by the manager's fleet
+	// the conversation list draws the latest's icon (docs/extensions/channels.md"Source markers"). Set by the manager's fleet
 	// (internal/assistant/fleet.go).
 	Channels []string `json:"channels,omitempty"`
 	// Space / slot generalize where an agent lives in its host tool: for herdr a workspace and a tab
@@ -594,6 +602,11 @@ const (
 	// TurnErrorImagesTooLarge: accumulated pictures in the conversation exceed the model API's size, count or dimension
 	// limit (#13045). Compacting the conversation clears older pictures so the failed turn can be sent again.
 	TurnErrorImagesTooLarge = "images_too_large"
+	// TurnErrorMediaBudgetExceeded: accumulated inline media (mixed video, image, audio or PDF history) exceeded the
+	// runtime's request inline media budget (for example Antigravity's 24 MiB mediaresolve limit, #32515). Retries and
+	// in-place /compact context summarization fail with the same budget error; recovery moves to a clean context with a
+	// text-only handoff without mutating the original native transcript.
+	TurnErrorMediaBudgetExceeded = "media_budget_exceeded"
 	// TurnErrorContextTooLong: the conversation's input (prompt, messages or tool history) exceeds the model or
 	// gateway's context-length ceiling, including gateway forms such as "prompt length <N> exceeds max length <M>"
 	// (#24951). Compacting the conversation or starting a new one is the recovery; the node also heals a trailing
@@ -683,6 +696,10 @@ const (
 	// CodeAgyIncompatible: the installed Antigravity CLI failed Persona's compatibility probe (#16311, #21106).
 	// Nothing ran.
 	CodeAgyIncompatible = "agy_incompatible"
+	// CodeAgyMCPUnavailable: Antigravity could not load Persona's MCP tools before sending the start or follow-up
+	// prompt (for example receipt preload timed out or Google was unreachable, #31628, #31745, #32252). Nothing ran.
+	// Data may carry reason (for example "google_unreachable" or "receipt_unavailable").
+	CodeAgyMCPUnavailable = "agy_mcp_unavailable"
 	// CodeWorkspaceStartInFlight: another exclusive task start is already running for the same workspace directory
 	// on this computer (#21106). Nothing ran.
 	CodeWorkspaceStartInFlight = "workspace_start_in_flight"

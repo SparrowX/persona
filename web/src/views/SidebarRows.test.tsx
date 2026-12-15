@@ -181,7 +181,7 @@ describe("where an agent was opened, as a mark at its row's end (#2526)", () => 
   it("tells a desktop window and Lark's mark apart by shape, not colour alone", () => {
     const desktop = mark(render({ space_kind: "codex_app", source_kind: "codex_history" }))!;
     const lark = mark(render({ pane_id: "botmux:oc_1/t1" }))!;
-    expect(desktop).toMatch(/<svg[^>]*>.*<rect/);
+    expect(desktop).toMatch(/<svg[^>]*>.*<path/);
     expect(desktop).not.toContain("<img");
     expect(lark).toContain("<img");
     expect(lark).not.toContain("<svg");
@@ -301,6 +301,7 @@ describe("a personal agent's row", () => {
     expect(renderToStaticMarkup(<AgentRow {...props} s={recent} active={false} />)).toBe(read);
     const unread = renderToStaticMarkup(<AgentRow {...props} s={{ ...recent, unreadCount: 3 }} active={false} />);
     expect(unread).toMatch(/font-medium text-ink[^>]*>周报助手<\/span>/);
+    expect(unread).toMatch(/bg-field[^>]*text-ink-2[^>]*>3</);
     expect(unread).toMatch(/tabular-nums[^>]*>3<\/span>/);
   });
 });

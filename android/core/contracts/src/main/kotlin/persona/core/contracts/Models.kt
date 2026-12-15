@@ -277,7 +277,7 @@ data class MachineJob(
 /**
  * The hub's `proto.Computer`: whether the user turned operating this Mac on, and what its node found when last asked
  * (only for an enabled one). [accessibility] and [screenRecording] are granted | missing | unknown; [desktop] is
- * active | locked | away; [note] says in words what is missing.
+ * active | locked | away; [backend] is `cua` or `lcu` (null/empty from older hubs); [note] says in words what is missing.
  */
 @Serializable
 data class MachineComputer(
@@ -291,6 +291,31 @@ data class MachineComputer(
     @SerialName("screen_sharing") val screenSharing: Boolean = false,
     val ready: Boolean = false,
     val note: String? = null,
+    val backend: String? = null,
+    val chatgpt: Boolean = false,
+    @SerialName("no_auto_lock") val noAutoLock: Boolean = false,
+    @SerialName("screen_x264") val screenX264: Boolean = false,
+    val checked: String? = null,
+    val job: MachineJob? = null,
+)
+
+/** One app always allowed for the assistant on a Mac (`GET /api/v1/machines/{id}/computer/apps`). */
+@Serializable
+data class ComputerApp(
+    @SerialName("bundle_id") val bundleId: String,
+    val name: String,
+    val at: String? = null,
+)
+
+/**
+ * `GET /api/v1/machines/{id}/computer/apps` and `DELETE .../computer/apps/revoke/{bundle}`: the saved approvals,
+ * the manager that owns them, and whether the hub confirmed the expected manager (`X-Persona-Computer-Apps-Owner`)
+ * so revoking is safe against delayed handovers.
+ */
+data class ComputerAppsAnswer(
+    val apps: List<ComputerApp> = emptyList(),
+    val manager: String? = null,
+    val ownerVerified: Boolean = true,
 )
 
 /**
@@ -587,7 +612,7 @@ data class ModeChange(
     val kind: String = "",
     val from: String? = null,
     val to: String? = null,
-    /** For set: now, restart when it takes effect after this turn, or empty from an older node. */
+    /** For set: now, restart when it takes effect after this turn, resume when saved for next start, or empty from an older node. */
     val applied: String? = null,
     /** Who asked: device, hub or extension. */
     @SerialName("actor_kind") val actorKind: String? = null,
@@ -688,6 +713,12 @@ data class Session(
     val attached: Boolean = false,
     @SerialName("launcher") val launcher: String? = null,
     @SerialName("model") val model: String? = null,
+    /**
+     * The model this session was last asked to run (started with or picked since, #26534 / #26575):
+     * `""` means the launcher's own default; `null` means an older node or an observed session.
+     * Distinct from [model], which is what the latest reply reported answering with.
+     */
+    @SerialName("requested_model") val requestedModel: String? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
     /**
      * The agent's process can take Allow Everything while it runs (its start flags put the mode in its cycle, read off the
@@ -708,8 +739,12 @@ data class Session(
     @SerialName("assistant") val assistant: Boolean = false,
     /** The hub says the session matches an Agent directory hide rule. Older hubs leave this out. */
     @SerialName("hidden_by_directory") val hiddenByDirectory: Boolean = false,
-    /** An assistant conversation put away (POST /api/v1/assistant/conversations/{id}/archive): kept, not listed. */
+    /** A conversation put away in the archive (kept, not listed in active history). */
     @SerialName("archived") val archived: Boolean = false,
+    /** When archive state last changed; absent on older hubs. */
+    @WireTime @SerialName("archive_changed_at") val archiveChangedAt: String? = null,
+    /** Who or what last archived or restored this Agent session; absent on older hubs. */
+    @SerialName("archive_source") val archiveSource: ArchiveSource? = null,
     /** Permanent manager tombstone (`DELETE /api/v1/assistant/conversations/{id}`): hidden from lists and read-only tombstones. */
     @SerialName("deleted") val deleted: Boolean = false,
     /** Guest assistant room (never rewindable; degrades edit to Edit as new, #18238). */
@@ -737,6 +772,8 @@ data class Session(
     @SerialName("opened_by") val openedBy: String? = null,
     @SerialName("space_id") val spaceId: String? = null,
     @SerialName("space_name") val spaceName: String? = null,
+    /** Role of the space this session runs in (`"home"` for My terminals; absent for ordinary spaces and older hubs). */
+    @SerialName("space_role") val spaceRole: String? = null,
     @SerialName("slot_name") val slotName: String? = null,
     @SerialName("slot_index") val slotIndex: Int? = null,
     /**
@@ -927,8 +964,12 @@ data class Session(
     @SerialName("service_tier") val serviceTier: String? = null,
     /** Advertised live speed choices for this running session; empty on an older hub or when speed switching is unsupported. */
     @SerialName("service_tiers") val serviceTiers: List<ServiceTier> = emptyList(),
+    /** Current computer after a logical chat moves. Routing and identity still use [machineId]. */
+    @SerialName("execution_machine_id") val executionMachineId: String? = null,
 ) {
     val key: SessionKey get() = SessionKey(machineId, sessionId)
+    /** True for an archived non-assistant Agent session kept outside the active list. */
+    val isArchivedAgent: Boolean get() = !assistant && archived
     /** True when the session was introduced by an agent or Persona manager rather than opened directly by the user. */
     val isAgentIntroduced: Boolean get() = agentIntroduced || isSubagent
     /** The listed ancestor's key (`folded_under_machine_id` when cross-machine, else `machine_id`); null when not folded. */
@@ -1156,6 +1197,20 @@ data class ModelPrice(
     @SerialName("cache_write_1h") val cacheWrite1h: Double? = null,
 )
 
+/**
+ * Runtime-recorded tool outcome on a `tool_result` [Item] (`proto.ToolOutcome`, docs/protocol/protocol.md "Tool
+ * outcomes"). Unknown future statuses decode to `"unknown"` via [WireEnum]; malformed optional fields fall back
+ * without dropping the parent item.
+ */
+@KeepGeneratedSerializer
+@Serializable(with = ToolOutcomeSerializer::class)
+data class ToolOutcome(
+    @WireEnum("ok", "failed", "no_match", "denied", "blocked", "interrupted", "timed_out", "background", "unknown")
+    @SerialName("status") val status: String? = null,
+    @SerialName("exit_code") val exitCode: Int? = null,
+    @SerialName("duration_ms") val durationMs: Long? = null,
+)
+
 @KeepGeneratedSerializer
 @Serializable(with = ItemSerializer::class)
 data class Item(
@@ -1170,6 +1225,8 @@ data class Item(
     @SerialName("tool_name") val toolName: String? = null,
     @SerialName("tool_input") val toolInput: JsonElement? = null,
     @SerialName("is_error") val isError: Boolean? = null,
+    /** The runtime's own outcome on a `tool_result`, when the node recorded one (`proto.ToolOutcome`). */
+    @SerialName("outcome") val outcome: ToolOutcome? = null,
     @SerialName("full_size") val fullSize: Int? = null,
     @SerialName("image") val image: ImagePayload? = null,
     @SerialName("queued") val queued: Boolean? = null,
@@ -1183,6 +1240,13 @@ data class Item(
     /** The client message id of the message sent from a phone that this item came from (#968): its text, images,
      *  queued copy, or the notice it became. Older hubs never send it. */
     @SerialName("client_msg_id") val clientMsgId: String? = null,
+    /**
+     * Claude Code took this message back before answering it (Esc, or Interrupt from an app, before any reply):
+     * set by the node on every item of the message (its words and its pictures); absent on older hubs and ordinary
+     * items (defaults to false). Kept in the store, never drawn as a sent message or allowed to start a turn
+     * (docs/protocol/protocol.md "Withdrawn messages", #24231, #24370).
+     */
+    @SerialName("withdrawn") val withdrawn: Boolean = false,
     /** On a notice: the context was compacted here (Claude Code's compact_boundary); the chat draws it as a divider. */
     val compact: CompactBoundary? = null,
     /** A message Persona typed in for the model (a task's notice, a scheduled run…), not by the user; the hub marks it
@@ -1197,8 +1261,19 @@ data class Item(
      * model); null where it does not say (user items, older hubs). The chat marks where the replies' model changes by it.
      */
     val model: String? = null,
+    /**
+     * On a system notice: a silent model switch recorded here (`""` for the launcher default, #26534 / #26575).
+     * Folded onto the following reply's model label rather than drawn as a standalone row. Absent on older hubs.
+     */
+    @SerialName("model_switch") val modelSwitch: String? = null,
     /** What the model requests this item stands for used (#5426). Older hubs omit it. */
     val usage: List<TokenUsage> = emptyList(),
+    /**
+     * The language the assistant text reply is written in ("zh", "ja", or "en"), read off its words by the node and
+     * forwarded by the hub (`server/internal/textlang`, `docs/protocol/protocol.md` "text_lang", #21695, #21713).
+     * Absent when the hub cannot tell, on non-assistant items, and from older hubs/nodes.
+     */
+    @SerialName("text_lang") val textLang: String? = null,
     val narration: Boolean? = null,
     @SerialName("codex_heartbeat_quiet") val codexHeartbeatQuiet: Boolean? = null,
     @SerialName("source_fingerprint") val sourceFingerprint: String? = null,
@@ -1450,6 +1525,8 @@ data class QuestionOption(
     @SerialName("description") val description: String? = null,
     /** A manager-local answer (`defer`); absent from older hubs and from choices that message the Agent. */
     @SerialName("action") val action: String? = null,
+    /** What the option would look like (a mockup, snippet or config; Claude Code AskUserQuestion `preview`). */
+    @SerialName("preview") val preview: String? = null,
 )
 
 @KeepGeneratedSerializer
@@ -1541,6 +1618,16 @@ data class Delegate(
     @SerialName("reason") val reason: String? = null,
     @WireTime @SerialName("deadline") val deadline: String? = null,
     val links: List<TodoCardLink>? = null,
+)
+
+/** Node's static assessment of a command submitted through a command gate; absent on older hubs. */
+@Serializable
+data class GatedCommandSummary(
+    val risk: String = "",
+    val script: Boolean = false,
+    val references: List<String> = emptyList(),
+    @SerialName("line_count") val lineCount: Int = 0,
+    @SerialName("local_files") val localFiles: Boolean = false,
 )
 
 @KeepGeneratedSerializer
@@ -1651,6 +1738,14 @@ data class Interaction(
     @SerialName("review_content_hash") val reviewContentHash: String? = null,
     /** Optional display evidence for a question. Kept as JSON so invalid evidence cannot discard the question. */
     @SerialName("context_view") val contextView: JsonElement? = null,
+    /** Node gate assessment for a gated shell command; absent on ordinary cards and older hubs. */
+    @SerialName("gated_command") val gatedCommand: GatedCommandSummary? = null,
+    /** Manager's shell-grammar proof that the command only reads; absent on older hubs. */
+    @SerialName("read_only_command") val readOnlyCommand: Boolean? = null,
+    /** True when the hub knows this permission card performs an outward write; absent on older hubs. */
+    @SerialName("outward_write") val outwardWrite: Boolean? = null,
+    /** Server-stamped classification for built-in approvals; absent on older hubs and ordinary tool cards. */
+    @SerialName("decision_class") val decisionClass: String? = null,
 ) {
     /** True when this card is an independent review card (`persona_session_review`). */
     val isSessionReview: Boolean get() = kind == "question" && toolName == SESSION_REVIEW_TOOL
@@ -1904,6 +1999,7 @@ object BranchVersionSerializer : WireSerializer<BranchVersion>(BranchVersion.gen
 object BranchGroupSerializer : WireSerializer<BranchGroup>(BranchGroup.generatedSerializer())
 object TailBranchSerializer : WireSerializer<TailBranch>(TailBranch.generatedSerializer())
 object ConversationBranchSerializer : WireSerializer<ConversationBranch>(ConversationBranch.generatedSerializer())
+object ToolOutcomeSerializer : WireSerializer<ToolOutcome>(ToolOutcome.generatedSerializer())
 object ItemSerializer : WireSerializer<Item>(Item.generatedSerializer())
 object QuestionOptionSerializer : WireSerializer<QuestionOption>(QuestionOption.generatedSerializer())
 object QuestionSerializer : WireSerializer<Question>(Question.generatedSerializer())

@@ -1588,6 +1588,12 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if driftCheck != "" && !triedQueued && !s.driftCheckStillValid(ctx, "", t, prompts.SuperviseEntry{}, g) {
 		driftCheck = ""
 	}
+	if g.Kind == sigEscalated || g.Kind == sigLeaderStuck || g.Unreachable || g.Kind == sigStuckEscalated {
+		seat, _ := s.activeSupervisor(ctx, v.Supervisor)
+		if s.privateSupervisor(ctx, cmp.Or(g.SpaceSlug, seat.Space)) {
+			return prompts.SuperviseEntry{ID: t.ID, Kind: g.Kind, Title: s.privateSpaceName(ctx), Detail: g.Kind, SupervisorGone: g.Unreachable}, true
+		}
+	}
 	e := prompts.SuperviseEntry{ID: t.ID, Title: t.Title, Kind: g.Kind, Detail: g.Detail, Minutes: g.Minutes, DoneWhen: v.DoneWhen,
 		Round: v.Round, Link: todoLink(web, t.ID), Quiet: t.Quiet, DriftCheck: driftCheck}
 	if g.Kind == sigOutageRecovery {
@@ -1638,7 +1644,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if g.Kind == sigEscalated {
 		e.Recommend = g.Ask // the leader's recommendation (escalate)
 		e.Asks = g.Cards
-		e.Background = !s.isLeader(ctx, v.Supervisor) && !s.sideSupervisor(ctx, s.settings(ctx), v.Supervisor) // only the background supervisor escalates a task neither a leader nor a side conversation supervises
+		e.Background = !s.supervisionRoleOf(ctx, v.Supervisor).IsLeader() && !s.sideSupervisor(ctx, v.Supervisor) // only the background supervisor escalates a task neither a leader nor a side conversation supervises
 	}
 	if g.Kind == sigDecide {
 		e.Recommend = g.Ask // the task leader's recommendation
@@ -1876,8 +1882,7 @@ func (s *Service) shouldHoldSupervisionPushes(ctx context.Context, to string, ms
 	if msg.Tool != superviseTool {
 		return false
 	}
-	cfg := s.settings(ctx)
-	if !s.sideSupervisor(ctx, cfg, to) {
+	if !s.sideSupervisor(ctx, to) {
 		return true
 	}
 	signals, ok := decodeDigestSignals(msg.Signals)

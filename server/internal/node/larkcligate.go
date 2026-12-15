@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/larkgateport"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -28,9 +30,9 @@ import (
 // command).
 type larkRisk func(words []string) string
 
-// larkCLIMissing is the risk of a command lark-cli says it does not have (larkRiskOf): run, it only fails with
+// larkCLIMissing is the risk of a command lark-cli says it does not have (larkgateport.RiskOf): run, it only fails with
 // "unknown subcommand", so the gate treats it as a read.
-const larkCLIMissing = "missing"
+const larkCLIMissing = larkgateport.MissingCommand
 
 // larkCLIReads says a lark-cli risk level changes nothing on Feishu: a read, or a command lark-cli does not have.
 func larkCLIReads(risk string) bool { return risk == "read" || risk == larkCLIMissing }
@@ -42,20 +44,12 @@ var (
 	// unknown risk falls back here: what lark-cli reports wins. Each is "Risk: read" in lark-cli 1.0.54.
 	larkCLIKnownReads = map[string]bool{"docs/+fetch": true, "contact/+search-user": true, "im/+chat-messages-list": true, "im/+messages-search": true,
 		"im/+messages-mget": true, "im/+threads-messages-list": true, "im/+chat-search": true}
-	// larkCLIReadVerbs name what a command does when lark-cli cannot be asked (#11193): a shortcut (`calendar +agenda`,
-	// `task +get-my-tasks`, `im +chat-messages-list`) or a generated method (`calendar events list`) named by one of them
-	// only reads. A shortcut may carry the verb as its whole name or after its last "-"; only get and list also lead a
-	// name. Any other name, a send / reply / create / update / delete included, stays a write.
-	larkCLIReadVerbs      = map[string]bool{"fetch": true, "agenda": true, "search": true, "list": true, "get": true, "mget": true}
-	larkCLILeadReadVerbs  = map[string]bool{"get": true, "list": true}
-	larkCLIMethodReadVerb = map[string]bool{"list": true, "get": true, "search": true, "mget": true, "batch_get": true}
 	// larkCLILocalDownloads read message resources and save them to disk. The CLI rates the save a write.
 	larkCLILocalDownloads = map[string]bool{"im/+messages-resources-download": true}
 	larkCLIDownloadOutput = lazyre.New(`^(?:/tmp/)?lark-im-resources/[A-Za-z0-9_][A-Za-z0-9._-]{0,199}$`)
 	larkCLIRead           = map[string]bool{"schema": true, "skills": true, "whoami": true, "doctor": true, "help": true, "completion": true}
 	larkCLIAuthRead       = map[string]bool{"status": true, "check": true, "scopes": true, "list": true}
 	larkCLIEventRead      = map[string]bool{"list": true, "schema": true, "status": true}
-	larkRiskRe            = lazyre.New(`(?m)^\s*Risk:\s*([a-z-]+)`)
 	// larkCLIRe: a lark-cli call anywhere in a command the gate cannot parse.
 	larkCLIRe = lazyre.New("(^|[\\s;&|(\"'`])(\\S*/)?lark-cli(\\s|[\"']|$)")
 	// larkCLINamed: lark-cli as a word of its own anywhere in a command, a variable's value (`L=lark-cli; $L …`)
@@ -103,59 +97,8 @@ func parseLarkCLIArgs(args []string, risk larkRisk, remote, actual bool) (c lark
 	return parseLarkCLIArgsWithOpts(args, risk, larkDownloadOpts{remote: remote}, actual)
 }
 
-// splitLarkCLIArgs separates lark-cli argv into positional command words and the flag tokens with their values. It
-// follows Cobra/pflag's interspersed parsing (mirroring cobra's stripFlags): flags may occur between command words,
-// a bare flag without "=" consumes the next token unless it is a known boolean flag, and an unknown bare flag is
-// assumed to take a value exactly as Cobra does (Lookup fails -> NoOptDefVal empty). "--" ends flag parsing; the rest
-// are positionals Cobra hands to the resolved command, so command-word recovery stops there. leadingUnknown reports an
-// unrecognized flag encountered before the first command word, where the command identity itself cannot be trusted;
-// callers fail closed instead of classifying a possibly wrong route.
-func splitLarkCLIArgs(args []string) (words, flags []string, leadingUnknown bool) {
-	seenWord := false
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--":
-			// Everything after "--" is a positional argument to the resolved command, not a command word; keep it in
-			// flags so the dynamic-expansion scan still sees a "$" there.
-			flags = append(flags, args[i:]...)
-			return words, flags, leadingUnknown
-		case a == "-" || !strings.HasPrefix(a, "-"):
-			words = append(words, a)
-			seenWord = true
-		case strings.HasPrefix(a, "--"):
-			flags = append(flags, a)
-			key, _, inline := strings.Cut(a, "=")
-			if inline {
-				continue
-			}
-			if !larkCLIKnownBoolFlags[key] && !larkCLIKnownValueFlags[key] && !seenWord {
-				leadingUnknown = true
-			}
-			if larkCLIKnownBoolFlags[key] {
-				continue
-			}
-			if i+1 < len(args) { // a value flag consumes the next token even when it starts with "-"
-				i++
-				flags = append(flags, args[i])
-			}
-		default: // short flag(s)
-			flags = append(flags, a)
-			if strings.Contains(a, "=") || len(a) > 2 || larkCLIKnownBoolFlags[a] {
-				continue // attached value (-ofile), a boolean cluster (-vh), or a known boolean short flag
-			}
-			if !larkCLIKnownBoolFlags[a] && !larkCLIKnownValueFlags[a] && !seenWord {
-				leadingUnknown = true
-			}
-			// A bare two-character short flag (-o, -q, or an unknown -x) consumes the next word: Cobra does the
-			// same when the flag has no NoOptDefVal, and an unknown short flag cannot be proven boolean here.
-			if i+1 < len(args) {
-				i++
-				flags = append(flags, args[i])
-			}
-		}
-	}
-	return words, flags, leadingUnknown
+func splitLarkCLIArgs(args []string) ([]string, []string, bool) {
+	return larkgateport.SplitCLIArgs(args, larkCLIKnownBoolFlags, larkCLIKnownValueFlags)
 }
 
 func parseLarkCLIWithOpts(args []string, risk larkRisk, opts larkDownloadOpts) (c larkCall, deny string, ok bool) {
@@ -318,27 +261,7 @@ func larkCLIQRCodeOutputSafe(out string, opts larkDownloadOpts) bool {
 	return filepath.Dir(filepath.Dir(out)) == "/tmp" && safeLarkCLITempOutput(out)
 }
 
-// larkCLINamedRead says a lark-cli command's name marks it a read (larkCLIReadVerbs), for when lark-cli gives no risk
-// level: `<service> +<shortcut>` or `<service> <resource…> <method>`. Only the fallback: what lark-cli reports wins.
-func larkCLINamedRead(words []string) bool {
-	if len(words) < 2 {
-		return false
-	}
-	last := words[len(words)-1]
-	if name, shortcut := strings.CutPrefix(last, "+"); shortcut {
-		if len(words) != 2 || name == "" {
-			return false
-		}
-		parts := strings.Split(name, "-")
-		return larkCLIReadVerbs[parts[len(parts)-1]] || len(parts) > 1 && larkCLILeadReadVerbs[parts[0]]
-	}
-	for _, w := range words {
-		if strings.HasPrefix(w, "+") {
-			return false
-		}
-	}
-	return len(words) >= 3 && larkCLIMethodReadVerb[last]
-}
+func larkCLINamedRead(words []string) bool { return larkgateport.NamedRead(words) }
 
 // larkCLIDownloadFlags are the flags of `im +messages-resources-download` (lark-cli 1.0.91 --help), true for those
 // that take a value. The command has no -o: lark-cli rejects it today, but a later version may add one, so a word the
@@ -897,6 +820,10 @@ func flagValue(flags []string, name string) string {
 
 // larkCLIRisk asks lark-cli for the risk level of each command it is given, once per command.
 func (n *Node) larkCLIRisk(cfg proto.AssistantLark) larkRisk {
+	return n.larkCLIRiskIn(context.Background(), cfg, false)
+}
+
+func (n *Node) larkCLIRiskIn(parent context.Context, cfg proto.AssistantLark, strict bool) larkRisk {
 	if cfg.CLI == nil {
 		cfg.CLI = &proto.LarkCLI{}
 	}
@@ -905,19 +832,24 @@ func (n *Node) larkCLIRisk(cfg proto.AssistantLark) larkRisk {
 		n.mu.Lock()
 		r, ok := n.larkRisks[key]
 		n.mu.Unlock()
-		if ok {
+		if ok && !strict {
 			return r
 		}
-		bin := n.larkCLIBin(cfg.CLI)
+		bin := n.larkCLIBinIn(parent, cfg.CLI)
 		if bin == "" {
 			return ""
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, bin, append(append(larkCLIProfile(cfg.CLI), words...), "--help")...)
-		cmd.Env = larkCLIEnv(bin)
+		cmd.Env = nodeclient.LarkCLIEnv(bin, larkCLIProfile(cfg.CLI))
+		cmd.WaitDelay = time.Second
 		out, err := cmd.CombinedOutput()
-		r = larkRiskOf(out, words)
+		r = larkgateport.RiskOf(out, words)
+		if strict {
+			// A managed risk cache entry has no evidence about local side effects.
+			return larkgateport.ReadonlyRisk(out, r, err, larkCLIKnownReads[strings.Join(words, "/")])
+		}
 		if r == "" || (r == larkCLIMissing && err != nil) {
 			return "" // not cached: lark-cli may be updating, or missing for now; only a clean run says "no such command"
 		}
@@ -931,63 +863,16 @@ func (n *Node) larkCLIRisk(cfg proto.AssistantLark) larkRisk {
 	}
 }
 
-// larkRiskOf reads lark-cli's `<words…> --help`: the level its Risk: line gives; larkCLIMissing when the help is the
-// group's above the command instead, which is what lark-cli prints for a command it does not have (lark-cli 1.0.98:
-// `lark-cli im messages get --help` prints `im messages`, whose methods do not include get); "" otherwise. It is the
-// group's when every Usage line names exactly lark-cli and the words without the last, the help lists the group's
-// Available Commands, and the last word is not one of them. A command that exists but has no Risk: line stays "".
-func larkRiskOf(out []byte, words []string) string {
-	if m := larkRiskRe.FindSubmatch(out); m != nil {
-		return string(m[1])
-	}
-	if len(words) == 0 {
-		return ""
-	}
-	parent := strings.Join(append([]string{"lark-cli"}, words[:len(words)-1]...), " ")
-	usage := larkHelpSection(out, "Usage:")
-	if len(usage) == 0 {
-		return ""
-	}
-	for _, line := range usage {
-		// cobra's two forms: the group's own use line and its `<path> [command]` line.
-		if strings.TrimSuffix(strings.TrimSuffix(strings.Join(strings.Fields(line), " "), " [command]"), " [flags]") != parent {
-			return ""
-		}
-	}
-	commands := larkHelpSection(out, "Available Commands:")
-	if len(commands) == 0 {
-		return ""
-	}
-	for _, line := range commands {
-		if strings.Fields(line)[0] == words[len(words)-1] {
-			return ""
-		}
-	}
-	return larkCLIMissing
-}
-
-// larkHelpSection is the indented lines under a heading of cobra's help (`Usage:`, `Available Commands:`), up to the
-// first blank or unindented line; nil without the heading.
-func larkHelpSection(out []byte, heading string) []string {
-	var lines []string
-	in := false
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimRight(line, " \r")
-		switch {
-		case !in:
-			in = line == heading
-		case line == "" || !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t"):
-			return lines
-		default:
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
 // larkCLIBin is lark-cli's absolute path: lark.cli.bin as given, else looked up in a login shell (an npm install
 // usually lives in a version manager's directory that only the user's shell puts on PATH); "" when it is not there.
 func (n *Node) larkCLIBin(c *proto.LarkCLI) string {
+	return n.larkCLIBinIn(context.Background(), c)
+}
+
+func (n *Node) larkCLIBinIn(parent context.Context, c *proto.LarkCLI) string {
+	if parent.Err() != nil {
+		return ""
+	}
 	bin := c.Bin
 	if bin == "" {
 		bin = "lark-cli"
@@ -1002,7 +887,7 @@ func (n *Node) larkCLIBin(c *proto.LarkCLI) string {
 		return p
 	}
 	if p, _ = exec.LookPath(bin); p == "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		out := larkShellOutput(ctx, localCommandPath(bin))
 		cancel()
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")

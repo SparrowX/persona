@@ -23,6 +23,23 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+func githubChecksPublicHost(c connector.Connector) bool {
+	hosts := c.Manifest().Hosts
+	return len(hosts) == 1 && strings.EqualFold(hosts[0], "github.com")
+}
+
+// publicGitHub matches the watched github.com URL before any request.
+func (h *Manager) publicGitHub(ctx context.Context) connector.Connector {
+	if !h.ready(ctx) || h.connectors == nil || !h.connectors.Enabled("github") {
+		return nil
+	}
+	c := h.connectors.Get("github")
+	if c == nil || !h.githubExtensionPublicHost(c) {
+		return nil
+	}
+	return c
+}
+
 // A distinct read tool opts an extension into the snapshot contract. The old
 // github_checks tool returns human prose and logs and is never interpreted here.
 const githubSnapshotTool = "github_ci_snapshot_v1"
@@ -49,10 +66,10 @@ type githubSnapshotV1 struct {
 	} `json:"statuses"`
 }
 
-// githubExtensionChecks calls only the authorized connector's advertised read
-// tool and rejects prose, incomplete pages, mismatched targets and changed heads.
-func githubExtensionChecks(ctx context.Context, c connector.Connector, repo string, number int) (githubwire.PRCheckSnapshot, time.Time, bool, error) {
-	if number <= 0 || !githubwire.ValidRepo(repo) {
+// PRChecks accepts only the versioned snapshot from the active connector.
+func (h *Manager) PRChecks(ctx context.Context, repo string, number int) (githubwire.PRCheckSnapshot, time.Time, bool, error) {
+	c := h.publicGitHub(ctx)
+	if c == nil || number <= 0 || !githubwire.ValidRepo(repo) {
 		return githubwire.PRCheckSnapshot{}, time.Time{}, false, nil
 	}
 	if _, ok := connector.As[connector.Accounts](c); !ok {
@@ -60,7 +77,7 @@ func githubExtensionChecks(ctx context.Context, c connector.Connector, repo stri
 	}
 	status := connector.StatusOf(ctx, c)
 	if status.State == connector.StateRateLimited {
-		return githubwire.PRCheckSnapshot{}, time.Now().Add(time.Hour), true, nil
+		return githubwire.PRCheckSnapshot{}, cmp.Or(status.RateLimitReset, time.Now().Add(time.Hour)), true, nil
 	}
 	if status.State != connector.StateOK {
 		return githubwire.PRCheckSnapshot{}, time.Time{}, false, nil
@@ -69,19 +86,16 @@ func githubExtensionChecks(ctx context.Context, c connector.Connector, repo stri
 	if !ok {
 		return githubwire.PRCheckSnapshot{}, time.Time{}, false, nil
 	}
-	found := false
-	for _, tool := range tools.Tools() {
-		if tool.Name == githubSnapshotTool {
-			found = true
-			break
-		}
-	}
-	if !found {
+	args, _ := json.Marshal(map[string]any{"repo": repo, "number": number})
+	text, available, err := callSnapshot(ctx, tools, args)
+	if !available {
 		return githubwire.PRCheckSnapshot{}, time.Time{}, false, nil
 	}
-	args, _ := json.Marshal(map[string]any{"repo": repo, "number": number})
-	text, err := tools.Call(ctx, githubSnapshotTool, args)
+	reset := connector.StatusOf(ctx, c).RateLimitReset
 	if err != nil {
+		if !reset.IsZero() {
+			return githubwire.PRCheckSnapshot{}, reset, true, nil
+		}
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == proto.ToolErrorRateLimited {
 			var data struct {
@@ -104,7 +118,18 @@ func githubExtensionChecks(ctx context.Context, c connector.Connector, repo stri
 	if !ok {
 		return githubwire.PRCheckSnapshot{}, time.Time{}, false, nil
 	}
-	return result, time.Time{}, true, nil
+	return result, reset, true, nil
+}
+
+// Only use the advertised, versioned read tool. Never parse github_checks prose.
+func callSnapshot(ctx context.Context, tools connector.ReadTools, args json.RawMessage) (string, bool, error) {
+	for _, tool := range tools.Tools() {
+		if tool.Name == githubSnapshotTool {
+			text, err := tools.Call(ctx, githubSnapshotTool, args)
+			return text, true, err
+		}
+	}
+	return "", false, nil
 }
 
 func parseGitHubSnapshot(text, repo string, number int) (githubwire.PRCheckSnapshot, bool) {
@@ -140,6 +165,31 @@ func parseGitHubSnapshot(text, repo string, number int) (githubwire.PRCheckSnaps
 	return result, true
 }
 
+// GitHubConnected reports whether the active GitHub connector (built-in or standalone extension) is enabled, signed in,
+// and targeting github.com, using local cached state only (zero remote calls).
+func (h *Manager) GitHubConnected(ctx context.Context) bool {
+	registered := h.publicGitHub(ctx)
+	if registered == nil {
+		return false
+	}
+	if _, ok := connector.As[connector.Accounts](registered); !ok {
+		return false
+	}
+	state := connector.StatusOf(ctx, registered).State
+	return state == connector.StateOK || state == connector.StateRateLimited
+}
+
+// GitHubGet reads path (a GitHub REST path) into out with the active GitHub connector (built-in or standalone
+// extension), when it is enabled, signed in and on github.com; ok false when there is none to read with (the caller
+// reads some other way). The assistant's deploy check uses it (assistant deploy_check.go, #3205).
+func (h *Manager) GitHubGet(ctx context.Context, path string, out any) (bool, error) {
+	registered := h.publicGitHub(ctx)
+	if registered == nil {
+		return false, nil
+	}
+	return h.githubExtensionGet(ctx, registered, path, out)
+}
+
 // githubExtREST holds the hub-side REST read state for a standalone GitHub extension (*proc.Conn).
 // Standalone GitHub extensions (e.g. github 0.5.3) expose human-readable read tools only, while their credentials
 // are hub-managed (machine gh_login via h.ghToken or device flow in h.secretsFor("github")) and their proxy/host
@@ -147,8 +197,8 @@ func parseGitHubSnapshot(text, repo string, number int) (githubwire.PRCheckSnaps
 // REST call and invalidates immediately on 401, auth-source changes, secret writes, or connector handoffs.
 type githubExtREST struct {
 	mu         sync.Mutex
-	source     string
-	machine    string
+	auth       githubAuth
+	revision   uint64
 	token      string
 	proxy      string
 	targetHost string
@@ -163,14 +213,16 @@ type githubAuthReader interface {
 
 func (h *Manager) clearGitHubExtToken() {
 	h.githubExt.mu.Lock()
-	h.githubExt.source, h.githubExt.machine, h.githubExt.token = "", "", ""
+	h.githubExt.auth, h.githubExt.token = githubAuth{}, ""
+	h.githubExt.revision++
 	h.githubExt.mu.Unlock()
 }
 
 func (h *Manager) invalidateGitHubExtToken(tok string) {
 	h.githubExt.mu.Lock()
 	if h.githubExt.token == tok {
-		h.githubExt.source, h.githubExt.machine, h.githubExt.token = "", "", ""
+		h.githubExt.auth, h.githubExt.token = githubAuth{}, ""
+		h.githubExt.revision++
 	}
 	h.githubExt.mu.Unlock()
 }
@@ -226,50 +278,72 @@ func (h *Manager) githubExtensionAuth(ctx context.Context, c connector.Connector
 }
 
 func (h *Manager) githubExtToken(ctx context.Context, auth githubAuth, forceRefresh bool) (tok string, cached, hasCred bool, err error) {
-	if !forceRefresh {
+	for {
 		h.githubExt.mu.Lock()
-		if h.githubExt.token != "" && h.githubExt.source == auth.Source && h.githubExt.machine == auth.Machine {
+		revision := h.githubExt.revision
+		if !forceRefresh && h.githubExt.token != "" && h.githubExt.auth == auth {
 			tok = h.githubExt.token
 			h.githubExt.mu.Unlock()
 			return tok, true, true, nil
 		}
 		h.githubExt.mu.Unlock()
-	}
-	switch {
-	case auth.Source == githubwire.SourceMachine && auth.Machine != "":
-		tok, err = h.ghToken(auth.Machine)(ctx, "github.com")
-		if err != nil {
-			return "", false, true, err
+
+		tok, err = h.readGitHubExtToken(ctx, auth)
+		if err != nil || tok == "" {
+			return "", false, err != nil, err
 		}
 		h.githubExt.mu.Lock()
-		h.githubExt.source, h.githubExt.machine, h.githubExt.token = auth.Source, auth.Machine, tok
+		if revision == h.githubExt.revision {
+			h.githubExt.auth, h.githubExt.token = auth, tok
+			h.githubExt.mu.Unlock()
+			return tok, false, true, nil
+		}
 		h.githubExt.mu.Unlock()
-		return tok, false, true, nil
-	default:
+		// A concurrent secret write invalidated this read. Reopen the sealed
+		// row, but never request another credential from a deselected machine.
+		if auth.Source != githubwire.SourceDevice {
+			return "", false, false, nil
+		}
+	}
+}
+
+func (h *Manager) readGitHubExtToken(ctx context.Context, auth githubAuth) (string, error) {
+	switch {
+	case auth.Source == githubwire.SourceMachine && auth.Machine != "":
+		tok, err := h.ghTokenFor(ctx, auth.Machine, "github.com")
+		var denied *rpc.Error
+		if errors.As(err, &denied) && denied.Code == serve.CodeNotPermitted {
+			return "", nil
+		}
+		return tok, err
+	case auth.Source == githubwire.SourceDevice:
+		// A live extension can lag the owner's saved choice while SetAuth is in flight.
+		if selected, _ := h.githubChoice(ctx); selected.Source != githubwire.SourceDevice {
+			return "", nil
+		}
 		raw, err := h.secretsFor("github").Load(ctx)
 		if err != nil {
 			if errors.Is(err, errNoDatabase) {
-				return "", false, false, nil
+				return "", nil
 			}
-			return "", false, true, err
+			return "", err
 		}
 		if len(raw) == 0 {
-			return "", false, false, nil
+			return "", nil
 		}
 		var sec struct {
+			Host  string `json:"host"`
 			Token string `json:"token"`
 		}
 		if err := json.Unmarshal(raw, &sec); err != nil {
-			return "", false, true, fmt.Errorf("invalid stored GitHub credential: %w", err)
+			return "", fmt.Errorf("invalid stored GitHub credential: %w", err)
 		}
-		tok = strings.TrimSpace(sec.Token)
-		if tok == "" {
-			return "", false, false, nil
+		if sec.Host != "" && !strings.EqualFold(sec.Host, "github.com") {
+			return "", nil
 		}
-		h.githubExt.mu.Lock()
-		h.githubExt.source, h.githubExt.machine, h.githubExt.token = auth.Source, "", tok
-		h.githubExt.mu.Unlock()
-		return tok, false, true, nil
+		return strings.TrimSpace(sec.Token), nil
+	default:
+		return "", nil
 	}
 }
 
@@ -293,7 +367,7 @@ func (h *Manager) githubExtClient(proxy, apiRoot string) (*http.Client, error) {
 		return nil, err
 	}
 	cl.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 || !strings.EqualFold(req.URL.Host, targetHost) {
+		if len(via) >= 10 || req.URL.Scheme != parsed.Scheme || !strings.EqualFold(req.URL.Host, targetHost) {
 			return http.ErrUseLastResponse
 		}
 		return nil
@@ -316,9 +390,6 @@ func (h *Manager) githubExtAPIRoot() string {
 }
 
 func (h *Manager) githubExtensionGet(ctx context.Context, registered connector.Connector, path string, out any) (bool, error) {
-	if !h.githubExtensionPublicHost(registered) {
-		return false, nil
-	}
 	if _, ok := connector.As[connector.Accounts](registered); !ok {
 		return false, nil
 	}

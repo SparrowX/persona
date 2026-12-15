@@ -53,23 +53,33 @@
 /scripts/test/test_module_schema.py @chyroc @szupzj18
 /sdk/go/ @chyroc @szupzj18
 /server/ @chyroc @szupzj18
-/server/extensions/
 /server/cmd/briefing/
+/server/cmd/openai-speech/
 /server/cmd/second-opinion/
 /server/cmd/volc/
 /server/cmd/web-publishing/
 /server/cmd/weekly-review/
+/server/extensions/briefing/
+/server/extensions/cache-monitor/
+/server/extensions/engines-extra/
+/server/extensions/github/
+/server/extensions/imessage/
+/server/extensions/knowledge-history/
+/server/extensions/lark/
+/server/extensions/mail/
+/server/extensions/office/
+/server/extensions/openai-speech/
+/server/extensions/second-opinion/
+/server/extensions/volc/
+/server/extensions/web-publishing/
+/server/extensions/weekly-review/
 /server/internal/lark/
-/server/internal/orcart/
 /server/internal/protectedapps/
+/server/internal/knowledgeuihost/historyadapt/
 /server/internal/modules/engines-extra/
 /server/internal/modules/execution-pools/
-/server/internal/modules/github/
 /server/internal/modules/health/
-/server/internal/modules/imessage/
-/server/internal/modules/knowledge-history/
 /server/internal/modules/lark/
-/server/internal/modules/mail/
 /server/internal/modules/office/
 /server/internal/modules/personal-todos/
 /server/internal/modules/phone-extra/
@@ -77,7 +87,6 @@
 /server/internal/modules/screen-share/
 /server/internal/modules/task-workspace/
 /server/internal/modules/voice/
-/server/internal/node/orcahost/
 /server/scripts/transcribelive/
 /web/eslint.modules.config.mjs @chyroc @szupzj18
 /web/src/core/module-boundary.lint.test.ts @chyroc @szupzj18

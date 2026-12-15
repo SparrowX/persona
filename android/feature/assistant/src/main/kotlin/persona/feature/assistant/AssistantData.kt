@@ -10,6 +10,11 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.ExternalDirection
 import persona.core.contracts.api.AssistantRepository
 import persona.core.contracts.api.AssistantSnapshot
+import persona.core.contracts.api.ConversationGroup
+import persona.core.contracts.api.ConversationPin
+import persona.core.domain.ConversationGroupSection
+import persona.core.domain.effectiveConversationGroups
+import persona.core.domain.partitionConversationsByGroup
 import persona.core.contracts.api.LeaderCounts
 import persona.core.contracts.api.DeliveryState
 import persona.core.contracts.api.MessageSender
@@ -38,7 +43,7 @@ internal data class ConversationGroups(
     val main: Session?, val directions: List<Session> = emptyList(), val others: List<Session> = emptyList(),
     val names: Map<String, String> = emptyMap(), val counts: Map<String, LeaderCounts> = emptyMap(),
     /**
-     * The hub's direction tree (#4352), the same one [counts] is read from: each 常驻 lead folds open to its to-dos. Null
+     * The hub's direction tree (#4352), the same one [counts] is read from: each direction lead folds open to its to-dos. Null
      * from an older hub: the rows stay as they are.
      */
     val tree: persona.core.contracts.DirectionTree? = null,
@@ -50,10 +55,26 @@ internal data class ConversationGroups(
     val leaderIds: Set<String> = directions.mapTo(HashSet()) { it.sessionId },
     val conversationTreeEnabled: Boolean = false,
     val mainSession: SessionKey? = main?.key,
+    /** Ordinary pinned conversations in newest-first order (#31269), resolved before Recent filtering and limit. */
+    val pinned: List<Session> = emptyList(),
+    /** Active ordinary pinned session ids before query filtering on [pinned], so search rows know pinned state too. */
+    val pinnedIds: Set<String> = pinned.mapTo(HashSet()) { it.sessionId },
+    /** True only when the live hub + selected manager support ordinary conversation pins (#31269). */
+    val conversationPinsSupported: Boolean = false,
+    /** Server-authoritative unarchived Persona chat total (`sidebar.unarchived_chat_count`, #26180); null when omitted. */
+    val unarchivedChatCount: Int? = null,
+    /** Ordered browser-style conversation groups (#25988); each chat joins at most the first matching group. */
+    val sidebarGroups: List<ConversationGroupSection<Session>> = emptyList(),
+    /** True only when the live hub and selected manager advertise atomic conditional group writes (`conversation_groups_conditional: true`). */
+    val conversationGroupsEditable: Boolean = false,
 ) {
     val conversationHomes get() = tree?.takeIf { conversationTreeEnabled && it.conversationHomes }
 
     val secretary get() = conversationHomes?.secretary?.takeIf { it.id == mainSession?.sessionId }
+
+    val pinnedKeys: Set<SessionKey> get() = pinned.mapTo(HashSet()) { it.key }
+
+    val groupDefinitions: List<ConversationGroup> get() = sidebarGroups.map { it.group }
 
     fun conversationHome(session: Session) =
         conversationHomes?.conversation(session.sessionId)?.takeUnless { session.archived }
@@ -94,30 +115,67 @@ internal fun AssistantConversationOrigin.accessibilityLabel(resources: android.c
 }
 
 /**
- * The drawer's Recent (#4922, #5196; web `recentConversations`, iOS `AssistantSidebarGroups.recent`): every conversation
- * that is not the main one, not a leader, not archived, not the built-in background supervisor and not a scheduled
- * task's own chat (#6228: the Scheduled Tasks entry and All chats keep those), newest first, equal times by session id,
- * at most [limit]. The other automatic chats carry their source's mark; only the supervisor stays in All chats.
+ * Resolves ordinary pinned conversations from [snapshot.conversationPins] in newest-first order (#31269), before Recent
+ * filtering or limits. Main, background supervisor, active directions, archived, and deleted chats are always excluded.
  */
-internal fun recentConversations(snapshot: AssistantSnapshot, limit: Int = RECENT_LIMIT, conversationTreeEnabled: Boolean = false): List<Session> {
+internal fun pinnedConversations(snapshot: AssistantSnapshot): List<Session> {
+    if (snapshot.conversationPins.isEmpty()) return emptyList()
+    val background = snapshot.backgroundSupervisor?.takeIf(String::isNotBlank)
+    val leaders = snapshot.leaders.filterTo(HashSet()) { it.isNotBlank() && it != background }
+    val eligible = snapshot.conversations.distinctBy { it.key }.filter {
+        !it.deleted && !it.archived && it.key != snapshot.mainSession &&
+            it.sessionId != background && it.sessionId !in leaders
+    }
+    if (eligible.isEmpty()) return emptyList()
+    val seenKeys = HashSet<SessionKey>()
+    val seenIds = HashSet<String>()
+    return snapshot.conversationPins.mapNotNull { rawPin ->
+        val pin = rawPin.normalized() ?: return@mapNotNull null
+        if (pin.conversationId == background || pin.conversationId in leaders || !seenIds.add(pin.conversationId)) {
+            return@mapNotNull null
+        }
+        val matched = eligible.firstOrNull {
+            it.sessionId == pin.conversationId && pin.machineId.isNotEmpty() && it.machineId == pin.machineId
+        } ?: eligible.firstOrNull { it.sessionId == pin.conversationId }
+        matched?.takeIf { seenKeys.add(it.key) }
+    }
+}
+
+/**
+ * The drawer's Recent (#4922, #5196; web `recentConversations`, iOS `AssistantSidebarGroups.recent`): every conversation
+ * that is not the main one, not a direction, not an ordinary pin, not archived, not the built-in background supervisor
+ * and not a scheduled task's own chat (#6228: the Scheduled Tasks entry and All chats keep those), newest first, equal
+ * times by session id, at most [limit]. The other automatic chats carry their source's mark; only the supervisor stays in All chats.
+ */
+internal fun eligibleRecentConversations(snapshot: AssistantSnapshot): List<Session> {
     val leaders = snapshot.leaders.toSet()
+    val pinnedKeys = pinnedConversations(snapshot).mapTo(HashSet()) { it.key }
     return snapshot.conversations.distinctBy { it.key }
-        .filter { !it.deleted && it.key != snapshot.mainSession && it.sessionId !in leaders && !it.archived &&
+        .filter { !it.deleted && it.key != snapshot.mainSession && it.sessionId !in leaders && it.key !in pinnedKeys && !it.archived &&
             (snapshot.recentTaskChats == true || (it.sessionId != snapshot.backgroundSupervisor &&
                 automaticConversationOrigin(it.origin) != AssistantConversationOrigin.Task)) }
         .map { it to it.updated }
         .sortedWith(compareByDescending<Pair<Session, java.time.Instant?>> { it.second }.thenBy { it.first.sessionId })
         .map { it.first }
         .let { orderConversations(it, snapshot.conversationOrder) }
-        .let { ordered ->
-            val tree = snapshot.directionTree?.takeIf { conversationTreeEnabled && it.conversationHomes }
-            if (tree == null) ordered.take(limit)
-            else {
-                val running = tree.conversations.filter { it.running }.mapTo(HashSet()) { it.id }
-                ordered.filterIndexed { index, session -> index < limit || session.sessionId in running }
-            }
-        }
 }
+
+private fun sliceRecentConversations(
+    ordered: List<Session>,
+    snapshot: AssistantSnapshot,
+    limit: Int,
+    conversationTreeEnabled: Boolean,
+): List<Session> {
+    val tree = snapshot.directionTree?.takeIf { conversationTreeEnabled && it.conversationHomes }
+    return if (tree == null) ordered.take(limit)
+    else {
+        val running = tree.conversations.filter { it.running }.mapTo(HashSet()) { it.id }
+        ordered.filterIndexed { index, session -> index < limit || session.sessionId in running }
+    }
+}
+
+internal fun recentConversations(snapshot: AssistantSnapshot, limit: Int = RECENT_LIMIT, conversationTreeEnabled: Boolean = false): List<Session> =
+    sliceRecentConversations(eligibleRecentConversations(snapshot), snapshot, limit, conversationTreeEnabled)
 
 /** Saved chats first; unknown saved ids are skipped here, and new chats follow in the existing activity-time order. */
 internal fun orderConversations(activityOrdered: List<Session>, savedOrder: List<String>?): List<Session> {
@@ -172,20 +230,46 @@ internal fun conversationGroups(
     }
     val shownExternal = externalDirections.filterKeys { id -> directions.any { it.sessionId == id } }
     val leaderIds = filtered.leaders.filterTo(HashSet()) { it != background }
-    val listed = directions.mapTo(HashSet()) { it.key }
+    val allPinned = pinnedConversations(filtered)
+    val pinnedIds = allPinned.mapTo(HashSet()) { it.sessionId }
+    val matchKeys = matches.mapTo(HashSet()) { it.key }
+    val pinned = if (query.isBlank()) allPinned else allPinned.filter { it.key in matchKeys }
+    val listed = (directions + pinned).mapTo(HashSet()) { it.key }
     val others = orderConversations(
         matches.filter { it.key != filtered.mainSession && it.key !in listed }, filtered.conversationOrder,
     )
+    val effectiveGroups = effectiveConversationGroups(
+        setting = filtered.conversationGroups,
+        tagFilters = filtered.conversationTagFilters,
+        conditional = filtered.conversationGroupsConditional,
+    )
+    val (sidebarGroups, recent) = if (query.isBlank()) {
+        val eligible = eligibleRecentConversations(filtered)
+        if (effectiveGroups.isNotEmpty()) {
+            val partitioned = partitionConversationsByGroup(eligible, effectiveGroups, Session::tags)
+            partitioned.sections to sliceRecentConversations(partitioned.ungrouped, filtered, RECENT_LIMIT, conversationTreeEnabled)
+        } else {
+            emptyList<ConversationGroupSection<Session>>() to sliceRecentConversations(eligible, filtered, RECENT_LIMIT, conversationTreeEnabled)
+        }
+    } else {
+        emptyList<ConversationGroupSection<Session>>() to emptyList()
+    }
     return ConversationGroups(
         filtered.conversations.firstOrNull { it.key == filtered.mainSession && !it.archived },
         directions, others, names, filtered.leaderCounts,
         tree = filtered.directionTree,
-        recent = if (query.isBlank()) recentConversations(filtered, conversationTreeEnabled = conversationTreeEnabled) else emptyList(),
+        recent = recent,
         background = background,
         externalDirections = shownExternal,
         leaderIds = leaderIds,
         conversationTreeEnabled = conversationTreeEnabled,
         mainSession = filtered.mainSession,
+        pinned = pinned,
+        pinnedIds = pinnedIds,
+        conversationPinsSupported = filtered.conversationPinsSupported,
+        unarchivedChatCount = filtered.sidebarUnarchivedChatCount,
+        sidebarGroups = sidebarGroups,
+        conversationGroupsEditable = filtered.conversationGroupsConditional,
     )
 }
 

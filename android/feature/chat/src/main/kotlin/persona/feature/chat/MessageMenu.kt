@@ -28,6 +28,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.api.DeliveryState
 import persona.core.contracts.api.RewindRestore
 import persona.core.contracts.generated.UIPlacementVisibility
+import persona.core.domain.ShareRedact
 import persona.core.domain.rewind.EditActionLabel
 import persona.core.domain.rewind.Rewind
 import persona.core.domain.rewind.RewindEligibility
@@ -249,6 +250,8 @@ internal fun MessageMenuSheet(
     eligibilityOf: ((MessageTarget) -> RewindEligibility?)? = null,
     /** True while viewing a read-only historical branch (#18238). */
     viewingHistory: Boolean = false,
+    /** "Select messages" (#9470): bottom row under a divider that starts multi-select with the pressed message picked. */
+    onSelectMessages: ((MessageTarget) -> Unit)? = null,
 ) {
     var sharing by remember { mutableStateOf<MessagePicture?>(null) }
     val pictures = share
@@ -260,6 +263,9 @@ internal fun MessageMenuSheet(
     val resources = LocalResources.current
     val layout = messageFooterPlacement()
     val usage = LocalReplyUsage.current
+    val replyAnswers = LocalReplyAnswers.current
+    val translationHost = LocalReplyTranslation.current
+    val rowActions = LocalChatRowActions.current
     var usageOpen by remember { mutableStateOf<ReplyUsageView?>(null) }
     val separateCode = layout.separatesCodeRewind()
     val dontSend = PersonaTheme.style == AppStyle.Glass
@@ -267,6 +273,25 @@ internal fun MessageMenuSheet(
     fun actionRows(at: MessageTarget): List<Pair<MessageAction, JAction>> {
         val eligibility = eligibilityOf?.invoke(at)
         val replyUsage = usage[at.id]
+        val starItem = at.starItem
+        val canTranslateReply = translationHost != null &&
+            !at.user &&
+            at.pending == null &&
+            starItem != null &&
+            at.id in replyAnswers &&
+            (at.text.isNotBlank() || at.cut != null)
+        val translationState = if (canTranslateReply) translationHost?.stateOf(at.id) else null
+        val translateChoice = layout.choice(MessageFooterAction.Translate)
+        val showTranslateInMenu = canTranslateReply && when (translateChoice) {
+            UIPlacementVisibility.More -> true
+            UIPlacementVisibility.Pinned -> translationHost?.offersInlineButton(starItem) != true
+            else -> false
+        }
+        val translateLabel = if (!showTranslateInMenu) null else when {
+            translationState?.running == true -> resources.getString(R.string.chat_menu_stop_translating)
+            translationState?.shown == true && translationState.visible -> resources.getString(R.string.chat_menu_show_original)
+            else -> resources.getString(R.string.chat_menu_translate)
+        }
         val extras = MessageExtras(
             fork = onFork != null, rewind = rewind != null, rewindBlock = rewind?.block,
             delete = onDelete != null, editPending = onEditPending != null, dontSend = dontSend,
@@ -274,10 +299,17 @@ internal fun MessageMenuSheet(
             eligibility = eligibility, viewingHistory = viewingHistory,
             rewindCode = separateCode && (eligibility?.canRewindCode ?: (rewind?.code == true)),
             usage = replyUsage?.takeIf { layout.choice(MessageFooterAction.TurnUsage) == UIPlacementVisibility.More },
+            translateLabel = translateLabel,
         )
         return messageActionRows(at, writes, onForward != null, resources, extras) { action ->
             when (action) {
-                MessageAction.Copy -> { copy(at.text, null) }
+                MessageAction.Copy -> {
+                    val copyText = if (translationState?.visible == true) translationState.copiedText() else at.text
+                    copy(sanitizeMessageCopyOrShareText(copyText), null)
+                }
+                MessageAction.Translate -> if (starItem != null) {
+                    translationHost?.toggle(starItem, at, rowActions?.fullText)
+                }
                 MessageAction.Select -> menu.select(at)
                 MessageAction.Quote -> onQuote(at)
                 MessageAction.Share -> {
@@ -308,7 +340,19 @@ internal fun MessageMenuSheet(
         // Modules keep their own availability and ordering at the end of the native menu.
         val moduleActions = if (at.text.isBlank()) emptyList() else persona.core.moduleapi.LocalModuleActions.current.actions(
             persona.core.moduleapi.MenuSlot.MessageActions, persona.core.moduleapi.ModuleActionTarget(messageId = at.canonicalId, text = at.text))
-        layout.order(native) { it.first.placement.id }.map { it.second } + moduleActions.asMenuActions(menu::close)
+        val baseActions = layout.order(native) { it.first.placement.id }.map { it.second } + moduleActions.asMenuActions(menu::close)
+        val selectAction = if (onSelectMessages != null && canPickTarget(at)) {
+            listOf(
+                JAction(
+                    label = resources.getString(R.string.chat_export_select_messages),
+                    icon = PersonaIcons.success,
+                    separatorBefore = baseActions.isNotEmpty(),
+                ) { onSelectMessages(at) },
+            )
+        } else {
+            emptyList()
+        }
+        baseActions + selectAction
     }.orEmpty()
     if (target != null) {
         if (resolvedActions.isNotEmpty()) MessageMenuOverlay(menu.pointerAnchor, resolvedActions, onDismiss = menu::close)
@@ -358,6 +402,7 @@ internal fun messagePicture(target: MessageTarget, source: ShareCardSource): Mes
 
 internal enum class MessageAction(@StringRes val label: Int, val placement: MessageFooterAction) {
     Copy(R.string.chat_menu_copy, MessageFooterAction.Copy),
+    Translate(R.string.chat_menu_translate, MessageFooterAction.Translate),
     Select(R.string.chat_menu_select, MessageFooterAction.SelectText),
     Quote(R.string.chat_menu_quote, MessageFooterAction.Quote),
     Forward(R.string.chat_menu_forward, MessageFooterAction.Forward),
@@ -382,7 +427,8 @@ internal fun ChatActionPlacement.inMessageMenu(action: MessageAction, fromFooter
     when (choice(action.placement)) {
         UIPlacementVisibility.Hidden -> false
         // The long-press menu remains available even when a message has no visible toolbar.
-        UIPlacementVisibility.Pinned -> !fromFooter || action.placement.defaultVisibility == UIPlacementVisibility.Pinned
+        // Translate is only emitted into actionRows when its inline button is hidden by text_lang (#21713).
+        UIPlacementVisibility.Pinned -> !fromFooter || action == MessageAction.Translate || action.placement.defaultVisibility == UIPlacementVisibility.Pinned
         else -> true
     }
 
@@ -407,6 +453,7 @@ internal data class MessageExtras(
     val viewingHistory: Boolean = false,
     val rewindCode: Boolean = false,
     val usage: ReplyUsageView? = null,
+    val translateLabel: String? = null,
 )
 
 /** The menu's actions for [target]: [writes] for the composer ones, [forward] when "Forward" is offered. */
@@ -420,6 +467,7 @@ internal fun messageActions(target: MessageTarget, writes: Boolean, forward: Boo
     }
     if (target.text.isNotBlank()) {
         add(MessageAction.Copy)
+        if (extras.translateLabel != null) add(MessageAction.Translate)
         add(MessageAction.Select)
         if (writes) add(MessageAction.Quote)
         if (extras.usage != null) add(MessageAction.Usage)
@@ -475,6 +523,7 @@ private fun messageActionRows(target: MessageTarget, writes: Boolean, forward: B
             action == MessageAction.Delete && target.pending?.allows(DeliveryAction.Cancel) == true ->
                 resources.getString(if (extras.dontSend) R.string.chat_outbox_dont_send else R.string.chat_delivery_cancel)
             action == MessageAction.Usage -> requireNotNull(extras.usage).actionLabel
+            action == MessageAction.Translate -> requireNotNull(extras.translateLabel)
             else -> resources.getString(action.label)
         }
         val enabled = when (action) {
@@ -484,6 +533,7 @@ private fun messageActionRows(target: MessageTarget, writes: Boolean, forward: B
         }
         action to JAction(label, when (action) {
             MessageAction.Copy -> PhIcons.Copy
+            MessageAction.Translate -> PersonaIcons.translate
             MessageAction.Select -> PhIcons.CursorText
             MessageAction.Quote -> PhIcons.Quotes
             MessageAction.Forward -> PhIcons.ArrowBendUpRight
@@ -518,11 +568,16 @@ internal fun ChatComposerState.edit(message: String) {
 internal fun messageContext(title: String, text: String, resources: Resources): ChatLinkContext =
     ChatLinkContext("context", resources.getString(R.string.chat_menu_context_title, title), "", text)
 
+/** Strips hub URL `token`/`sig` credentials before copying or sharing message text while preserving pairing links. */
+internal fun sanitizeMessageCopyOrShareText(text: String): String =
+    ShareRedact.stripHubCredentialsInText(text)
+
 /** The system share sheet with [text]; false when nothing can share it. */
 internal fun shareText(context: Context, text: String): Boolean {
+    val sanitized = sanitizeMessageCopyOrShareText(text)
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, text)
+        putExtra(Intent.EXTRA_TEXT, sanitized)
     }
     val chooser = Intent.createChooser(send, context.getString(R.string.chat_menu_share))
     if (context.findActivity() == null) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

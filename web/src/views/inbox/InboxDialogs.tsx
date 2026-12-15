@@ -9,6 +9,7 @@ import { api, ApiError, errorText } from "../../lib/api";
 import { adoptConversation, sendToSession } from "../../lib/outbox";
 import { baseName, sessionTitle, stateOf } from "../../lib/format";
 import { agentDraft, connectorReference, draftWithAgent, isLark, itemKey, itemPath, itemRequest, keepDropped, sendReply, useDroppedChanges, setDone, unsentReplies, type InboxHandoff, type InboxItem } from "../../lib/inbox";
+import { generatedReplies } from "./draft-cache";
 import { conversationChoices, conversationChoicesInMenu, sessionTargetPath, startTarget, storedHandOffTarget, type ConversationChoice, type HandOffTarget } from "../../lib/inbox-handoff";
 import { docChangeKey, docChangeLine, HANDOFF_PRESETS, handOffContext, handOffMessage, keptChanges, openInboxConversation, recordHandOff } from "../../lib/inbox-page";
 import { hasFinePointer } from "../../lib/viewport";
@@ -51,7 +52,7 @@ export function InboxExternalSourceDialog({ item, source, onClose }: {
 }
 
 // A dialog's error under its controls.
-const ERROR = "mt-2 text-[12px] text-red";
+const ERROR = "mt-2 text-label text-red";
 
 export function draftTitle(it: InboxItem): string {
   if (it.moment) return t("inbox-inboxdialogs.title_moment");
@@ -81,10 +82,10 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
   const key = itemKey(item);
   const agentText = agentDraft(item);
   const [draftMode, setDraftMode] = useState<"quick" | "agent">("quick");
-  const [text, setText] = useState(() => unsentReplies.get(key) ?? agentText ?? "");
+  const [text, setText] = useState(() => unsentReplies.get(key) ?? agentText ?? generatedReplies.get(key) ?? "");
   const [instruction, setInstruction] = useState("");
   // with nothing to show yet it drafts as it opens (below): busy from the first frame, so the text is not offered before it
-  const [loading, setLoading] = useState(() => !unsentReplies.has(key) && !agentText);
+  const [loading, setLoading] = useState(() => !unsentReplies.has(key) && !agentText && !generatedReplies.has(key));
   const [error, setError] = useState("");
   const larkCLI = item.source === "larkcli" && !!item.connector?.can_reply;
   // unticked proposed changes are kept with the text: the item's draft card shows and sends the same
@@ -218,6 +219,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
   // Save as text changes (the draft card shows it): navigation can unmount without onClose, and sendReply owns
   // clearing/restoring on send.
   const keepText = (value: string) => {
+    generatedReplies.delete(key);
     unsentReplies.set(key, value);
     setText(value);
   };
@@ -231,7 +233,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
     disabled: loading || readOnly,
   });
 
-  const load = async (ask: string) => {
+  const load = async (ask: string, automatic = false) => {
     const request = ++generation.current;
     tone.reset();
     setLoading(true);
@@ -239,7 +241,13 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
       const r = await api<{ text?: string }>(`${itemPath(item.id)}/draft`, { method: "POST", json: { instruction: ask }, headers: itemRequest(item) });
       if (request !== generation.current) return;
       tone.reset();
-      keepText(r.text ?? "");
+      const value = r.text ?? "";
+      if (automatic) {
+        generatedReplies.set(key, value);
+        setText(value);
+      } else {
+        keepText(value);
+      }
       setInstruction("");
       setError("");
     } catch (e) {
@@ -249,8 +257,17 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
     }
   };
 
+  // New AI text supersedes only an untouched generation; a real edit or accepted rewrite stays in unsentReplies.
   useEffect(() => {
-    if (!unsentReplies.has(key) && !agentText) void load("");
+    if (!agentText || unsentReplies.has(key)) return;
+    generatedReplies.delete(key);
+    generation.current++;
+    setText(agentText);
+    setLoading(false);
+  }, [key, agentText]);
+
+  useEffect(() => {
+    if (!unsentReplies.has(key) && !agentText && !generatedReplies.has(key)) void load("", true);
     return () => {
       generation.current++;
     };
@@ -305,6 +322,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
 
   const cancel = () => {
     // Like manual mail, Cancel discards; incidental dismissal keeps the reply and the unticked changes.
+    generatedReplies.delete(key);
     unsentReplies.delete(key);
     keepDropped(key, []);
     onClose();
@@ -318,6 +336,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
           if (isSenderInvalidationCode(code)) invalidateInboxSenders(item.id, item.manager);
         }
       : undefined;
+    generatedReplies.delete(key);
     void sendReply(item, text.trim(), kept, undefined, selectedSender, onSendError);
     onClose();
   };
@@ -387,7 +406,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
         <div id="draft-panel-agent">
           {agentStarted ? (
             <div role="status" className={cx(NOTE, "px-3.5 py-3 text-xs leading-relaxed text-ink")} data-testid="draft-agent-started">
-              <p className="font-medium text-accent-ink"><Spark />{t("inbox-inboxdialogs.agent_started")}</p>
+              <p className="text-accent-ink"><Spark />{t("inbox-inboxdialogs.agent_started")}</p>
               <p className="mt-1 text-ink-2">{t("inbox-inboxdialogs.agent_started_hint")}</p>
             </div>
           ) : (
@@ -469,7 +488,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
         <div id="draft-panel-quick">
           {agentText && agent && (agent.note || agent.session_id) && (
             <div className={cx(NOTE, "mb-3 px-3 py-2.5")}>
-              {agent.note && <p className="text-[12px] leading-relaxed text-ink-2"><Spark />{agent.note}</p>}
+              {agent.note && <p className="text-label leading-relaxed text-ink-2"><Spark />{agent.note}</p>}
               {mid && sid && (
                 <button
                   type="button"
@@ -477,7 +496,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
                     onClose();
                     openInboxConversation(mid, sid, item.manager);
                   }}
-                  className="mt-1.5 flex items-center gap-1 text-[12px] font-medium whitespace-nowrap text-accent-ink hover:underline"
+                  className="mt-1.5 flex items-center gap-1 text-label font-medium whitespace-nowrap text-accent-ink hover:underline"
                 >
                   <Icon name="list" size={12} stroke={2.2} />
                   {t("inbox-inboxdialogs.view_process")}
@@ -487,11 +506,11 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
           )}
           {proposed.length > 0 && (
             <div className="mb-3">
-              <p className="mb-1 text-[11.5px] font-medium text-ink-3">{t("inbox-inboxdialogs.changes_on_send")}</p>
+              <p className="mb-1 text-submeta font-medium text-ink-3">{t("inbox-inboxdialogs.changes_on_send")}</p>
               {proposed.map((c) => {
                 const on = !dropped.includes(docChangeKey(c));
                 return (
-                  <label key={docChangeKey(c)} className="flex cursor-pointer items-center gap-2 py-1 text-[12.5px] text-ink">
+                  <label key={docChangeKey(c)} className="flex cursor-pointer items-center gap-2 py-1 text-tree-row text-ink">
                     <input
                       type="checkbox"
                       checked={on}
@@ -505,7 +524,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
             </div>
           )}
           {eligibleSenders && <OutboundSenderPicker selection={sender} tone={tone} className="mb-3" />}
-          {replyNote && <p className="mb-2 text-[11.5px] leading-relaxed text-ink-3">{replyNote}</p>}
+          {replyNote && <p className="mb-2 text-submeta leading-relaxed text-ink-3">{replyNote}</p>}
           <div className="relative">
             <textarea
               ref={box}
@@ -536,7 +555,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
               onChange={(e) => setInstruction(e.target.value)}
               placeholder={t("inbox-inboxdialogs.instruction_placeholder")}
               aria-label={t("inbox-inboxdialogs.instruction_label")}
-              className="h-8 min-w-0 flex-1 rounded-control bg-field px-3 text-[12.5px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+              className="h-8 min-w-0 flex-1 rounded-control bg-field px-3 text-tree-row text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
             />
             <Button type="submit" tone="secondary" icon="retry" busy={loading}>{t("inbox-inboxdialogs.rewrite")}</Button>
           </form>
@@ -679,7 +698,7 @@ export function HandOffDialog({ item, page, onClose, presets = HANDOFF_PRESETS }
       width={520}
       footer={
         <>
-          <label className="mr-auto flex cursor-pointer items-center gap-2 text-[12.5px] whitespace-nowrap text-ink-2">
+          <label className="mr-auto flex cursor-pointer items-center gap-2 text-tree-row whitespace-nowrap text-ink-2">
             <input
               type="checkbox"
               checked={markDone}
@@ -693,7 +712,7 @@ export function HandOffDialog({ item, page, onClose, presets = HANDOFF_PRESETS }
         </>
       }
     >
-      <p className="mb-1.5 text-[12px] font-medium text-ink-2">{t("inbox-inboxdialogs.ask_label")}</p>
+      <p className="mb-1.5 text-label font-medium text-ink-2">{t("inbox-inboxdialogs.ask_label")}</p>
       <textarea
         value={ask}
         onChange={(e) => setAsk(e.target.value)}
@@ -707,17 +726,17 @@ export function HandOffDialog({ item, page, onClose, presets = HANDOFF_PRESETS }
         rows={3}
         placeholder={presets[0] || HANDOFF_PRESETS[0]}
         aria-label={t("inbox-inboxdialogs.ask_label")}
-        className="block w-full resize-none rounded-control bg-field px-3 py-2 text-[13px] leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+        className="block w-full resize-none rounded-control bg-field px-3 py-2 text-meta leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
       />
       <div className="mt-2 flex flex-wrap gap-1.5">
         {presets.map((p) => (
-          <button key={p} type="button" onClick={() => setAsk(p)} className={cx("h-6.5 max-w-full truncate rounded-full px-2.5 text-[11.5px] whitespace-nowrap transition-colors", ask === p ? "bg-ink text-surface" : "bg-field text-ink-2 hover:bg-hover-2 hover:text-ink")}>
+          <button key={p} type="button" onClick={() => setAsk(p)} className={cx("h-6.5 max-w-full truncate rounded-full px-2.5 text-submeta whitespace-nowrap transition-colors", ask === p ? "bg-ink text-surface" : "bg-field text-ink-2 hover:bg-hover-2 hover:text-ink")}>
             {p}
           </button>
         ))}
       </div>
 
-      <p className="mt-4 mb-1.5 text-[12px] font-medium text-ink-2">{t("inbox-inboxdialogs.target_label")}</p>
+      <p className="mt-4 mb-1.5 text-label font-medium text-ink-2">{t("inbox-inboxdialogs.target_label")}</p>
       <div role="radiogroup" aria-label={t("inbox-inboxdialogs.target_label")} className="max-h-[300px] divide-y divide-line overflow-y-auto rounded-card bg-surface shadow-card">
         <Target on={selected(main)} badge={isLast(main) && <LastTime />} onPick={() => setTarget(main)} title={t("inbox-inboxdialogs.target_main")} sub={t("inbox-inboxdialogs.target_main_sub")} icon={<span className="flex size-6 items-center justify-center rounded-[7px] bg-accent-tint text-accent-ink"><Icon name="spark" size={12} /></span>} />
         <Target on={selected(fresh)} badge={isLast(fresh) && <LastTime />} onPick={() => setTarget(fresh)} title={t("inbox-inboxdialogs.target_persona")} sub={t("inbox-inboxdialogs.target_persona_sub")} icon={<span className="flex size-6 items-center justify-center rounded-[7px] bg-field text-ink-2"><Icon name="compose" size={12} /></span>} />
@@ -736,7 +755,7 @@ export function HandOffDialog({ item, page, onClose, presets = HANDOFF_PRESETS }
         <button type="button" onClick={() => void startNewAgent()} disabled={busy || opening} data-testid="handoff-new-agent" className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-hover disabled:opacity-60">
           <span className="flex size-6 items-center justify-center rounded-[7px] bg-field text-ink-2"><Icon name="plus" size={12} /></span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] text-ink">{t("inbox-inboxdialogs.target_new_agent")}</span>
+            <span className="block truncate text-meta text-ink">{t("inbox-inboxdialogs.target_new_agent")}</span>
             <span className={TARGET_SUB}>{t("inbox-inboxdialogs.target_new_agent_sub")}</span>
           </span>
           {opening ? <Spinner size={13} /> : <Icon name="chevronRight" size={13} className="shrink-0 text-ink-3" />}

@@ -93,7 +93,7 @@ export async function keepPin(s: Session, pinned: boolean): Promise<boolean> {
 /** The pin row under the strip, while the conversation keeps a pick of its own on the hub. */
 export function PinRow({ pinned, busy, onChange }: { pinned: boolean; busy: boolean; onChange: (pinned: boolean) => void }) {
   return (
-    <label data-testid="panel-pin" className="flex min-w-0 cursor-pointer items-start gap-2 border-b border-line px-3.5 py-2 text-[12px] leading-[1.45] text-ink-2">
+    <label data-testid="panel-pin" className="flex min-w-0 cursor-pointer items-start gap-2 border-b border-line px-3.5 py-2 text-label leading-[1.45] text-ink-2">
       <input type="checkbox" className="mt-0.5 shrink-0" data-testid="panel-pin-toggle" checked={pinned} disabled={busy}
         onChange={(e) => onChange(e.target.checked)} />
       <span className="min-w-0">
@@ -123,10 +123,12 @@ export interface PickStripProps {
   setup: AssistantSetup;
   named: string;
   onBack?: () => void;
+  /** Switches a default-following chat kept on its running connection (`source === "own"`) to its configured default. */
+  onFollowDefault?: () => void;
 }
 
-/** The strip on top: where the setup comes from and, for a pick, the way back. */
-export function PickStrip({ chat, setup, named, onBack }: PickStripProps) {
+/** The strip on top: where the setup comes from and, for a pick or a default-following chat kept on its running connection, the way back. */
+export function PickStrip({ chat, setup, named, onBack, onFollowDefault }: PickStripProps) {
   const text = !chat.session
     ? t("chat-modelpill.header_new", { setup: named })
     : setup.source === "pick"
@@ -136,12 +138,14 @@ export function PickStrip({ chat, setup, named, onBack }: PickStripProps) {
         : t("chat-modelpill.header_own", { setup: named });
   // the main chat and the new one go back to the default; another chat's pick is undone (it then keeps what it runs)
   const back = chat.session && !(chat.followsDefault ?? chat.isMain) ? t("chat-modelpill.undo_pick") : t("chat-modelpill.follow_default");
+  const action = setup.source === "pick" ? onBack : setup.source === "own" ? onFollowDefault : undefined;
+  const actionLabel = setup.source === "pick" ? back : t("chat-modelpill.follow_default");
   return (
-    <div data-pick-strip={setup.source} className="flex min-w-0 items-baseline gap-2 border-b border-line px-3.5 py-2 text-[12px] leading-[1.45] text-ink-2">
+    <div data-pick-strip={setup.source} className="flex min-w-0 items-baseline gap-2 border-b border-line px-3.5 py-2 text-label leading-[1.45] text-ink-2">
       <span className="min-w-0 flex-1 break-words">{text}</span>
-      {setup.source === "pick" && onBack && (
-        <button type="button" onClick={onBack} className="shrink-0 font-medium whitespace-nowrap text-accent-ink hover:underline">
-          {back}
+      {action && (
+        <button type="button" onClick={action} className="shrink-0 font-medium whitespace-nowrap text-accent-ink hover:underline">
+          {actionLabel}
         </button>
       )}
     </div>
@@ -390,7 +394,7 @@ function ComputerMenuButton({
         }}
         className={cx(
           "inline-flex min-w-0 items-center rounded-control border border-line bg-surface text-ink transition-colors duration-150 outline-none enabled:hover:bg-hover-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50",
-          size === "sm" ? "max-w-[65%] gap-1.5 px-2 py-0.5 text-xs" : "flex-1 gap-2 px-2.5 py-1.5 text-sm",
+          size === "sm" ? "max-w-[65%] gap-1.5 px-2 py-0.5 text-xs" : "flex-1 gap-2 px-2.5 py-1.5 text-meta",
         )}
       >
         <span aria-hidden className={cx("size-2 shrink-0 rounded-full", selected?.online ? "bg-green" : "bg-ink-3/50")} />
@@ -622,7 +626,7 @@ function AssistantModelPanelView({
       const display = pillModel(selected, pick.model);
       setDestination({
         engine: targetEngine, provider: candidateLauncher, launcherName,
-        model: display.model || t("chat-modelpill.default_model"),
+        model: display.model || provider?.defaultModel || t("chat-modelpill.default_model"),
         effort: pick.effort || display.effort || selected?.default_effort,
       });
       setTargetMachineId(executionMachineId(s));
@@ -655,7 +659,7 @@ function AssistantModelPanelView({
     }
     if (!chat.session) {
       const row = list?.models.find((m) => m.id === config.model);
-      setDraftServiceTier(startServiceTier ? startSpeedTier(row, config.speed) : undefined);
+      setDraftServiceTier(startServiceTier ? startSpeedTier(row, config.speed ?? "standard") : undefined);
     }
     return true;
   };
@@ -956,6 +960,35 @@ function AssistantModelPanelView({
     <VerdictNote verdict={activeVerdict} catalog={exec.catalog} busy={switching || restoring} onReplace={handleAlternative} />
   ) : undefined;
 
+  const effectiveDef = chat.def === undefined ? info?.def : chat.def;
+  const defaultProviderId = effectiveDef?.provider || chat.config || "";
+  const defaultProvider = defaultProviderId
+    ? providers.find(
+        (p) =>
+          p.id === defaultProviderId ||
+          (!isExecutionProviderId(p.id) &&
+            !isExecutionProviderId(defaultProviderId) &&
+            canonicalLauncher(p.id) === canonicalLauncher(defaultProviderId)),
+      )
+    : undefined;
+  const followDefaultOwn =
+    chat.session &&
+    (chat.followsDefault ?? chat.isMain) &&
+    setup.source === "own" &&
+    defaultProvider &&
+    !defaultProvider.unavailable &&
+    canonicalLauncher(defaultProvider.id) !== canonicalLauncher(setup.provider)
+      ? () => {
+          const route = parseExecutionProviderId(defaultProvider.id);
+          const pick: ModelPick = route
+            ? { launcher: "", runtime: route.runtime, channel: route.channel }
+            : { launcher: defaultProvider.id };
+          void apply(pick, defaultProvider.id).then((ok) => {
+            if (ok) onClose();
+          });
+        }
+      : undefined;
+
   const panelProps: ModelPanelProps = {
     anchor,
     held: Boolean(switchPick),
@@ -986,7 +1019,7 @@ function AssistantModelPanelView({
             <div>{t("chat-modelpanel.switch_current", { name: currentEngine === launcherName ? named : [currentEngine, named].join(" · ") })}</div>
             <div className="font-medium text-accent-ink">{t("chat-modelpanel.switch_pending", { name: switchSummary(pendingSwitch) })}</div>
           </div>
-        ) : <PickStrip chat={chat} setup={setup} named={named} onBack={back} />}
+        ) : <PickStrip chat={chat} setup={setup} named={named} onBack={back} onFollowDefault={followDefaultOwn} />}
         {canPin && chat.kept && chat.session?.model_pick && (
           <PinRow pinned={Boolean(chat.session.model_pick.pinned)} busy={pinBusy} onChange={(next) => void togglePin(next)} />
         )}
@@ -1043,6 +1076,12 @@ function AssistantModelPanelView({
 
   const activeQuotaTarget: QuotaTargets = [inspected.display, state.current];
   const switchDisplayName = destination ? switchSummary(destination) : named || switchPick?.launcher || "";
+  // The sentence stays one entry, as i18n/rich keeps it, split around the name here: importing rich would add its chunk
+  // to this panel's preload list on the first screen.
+  const [switchLead, switchTail = ""] = t(crossMachineSwitch ? "chat-modelpanel.switch_computer_explanation" : "chat-modelpanel.switch_next", {
+    name: "\u0000",
+    computer: targetMachineName ?? "",
+  }).split("\u0000");
 
   return ( <>
     {controlledQuotas !== undefined ? (
@@ -1051,16 +1090,15 @@ function AssistantModelPanelView({
       <DefaultQuotasModelPanel {...panelProps} mid={mid} launchers={info?.launchers} active={activeQuotaTarget} />
     )}
     <Dialog open={Boolean(switchPick)} title={t("chat-modelpanel.switch_title")} onClose={cancelSwitch}
-      footer={<><Button disabled={switching} onClick={cancelSwitch}>{t(switchUncertain ? "common.close" : "common.cancel")}</Button><Button disabled={switching || !switchAvailable} busy={switching} onClick={() => void confirmSwitch()}>{t("chat-modelpanel.switch_confirm")}</Button></>}>
-      {destination && <p className="mb-2">{t("chat-modelpanel.switch_retained", { engine: currentEngine })}</p>}
-      <p className="mb-2 font-medium break-words">
-        {crossMachineSwitch
-          ? t("chat-modelpanel.switch_computer_explanation", { name: switchDisplayName, computer: targetMachineName })
-          : t("chat-modelpanel.switch_next", { name: switchDisplayName })}
-      </p>
-      <p>{t("chat-modelpanel.switch_explanation")}</p>
+      footer={<><Button disabled={switching} onClick={cancelSwitch}>{t(switchUncertain ? "common.close" : "common.cancel")}</Button><Button tone="primary" disabled={switching || !switchAvailable} busy={switching} onClick={() => void confirmSwitch()}>{t("chat-modelpanel.switch_confirm")}</Button></>}>
+      <div className="space-y-2 text-meta leading-relaxed text-ink-2">
+        {destination && <p>{t("chat-modelpanel.switch_retained", { engine: currentEngine })}</p>}
+        {/* the connection it switches to is what this asks about: only its name stands out */}
+        <p className="break-words">{switchLead}<span className="font-medium text-ink">{switchDisplayName}</span>{switchTail}</p>
+        <p>{t("chat-modelpanel.switch_explanation")}</p>
+      </div>
       {canChooseMachine && (
-        <div className="mt-3 flex items-center justify-between gap-2 text-sm">
+        <div className="mt-3 flex items-center justify-between gap-2 text-meta">
           <label htmlFor="assistant-switch-computer" className="shrink-0 text-ink-2">{t("chat-modelpanel.switch_computer")}</label>
           <ComputerMenuButton
             id="assistant-switch-computer"
@@ -1081,7 +1119,7 @@ function AssistantModelPanelView({
           />
         </div>
       )}
-      {switchError && <p role="alert" className="text-red">{switchError}</p>}
+      {switchError && <p role="alert" className="mt-3 text-meta text-red">{switchError}</p>}
     </Dialog>
   </> );
 }

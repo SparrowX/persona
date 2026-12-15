@@ -34,6 +34,9 @@ const (
 	// ScheduleLauncherFallbackKey reruns a scheduled run once on the role's next launcher when it hits a usage limit
 	// or fails to start, and escalates repeated failures (#30414).
 	ScheduleLauncherFallbackKey = "assistant.schedule_launcher_fallback"
+	// ReworkEscalationKey is the opt-in per-tier rework ladder (#31963); the validated document shape lives in
+	// internal/assistant/reworkescalation.Config, whose SettingKey is this same literal.
+	ReworkEscalationKey = "assistant.rework_escalation"
 )
 
 // promptSlimTierNote ends the catalog entry of each prompt-slimming switch (autonomy.PromptSlimSetting).
@@ -306,6 +309,17 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"hard overall rework safety valve). Applies to subsequent task reviews",
 			Value: "a whole number from 1 to 10",
 		},
+		ReworkEscalationKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_rework_escalation"),
+			About: "off by default. On, a task sent back for rework follows a per-collaboration-role ladder: retry the same " +
+				"candidate with the review feedback, raise effort one level (skipped for models without effort levels such as " +
+				"seed), or continue on the tier's next ordered candidate with a handoff brief. Idle/no-progress stalls count as " +
+				"one failure by default; external input and new/changed requirements do not. At the ladder's end it keeps " +
+				"retrying the top candidate or hands the task to the owner. The existing maximum-rework-rounds safety cap to " +
+				"needs_user stays in force. When off, model choice is unchanged and follows quota/availability only",
+			Value: `{"enabled":bool,"idle_failure":bool,"top_action":"retry_top"|"owner","excluded_kinds":[…],` +
+				`"ladders":{"<tier>":["retry"|"effort+"|"next"|"stay",…]}}; an empty document is the off default`,
+		},
 		"assistant.autopull_idle_directions": {
 			Title: "Idle direction autopull",
 			About: "off by default (false). Active only when assistant.orchestration_policy is autonomous and " +
@@ -404,7 +418,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			Value: "true or false",
 		},
 		"assistant.main_compact_window": {
-			Title: "Compaction window for the main chat and leader conversations",
+			Title: "Compaction window for the main chat and directions",
 			About: "400000 (the default): the main conversation and each leader conversation (a direction's lead, " +
 				"assistant.leaders) are compacted at about this many tokens (and sent /compact when idle at 75% of it) instead " +
 				"of their model's whole window, when they run on a launcher Persona manages that declares a larger one; fewer " +
@@ -461,7 +475,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			Value: "a whole number, 0–100",
 		},
 		"assistant.leaders": {
-			Title: "Leader conversations",
+			Title: "Directions",
 			About: "empty (the default): ordinary conversations use main for supervision. A direction lead supervises the tasks it " +
 				"plans or starts, and Agents explicitly assigned to it: ordinary signals, question cards, failed starts, retries, " +
 				"task_review and cancellation stay with that lead. Only needs_user escalations go to the main conversation. " +
@@ -578,6 +592,31 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"and every new Agent of that project gets the most repeated ones before its first prompt. A smooth task makes no " +
 				"model call. The user sees, edits and deletes the lessons on the project's page in Knowledge; a deleted one is not " +
 				"learned again. Applies from the next acceptance and the next new Agent",
+			Value: "true or false",
+		},
+		"assistant.accept_goal_landing_check": {
+			Title: "Check accepted work against its landing goal",
+			About: "off (the default): task_review accepted closes a task on its criteria and the delivery gate as before. " +
+				"on: when the brief goal or completion mode asks for a merge, pull request, release or deployment and the delivery " +
+				"has no PR, merge or deploy evidence (only a local branch/commit or report), bare accepted is refused with the remedy " +
+				"(linked landing follow-up, rework, or needs_user). Deterministic keyword and delivery-state rules only; no model call. " +
+				"Applies from the next task review",
+			Value: "true or false",
+		},
+		"assistant.accept_unlanded_followup_required": {
+			Title: "Require a follow-up for unlanded deliveries",
+			About: "off (the default): a task whose delivery is only a local commit, draft, proposal or report can be accepted without " +
+				"another to-do. on: such a delivery must carry an open linked follow_up_todo_id with deferred_scope before accepted " +
+				"closes the task, unless landing evidence (PR, merge or deploy) exists. Pure research/report goals are exempt. " +
+				"Applies from the next task review",
+			Value: "true or false",
+		},
+		"assistant.handoff_requires_structure": {
+			Title: "Require structured cross-conversation handoffs",
+			About: "off (the default): a chat sentence saying another conversation handles the remaining PR/CI/release work is enough " +
+				"for acceptance as before. on: when the review or final report delegates closeout to the main or another conversation, " +
+				"accepted is refused unless the handoff is structural: a linked follow-up, a successful agent_transfer or todo_update " +
+				"transfer_supervision, or an agent_send handoff. Applies from the next task review",
 			Value: "true or false",
 		},
 		"assistant.memory_dreaming": {
@@ -1072,6 +1111,9 @@ var CardTitleKeys = map[string]string{
 	"assistant.wait_until":                          "title_wait_until",
 	"assistant.space_local_review_enabled":          "title_space_local_review",
 	"assistant.task_lessons":                        "title_task_lessons",
+	"assistant.accept_goal_landing_check":           "title_accept_goal_landing_check",
+	"assistant.accept_unlanded_followup_required":   "title_accept_unlanded_followup_required",
+	"assistant.handoff_requires_structure":          "title_handoff_requires_structure",
 	"assistant.memory_dreaming":                     "title_memory_dreaming",
 	"assistant.outbound_voice_gate":                 "title_outbound_voice_gate",
 	"assistant.memory_entity_non_main":              "title_memory_entity_non_main",
@@ -1102,6 +1144,7 @@ var CardTitleKeys = map[string]string{
 	PromptContextDedupKey:                           "title_prompt_context_dedup",
 	ScheduleConclusionRelayKey:                      "title_schedule_conclusion_relay",
 	ScheduleLauncherFallbackKey:                     "title_schedule_launcher_fallback",
+	ReworkEscalationKey:                             "title_rework_escalation",
 	"assistant.approval_plain_explain":              "title_approval_plain_explain",
 	"assistant.cross_space_borrow_enabled":          "title_cross_space_borrow",
 	PromptWorkerSlimKey:                             "title_prompt_worker_slim",

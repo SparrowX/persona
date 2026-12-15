@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/t3codevisit/t3codevisittest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -38,6 +39,7 @@ type fakeT3Code struct {
 	sends       []string // "<thread> <message>"
 	starts      []string // "<project> <message>"
 	revoked     []string
+	seen        t3codevisittest.StandIn // its RPC socket and the sessions issued for it (node/t3codevisit)
 
 	threads   []map[string]any            // what t3_thread_list answers (t3codeFakeThreads when nil)
 	questions map[string][]string         // thread -> the user-input requests it waits on
@@ -289,6 +291,10 @@ func newFakeT3Code(t *testing.T) *fakeT3Code {
 }
 
 func (f *fakeT3Code) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/ws" {
+		f.seen.ServeHTTP(w, r)
+		return
+	}
 	if r.URL.Path != "/mcp" {
 		f.serveSignInAndUploads(w, r)
 		return
@@ -619,21 +625,22 @@ func (f *fakeT3Code) read(w http.ResponseWriter, id json.RawMessage, args map[st
 		{"position": 1, "itemId": "i1", "type": "reasoning", "status": "completed", "text": text("Looking at the Makefile"), "updatedAt": "2026-11-20T09:59:01.000Z"},
 		{"position": 2, "itemId": "i2", "type": "command_execution", "status": "completed", "title": text("make lint"), "text": text("ok"), "updatedAt": "2026-11-20T09:59:02.000Z"},
 		{"position": 3, "itemId": "i3", "type": "checkpoint", "status": "completed", "updatedAt": "2026-11-20T09:59:03.000Z"},
-		{"position": 4, "itemId": "i4", "type": "assistant_message", "status": "completed", "text": text("The build is tidy."), "updatedAt": "2026-11-20T09:59:04.000Z"},
+		{"position": 4, "itemId": "i4", "type": "assistant_message", "status": "completed", "text": text("The build "), "textTruncated": true, "nextTextOffset": 10, "updatedAt": "2026-11-20T09:59:04.000Z"},
 	}
-	after := -1
+	// Large items can fill a page before the requested limit. T3 defaults to the newest page.
+	limit := min(2, int(args["limit"].(float64)))
+	end := len(all)
+	if v, ok := args["beforePosition"].(float64); ok {
+		end = int(v)
+	}
+	start := max(0, end-limit)
 	if v, ok := args["afterPosition"].(float64); ok {
-		after = int(v)
+		start = int(v) + 1
+		end = min(len(all), start+limit)
 	}
-	limit := 100
-	if v, ok := args["limit"].(float64); ok {
-		limit = int(v)
-	}
-	var page []map[string]any
-	for _, it := range all {
-		if it["position"].(int) > after && len(page) < limit {
-			page = append(page, it)
-		}
+	page := all[start:end]
+	if args["itemId"] == "i4" && args["textOffset"] == float64(10) {
+		page = []map[string]any{{"position": 4, "itemId": "i4", "type": "assistant_message", "text": "is tidy."}}
 	}
 	var next any
 	if len(page) > 0 {
@@ -849,6 +856,8 @@ func (f *fakeT3Code) cli(_ context.Context, stdin string, args ...string) ([]byt
 	defer f.mu.Unlock()
 	joined := strings.Join(args, " ")
 	switch {
+	case strings.Contains(joined, "--label Persona read marks") || strings.HasPrefix(joined, "auth session revoke seen-"):
+		return f.seen.Run(context.Background(), stdin, args...)
 	case strings.HasPrefix(joined, "auth session issue "):
 		if !strings.Contains(joined, "--subject mcp-client") || !strings.Contains(joined, "--json") {
 			return nil, errors.New("t3 auth: unexpected flags " + joined)
@@ -1100,13 +1109,7 @@ func TestT3CodeThreadsLaunchedForMCPCallers(t *testing.T) {
 
 	f := newFakeT3Code(t)
 	f.startID = launched
-	useFakeT3Code(t, f)
-	n, _ := runtimeNode(t)
-	if _, err := nodeCall(t, n, "engine.use", map[string]any{"engine": proto.EngineT3Code}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { n.runtimeHost.setT3CodeBridge(false) })
-	waitFor(t, "T3 Code threads listed", func() bool { return listed(t, n)["t3code-thr-1"].SessionID != "" })
+	n := startT3CodeTitles(t, f)
 	raw, err := nodeCall(t, n, "session.start", map[string]any{"cwd": "/code/demo", "prompt": "Hello T3"})
 	if err != nil {
 		t.Fatalf("a start T3 Code launches as %q: %v", launched, err)
@@ -1154,31 +1157,6 @@ func TestT3CodeMappings(t *testing.T) {
 	for in, want := range map[string]string{"claudeAgent": "claude", "codex": "codex", "opencode": "opencode", "pi": "pi", "": "codex"} {
 		if got := t3codeAgent(in); got != want {
 			t.Errorf("t3codeAgent(%q) = %q, want %q", in, got, want)
-		}
-	}
-	none, one := 0, 1
-	for _, c := range []struct {
-		status  string
-		items   int
-		pending *int
-		want    string
-	}{
-		{"idle", 0, nil, proto.StatusIdle},
-		{"idle", 3, nil, proto.StatusDone},
-		{"starting", 0, nil, proto.StatusWorking},
-		{"running", 4, &none, proto.StatusWorking},
-		// A run that asks keeps running in T3 Code: only the count says it waits on the user.
-		{"running", 4, &one, proto.StatusBlocked},
-		{"queued", 4, &one, proto.StatusBlocked},
-		// "waiting" is background work the run still holds, not the user's turn.
-		{"waiting", 4, &none, proto.StatusWorking},
-		{"waiting", 4, &one, proto.StatusBlocked},
-		// A server that does not count: "waiting" is the only sign left.
-		{"waiting", 3, nil, proto.StatusBlocked},
-		{"completed", 3, nil, proto.StatusDone},
-	} {
-		if got := t3codeStatus(c.status, c.items, c.pending); got != c.want {
-			t.Errorf("t3codeStatus(%q, %d, %v) = %q, want %q", c.status, c.items, c.pending, got, c.want)
 		}
 	}
 	if t3codeSessionID("") != "" || t3codeSessionID("thr_1") != "t3code-thr_1" || t3codeSessionID(strings.Repeat("x", 130)) != "" {
@@ -1297,13 +1275,7 @@ func TestT3CodeBridgeSessionsAndOperations(t *testing.T) {
 // session that waits for it, and that message starts the T3 thread, which goes on under the same session id.
 func TestT3CodeStartWithoutFirstMessageWaitsForIt(t *testing.T) {
 	f := newFakeT3Code(t)
-	useFakeT3Code(t, f)
-	n, _ := runtimeNode(t)
-	if _, err := nodeCall(t, n, "engine.use", map[string]any{"engine": proto.EngineT3Code}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { n.runtimeHost.setT3CodeBridge(false) })
-	waitFor(t, "T3 Code threads listed", func() bool { return listed(t, n)["t3code-thr-1"].SessionID != "" })
+	n := startT3CodeTitles(t, f)
 
 	raw, err := nodeCall(t, n, "session.start", map[string]any{"cwd": "/code/demo/src", "launcher": "claude"})
 	if err != nil {
@@ -1395,13 +1367,7 @@ func TestT3CodeStartWithoutFirstMessageWaitsForIt(t *testing.T) {
 // revoked once the message is sent.
 func TestT3CodeSendsPictures(t *testing.T) {
 	f := newFakeT3Code(t)
-	useFakeT3Code(t, f)
-	n, _ := runtimeNode(t)
-	if _, err := nodeCall(t, n, "engine.use", map[string]any{"engine": proto.EngineT3Code}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { n.runtimeHost.setT3CodeBridge(false) })
-	waitFor(t, "T3 Code threads listed", func() bool { return listed(t, n)["t3code-thr-1"].SessionID != "" })
+	n := startT3CodeTitles(t, f)
 
 	pic := func(mime, data string) map[string]any {
 		return map[string]any{"mime": mime, "data": base64.StdEncoding.EncodeToString([]byte(data))}
@@ -2375,50 +2341,33 @@ func TestT3CodeSteerWithPicturesUsesAttachmentPath(t *testing.T) {
 	}
 }
 
-// runtimes_calls forwards steer: true on session.send to runtimes that declare caps.steer (as well as agy),
-// and omits it for runtimes that declare neither.
+// A Codex runtime's capabilities decide whether it receives a native steer
+// or an interrupt followed by an ordinary message.
 func TestRuntimeSteerCapForwarding(t *testing.T) {
 	n, _ := runtimeNode(t)
-	var mu sync.Mutex
-	seen := map[string]bool{}
-	start := func(id string, steerCap bool) {
-		caps := map[string]any{"send": true}
-		if steerCap {
-			caps["steer"] = true
-		}
+	for _, id := range []string{"withsteer", "nosteer"} {
+		native := id == "withsteer"
+		caps := map[string]any{"send": true, "interrupt": true, "steer": native}
 		rt := dialRuntime(t, n, map[string]any{"runtime": id, "agent": "codex", "caps": caps})
-		rt.peer.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
-			if method == "session.send" {
-				var p struct {
-					Steer bool `json:"steer"`
-				}
-				_ = json.Unmarshal(params, &p)
-				mu.Lock()
-				seen[id] = p.Steer
-				mu.Unlock()
-			}
-			return map[string]any{"ok": true}, nil
+		rt.mu.Lock()
+		rt.answer = func(method string, _ json.RawMessage) (any, error) {
+			return map[string]bool{"ok": true, "settled": method == "session.interrupt"}, nil
 		}
+		rt.mu.Unlock()
 		if err := rt.peer.Notify("runtime.sessions", map[string]any{
 			"sessions": []map[string]any{{"session_id": id + "-s1", "title": id, "status": proto.StatusWorking}},
 		}); err != nil {
 			t.Fatal(err)
 		}
 		waitFor(t, id+" listed", func() bool { return listed(t, n)[id+"-s1"].SessionID != "" })
-	}
-	start("withsteer", true)
-	start("nosteer", false)
-
-	for _, id := range []string{"withsteer", "nosteer"} {
 		if _, err := nodeCall(t, n, "session.send", map[string]any{
 			"session_id": id + "-s1", "text": "hello", "steer": true, "client_msg_id": "m-" + id,
 		}); err != nil {
 			t.Fatalf("session.send %s: %v", id, err)
 		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !seen["withsteer"] || seen["nosteer"] {
-		t.Fatalf("forwarded steer = %v, want withsteer=true nosteer=false", seen)
+		sent, stops := rt.got("session.send"), rt.got("session.interrupt")
+		if len(sent) != 1 || runtimeAnswerFlag(sent[0], "steer") != native || len(stops) > 1 || (len(stops) == 0) != native {
+			t.Fatalf("%s got sends %s, interrupts %s", id, sent, stops)
+		}
 	}
 }

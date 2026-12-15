@@ -9,7 +9,7 @@ import (
 
 // PageActionContract holds the sealed action names. The current producer sends
 // an array for plain allowlists. The object form also records confirmation
-// and destructive actions. Receipt lookups compare the exact stored value.
+// and destructive actions.
 type PageActionContract struct {
 	actions []string
 	object  map[string][]string
@@ -32,6 +32,12 @@ func (c PageActionContract) WithMetadata(metadata map[string]wire.WebBundleActio
 		}
 		if m.Destructive {
 			c.object["destructive_actions"] = append(c.object["destructive_actions"], action)
+		}
+		switch m.Verify {
+		case wire.WebBundleVerificationBiometric:
+			c.object["biometric_actions"] = append(c.object["biometric_actions"], action)
+		case wire.WebBundleVerificationBiometricOrConfirm:
+			c.object["biometric_or_confirm_actions"] = append(c.object["biometric_or_confirm_actions"], action)
 		}
 	}
 	return c

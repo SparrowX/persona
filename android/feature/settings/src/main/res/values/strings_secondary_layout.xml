@@ -21,6 +21,9 @@
     <string name="settings_layout_action_inbox_filters">Filter items</string>
     <string name="settings_layout_action_inbox_search">Search Inbox</string>
     <string name="settings_layout_action_inbox_sources">Filter by source</string>
+    <string name="settings_layout_area_collaboration">Collaboration groups</string>
+    <string name="settings_layout_action_new_collaboration">New group</string>
+    <string name="settings_layout_action_collaboration_mentions">Mention members</string>
     <string name="settings_layout_action_inbox_selection">Select items</string>
     <string name="settings_layout_action_inbox_hand_off">Hand to AI</string>
     <string name="settings_layout_action_inbox_status">Mark done or reopen</string>
@@ -70,6 +73,9 @@
     <string name="settings_layout_action_terminal_new">New terminal or tab</string>
     <string name="settings_layout_action_terminal_settings">Display settings</string>
     <string name="settings_layout_action_terminal_wrap">Wrap lines</string>
+    <string name="settings_layout_action_terminal_find">Find</string>
+    <string name="settings_layout_action_terminal_line_input">Line input</string>
+    <string name="settings_layout_action_terminal_shortcuts">Saved command shortcuts</string>
     <string name="settings_layout_action_file_view_mode">Change preview mode</string>
     <string name="settings_layout_action_file_reload">Reload preview</string>
     <string name="settings_layout_action_file_hidden">Show hidden files</string>
@@ -82,6 +88,11 @@
     <string name="settings_layout_action_workspace_git">Git tab</string>
     <string name="settings_layout_action_git_refresh">Refresh Git</string>
     <string name="settings_layout_action_git_history">Commit history</string>
+    <string name="settings_layout_action_workspace_review">Code review</string>
+    <string name="settings_layout_action_git_branches">Branches</string>
+    <string name="settings_layout_action_git_stashes">Stashes</string>
+    <string name="settings_layout_action_git_push">Push</string>
+    <string name="settings_layout_action_git_stage_all">Stage or unstage all</string>
     <string name="settings_layout_action_link_copy">Copy link</string>
     <string name="settings_layout_action_link_open">Open in browser</string>
     <string name="settings_layout_show">Show</string>

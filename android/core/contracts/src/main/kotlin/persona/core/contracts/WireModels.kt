@@ -431,6 +431,11 @@ data class EndpointsResponse(
     val fp: String? = null, val endpoints: List<Endpoint> = emptyList(),
 )
 @KeepGeneratedSerializer
+@Serializable(with = HealthCenterSerializer::class)
+data class HealthCenter(
+    @SerialName("hub_id") val hubId: String? = null,
+)
+@KeepGeneratedSerializer
 @Serializable(with = HealthSerializer::class)
 data class Health(
     val ok: Boolean,
@@ -439,6 +444,7 @@ data class Health(
     @SerialName("tls_port") val tlsPort: Int? = null,
     val fp: String? = null,
     @SerialName("hub_name") val hubName: String? = null,
+    val center: HealthCenter? = null,
 )
 @KeepGeneratedSerializer
 @Serializable(with = HeartbeatSerializer::class)
@@ -563,6 +569,11 @@ data class ErrorBody(
     @SerialName("todo_id") val todoId: String? = null,
     @SerialName("todo_title") val todoTitle: String? = null,
     @SerialName("todo_url") val todoUrl: String? = null,
+    /** True when the hub kept the owner's recorded answer even though delivery to the Agent was refused (#25289). */
+    val recorded: Boolean? = null,
+    /** Target Agent terminal reported alongside a terminal refusal (`dialog_open`), when known. */
+    @SerialName("machine_id") val machineId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
 )
 
 object MachineSystemSerializer : WireSerializer<MachineSystem>(MachineSystem.generatedSerializer())
@@ -602,6 +613,7 @@ object LarkUrlPreviewSerializer : WireSerializer<LarkUrlPreview>(LarkUrlPreview.
 object LarkUrlPreviewCardSerializer : WireSerializer<LarkUrlPreviewCard>(LarkUrlPreviewCard.generatedSerializer())
 object EndpointSerializer : WireSerializer<Endpoint>(Endpoint.generatedSerializer())
 object EndpointsResponseSerializer : WireSerializer<EndpointsResponse>(EndpointsResponse.generatedSerializer())
+object HealthCenterSerializer : WireSerializer<HealthCenter>(HealthCenter.generatedSerializer())
 object HealthSerializer : WireSerializer<Health>(Health.generatedSerializer())
 object HeartbeatSerializer : WireSerializer<Heartbeat>(Heartbeat.generatedSerializer())
 object ErrorBodySerializer : WireSerializer<ErrorBody>(ErrorBody.generatedSerializer())

@@ -150,6 +150,25 @@ func (c *codexDesktop) request(method string, params any, target string) (codexD
 	}
 }
 
+// A desktop follower can only start a turn. Starting over a live turn can
+// deliver twice, so wait for the App's own turn record after its interrupt.
+func (n *Node) sendCodexDesktopFollowup(ctx context.Context, id string, src codexSource, text string, images []proto.Image, steer bool) error {
+	if steer && !n.steerBlocked(id) {
+		if working, _ := n.codexDesktopTurnState(ctx, src); working {
+			err := interruptForSteer(ctx, func(ctx context.Context) (bool, error) {
+				return false, n.interruptCodexDesktop(ctx, src)
+			}, func(ctx context.Context) bool {
+				busy, mark := n.codexDesktopTurnState(ctx, src)
+				return !busy && mark != ""
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return n.sendCodexDesktop(ctx, src, text, images)
+}
+
 // sendCodexDesktop runs a turn in a thread the Codex App has loaded.
 func (n *Node) sendCodexDesktop(ctx context.Context, src codexSource, text string, images []proto.Image) error {
 	// Refuse before saving attachments or holding a message behind a running turn on an unavailable App.
@@ -330,7 +349,7 @@ func (a *codexAppState) project(thread, cwd string) (id, name string) {
 	best := ""
 	for pid, p := range a.projects {
 		for _, root := range p.RootPaths {
-			root = filepath.Clean(root)
+			root = filepath.Clean(stripWinExtendedPath(root))
 			if pathWithin(cwd, root) && len(root) > len(best) {
 				best, id, name = root, pid, p.Name
 			}
@@ -342,8 +361,10 @@ func (a *codexAppState) project(thread, cwd string) (id, name string) {
 // pathWithin: dir is root or under it (both clean). Windows paths do not tell case apart (the App and a rollout may
 // spell a drive or a folder differently), and a drive's root ends in its separator already.
 func pathWithin(dir, root string) bool {
+	dir = stripWinExtendedPath(dir)
+	root = stripWinExtendedPath(root)
 	if runtime.GOOS == "windows" {
-		dir, root = strings.ToLower(filepath.Clean(dir)), strings.TrimSuffix(strings.ToLower(root), `\`)
+		dir, root = strings.ToLower(filepath.Clean(dir)), strings.TrimSuffix(strings.ToLower(filepath.Clean(root)), `\`)
 	}
 	return dir == root || strings.HasPrefix(dir, root+string(filepath.Separator))
 }
@@ -385,6 +406,7 @@ func (a *codexAppState) folders() {
 		for id, p := range a.projects {
 			name := strings.TrimSpace(p.Name)
 			for _, r := range p.RootPaths {
+				r = stripWinExtendedPath(r)
 				if !filepath.IsAbs(r) {
 					continue
 				}
@@ -402,6 +424,7 @@ func (a *codexAppState) folders() {
 
 // folderKey: Windows paths do not tell case apart (see pathWithin).
 func folderKey(p string) string {
+	p = stripWinExtendedPath(p)
 	if runtime.GOOS == "windows" {
 		return strings.ToLower(p)
 	}

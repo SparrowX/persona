@@ -146,12 +146,18 @@ func newFakeHost(t *testing.T) *fakeHost {
 		todos:    &fakeTodos{titles: map[string]string{}},
 		inbox:    &fakeInbox{},
 		later:    &fakeLater{},
-		schedule: &fakeSchedule{claimed: map[string]bool{}, morningDue: true, targetOK: true, targetSession: "main", targetMachine: "m1", targetName: "Host"},
+		schedule: &fakeSchedule{claimed: map[string]bool{}, morningDue: true},
 		feed:     &fakeFeed{},
 		delivery: &fakeDelivery{},
 		dayRecap: &fakeDayRecap{},
 		prompts:  &fakePrompts{},
 	}
+}
+
+func NewInstalledTestRunner(t *testing.T, resolve Resolve) *Runner {
+	runner := newRunner(newFakeHost(t))
+	runner.resolve = resolve
+	return runner
 }
 
 func newRunner(host *fakeHost) *Runner {
@@ -322,14 +328,10 @@ func (f *fakeLater) Rows(context.Context, string, string, time.Time, int) ([]mod
 }
 
 type fakeSchedule struct {
-	mu            sync.Mutex
-	morningDue    bool
-	claimed       map[string]bool
-	targetOK      bool
-	targetSession string
-	targetMachine string
-	targetName    string
-	retried       []string
+	mu         sync.Mutex
+	morningDue bool
+	claimed    map[string]bool
+	retried    []string
 }
 
 func (f *fakeSchedule) MorningFactsDue(context.Context, int) bool { return f.morningDue }
@@ -341,9 +343,6 @@ func (f *fakeSchedule) ClaimFallbackReceipt(_ context.Context, key string) bool 
 	}
 	f.claimed[key] = true
 	return true
-}
-func (f *fakeSchedule) ResolveFallbackTarget(context.Context, modapi.BriefTaskInfo, modapi.BriefScheduleRun) (string, string, string, bool) {
-	return f.targetSession, f.targetMachine, f.targetName, f.targetOK
 }
 func (f *fakeSchedule) RetryNotStarted(taskID string, _ modapi.BriefScheduleRun) {
 	f.retried = append(f.retried, taskID)
@@ -379,6 +378,10 @@ func (f *fakeDelivery) PostMirror(_ context.Context, to assistantwire.LarkMirror
 	f.mirrors = append(f.mirrors, fakeMirrorPost{to: to, lang: lang, cards: cards, fallbacks: fallbacks, key: key, sent: sent})
 }
 
+func (f *fakeDelivery) ResolveFallbackTarget(context.Context, modapi.BriefTaskInfo, modapi.BriefScheduleRun) (string, modapi.BriefDevice, bool) {
+	return "main", modapi.BriefDevice{ID: "m1", Name: "Host"}, true
+}
+
 func (f *fakeDelivery) SendFallback(_ context.Context, req modapi.BriefFallbackSend) {
 	f.fallbacks = append(f.fallbacks, req)
 }
@@ -390,10 +393,12 @@ func TestPostMirrorPreservesPagesAndCompletion(t *testing.T) {
 	first, second := &assistantwire.BotCard{}, &assistantwire.BotCard{}
 	to := assistantwire.LarkMirror{SessionRef: assistantwire.SessionRef{MachineID: "m1", SessionID: "s1"}}
 	sent := false
+	var evidence string
+	r.logf = func(format string, args ...any) { evidence = fmt.Sprintf(format, args...) }
 	r.PostMirror(context.Background(), to, "en", []modapi.BriefCardPage{
 		{Card: first, Fallback: "first"},
 		{Card: second, Fallback: "second"},
-	}, "brief-key", func() { sent = true })
+	}, "brief-key", "sent:mirror:occurrence", func() { sent = true })
 	if len(h.delivery.mirrors) != 1 {
 		t.Fatalf("mirror posts = %d, want 1", len(h.delivery.mirrors))
 	}
@@ -407,12 +412,12 @@ func TestPostMirrorPreservesPagesAndCompletion(t *testing.T) {
 	if !slices.Equal(got.fallbacks, []string{"first", "second"}) {
 		t.Fatalf("mirror fallbacks = %v", got.fallbacks)
 	}
-	if sent {
+	if sent || evidence != "" {
 		t.Fatal("completion ran before the delivery port confirmed the send")
 	}
 	got.sent()
-	if !sent {
-		t.Fatal("completion callback was not preserved")
+	if !sent || !strings.Contains(evidence, "sent:mirror:occurrence") || !strings.Contains(evidence, "delivery=confirmed scope=first_card") {
+		t.Fatalf("missing mirror confirmation: %q", evidence)
 	}
 }
 
@@ -562,6 +567,10 @@ func TestRunnerFallbackAndNotStarted(t *testing.T) {
 	if len(h.feed.items) != 1 || !strings.HasPrefix(h.feed.items[0].id, "feed_brief_fallback_") ||
 		len(h.delivery.fallbacks) != 1 || !slices.Equal(h.schedule.retried, []string{"daily"}) {
 		t.Fatalf("NotStarted: feed=%+v fallbacks=%+v retried=%v", h.feed.items, h.delivery.fallbacks, h.schedule.retried)
+	}
+	delivered := h.delivery.fallbacks[0]
+	if delivered.Run.SessionID != "main" || delivered.Run.MachineID != "m1" || delivered.Device.ID != delivered.Run.MachineID || delivered.Device.Name != "Host" {
+		t.Fatalf("wrong pre-dispatch delivery target: %+v / %+v", delivered.Run, delivered.Device)
 	}
 	// Second failure for the same routine+due is deduplicated by ClaimFallbackReceipt.
 	r.NotStarted(context.Background(), task, sched, false)
@@ -772,5 +781,71 @@ func TestFollowingMidnightDST(t *testing.T) {
 				t.Fatalf("on DST day due = %v, want %v", gotOn, wantOn)
 			}
 		})
+	}
+}
+
+func (r *Runner) Claim(session, asked, turn string, cut bool) (*modapi.BriefRun, bool) {
+	run, _, claimed := r.ClaimMirror(session, asked, turn, cut)
+	return run, claimed
+}
+
+func (r *Runner) Push(session, lang string, report bool) string {
+	text, _, _ := r.ClaimPush(session, lang, report)
+	return text
+}
+
+func TestDirectionIDsKeepMainAndFirstOccurrence(t *testing.T) {
+	ids, index := DirectionIDs("main", []string{"z", "", "main", "a", "z"})
+	if !slices.Equal(ids, []string{"main", "z", "a"}) || !maps.Equal(index, map[string]int{"main": 0, "z": 1, "a": 2}) {
+		t.Fatalf("direction order %q, index %v", ids, index)
+	}
+	ids, index = DirectionIDs("", []string{"lead"})
+	if !slices.Equal(ids, []string{"lead"}) || !maps.Equal(index, map[string]int{"lead": 0}) {
+		t.Fatalf("unexpected owner without a main chat: %q, %v", ids, index)
+	}
+}
+
+func TestDisabledRoutinesSortByDirectionThenID(t *testing.T) {
+	at := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
+	rows := []modapi.BriefDisabledRoutine{
+		{Direction: "Beta", ID: "a", Title: "Daily"},
+		{Direction: "Alpha", ID: "c", Title: "Patrol", DisabledAt: &at},
+		{Direction: "Alpha", ID: "b", Title: "Report"},
+	}
+	FormatDisabledRoutines("en", rows, func(since time.Time) string {
+		if !since.Equal(at) {
+			t.Fatalf("unexpected disable time %v", since)
+		}
+		return "2 hours"
+	})
+	if rows[0].ID != "b" || rows[1].ID != "c" || rows[2].ID != "a" ||
+		!strings.Contains(rows[1].Line, "2 hours") || strings.Contains(rows[0].Line, "2 hours") {
+		t.Fatalf("disabled routines lost their order or disable time: %+v", rows)
+	}
+}
+
+func TestFeedRowsKeepChatAndAcceptanceTargetsSeparate(t *testing.T) {
+	asked := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
+	row := modapi.BriefBoardRow{ID: "task", Summary: "Summary", Machine: "machine", Session: "chat", Asked: asked}
+	f := &modapi.BriefSnapshot{
+		Waiting: []modapi.BriefBoardRow{row}, Later: []modapi.BriefBoardRow{row},
+		Accept: []modapi.BriefBoardRow{row}, Changed: map[string]string{"task": "Current title"},
+	}
+	r := Runner{todos: &fakeTodos{
+		titles:    map[string]string{"task": "Current title"},
+		followups: []modapi.BriefPRFollowup{{TodoID: "task"}, {TodoID: "unknown"}, {TodoID: "task", Title: "Recorded"}},
+	}}
+	body := r.Body(f, "Brief")
+	for _, chat := range []modapi.BriefBodyRow{body.Waiting[0], body.Later[0]} {
+		if chat.MachineID != row.Machine || chat.SessionID != row.Session || !chat.AskedAt.IsZero() {
+			t.Fatalf("chat row lost its target or inherited an acceptance round: %+v", chat)
+		}
+	}
+	a := body.Accept[0]
+	if a.MachineID != "" || a.SessionID != "" || !a.AskedAt.Equal(asked) || a.Title != "Current title" || a.Detail != "" {
+		t.Fatalf("acceptance row: %+v", a)
+	}
+	if p := body.PRFollowups; len(p) != 3 || p[0].Title != a.Title || p[1].Title != "unknown" || p[2].Title != "Recorded" {
+		t.Fatalf("follow-up titles: %+v", p)
 	}
 }

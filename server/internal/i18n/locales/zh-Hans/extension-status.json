@@ -90,6 +90,9 @@
   "socket_not_answering": "{path} 没有响应",
   "install_no_database": "没有数据库：装不了扩展",
   "extension_missing": "没有扩展 {id}",
+  "builtin_replaced_package": "内置版 {name} 已接替旧版扩展 {version}。你的设置和旧版扩展均已保留，可供回退。",
+  "identity_conflict": "{id} 与内建扩展的身份冲突，已禁用。要删除已安装的扩展及其数据并恢复内建版本，请执行 personad extension uninstall {id} --purge",
+  "bootstrap_failed": "{id} 初始化失败。请检查启动日志后重试。",
   "read_only": "{id} 写在 manager.json 里：去 manager.json 或管理界面改",
   "upgrade_not_installed": "没有装过扩展 {id}（内置的和 manager.json 里的不能升级）",
   "builtin_disable_only": "{id} 是内置的扩展，只能停用",
@@ -128,5 +131,7 @@
   "secret_value_or_reference": "填值或填引用，二选一",
   "plan_transaction": "数据库无法以原子事务提交整份安装计划",
   "entry_migration_moved": "固定配置或密钥在迁移预览之后变了，请重新预览",
-  "saved_config_json": "已保存的配置不是有效的 JSON"
+  "saved_config_json": "已保存的配置不是有效的 JSON",
+  "tool_gone": "这个扩展用的本机命令行程序 {name} 已经不在 {path} 了。要重新装好，请卸载扩展（保留数据）后再安装一次",
+  "tool_outside_sandbox": "这个扩展用的本机命令行程序 {name} 在沙箱里跑不起来：{path} 不在沙箱能看到的系统目录里。要改用扩展自带的那份，请卸载扩展（保留数据）后再安装一次"
 }

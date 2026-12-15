@@ -1,10 +1,10 @@
 package schedule
 
 import (
-	"cmp"
 	"context"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,17 +15,11 @@ import (
 
 type Briefing interface {
 	Prepare(ctx context.Context, task *Task, at time.Time, skipIfQuiet func() bool) (skipped bool)
-	BooksQuiet(since time.Time) bool
-	SourcesQuiet(ctx context.Context, at time.Time) bool
-	AgentsQuiet(ctx context.Context, machine string, at time.Time) bool
+	InputsQuiet(ctx context.Context, task Task, at time.Time) bool
 	Sent(run ScheduleRun, task Task)
 	Reached(session string)
 	NotStarted(ctx context.Context, task Task, run ScheduleRun, retry bool)
 	Fallback(ctx context.Context, run ScheduleRun, task Task, device assistantwire.Device)
-}
-
-func NewWithBriefing(host Host, briefing Briefing) *Component {
-	return &Component{host: host, briefing: briefing}
 }
 
 func (c *Component) prepareRoutineFacts(ctx context.Context, task *Task, at time.Time, skip func() bool) bool {
@@ -40,7 +34,8 @@ func (task Task) briefingSlot(now time.Time, loc *time.Location) time.Time {
 	if !task.Enabled || !task.Until.IsZero() && !now.Before(task.Until) {
 		return time.Time{}
 	}
-	due := task.Next(now.Add(-dailyCatchUp), loc)
+	window := task.catchUpWindow()
+	due := task.Next(now.Add(-window), loc)
 	if due.IsZero() || due.After(now) {
 		return time.Time{}
 	}
@@ -49,7 +44,7 @@ func (task Task) briefingSlot(now time.Time, loc *time.Location) time.Time {
 			due = next
 		}
 	}
-	if (task.Repeat == RepeatDaily || task.Repeat == RepeatCron) && (!due.After(task.ArmedAt) || now.Sub(due) >= dailyCatchUp) {
+	if (task.Repeat == RepeatDaily || task.Repeat == RepeatCron) && (!due.After(task.ArmedAt) || !task.withinCatchUp(due, now)) {
 		return time.Time{}
 	}
 	if task.skipMatches(loc) && due.Equal(task.SkipNextAt) {
@@ -60,11 +55,12 @@ func (task Task) briefingSlot(now time.Time, loc *time.Location) time.Time {
 
 func (sc *Schedule) manualBriefing(task Task, now time.Time, loc *time.Location) (time.Time, proto.Session, error) {
 	slot := task.briefingSlot(now, loc)
+	window := task.catchUpWindow()
 	for _, run := range slices.Backward(sc.Runs) {
 		if run.RefID != task.ID || run.Due.IsZero() || run.Due.Before(task.ArmedAt) {
 			continue
 		}
-		if slot.IsZero() && (!run.Manual || !run.Due.Equal(run.Of)) && !now.Before(run.Due) && now.Sub(run.Due) < dailyCatchUp {
+		if slot.IsZero() && (!run.Manual || !run.Due.Equal(run.Of)) && !now.Before(run.Due) && now.Sub(run.Due) < window {
 			slot = run.Due.UTC()
 		}
 		if !run.Due.Equal(slot) && !run.Due.Equal(now) {
@@ -78,7 +74,7 @@ func (sc *Schedule) manualBriefing(task Task, now time.Time, loc *time.Location)
 		}
 		return slot, proto.Session{}, ErrTaskBusy
 	}
-	pending := slot.IsZero() && task.StatusRun.Before(task.LastRun) && !now.Before(task.LastRun) && now.Sub(task.LastRun) < dailyCatchUp
+	pending := slot.IsZero() && task.StatusRun.Before(task.LastRun) && !now.Before(task.LastRun) && now.Sub(task.LastRun) < window
 	if pending || (!slot.IsZero() && !task.LastRun.Before(slot)) || task.LastRun.Equal(now) {
 		return slot, proto.Session{}, ErrTaskBusy
 	}
@@ -105,15 +101,43 @@ func (c *Component) MorningFactsDue(ctx context.Context, weekday int) bool {
 	return false
 }
 
-// ClaimFallbackReceipt persists the receipt before any channel is asked to send.
+// EveningClock returns the evening routine's time even when it is off, so all-day recordings can recap 30 minutes
+// earlier. An unavailable schedule or a missing valid routine returns (-1, -1), which the caller takes as 21:30.
+func (c *Component) EveningClock(ctx context.Context) (int, int) {
+	sc, err := c.LockedSchedule(ctx)
+	if err != nil {
+		return -1, -1
+	}
+	defer sc.Mu.Unlock()
+	for _, t := range sc.Tasks {
+		if t.ID != "evening" {
+			continue
+		}
+		if m := Hhmm.FindStringSubmatch(t.Time); m != nil {
+			hh, _ := strconv.Atoi(m[1])
+			mm, _ := strconv.Atoi(m[2])
+			return hh, mm
+		}
+	}
+	return -1, -1
+}
+
+// ClaimFallbackReceipt reserves the send. The timestamp alone cannot prove
+// delivery because the process can exit before the channel replies.
 func (c *Component) ClaimFallbackReceipt(ctx context.Context, key string) bool {
 	sc, err := c.LockedSchedule(ctx)
 	if err != nil {
+		c.host.Logf("briefing key=%q receipt=not_submitted: %v", key, err)
 		return false
 	}
 	defer sc.Mu.Unlock()
 	store := c.store()
-	if _, ok := sc.BriefFallbacks[key]; ok || sc.writerEpoch != writerEpoch(store) {
+	if _, ok := sc.BriefFallbacks[key]; ok {
+		c.host.Logf("briefing key=%q receipt=existing action=suppressed", key)
+		return false
+	}
+	if sc.writerEpoch != writerEpoch(store) {
+		c.host.Logf("briefing key=%q receipt=not_submitted: stale writer", key)
 		return false
 	}
 	if store == nil && strings.HasPrefix(key, "sent:") {
@@ -134,18 +158,19 @@ func (c *Component) ClaimFallbackReceipt(ctx context.Context, key string) bool {
 				newRev, saved, err := cas.CompareSettingRevision(wctx, BriefFallbacksKey, sc.FallbacksRev, cur)
 				if err != nil {
 					c.host.ObserveStoreWriteErr(err)
-					c.host.Logf("briefing fallback receipt %s: %v", key, err)
+					c.host.Logf("briefing key=%q receipt=unknown action=withheld: %v", key, err)
 					return false
 				}
 				if saved {
 					sc.FallbacksRev = newRev
 					sc.BriefFallbacks = cur
+					c.host.Logf("briefing key=%q receipt=committed delivery=unknown", key)
 					return true
 				}
 				var fresh map[string]time.Time
 				freshRev, _, err := cas.SettingWithRevision(wctx, BriefFallbacksKey, &fresh)
 				if err != nil {
-					c.host.Logf("reload briefing fallback receipts after conflict: %v", err)
+					c.host.Logf("briefing key=%q receipt=unknown action=withheld: reload after conflict: %v", key, err)
 					return false
 				}
 				if fresh == nil {
@@ -153,19 +178,21 @@ func (c *Component) ClaimFallbackReceipt(ctx context.Context, key string) bool {
 				}
 				sc.BriefFallbacks, sc.FallbacksRev = fresh, freshRev
 				if _, exists := fresh[key]; exists {
+					c.host.Logf("briefing key=%q receipt=existing action=suppressed", key)
 					return false
 				}
 				cur = maps.Clone(fresh)
 				cur[key] = now
 			}
-			c.host.Logf("briefing fallback receipt %s: %v", key, ErrScheduleCASConflict)
+			c.host.Logf("briefing key=%q receipt=not_submitted: %v", key, ErrScheduleCASConflict)
 			return false
 		}
 		if err := store.PutSetting(wctx, BriefFallbacksKey, next); err != nil {
 			c.host.ObserveStoreWriteErr(err)
-			c.host.Logf("briefing fallback receipt %s: %v", key, err)
+			c.host.Logf("briefing key=%q receipt=unknown action=withheld: %v", key, err)
 			return false
 		}
+		c.host.Logf("briefing key=%q receipt=committed delivery=unknown", key)
 	}
 	sc.BriefFallbacks = next
 	return true
@@ -200,15 +227,4 @@ func (c *Component) TaskSpace(ctx context.Context, id string) (string, bool) {
 		return sc.Tasks[i].Space, true
 	}
 	return "", false
-}
-
-// ResolveFallbackTarget picks the session and machine for a briefing fallback send.
-func (c *Component) ResolveFallbackTarget(ctx context.Context, task modapi.BriefTaskInfo, run modapi.BriefScheduleRun) (sessionID, machineID, machineName string, ok bool) {
-	sessionID = cmp.Or(run.SessionID, task.SessionID, task.RunSessionID, c.host.SettingsMain(ctx))
-	machine := cmp.Or(run.MachineID, task.MachineID, c.host.SettingsMachineID(ctx))
-	m, found := c.host.Device(ctx, machine)
-	if !found {
-		return "", "", "", false
-	}
-	return sessionID, m.ID, m.Name, true
 }

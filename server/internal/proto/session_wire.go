@@ -37,14 +37,14 @@ func sessionLayout() uint64 {
 // too, each type under its own layout hash: while one's fields differ from the ones written here, its values are left to
 // the reflect encoder (value), the rest of the session still written here.
 const (
-	backgroundWireLayout   = 0x44955fb8a9be769e
+	backgroundWireLayout   = 0x85eb0f1b026c3856
 	subagentWireLayout     = 0xbf84f2ee699de074
 	workflowToolWireLayout = 0x56c71f2c71223998
 )
 
 // hierarchyWireLayout is the layout hash of SessionHierarchy and SessionChildren, whose members appendSession writes
 // on the row: while either differs, appendSession leaves every session to the reflect encoder, as for sessionWireLayout.
-const hierarchyWireLayout = 0xa664237c687faea9
+const hierarchyWireLayout = 0xe427c1233e4560ed
 
 // hierarchyLayout hashes SessionHierarchy's fields, then SessionChildren's.
 func hierarchyLayout() uint64 {
@@ -344,6 +344,9 @@ func appendSession(b []byte, s *Session) ([]byte, bool) {
 		}
 		w.boolean(`"deleted":`, h.Deleted, true)
 		w.integer(`"output_tokens":`, int64(h.OutputTokens), true)
+		if len(h.QueuedUnconfirmed) > 0 {
+			w.value(`"queued_unconfirmed":`, &h.QueuedUnconfirmed)
+		}
 		if h.View != nil {
 			w.value(`"view":`, h.View)
 		}
@@ -503,6 +506,7 @@ func (w *wireWriter) backgroundTasks(list []BackgroundTask) {
 			w.integer(`"exit_code":`, int64(*t.ExitCode), false)
 		}
 		w.boolean(`"moved_from_foreground":`, t.MovedFromForeground, true)
+		w.boolean(`"daemon":`, t.Daemon, true)
 		w.close()
 	}
 	w.b = append(w.b, ']')

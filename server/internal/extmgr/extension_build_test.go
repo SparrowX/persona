@@ -325,18 +325,20 @@ func TestPackExtensionRejectsInvalidWebShellBundle(t *testing.T) {
 
 func TestPackExtensionIncludesStaticWebBundle(t *testing.T) {
 	dir := t.TempDir()
-	const body = "<main>Example</main>"
+	const body = `<main>Example</main><script type="module" src="./assets/index-42.js"></script>`
 	const entry = "web/static/page/nested/index.html"
+	const chunk = "web/static/page/nested/assets/index-42.js"
+	script := `const data="` + strings.Repeat("a", 512<<10) + `";`
 	manifest := fmt.Sprintf(`{
   "manifest_version":1,"id":"static-web","name":"Example","version":"1.0.0",
   "contributes":{"ui":[{"id":"page","title":"Example","placement":"nav_page","web_bundle":{
-    "tier":"static","entry":"nested/index.html","files":[{"path":"nested/index.html","sha256":"%x","bytes":%d}]
+    "tier":"static","entry":"nested/index.html","files":[{"path":"nested/assets/index-42.js","sha256":"%x","bytes":%d},{"path":"nested/index.html","sha256":"%x","bytes":%d}]
   }}]}
-}`, sha256.Sum256([]byte(body)), len(body))
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, entry)), 0o755); err != nil {
+}`, sha256.Sum256([]byte(script)), len(script), sha256.Sum256([]byte(body)), len(body))
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, chunk)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string]string{entry: body, extension.ManifestFile: manifest} {
+	for name, data := range map[string]string{entry: body, chunk: script, extension.ManifestFile: manifest} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -351,6 +353,9 @@ func TestPackExtensionIncludesStaticWebBundle(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(root, entry)); err != nil || string(got) != body {
 		t.Fatalf("packed entry = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, chunk)); err != nil || string(got) != script {
+		t.Fatalf("packed script chunk = %d bytes, %v", len(got), err)
 	}
 }
 
@@ -672,5 +677,37 @@ func assertSocketCleanedUp(t *testing.T, sock string) {
 	}
 	if _, err := os.Stat(filepath.Dir(sock)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("socket directory %q was not removed: %v", filepath.Dir(sock), err)
+	}
+}
+
+// A generated Go extension must encode describe replies exactly as the host SDK
+// does. Run the same compatibility case in the source and the shipped module;
+// the SDK copy deliberately excludes the repository's tests.
+func TestMCPDescribeSDKCompatibility(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the extension SDK")
+	}
+	dir := t.TempDir()
+	if err := copySDK(dir, "go", nil); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join("..", "..", "..", "sdk", "go")
+	shipped := filepath.Join(dir, "sdk", "go")
+	fixture := filepath.Join("wire", "mcp_read_test.go")
+	data, err := os.ReadFile(filepath.Join(source, fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shipped, fixture), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, module := range []string{source, shipped} {
+		cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", "-v", "-run", "^TestDescribeReadOnlyOptional$", "./wire")
+		cmd.Dir = module
+		out, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(out, []byte("--- PASS: TestDescribeReadOnlyOptional ")) {
+			t.Fatalf("describe compatibility: %v\n%s", err, out)
+		}
+		t.Log(string(out))
 	}
 }

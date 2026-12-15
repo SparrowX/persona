@@ -4,16 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"path"
 	"strings"
 
-	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
-
-// WebBundleReviewEvidenceLimit bounds the complete encoded review request.
-// The runner also treats a model context rejection as an incomplete review.
-const WebBundleReviewEvidenceLimit = 256 << 10
 
 type PageDigest string
 type PageRevision string
@@ -21,6 +15,17 @@ type WebBundlePageID string
 type WebBundleInstallID string
 type WebBundleActivationID string
 type WebBundleTier string
+type WebBundleProvenance string
+
+const (
+	WebBundleOfficialSigned   WebBundleProvenance = "official_signed"
+	WebBundleThirdPartySigned WebBundleProvenance = "third_party_signed"
+	WebBundleUnsigned         WebBundleProvenance = "unsigned"
+)
+
+func (source WebBundleProvenance) Valid() bool {
+	return source == WebBundleOfficialSigned || source == WebBundleThirdPartySigned || source == WebBundleUnsigned
+}
 
 const (
 	WebBundleStatic     WebBundleTier = "static"
@@ -87,16 +92,17 @@ type PageActionDiff struct {
 type PageSnapshot struct {
 	Identity              PageSnapshotIdentity `json:"identity"`
 	Digest                PageDigest           `json:"digest"`
+	ConsentDigest         PageDigest           `json:"consent_digest"`
+	Provenance            WebBundleProvenance  `json:"provenance"`
 	PriorDigest           PageDigest           `json:"prior_digest,omitempty"`
 	SourceRevision        string               `json:"source_revision,omitempty"`
 	Tier                  WebBundleTier        `json:"tier"`
 	Entry                 string               `json:"entry"`
 	Files                 []PageSnapshotFile   `json:"files"`
-	Contents              map[string][]byte    `json:"contents"`
-	EvidenceTooLarge      bool                 `json:"evidence_too_large,omitempty"`
 	ActionContract        PageActionContract   `json:"action_contract"`
+	AllowedQueries        []string             `json:"allowed_queries,omitempty"`
+	UpgradeQueries        PageActionDiff       `json:"upgrade_queries,omitzero"`
 	BackendArtifactDigest PageDigest           `json:"backend_artifact_digest,omitempty"`
-	Permissions           *wire.Permissions    `json:"permissions,omitempty"`
 	StaticScanSummary     StaticScanSummary    `json:"static_scan_summary"`
 	UpgradeDiff           []PageFileChange     `json:"upgrade_diff"`
 	UpgradeActions        PageActionDiff       `json:"upgrade_actions,omitzero"`
@@ -125,37 +131,14 @@ func BoundWebBundleDigest(identity PageSnapshotIdentity, bundle PageDigest) Page
 }
 
 func (s PageSnapshot) Valid() bool {
-	return s.Identity.PageSnapshotRef.Valid() && s.Identity.InstallID != "" && len(s.Identity.InstallID) <= 256 &&
-		s.Digest.Valid() && (s.Tier == WebBundleStatic && s.BackendArtifactDigest == "" ||
-		s.Tier == WebBundlePrivileged && s.BackendArtifactDigest.Valid()) &&
-		s.ActionContract.validFor(s.Tier)
+	return s.Provenance.Valid() && s.ConsentDigest.Valid() && s.validManifest()
 }
 
-// CompleteFiles checks that every manifest entry is available byte-for-byte to
-// the reviewer and that the manifest includes the entry point.
-func (s PageSnapshot) CompleteFiles() bool {
-	if len(s.Files) != len(s.Contents) {
-		return false
-	}
-	entry := false
-	seen := make(map[string]bool, len(s.Files))
-	for _, f := range s.Files {
-		if f.Path == "" || f.Path == "." || f.Path == ".." || path.Clean(f.Path) != f.Path ||
-			strings.HasPrefix(f.Path, "../") || path.IsAbs(f.Path) || strings.ContainsAny(f.Path, "\\\x00") || seen[f.Path] {
-			return false
-		}
-		seen[f.Path] = true
-		contents, ok := s.Contents[f.Path]
-		if !ok || len(contents) != f.Bytes {
-			return false
-		}
-		sum := sha256.Sum256(contents)
-		if PageDigest(hex.EncodeToString(sum[:])) != f.SHA256 {
-			return false
-		}
-		entry = entry || f.Path == s.Entry
-	}
-	return entry
+func (s PageSnapshot) validManifest() bool {
+	return s.Identity.PageSnapshotRef.Valid() && s.Identity.InstallID != "" && len(s.Identity.InstallID) <= 256 &&
+		s.Digest.Valid() && (s.Tier == WebBundleStatic && s.BackendArtifactDigest == "" && len(s.AllowedQueries) == 0 ||
+		s.Tier == WebBundlePrivileged && s.BackendArtifactDigest.Valid()) &&
+		s.ActionContract.validFor(s.Tier)
 }
 
 type PageSnapshotActivation struct {

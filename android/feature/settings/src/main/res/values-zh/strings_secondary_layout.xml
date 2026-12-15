@@ -21,6 +21,9 @@
     <string name="settings_layout_action_inbox_filters">筛选项目</string>
     <string name="settings_layout_action_inbox_search">搜索收件箱</string>
     <string name="settings_layout_action_inbox_sources">按来源筛选</string>
+    <string name="settings_layout_area_collaboration">协作群</string>
+    <string name="settings_layout_action_new_collaboration">新建协作群</string>
+    <string name="settings_layout_action_collaboration_mentions">提及成员</string>
     <string name="settings_layout_action_inbox_selection">选择项目</string>
     <string name="settings_layout_action_inbox_hand_off">交给 AI</string>
     <string name="settings_layout_action_inbox_status">标记完成或重新打开</string>
@@ -70,6 +73,9 @@
     <string name="settings_layout_action_terminal_new">新建终端或标签页</string>
     <string name="settings_layout_action_terminal_settings">显示设置</string>
     <string name="settings_layout_action_terminal_wrap">自动换行</string>
+    <string name="settings_layout_action_terminal_find">查找</string>
+    <string name="settings_layout_action_terminal_line_input">行输入</string>
+    <string name="settings_layout_action_terminal_shortcuts">常用命令快捷入口</string>
     <string name="settings_layout_action_file_view_mode">切换预览模式</string>
     <string name="settings_layout_action_file_reload">重新加载预览</string>
     <string name="settings_layout_action_file_hidden">显示隐藏文件</string>
@@ -82,6 +88,11 @@
     <string name="settings_layout_action_workspace_git">Git 标签页</string>
     <string name="settings_layout_action_git_refresh">刷新 Git</string>
     <string name="settings_layout_action_git_history">提交历史</string>
+    <string name="settings_layout_action_workspace_review">代码评审</string>
+    <string name="settings_layout_action_git_branches">分支</string>
+    <string name="settings_layout_action_git_stashes">贮藏</string>
+    <string name="settings_layout_action_git_push">推送</string>
+    <string name="settings_layout_action_git_stage_all">全部暂存或取消暂存</string>
     <string name="settings_layout_action_link_copy">复制链接</string>
     <string name="settings_layout_action_link_open">在浏览器中打开</string>
     <string name="settings_layout_show">显示</string>

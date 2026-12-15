@@ -1,6 +1,6 @@
 # Android 手机工具
 
-本模块对应 `docs/archive/redesign/android.md` 5.12、`parity.md` 第 21 节和设置中的「手机数据」。提供通讯录搜索、日历查询与新建、当前位置、照片元数据与缩放取图、剪贴板、设备信息、本地通知、健康数据汇总（Health Connect）、运动记录列表与详情（Health Connect）及 Persona 当前通知列表，共 23 个工具。
+本模块对应 `docs/archive/redesign/android.md` 5.12、`parity.md` 第 21 节和设置中的「手机数据」。提供通讯录搜索、日历查询与新建、当前位置、地点搜索与附近搜索、在地图 App 里打开路线、照片元数据与缩放取图、剪贴板、设备信息、本地通知、健康数据汇总（Health Connect）、运动记录列表与详情（Health Connect）、拨号、在短信 App 里填好短信、交给时钟 App 设闹钟和计时器及 Persona 当前通知列表，共 30 个工具。
 
 Android 没有统一的系统提醒事项接口，故不注册 `phone_reminders_*`。健康数据通过 Health Connect 提供每天的汇总（`phone_health_summary`，安卓 14 起系统自带；写入健康数据 `phone_health_write_sample` 为 iOS 独有）。不申请通知监听权限，不读取其他 App 的通知。`phone_notifications_list` 是 Android 新增工具，只返回本应用当前显示的通知，不包含操作确认通知。
 
@@ -58,6 +58,32 @@ App 已依赖 `:platform:phonetools`；`AppServices` 按配对及同一 device_i
 - After Allow, the tool starts `ACTION_DIAL` with a normalized `tel:` URI and `FLAG_ACTIVITY_NEW_TASK`. It never uses `ACTION_CALL` or requests `CALL_PHONE`. The result is `handed_to_android`, not a claim that the call connected.
 - A narrow `ACTION_DIAL` package-visibility declaration lets the tool detect a missing dialer. Missing handlers and launch failures return a definite "no call was started" error rather than the uncertain-write fallback.
 - Robolectric `CallToolTest` covers schema use, confirmation, foreground rejection, validation, both handoff failures and permission absence. `PhoneToolsShotsTest` captures the Calls switch and confirmation in en / zh-Hans / ja, light / dark and large text. A physical dialer and Android device were not tested.
+
+## Maps tools (English, 2026-12-15)
+
+`phone_location_search`, `phone_maps_search_nearby` and `phone_maps_navigate` (#4050, `MapsTool.kt`) have the exact exported iOS descriptions and schemas. They use the Location switch and permission and ask nothing first, as on iOS.
+
+- **Searches** use the phone's `Geocoder` (the listener API from Android 13, the blocking one on IO before; 10 second limit). Place search returns iOS's `{count, places[{name, address, latitude, longitude}]}`, nearest to the last known fix first when there is one. Nearby search asks in the square around the given point, or around a current fix (`LocationTool.fix`, which needs Persona on screen), keeps places within 1.5 × the radius, nearest first, and returns iOS's keys without `category` (the geocoder has none), with `source: Android Geocoder`. A geocoder finds places by name or address, so a kind of place often finds nothing; the error says so instead of returning a guess. No geocoder (no Google Play services) fails as unavailable.
+- **Navigation** needs Persona on screen. It opens Google Maps' documented directions link with the transport mode when Google Maps is installed (the route preview: Google Maps starts guidance only when the user taps Start), else a `geo:` link with the name as the pin's label in whatever app opens it (`mode_applied: false`). Package visibility is declared for just those two (`AndroidManifest.xml`). No maps app, or a failed launch, returns a definite "nothing was opened" error.
+- `MapsToolTest` (Robolectric) covers the geocoder seams, sorting and radius filter, foreground and refusal paths, both handoffs, the missing app and bad arguments.
+
+## Messages tool (English, 2026-12-15)
+
+`phone_messages_compose` (#4050, `MessagesTool.kt`) has the exact exported iOS description, parameters and required fields. Its Messages source is off by default, needs no Android permission and runs only while Persona is on screen (it stays registered in the background and refuses there, #26114).
+
+- Arguments are checked as iOS's `MessagesTool.Draft` checks them: `recipients` must be a list of 1–20 non-blank entries, each with an `@` or at least three digits; `body` must not be blank and is passed as written. An email address (an iMessage recipient) fails as unsupported: Android's messages apps text phone numbers.
+- The tool starts `ACTION_SENDTO` with `smsto:` (each recipient as given, encoded, separated by `;`), the text in the `sms_body` extra and `FLAG_ACTIVITY_NEW_TASK`. A narrow `SENDTO smsto:` package-visibility declaration lets it report a missing messages app; a missing app or a failed launch returns a definite "nothing was sent".
+- No Persona card, as on iOS: the messages app is the user's decision. The hub lists the tool in `phoneConfirmedTools` so it waits for the user; Android answers as soon as the app is open. The result is `handed_to_android`, never `sent`, because another app's composer cannot report whether the user tapped Send. No `SEND_SMS`, `READ_SMS` or `RECEIVE_SMS`.
+- `MessagesToolTest` (Robolectric) covers validation, the intent, the email and missing-app refusals, the switch and foreground. `PhoneToolsShotsTest` captures the Messages row in en / zh-Hans / ja, light / dark and large text.
+
+## Alarms and timers (English, 2026-12-15)
+
+`phone_alarm_create`, `phone_timer_start` and `phone_alarm_cancel` (#4050, `AlarmsTool.kt`) have the exact exported iOS descriptions, parameters and required fields. Their Alarms and timers source is off by default and needs only `SET_ALARM`, a normal permission granted at install (no prompt). They run only while Persona is on screen (registered in the background and refused there, #26114), and each one asks on Persona's card first, as on iOS (`confirmedWriteNames`; the hub's `autonomous` flag skips the card).
+
+- After Allow the clock app gets `AlarmClock.ACTION_SET_ALARM` (hour, minutes, `EXTRA_DAYS` as `Calendar` days, `EXTRA_MESSAGE`), `ACTION_SET_TIMER` (`EXTRA_LENGTH`, 1–86400 s as on iOS) or `ACTION_DISMISS_ALARM`, with `EXTRA_SKIP_UI` on the first two because the card was the confirmation. A narrow package-visibility entry for each action lets a missing clock app fail with a definite "nothing was set" / "nothing was turned off".
+- Arguments are read as iOS's `AlarmsTool.AlarmRequest` and `timerSeconds` read them. The clock app sets an alarm by time of day only, so an ISO 8601 moment is set only when it is the next time the clock shows it (within 24 hours); a later one is refused before the card, with the time the clock would ring instead.
+- Android lets apps hand alarms over but not read them back, so `phone_alarms_list`, `phone_alarm_pause` and `phone_alarm_resume` stay iOS only (the exporter leaves them out) and results say `handed_to_android` instead of iOS's state. An alarm's id is its time of day (`android-alarm-07:30`). `phone_alarm_cancel` dismisses by that time (`ALARM_SEARCH_MODE_TIME` with `EXTRA_IS_PM`): a one-time alarm is then off, a repeating one skips only its next ring (`deletes_alarm: false`), and the clock app asks when several alarms share the time. A timer has no id and returns `cancellable: false`: apps cannot pause, resume or cancel another app's running timer. Any other id (an iPhone's, say) is refused before the card.
+- `AlarmsToolTest` (Robolectric) covers the intents and their extras, iOS's argument checks, the one-moment rule, ids, the switch, foreground, autonomy and a missing or failing clock app; `PhoneToolsShotsTest` captures the new row and the three cards in en / zh-Hans / ja, light / dark and large text. Not tried on a device: which clock apps honour `EXTRA_SKIP_UI`, and how each one dismisses an alarm more than 24 hours away (AOSP's DeskClock declines to).
 
 ## Calendar and contact write tools (English, 2026-11-15)
 

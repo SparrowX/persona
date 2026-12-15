@@ -80,6 +80,7 @@ private fun SpaceDestination(route: SpaceRoute, navigator: Navigator, dependenci
     CompositionLocalProvider(
         LocalAgentsOperations provides (wiring.operations ?: LocalAgentsOperations.current),
         LocalAgentCreationService provides (wiring.creation ?: LocalAgentCreationService.current),
+        LocalAgentSharesProvider provides (wiring.agentShares ?: LocalAgentSharesProvider.current),
         persona.feature.chat.LocalHostAbilities provides hostAbilities,
     ) {
         val operations = LocalAgentsOperations.current
@@ -160,6 +161,11 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
     }
     val orcaRows by model.orcaWorkspaces.collectAsStateWithLifecycle()
     val worktrees = rememberOrcaWorktreeActions(creationService, page.machines, orcaRows, model::refreshWorkspaceCatalog)
+    val closeSpace = rememberCloseSpaceActions(model.operationsApi, page.sessions, onRefresh = model::refresh,
+        onRestored = model::revealRestoredAgents, toast = toast, onClosed = navigator::back)
+    LaunchedEffect(closeSpace, space?.machineId) {
+        space?.machineId?.let { closeSpace?.ensureAccess(it) }
+    }
     fun openRow(row: AgentSession) {
         model.opened(row)
         navigator.navigate(ChatRoute(row.session.machineId, row.session.sessionId))
@@ -173,27 +179,26 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
         fallbackToast = toast,
         onCompleted = { _, adopted -> navigator.navigate(ChatRoute(adopted.machineId, adopted.sessionId)) },
     )
+    val shareController = rememberAgentRowShareController { msg ->
+        toast.show(persona.core.designsystem.FeedbackNotice(msg, style = persona.core.designsystem.FeedbackStyle.Error))
+    }
     val rowPlacement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentRow)
     val rowMenu: @Composable (AgentSession) -> List<JAction> = { row ->
-        val onlineForRow = groups.stateFor(row.session.machineId, connection) == ConnectionState.Online &&
+        val hubOnlineForRow = groups.stateFor(row.session.machineId, connection) == ConnectionState.Online
+        val onlineForRow = hubOnlineForRow &&
             page.machines.firstOrNull { it.id == row.session.machineId }?.online != false
+        val shareAction = shareController.actionFor(row.session)
         val takeoverActions = if (takeoverClient != null && !row.session.archived) {
             codexTakeoverMenuActions(row.session, takeoverCoordinator, enabled = !operations.busy && onlineForRow)
         } else emptyList()
         val forkAction: (() -> Unit)? = if (row.session.canFork && !row.session.archived && model.hasOperations) ({
             model.fork(row.session) { forked -> navigator.navigate(ChatRoute(forked.machineId, forked.sessionId)) }
         }) else null
-        if (!row.session.isLive) buildList {
-            add(JAction(stringResource(R.string.agents_action_open_read_only), onClick = { openRow(row) }))
-            addAll(takeoverActions)
-            forkAction?.let {
-                add(JAction(stringResource(persona.feature.chat.R.string.chat_menu_fork), PersonaIcons.forkChat,
-                    enabled = !operations.busy && onlineForRow, onClick = it))
-            }
-            if (rowPlacement.shown(AgentDelete) && row.session.canDelete) add(JAction(stringResource(R.string.agents_action_delete_chat), destructive = true, enabled = !operations.busy) {
-                operationDialog = AgentOperationDialog.Delete(row.session)
-            })
-        } else AgentSessionMenuItems(row, row.id in page.preferences.pins.sessions, page.preferences.mutes.mutes(row), operations.busy,
+        if (!row.session.isLive) agentStoppedSessionMenuItems(
+            row, shareAction, hubOnlineForRow, onlineForRow, operations.busy, takeoverActions, forkAction,
+            archiveAction = null, showDelete = rowPlacement.shown(AgentDelete), onOpen = { openRow(row) },
+            onDelete = { operationDialog = AgentOperationDialog.Delete(row.session) },
+        ) else AgentSessionMenuItems(row, row.id in page.preferences.pins.sessions, page.preferences.mutes.mutes(row), operations.busy,
             onOpen = { openRow(row) }, onPin = { model.pin(row) }, onMute = { model.mute(row) },
             onRead = { model.markRead(listOf(row)) }, onRename = { operationDialog = AgentOperationDialog.Rename(row.session) },
             onStopLoop = { model.stopLoop(row.session) }, onHandoff = {
@@ -201,6 +206,8 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
                     navigator.navigate(ChatRoute(it.machineId, it.sessionId, kind = ConversationKind.Assistant))
                 })
             },
+            onShare = shareAction,
+            shareOnline = hubOnlineForRow,
             onFork = forkAction,
             forkOnline = onlineForRow,
             takeoverActions = takeoverActions,
@@ -217,11 +224,13 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
                 val session = shown.members.first().session
                 val markAll = markAllSeenBatch(shown.members)
                 val worktreeAction = worktrees?.let { w -> w.targetOf(shown.members.map { it.session })?.let { w.newWorktreeAction(it) } }
+                val closeTarget = closeSpace?.targetFor(shown)
                 AgentSpaceMenu(session, shown.preferenceKey in page.preferences.pins.spaces, shown.preferenceKey in page.preferences.mutes.spaces,
                     operations.busy, onPin = { model.spacePin(session) }, onMute = { model.spaceMute(session) },
                     onRename = { operationDialog = AgentOperationDialog.RenameSpace(session) },
                     onMarkRead = markAll.takeIf { it.unread.isNotEmpty() }?.let { batch -> { confirmRead = batch } },
-                    extra = listOfNotNull(worktreeAction))
+                    extra = listOfNotNull(worktreeAction),
+                    onCloseSpace = closeTarget?.let { target -> { closeSpace.open(target) } })
             },
             sessionMenu = rowMenu, title = route.title,
             onMachine = { navigator.navigate(MachineSpacesRoute(it)) },
@@ -239,6 +248,9 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = Tokens.Space.page, vertical = Tokens.Space.l),
         )
     }
+    AgentRowShareSheetHost(shareController, page.preferences) { id ->
+        page.machines.firstOrNull { it.id == id }?.displayName
+    }
     operationDialog?.let { dialog ->
         val machine = page.machines.firstOrNull { it.id == dialog.session.machineId }
         AgentOperationDialog(dialog, model, machine?.displayName, creationModel?.service, machine,
@@ -246,6 +258,7 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
     }
     if (takeoverClient != null) CodexTakeoverDialogs(takeoverCoordinator)
     OrcaWorktreeDialogs(worktrees)
+    CloseSpaceHost(closeSpace)
     confirmRead?.let { markAll ->
         MarkAllReadDialog(markAll.unread.size, onDismiss = { confirmRead = null }) {
             model.markRead(markAll.unread, clear = true, release = markAll.release)

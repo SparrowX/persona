@@ -29,7 +29,8 @@ import { enterSends, hasFinePointer, PHONE, useMedia } from "../../lib/viewport"
 import { focusTaken } from "../../lib/dock-focus";
 import { useComposition } from "../../lib/ime";
 import { COMPACT_COMPOSER, COMPOSER_LINES, lineCount, offersExpand } from "./composer-grow";
-import type { FollowUpDeliveryMode } from "./follow-up-delivery";
+import type { FollowUpDeliveryMode, FollowUpOverride } from "./follow-up-delivery";
+import { FollowUpModeToggle, type FollowUpModeToggleProps } from "./FollowUpModeToggle";
 import { INPUT_MAX } from "./dock";
 import { ComposerStagedArea } from "./ComposerStagedArea";
 import { imageLimitsFor, MAX_PICTURE_SOURCE, pictureRoom } from "../../lib/image-limits";
@@ -121,6 +122,8 @@ export interface Outgoing {
   images: { mime: string; data: string }[];
   /** Ctrl/⌘+Enter hands the message over immediately through the queue's Send now action. */
   sendNow?: boolean;
+  /** Single-message reverse delivery override from Ctrl/⌘+Enter ("immediate" steers, "queue" queues instead of steering). */
+  followUpOverride?: FollowUpOverride;
   /** A real Quote action, not typed Markdown, a comment or an edit's restored quote (#10346): keep an earlier reader's
    *  place; already at the end, the send follows as usual. UI-only, never part of the hub's wire body. */
   quoteReply?: boolean;
@@ -186,6 +189,8 @@ function ComposerBody({
   working,
   needsYou,
   deliveryMode = "send",
+  canSteer,
+  followUpMode,
   disabled,
   commands = AGENT_COMMANDS,
   onSend = async () => false,
@@ -206,7 +211,7 @@ function ComposerBody({
   planMode,
   onFocusChange,
   blocked,
-  action,
+  action: offeredAction,
   top,
 }: {
   draftKey: string;
@@ -225,6 +230,10 @@ function ComposerBody({
   needsYou?: boolean;
   /** The chat's expected delivery for a normal send, independent of whether its Stop button is visible. */
   deliveryMode?: FollowUpDeliveryMode;
+  /** Whether Cmd/Ctrl+Enter can override this busy turn's follow-up mode via the single `steer` wire field. */
+  canSteer?: boolean;
+  /** Subtle busy-turn toggle between Queue and Steer (synced with PUT /api/v1/assistant). Omitted when idle or guarded. */
+  followUpMode?: FollowUpModeToggleProps;
   disabled?: boolean;
   commands?: Command[];
   /** False: it did not go and nothing shows it (the chat keeps one that failed as a failed bubble, true), so the words go
@@ -749,6 +758,10 @@ function ComposerBody({
   const quickPrompts = useQuickPrompts(draft.startsWith("/"));
   const activeManager = useShownManager();
   const composerPlacements = useContext(ComposerLayout)!;
+  const followUpControl = followUpMode && !editor && !blocked && !disabled
+    ? <FollowUpModeToggle key="core/composer.follow-up-mode" {...followUpMode} />
+    : null;
+  const action = offeredAction && composerPlacements.trailingActions.has(offeredAction.placementId) ? offeredAction : undefined;
   const privatePlacements = usePrivateUIPlacements();
   const privateGeneration = usePrivateUIPlacementsGeneration();
   const phoneViewport = useMedia(PHONE);
@@ -1169,9 +1182,13 @@ function ComposerBody({
     // file's display metadata after the prose where promptcontent.Files does not see a selection.
     const liveFiles = selected.filter((r) => r.kind === "file");
     const wire = withContexts(leading, body, images.length > 0) + (liveFiles.length ? `\n\n${liveFiles.map(contextXML).join("\n")}` : "");
-    const bypassQueue = now && queues && Boolean(onSendNow);
+    const followUpOverride: FollowUpOverride | undefined = now && canSteer
+      ? (deliveryMode === "queue" ? "immediate" : deliveryMode === "immediate" ? "queue" : undefined)
+      : undefined;
+    const bypassQueue = !followUpOverride && now && queues && Boolean(onSendNow);
     const ok = await onSend({ text: wire, images,
       ...(commentImages.length || q.some((quote) => quote.comment?.image) ? { restoreCommentDraft: true } : {}),
+      ...(followUpOverride ? { followUpOverride } : {}),
       ...(bypassQueue ? { sendNow: true } : {}),
       ...(quoteReply ? { quoteReply: true } : {}) }).catch((error) => {
       settleImages(false);
@@ -1340,7 +1357,7 @@ function ComposerBody({
             attach={editor ? undefined : machineId ? "files" : "images"}
             plan={planMode}
             menuPlacements={composerPlacements}
-            overflowControls={composerPlacements.overflow.filter(({ id }) => !isMenuAction(id)).map((entry) => {
+            renderOverflowControl={(entry) => {
               const { id } = entry;
               if (id === "module/voice/dictation") return !compact && !editor && !disabled && !blocked && !loadingDraft && (
                 <OverflowDictationButton key={id} onStart={() => {
@@ -1349,9 +1366,11 @@ function ComposerBody({
                 }} />
               );
               if (isStatusControl(id)) return <StatusControl key={id} entry={entry} />;
-              const control = id === "core/composer.model" ? trailing : leading;
-              return <Fragment key={id}>{control}</Fragment>;
-            })}
+              if (id === "core/composer.follow-up-mode") return followUpControl;
+              if (id === "core/composer.model") return <Fragment key={id}>{trailing}</Fragment>;
+              if (id === "core/composer.permission-mode") return <Fragment key={id}>{leading}</Fragment>;
+              return null;
+            }}
             onPick={(p) => pickPanel(p, null)}
             onClose={closePlus}
           />
@@ -1587,7 +1606,7 @@ function ComposerBody({
               e.preventDefault();
               // any Enter while blocked says why (also an empty box or attachments only): submit() would do nothing
               if (blocked) nudgeBlocked(e.repeat);
-              else void submit(doc, modEnter && Boolean(onSendNow));
+              else void submit(doc, modEnter && (Boolean(canSteer) || Boolean(onSendNow)));
             }
           }}
           placeholder={pill && hasFinePointer() ? t("chat-composer.suggestion", { suggestion: pill }) : placeholder}
@@ -1751,6 +1770,7 @@ function ComposerBody({
                 {toolbar.map((entry) => {
                   const { id } = entry;
                   if (isStatusControl(id)) return <StatusControl key={id} entry={entry} />;
+                  if (id === "core/composer.follow-up-mode") return followUpControl;
                   if (id === "core/composer.permission-mode") return !composerPlacements.leadingPermission && <Fragment key={id}>{leading}</Fragment>;
                   if (id === "core/composer.model") {
                     return (

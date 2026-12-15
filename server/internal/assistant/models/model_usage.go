@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/spendcap"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -32,20 +33,29 @@ func (c *Component) ModelUsageStore() modelUsageStore {
 // (shutdown, an abandoned request; as kbCountedModel does) is neither.
 func (s *Component) CountedClient(purpose, operation, provider string, c ai.Config) *ai.Client {
 	return s.countedClientWithHealth(purpose, operation, provider, c,
-		PurposeHealthKey{Purpose: purpose, Provider: provider, Model: c.Model}, false, 0, false)
+		PurposeHealthKey{Purpose: purpose, Provider: provider, Model: c.Model}, false, 0, false, false, 0)
 }
 
-func (s *Component) countedClientWithHealth(purpose, operation, provider string, c ai.Config, healthKey PurposeHealthKey, isProbe bool, probeToken uint64, degradedPassthrough bool) *ai.Client {
+func (s *Component) countedClientWithHealth(purpose, operation, provider string, c ai.Config, healthKey PurposeHealthKey, isProbe bool, probeToken uint64, degradedPassthrough bool, terminalProbe bool, terminalToken uint64) *ai.Client {
 	route := "api"
 	if c.RunLauncher != "" {
 		route = "cli"
 	} else if c.ViaMachine != "" {
 		route = "api_via_node"
 	}
+	terminalKey := terminalCooldownKey{Provider: healthKey.Provider, Model: healthKey.Model}
 	client := s.AiClient(c)
-	if isProbe {
+	if purpose != "" {
+		client = client.WithSpendSource("purpose:" + purpose)
+	}
+	if isProbe || terminalProbe {
 		client = client.WithPanicCleanup(func() {
-			s.purposeHealth.ReleaseProbe(healthKey, probeToken)
+			if isProbe {
+				s.purposeHealth.ReleaseProbe(healthKey, probeToken)
+			}
+			if terminalProbe {
+				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
+			}
 		})
 	}
 	return client.WithCallResult(func(reply ai.Reply, err error, shortBudget bool) {
@@ -54,9 +64,12 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 		var cliRateLimit *modelRateLimitError
 		cliRan := errors.As(err, &cliQuota) || errors.As(err, &cliRateLimit)
 		paused, _ := modelPaused(err)
-		if u == (ai.Usage{}) && ((paused && !cliRan) || ai.IsNotConfigured(err) || errors.Is(err, context.Canceled)) {
+		if u == (ai.Usage{}) && ((paused && !cliRan) || ai.IsNotConfigured(err) || spendcap.IsExceeded(err) || errors.Is(err, context.Canceled)) {
 			if isProbe {
 				s.purposeHealth.ReleaseProbe(healthKey, probeToken)
+			}
+			if terminalProbe {
+				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
 			}
 			return
 		}
@@ -68,8 +81,12 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			if isProbe {
 				s.purposeHealth.ReleaseProbe(healthKey, probeToken)
 			}
+			if terminalProbe {
+				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
+			}
 		} else {
 			s.purposeHealth.Record(healthKey, err, isProbe, probeToken, degradedPassthrough, s.host.Logf)
+			s.recordTerminalOutcome(terminalKey, terminalProbe, terminalToken, err)
 		}
 		result := "ok"
 		if bestEffortTimeout {
@@ -100,6 +117,41 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			}
 		})
 	})
+}
+
+// recordTerminalOutcome feeds a finished call into the cross-purpose (provider, model) terminal cooldown. A
+// deterministic model-unavailable answer opens the cooldown immediately; the single half-open probe closes it on
+// success or re-opens it on failure. Caller cancellations and expected request outcomes never touch the book.
+func (s *Component) recordTerminalOutcome(key terminalCooldownKey, isProbe bool, token uint64, err error) {
+	if key.Provider == "" || key.Model == "" {
+		return
+	}
+	if err == nil {
+		if isProbe {
+			s.terminalCooldown.RecordProbe(key, token, true)
+		}
+		return
+	}
+	if errors.Is(err, context.Canceled) || ai.IsNotConfigured(err) || ai.IsImageInputUnsupported(err) {
+		if isProbe {
+			s.terminalCooldown.ReleaseProbe(key, token)
+		}
+		return
+	}
+	if ai.IsModelUnavailable(err) {
+		if isProbe {
+			s.terminalCooldown.RecordProbe(key, token, false)
+		} else {
+			s.terminalCooldown.Trip(key)
+			s.host.Logf("terminal_cooldown trip provider=%q model=%q cooldown=%s", key.Provider, key.Model, s.terminalCooldown.term())
+		}
+		return
+	}
+	// A half-open probe that failed for another reason (5xx, transport) cannot stay in flight: mirror the purpose
+	// circuit and re-open for another term so callers do not keep landing on a stuck probing state.
+	if isProbe {
+		s.terminalCooldown.RecordProbe(key, token, false)
+	}
 }
 
 // modelUsageError is a failed call's reason as the model_usage line ends with it: ` error="…"`, the error's words on

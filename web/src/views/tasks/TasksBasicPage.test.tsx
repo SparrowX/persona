@@ -271,6 +271,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+
 describe("TasksBasicPage", () => {
   // Round 2 review finding 5: a three-digit Needs-you count must not clip the label or overflow the
   // track at the narrow pane widths (about 260 px) and 390 px. jsdom performs no layout, so this
@@ -452,6 +453,13 @@ describe("TasksBasicPage", () => {
     expect(host.querySelector(".tasks-core-dot")).toBeNull();
     expect(host.querySelector('[data-testid="tasks-flat-list"] .tasks-core-pill')).toBeNull();
     expect(host.querySelector('[data-task-row="todo_1"]')?.getAttribute("data-needs-you")).toBe("true");
+
+    const status = host.querySelector('[data-task-row="todo_1"] .tasks-core-status[data-tone="attention"]');
+    expect(status?.textContent).toBe(t("tasks-core.phase_needs_you"));
+    expect(status?.querySelector(".tasks-core-status-dot")).toBeTruthy();
+    const styles = readFileSync(join(__dirname, "tasks-core.css"), "utf8");
+    expect(styles).not.toContain("data-needs-you");
+    expect(styles).toMatch(/\.tasks-core-status-dot\s*\{\s*width: 6px;\s*height: 6px;/);
 
     // No persistent Load more button; IntersectionObserver sentinel auto-loads page 2.
     const sentinel = host.querySelector('[data-testid="tasks-load-more-sentinel"]')!;

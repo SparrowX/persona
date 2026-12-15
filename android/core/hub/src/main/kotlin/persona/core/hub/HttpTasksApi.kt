@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -302,7 +303,15 @@ class HttpTasksApi internal constructor(
             closedNextCursor?.takeIf { closedHasMore != false && it.isNotBlank() }
                 ?.let { TodoHistoryCursor(null, it) },
         )
-        return TodoListSnapshot(todos, counts, sharedBlockers.orEmpty(), cursors, todoWriteSeq)
+        return TodoListSnapshot(
+            todos = todos,
+            counts = counts,
+            sharedBlockers = sharedBlockers.orEmpty(),
+            closedCursors = cursors,
+            todoWriteSeq = todoWriteSeq,
+            board = board,
+            boardsByManager = boardsByManager,
+        )
     }
 
     /** Preserve snapshot identity on an unchanged 304 for callers and [todoList]'s cache check. */
@@ -614,6 +623,11 @@ class HttpTasksApi internal constructor(
     override suspend fun setTodoPlan(id: String, plan: persona.core.contracts.TodoPlan): Todo =
         stamped(JsonCodec.decodeFromJsonElement(call(path("todos", id), "PATCH", todoPlanBody(plan))["todo"] ?: error("no todo in the answer")))
 
+    override suspend fun setTodoAfter(id: String, after: List<String>): Todo =
+        stamped(JsonCodec.decodeFromJsonElement(call(path("todos", id), "PATCH", buildJsonObject {
+            put("after", JsonArray(after.map(::JsonPrimitive)))
+        })["todo"] ?: error("no todo in the answer")))
+
     override suspend fun setTodoDue(id: String, due: TodoDue): Todo =
         stamped(JsonCodec.decodeFromJsonElement(call(path("todos", id), "PATCH", buildJsonObject {
             when (due) {
@@ -835,17 +849,97 @@ class HttpTasksApi internal constructor(
     }
 
     override suspend fun acceptTask(todoId: String, askedAt: String) {
-        call(path("todos", todoId, "accept"), "POST", buildJsonObject { put("asked_at", askedAt) })
+        acceptTaskWithDelivery(todoId, askedAt)
+    }
+
+    override suspend fun acceptTaskWithDelivery(
+        todoId: String,
+        askedAt: String,
+    ): persona.core.contracts.api.TaskAnswerOutcome {
+        val response = call(path("todos", todoId, "accept"), "POST", buildJsonObject { put("asked_at", askedAt) })
+        return parseAnswerOutcome(response)
+    }
+
+    override suspend fun acceptVerifications(
+        conversation: String,
+        items: List<persona.core.contracts.api.AcceptVerificationItem>,
+    ): persona.core.contracts.api.AcceptVerificationsResponse {
+        val normalized = items.map { item ->
+            persona.core.contracts.api.AcceptVerificationItem(
+                todoId = item.todoId.trim(),
+                askedAt = item.askedAt?.trim()?.takeIf(String::isNotEmpty),
+            )
+        }
+        val body = JsonCodec.encodeToJsonElement(
+            persona.core.contracts.api.AcceptVerificationsRequest.serializer(),
+            persona.core.contracts.api.AcceptVerificationsRequest(
+                conversation = conversation.trim(),
+                items = normalized,
+            ),
+        )
+        return try {
+            JsonCodec.decodeFromJsonElement(
+                persona.core.contracts.api.AcceptVerificationsResponse.serializer(),
+                call(path("todos", "accept-verifications"), "POST", body, slow = true),
+            )
+        } catch (failure: HubFailure) {
+            if (failure.status == 404 || failure.status == 405 || failure.status == 501) {
+                throw persona.core.contracts.api.AcceptVerificationsUnsupportedException()
+            }
+            throw failure
+        }
     }
 
     override suspend fun answerTask(todoId: String, askedAt: String, answer: persona.core.contracts.api.AskAnswer) {
-        call(path("todos", todoId, "accept"), "POST", buildJsonObject {
+        answerTaskWithDelivery(todoId, askedAt, answer)
+    }
+
+    override suspend fun answerTaskWithDelivery(
+        todoId: String,
+        askedAt: String,
+        answer: persona.core.contracts.api.AskAnswer,
+    ): persona.core.contracts.api.TaskAnswerDelivery =
+        answerTaskWithOutcome(todoId, askedAt, answer).delivery
+
+    override suspend fun answerTaskWithOutcome(
+        todoId: String,
+        askedAt: String,
+        answer: persona.core.contracts.api.AskAnswer,
+    ): persona.core.contracts.api.TaskAnswerOutcome {
+        val response = call(path("todos", todoId, "accept"), "POST", buildJsonObject {
             put("asked_at", askedAt)
             when (answer) {
                 is persona.core.contracts.api.AskAnswer.Option -> put("option", answer.label)
                 is persona.core.contracts.api.AskAnswer.Response -> put("response", answer.code)
             }
         })
+        return parseAnswerOutcome(response)
+    }
+
+    private fun parseAnswerOutcome(response: JsonObject): persona.core.contracts.api.TaskAnswerOutcome {
+        val delivered = (response["delivered"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val deliveryRef = (response["delivery_ref"] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
+        return persona.core.contracts.api.TaskAnswerOutcome(
+            delivery = persona.core.contracts.api.TaskAnswerDelivery.fromWire(delivered),
+            deliveryRef = deliveryRef,
+        )
+    }
+
+    override suspend fun answerAsk(
+        todoId: String,
+        askId: String,
+        answer: persona.core.contracts.generated.TodoAskAnswer,
+        operationId: String?,
+    ): persona.core.contracts.generated.TodoAskAnswered {
+        require(askId.isNotBlank())
+        val headers = buildMap {
+            operationId?.trim()?.takeIf(String::isNotEmpty)?.let { put(OP_ID_HEADER, it) }
+        }
+        val body = JsonCodec.encodeToJsonElement(persona.core.contracts.generated.TodoAskAnswer.serializer(), answer)
+        return JsonCodec.decodeFromJsonElement(
+            persona.core.contracts.generated.TodoAskAnswered.serializer(),
+            call(path("todos", todoId, "asks", askId, "answer"), "POST", body, slow = true, headers = headers),
+        )
     }
 
     override suspend fun markLaterHandled(questionId: String) {
@@ -864,8 +958,35 @@ class HttpTasksApi internal constructor(
     }
 
     override suspend fun route(conversation: String, todoId: String, text: String): FeedItem =
-        item(call(path("assistant", "conversations", conversation, "route"), "POST",
-            buildJsonObject { put("todo_id", todoId); put("text", text) }))
+        routeWithDelivery(conversation, todoId, text).item
+
+    override suspend fun routeWithDelivery(
+        conversation: String,
+        todoId: String,
+        text: String,
+        askedAt: String?,
+        operationId: String?,
+    ): persona.core.contracts.api.RoutedAnswerResult {
+        val headers = buildMap {
+            operationId?.trim()?.takeIf(String::isNotEmpty)?.let { put(OP_ID_HEADER, it) }
+        }
+        val response = call(
+            path = path("assistant", "conversations", conversation, "route"),
+            method = "POST",
+            body = buildJsonObject {
+                put("todo_id", todoId)
+                put("text", text)
+                askedAt?.trim()?.takeIf(String::isNotEmpty)?.let { put("asked_at", it) }
+            },
+            headers = headers,
+        )
+        val outcome = parseAnswerOutcome(response)
+        return persona.core.contracts.api.RoutedAnswerResult(
+            item = item(response),
+            delivery = outcome.delivery,
+            deliveryRef = outcome.deliveryRef,
+        )
+    }
 
     override suspend fun today(conversation: String): FeedItem =
         item(call(path("assistant", "conversations", conversation, "today"), "POST", JsonObject(emptyMap())))
@@ -899,19 +1020,23 @@ class HttpTasksApi internal constructor(
             JsonCodec.encodeToJsonElement(ExtensionAssistantHTMLActionInput.serializer(), input))
 
     /**
-     * A card's action: the recorded answer, an HTML page's checked link, or one of the two 409s with what their body
-     * carries (the recorded answer; the card's current version and view, `ViewChangedError`).
+     * A card's action: the recorded answer, an accepted non-locking response (`{"ok": true}`), an HTML page's checked
+     * link, or one of the two card-state 409s (`already_answered`, `view_changed`) with what their body carries.
+     * Any other refusal (e.g. `409 task_started`, `503 hand_off_failed`) is thrown as [HubFailure].
      */
     private suspend fun cardCall(path: String, body: JsonElement): AssistantViewAnswer {
         val o = try { call(path, "POST", body) } catch (failure: HubFailure) {
             if (failure.status != 409) throw failure
             val error = failure.body?.let { runCatching { JsonCodec.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-            return if (failure.code == "already_answered") AssistantViewAnswer.AlreadyAnswered(
-                error?.get("action")?.let { runCatching { JsonCodec.decodeFromJsonElement(ExtensionViewAction.serializer(), it) }.getOrNull() })
-            else {
+            return when (failure.code) {
+                "already_answered" -> AssistantViewAnswer.AlreadyAnswered(
+                    error?.get("action")?.let { runCatching { JsonCodec.decodeFromJsonElement(ExtensionViewAction.serializer(), it) }.getOrNull() })
                 // view_changed, or an older hub's plain conflict for the same version check.
-                val changed = error?.let { runCatching { JsonCodec.decodeFromJsonElement(ExtensionViewChangedError.serializer(), it) }.getOrNull() }
-                AssistantViewAnswer.ViewChanged(changed?.version?.takeIf { it > 0 }, changed?.view)
+                "view_changed", "conflict", null -> {
+                    val changed = error?.let { runCatching { JsonCodec.decodeFromJsonElement(ExtensionViewChangedError.serializer(), it) }.getOrNull() }
+                    AssistantViewAnswer.ViewChanged(changed?.version?.takeIf { it > 0 }, changed?.view)
+                }
+                else -> throw failure
             }
         }
         if (o["open"] != null) {
@@ -919,8 +1044,11 @@ class HttpTasksApi internal constructor(
             if (open.open.isEmpty() || open.version <= 0) error("no checked link in the answer")
             return AssistantViewAnswer.Open(open.open, open.version)
         }
-        return AssistantViewAnswer.Recorded(JsonCodec.decodeFromJsonElement(ExtensionViewAction.serializer(),
-            o["action"] ?: error("no action in the answer")))
+        o["action"]?.let { action ->
+            return AssistantViewAnswer.Recorded(JsonCodec.decodeFromJsonElement(ExtensionViewAction.serializer(), action))
+        }
+        if ((o["ok"] as? JsonPrimitive)?.booleanOrNull == true) return AssistantViewAnswer.Handled
+        error("no action in the answer")
     }
 
     private fun plan(o: JsonObject): TaskPlan = JsonCodec.decodeFromJsonElement(o["plan"] ?: error("no plan in the answer"))

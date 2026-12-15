@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 // Conversation-row actions load with the sidebar menu or History, not with the first screen.
 import { errorText } from "../lib/api";
-import { endDirectionAndPin, setConversationPinned } from "../lib/assistant-conversation-pins";
+import { endDirectionAndPin, setConversationPinned } from "../lib/assistant-conversation-pin-actions";
 import { conversationPage } from "../lib/conversation-page";
 import { openInNewTabItems } from "../lib/open-in-tab";
 import { href, mainChatHref } from "../lib/router";
@@ -110,12 +110,31 @@ export function leaderItem(
   );
 }
 
-/** The independent pin and direction role actions for a non-main, non-built-in conversation (#31269). */
+/** The independent pin and direction role actions for a non-main, non-built-in conversation (#31269, #32533). */
 export function conversationRoleItems(
   s: Session,
-  o: Pick<ConversationMenuOptions, "leader" | "pinned" | "canPin" | "canConvertToPin">,
+  o: Pick<ConversationMenuOptions, "leader" | "pinned" | "canPin" | "canConvertToPin" | "orthogonalPins" | "onManageDirection" | "onMoveToDirection">,
   deps: ConversationMenuDeps = conversationMenuDeps,
 ): MenuItem[] {
+  if (o.orthogonalPins) {
+    const manageDirection = o.onManageDirection ?? o.onMoveToDirection;
+    return [
+      ...(o.canPin ? [pinItem(s, !!o.pinned, deps)] : []),
+      ...(manageDirection
+        ? [
+            // ui-placement-ok: projected through core/navigation.conversation-move-direction
+            {
+              key: "move-to-direction",
+              label: t("conversation-menu.direction_settings"),
+              icon: "target" as const,
+              divider: Boolean(o.canPin),
+              keepOpen: true,
+              onSelect: manageDirection,
+            },
+          ]
+        : []),
+    ];
+  }
   if (o.leader) {
     return [
       ...(o.canConvertToPin ? [convertDirectionToPinItem(s, deps)] : []),
@@ -159,7 +178,7 @@ export function conversationMenuItems(s: Session, o: ConversationMenuOptions, de
     ? assistantContextItems(s, o, true, deps)
     : [
         ...conversationRoleItems(s, o, deps),
-        ...(!o.leader && o.onMoveToDirection
+        ...(!o.orthogonalPins && !o.leader && o.onMoveToDirection
           ? [
               // ui-placement-ok: projected through core/navigation.conversation-move-direction
               {

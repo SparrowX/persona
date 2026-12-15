@@ -83,6 +83,9 @@ func TestPublicRecommendationProjectsWebSecondaryPages(t *testing.T) {
 		{"core/overview.header", "core/overview.follow-all=pinned", ""},
 		{"core/tasks.board-toolbar", "core/tasks.board-find=pinned core/tasks.open-detail=pinned", ""},
 		{"core/tasks.detail-toolbar", `
+			core/tasks.split=hidden core/tasks.merge=hidden core/tasks.parent=hidden
+			core/tasks.subtask=hidden core/tasks.trace=hidden core/tasks.add-gate=hidden
+			core/tasks.add-decision=hidden core/tasks.external-run=hidden
 			core/tasks.done-check=more core/tasks.quiet=more core/tasks.refresh=more core/tasks.delete=more
 			core/tasks.open-deliverables=pinned core/tasks.handoff=pinned core/tasks.watch-info=pinned`, ""},
 		{"core/schedules.automation-toolbar", `
@@ -140,7 +143,7 @@ func TestPublicRecommendationProjectsNativeSecondaryPages(t *testing.T) {
 	}{
 		{
 			region:  "core/inbox.list-toolbar",
-			android: "filters=pinned search=pinned source-scopes=pinned selection-actions=pinned",
+			android: "filters=pinned search=pinned source-scopes=pinned selection-actions=pinned collaboration-groups=hidden",
 			harmony: `
 				filters=pinned search=pinned folders=pinned source-scopes=pinned history=pinned
 				history-refresh=pinned selection-actions=pinned`,
@@ -224,7 +227,7 @@ func TestPublicRecommendationProjectsNativeSecondaryPages(t *testing.T) {
 		},
 		{
 			region:  "core/terminal.history-and-pane-actions",
-			android: "new=pinned wrap=more settings=pinned",
+			android: "new=pinned shortcuts=hidden wrap=more settings=pinned find=hidden line-input=hidden",
 			harmony: "new=pinned history=pinned rename-tab=pinned close-tab=pinned shortcuts=pinned",
 			ios: `
 				new=pinned history=pinned rename-tab=more close-tab=more shortcuts=pinned wrap=pinned
@@ -251,8 +254,10 @@ func TestPublicRecommendationProjectsNativeSecondaryPages(t *testing.T) {
 				copy-to=more copy-path=more delete=more`,
 		},
 		{
-			region:         "core/files.workspace-tabs",
-			android:        "workspace-browser=pinned workspace-git=pinned git-refresh=pinned git-history=pinned",
+			region: "core/files.workspace-tabs",
+			android: `
+				workspace-browser=pinned workspace-git=pinned workspace-review=hidden git-refresh=pinned git-history=pinned
+				git-branches=hidden git-stashes=hidden git-push=hidden git-stage-all=hidden`,
 			harmony:        "workspace-browser=more workspace-git=more git-refresh=more git-history=pinned",
 			harmonyRegular: new("workspace-browser=pinned workspace-git=pinned git-refresh=more git-history=pinned"),
 			ios: `
@@ -269,7 +274,7 @@ func TestPublicRecommendationProjectsNativeSecondaryPages(t *testing.T) {
 		{region: "core/schedules.automation-toolbar"},
 		{region: "core/devices.actions"},
 		{region: "core/projects.spaces-actions"},
-		{region: "core/messages.workspace-toolbar"},
+		{region: "core/messages.workspace-toolbar", android: "new-collaboration=hidden collaboration-mentions=hidden"},
 	} {
 		t.Run(tc.region.String(), func(t *testing.T) {
 			harmonyRegular := tc.harmony
@@ -296,6 +301,34 @@ func TestPublicRecommendationProjectsNativeSecondaryPages(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTerminalShortcutsKeepExistingPinsOffAndroidUntilChosen(t *testing.T) {
+	const region assistantwire.UIPlacementRegionID = "core/terminal.history-and-pane-actions"
+	const shortcuts = "core/terminal.shortcuts"
+	legacy := assistantwire.UIPlacementLayout{Baseline: []assistantwire.UIPlacementBucket{{
+		Scope: "global", RegionID: region, Entries: []assistantwire.UIPlacementEntry{
+			hostedPlacement(shortcuts, pinned, "web", "harmony", "ios"),
+		},
+	}}}
+	selected := assistantwire.UIPlacementLayout{
+		Baseline: publicRecommendation().Baseline,
+		Overrides: []assistantwire.UIPlacementBucket{{
+			Scope: "android:compact", RegionID: region, Entries: []assistantwire.UIPlacementEntry{{ID: shortcuts, Visibility: more}},
+		}},
+	}
+	for _, scope := range []assistantwire.UIPlacementScope{"android:compact", "android:regular"} {
+		if got := placementsOn(projectPublic(t, legacy, scope), scope, region, "android"); len(got) != 0 {
+			t.Fatalf("%s inherited other clients' shortcuts: %v", scope, got)
+		}
+		want := shortcuts + "=hidden"
+		if scope == "android:compact" {
+			want = shortcuts + "=more"
+		}
+		if got := placementsOn(projectPublic(t, selected, scope), scope, region, "android"); !slices.Contains(got, want) {
+			t.Errorf("%s: got %v, want %s", scope, got, want)
+		}
 	}
 }
 
@@ -346,6 +379,40 @@ func TestPublicRecommendationInheritsSecondaryPageScopes(t *testing.T) {
 		got := placementsOn(after.Effective, tc.scope, region, host)
 		if !slices.Contains(got, id.String()+"="+tc.want) {
 			t.Errorf("%s search should be %s in %v", tc.scope, tc.want, got)
+		}
+	}
+}
+
+// A saved Web/iOS review pin predates the Android binding. Opting in on a phone must leave tablets alone.
+func TestAndroidWorkspaceReviewAdoptionIsScoped(t *testing.T) {
+	const region = "core/files.workspace-tabs"
+	const review = "core/files.workspace-review"
+	client := composerFixture(t, assistantwire.UIPlacementBucket{
+		Scope: "global", RegionID: region,
+		Entries: []assistantwire.UIPlacementEntry{hostedPlacement(review, pinned, "web", "ios")},
+	})
+	before := client.get(t, presentationPath)
+	for _, scope := range []assistantwire.UIPlacementScope{"android:compact", "android:regular"} {
+		if got := placementsOn(before.Effective, scope, region, "android"); len(got) != 0 {
+			t.Fatalf("%s inherited an existing review pin: %v", scope, got)
+		}
+	}
+	target := assistantwire.UIPlacementTarget{Scope: "android:compact", RegionID: region, ID: review}
+	client.patch(t, presentationPath, before.Layout.Revision, http.StatusOK,
+		assistantwire.UIPlacementOp{Op: "adopt_recommendation", Revision: before.Layout.Revision, RecommendationDigest: before.Recommendation.Digest,
+			Confirmed: []assistantwire.UIPlacementConfirmation{{Target: target, Leaf: "binding"}, {Target: target, Leaf: "visibility"}}},
+		assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: more},
+	)
+	after := client.get(t, presentationPath)
+	for scope, want := range map[assistantwire.UIPlacementScope][]string{
+		"android:compact": {review + "=more"},
+		"android:regular": nil,
+		"web:compact":     {review + "=pinned"},
+		"ios:compact":     {review + "=pinned"},
+	} {
+		host, _, _ := strings.Cut(scope.String(), ":")
+		if got := placementsOn(after.Effective, scope, region, host); !slices.Equal(got, want) {
+			t.Errorf("%s got %v, want %v", scope, got, want)
 		}
 	}
 }

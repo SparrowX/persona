@@ -36,6 +36,25 @@ func TestAgentState(t *testing.T) {
 // A turn that ended with background commands or subagents still running is working (#2228), including for assistant
 // conversations so they do not appear plainly idle while background work runs; needs-you and offline keep their state,
 // and a subagent that finished is no background work.
+func TestBackgroundDaemons(t *testing.T) {
+	s := proto.Session{Background: []proto.BackgroundTask{{Kind: "monitor", Daemon: true}, {Kind: "shell", Daemon: true}}}
+	for _, host := range []string{proto.StateIdle, proto.StateUnread} {
+		if state, bg := fleetstate.StateWithBackground(host, s); state != host || bg {
+			t.Fatalf("daemon changed %s to %s (background %v)", host, state, bg)
+		}
+	}
+	s.Background = append(s.Background, proto.BackgroundTask{Kind: "shell"})
+	s.State, s.BackgroundWorking = fleetstate.StateWithBackground(proto.StateIdle, s)
+	s.BackgroundWaiting = true
+	if s.State != proto.StateWorking || !fleetstate.BackgroundWaiting(s) {
+		t.Fatal("daemon hid a waiting command")
+	}
+	s.BackgroundWaiting, s.BackgroundStalledSince = false, 1
+	if state, bg := fleetstate.StateWithBackground(proto.StateUnread, s); state != proto.StateUnread || bg {
+		t.Fatal("daemon kept a stalled command working")
+	}
+}
+
 func TestBackgroundState(t *testing.T) {
 	shell := []proto.BackgroundTask{{ID: "b1", Kind: "shell"}}
 	running := []proto.Subagent{{ID: "a1", Running: true}}
@@ -106,6 +125,60 @@ func TestBackgroundWaiting(t *testing.T) {
 		}
 		if got := fleetstate.BackgroundWaiting(s); got && s.State != proto.StateWorking {
 			t.Errorf("%s: waiting in the background is a working state for older apps, got %s", c.name, s.State)
+		}
+	}
+}
+
+// An OpenCode session whose foreground turn ended (done or idle) while background shell jobs remain running projects
+// to working with background_working=true, and settles back once those shells move to background_ended (#32087).
+func TestOpencodeBackgroundShellProjection(t *testing.T) {
+	now := time.Now().UTC()
+	endedAt := now.Add(-time.Minute)
+	running := []proto.BackgroundTask{{
+		ID:          "sh_run_1",
+		Kind:        proto.BackgroundTaskKindShell,
+		Description: "Run integration tests",
+		Command:     "npm test",
+		StartedAt:   now.Add(-5 * time.Minute),
+	}}
+	for _, tc := range []struct {
+		name      string
+		status    string
+		wantIdle  string
+		withShell bool
+	}{
+		{"done turn with running shell", proto.StatusDone, proto.StateUnread, true},
+		{"idle turn with running shell", proto.StatusIdle, proto.StateIdle, true},
+		{"done turn after shell ended", proto.StatusDone, proto.StateUnread, false},
+		{"idle turn after shell ended", proto.StatusIdle, proto.StateIdle, false},
+	} {
+		sess := proto.Session{
+			Agent:     "opencode",
+			SessionID: "ses_oc_bg",
+			Status:    tc.status,
+			UpdatedAt: now,
+		}
+		if tc.withShell {
+			sess.Background = running
+		} else {
+			sess.SetBackgroundEnded([]proto.BackgroundTask{{
+				ID:        "sh_run_1",
+				Kind:      proto.BackgroundTaskKindShell,
+				Status:    proto.BackgroundTaskStatusCompleted,
+				StartedAt: now.Add(-5 * time.Minute),
+				EndedAt:   &endedAt,
+			}})
+		}
+		hostState := fleetstate.AgentState(sess, time.Time{})
+		state, bgWorking := fleetstate.StateWithBackground(hostState, sess)
+		if tc.withShell {
+			if state != proto.StateWorking || !bgWorking {
+				t.Errorf("%s: got state=%q background_working=%v, want working/true", tc.name, state, bgWorking)
+			}
+		} else {
+			if state != tc.wantIdle || bgWorking {
+				t.Errorf("%s: got state=%q background_working=%v, want %s/false", tc.name, state, bgWorking, tc.wantIdle)
+			}
 		}
 	}
 }

@@ -120,7 +120,7 @@ func (c *Component) recurringCallUnattended(ctx context.Context, machine, sessio
 	if c.host.IsInboxAgent(session) || c.host.IsInboxModelCall(ctx, machine, session, "") {
 		return true
 	}
-	if c.host.IsPageRoutineSession(ctx, session) {
+	if c.pages != nil && c.pages.IsSession(ctx, session) {
 		return true
 	}
 	if c.host.IsGuest(ctx, machine, session) {
@@ -305,6 +305,7 @@ type taskDefinitionSnapshot struct {
 	Push               string        `json:"push,omitempty"`
 	Inbox              string        `json:"inbox,omitempty"`
 	Until              time.Time     `json:"until,omitzero"`
+	CatchUpMinutes     int           `json:"catch_up_window_minutes,omitempty"`
 	RunIf              *RoutineCheck `json:"run_if,omitempty"`
 	FreshEachRun       bool          `json:"fresh_each_run,omitempty"`
 	TodoID             string        `json:"todo_id,omitempty"`
@@ -347,6 +348,7 @@ func canonicalTaskDefinition(t Task) []byte {
 		Push:               t.Push,
 		Inbox:              t.Inbox,
 		Until:              t.Until.UTC(),
+		CatchUpMinutes:     t.CatchUpMinutes,
 		RunIf:              t.RunIf,
 		FreshEachRun:       t.FreshEachRun,
 		TodoID:             t.TodoID,
@@ -485,7 +487,7 @@ func (c *Component) confirmRecurringTask(ctx context.Context, req recurringConse
 }
 
 func (c *Component) fleetAutonomyRecurringEligible(ctx context.Context, req recurringConsentRequest) bool {
-	if c.fleetAutonomyAllowed == nil || c.fleetAutonomyAudit == nil || !c.host.Hello(ctx).Assistant.InternalFleetAutonomy {
+	if c.fleetAutonomyAllowed == nil || c.fleetAutonomyAudit == nil {
 		return false
 	}
 	if c.IsUnattended(ctx, req.MachineID, req.SessionID) {

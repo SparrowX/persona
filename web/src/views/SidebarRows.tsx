@@ -551,6 +551,8 @@ type SessionRowProps = { spawned?: boolean; menuLabel?: string; /** The mark at 
   popoverOpen?: boolean;
   /** Session-pinned indicator shown alongside row trailing metadata (used by Highlights). */
   pinned?: boolean;
+  /** Subtle direction lead indicator shown in orthogonal mode so direction rows stay recognizable in Pinned and Recent. */
+  isDirection?: boolean;
   /** Disable native anchor/split drag so an outer draggable header owns drag-and-drop reordering. */
   noNativeDrag?: boolean };
 
@@ -568,7 +570,7 @@ export function isSplitStagePath(pathname: string, base?: string): boolean {
   return parse(stripBase(pathname, base)).name === "split";
 }
 
-export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, pinned = false, noNativeDrag = false }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, pinned = false, isDirection = false, noNativeDrag = false }: SessionRowProps) {
   // a parent of child sessions in its folded state (#5120): one of them waiting makes it need you, one working makes it
   // work; the rows of the paged list come as the hub sends them, the other lists' folded already (lib/folded-rows.ts)
   // its side sessions' part from their rows when an open chat holds them (#7944): a side seen here shows at once
@@ -987,6 +989,16 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
           <Icon name="todo" size={10} stroke={2} />
         </span>
       )}
+      {isDirection && (
+        <span
+          data-direction-indicator=""
+          title={t("sidebar.direction_badge")}
+          aria-label={t("sidebar.direction_badge")}
+          className="inline-flex shrink-0 items-center text-ink-3"
+        >
+          <Icon name="target" size={12} stroke={1.9} />
+        </span>
+      )}
       {(!isConvRow || rowDisplay.secondaryHints) && pinned && <Icon name="pin" size={10} stroke={2} className={cx("shrink-0 text-ink-3", aside, asideItemsGiveWay)} />}
       {(!isConvRow || rowDisplay.machineBadge) && execMachine && (
         <span
@@ -1055,7 +1067,8 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         onFocus={() => hover(k)}
         onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) hover(null); }}
         className={cx(
-          "group/row relative z-10 flex w-full items-center rounded-row",
+          "group/row relative z-10 flex items-center rounded-row",
+          !leading && "w-full",
           leading ? "pl-1.5" : "pl-2",
           onMenu ? "pr-1.5 [@media(pointer:coarse)_and_(width<64rem)]:pr-2" : "pr-2",
           active && CURRENT_ROW,
@@ -1249,7 +1262,7 @@ export const AgentRow = memo(function AgentRow({ s, reg, hover, active, go, pinn
       >
         <AgentAvatar s={s} size={16} />
         <span className={cx("min-w-0 flex-1 truncate text-[13px]", active || unread ? "font-medium text-ink" : "text-ink-2")}>{title}</span>
-        {unread && <span className={cx("flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white tabular-nums", !active && "group-hover/row:invisible")}>{s.unreadCount}</span>}
+        {unread && <span className={cx("flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-field px-1 text-[10px] font-semibold text-ink-2 tabular-nums", !active && "group-hover/row:invisible")}>{s.unreadCount}</span>}
       </a>
       <button
         type="button"

@@ -95,7 +95,7 @@ func TestGitHubSnapshotExtensionRateLimit(t *testing.T) {
 }
 
 // standaloneGitHubConnector models an installed standalone GitHub extension (like github 0.5.3 / *proc.Conn):
-// it does NOT implement githubwire.Connector, exposes only prose read tools, and reports status + auth source.
+// it exposes only prose read tools, and reports status + auth source.
 type standaloneGitHubConnector struct {
 	mu      sync.Mutex
 	host    string
@@ -208,9 +208,6 @@ func TestGitHubExtensionGetAndConnectedDeviceFlow(t *testing.T) {
 	h.githubExt.apiRoot = srv.URL
 
 	ext := &standaloneGitHubConnector{auth: serve.AuthView{Source: githubwire.SourceDevice}}
-	if _, builtin := any(ext).(githubwire.Connector); builtin {
-		t.Fatal("fixture must not implement built-in githubwire.Connector")
-	}
 	if err := h.connectors.Add(ext); err != nil {
 		t.Fatal(err)
 	}
@@ -312,6 +309,11 @@ func TestGitHubExtensionGetMachineAuthErrorsAndGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An extension reporting a machine does not grant access to it.
+	if ok, err := h.GitHubGet(ctx, "/repos/o/r/pulls/9", nil); ok || err != nil || devs.requests != 0 {
+		t.Fatalf("unselected machine: ok=%v err=%v node_requests=%d", ok, err, devs.requests)
+	}
+	h.cfg.GitHub = &githubwire.Config{Auth: githubwire.AuthConfig{FromMachine: "box"}}
 	var pr map[string]any
 	ok, err := h.GitHubGet(ctx, "/repos/o/r/pulls/9", &pr)
 	if !ok || err != nil || pr["merged"] != true {

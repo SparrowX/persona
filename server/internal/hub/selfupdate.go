@@ -27,22 +27,23 @@ import (
 	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
 
-// The hub updating itself to the publisher's release (docs/operations/hub-update.md"Updates"): check the manifest every hour, download and verify, wait until the assistant and every agent are idle, swap the binary (keeping the old
+// The hub updating itself to the publisher's release (docs/operations/hub-update.md"Updating"): check the manifest every hour, download and verify, wait until the assistant and every agent are idle, swap the binary (keeping the old
 // one), restart into the new one, and count it a success only once the machines that were connected are back;
 // otherwise go back to the old binary, by the new process itself or by the old one's watchdog. A build that went
 // back is not tried again automatically. Then the nodes follow, through deploy.go.
 
 const (
-	updateCheckEvery   = time.Hour // docs/operations/hub-update.md "Checking for updates" (hourly since 2026-11-07)
-	updateFirstCheck   = time.Minute
-	updateConfirmIn    = 2 * time.Minute
-	updateWatchFor     = 3 * time.Minute
-	updateMaxStarts    = 3
-	updateIdleEvery    = 30 * time.Second
-	updateManualIdle   = 2 * time.Hour
-	updateHistoryKeep  = 50
-	updateSettingsKey  = "hub_update"
-	updateRequestLimit = 30 * time.Second
+	updateCheckEvery    = time.Hour // docs/operations/hub-update.md "Checking for updates" (hourly since 2026-11-07)
+	updateFirstCheck    = time.Minute
+	updateConfirmIn     = 2 * time.Minute
+	updateWatchFor      = 3 * time.Minute
+	updateMaxStarts     = 3
+	updateIdleEvery     = 30 * time.Second
+	updateManualIdle    = 2 * time.Hour
+	updateHistoryKeep   = 50
+	updateSettingsKey   = "hub_update"
+	updateRequestLimit  = 30 * time.Second
+	updateDownloadLimit = 10 * time.Minute
 	// androidSyncLimit bounds reading android.json and downloading the APK it names (about 20 MB) at each check.
 	androidSyncLimit = 10 * time.Minute
 
@@ -132,6 +133,7 @@ type updater struct {
 	handover func(ctx context.Context, target string, build int64) error
 	// edgeConfirmed tells the edge the update this slot is the result of is confirmed (a slot only, else nil).
 	edgeConfirmed func()
+	edgeRefresh   func(context.Context, string) error
 	startWatch    func(prev, pendingPath string) error
 	target        func() (string, error)
 	// self is the binary this hub runs as (runningBinary): persona-hub goes on as the persona-hub the update
@@ -165,8 +167,10 @@ type updater struct {
 	attempt     *developmentAttempt // guarded by mu; nil once adoption wins
 	running     bool
 	checking    bool
-	opGen       uint64 // bumped whenever an update or check starts, preventing busy-check ABA races
-	now         bool   // the user confirmed "Update now": stop waiting for idle
+	checkRun    *updateCheckRun
+	checkReads  []*updateCheckRun // recent asynchronous results, guarded by mu
+	opGen       uint64            // bumped whenever an update or check starts, preventing busy-check ABA races
+	now         bool              // the user confirmed "Update now": stop waiting for idle
 	nowBy       upgradeRequester
 	confirmed   bool // no update to confirm, or this process confirmed it
 
@@ -174,6 +178,7 @@ type updater struct {
 	developmentStarted  time.Time
 	upgradeStatus       *proto.HubUpgradeStatus // immutable snapshot, protected by mu
 	upgradeFor          *update.Published       // the selection the checks belong to
+	upgradeBridge       *string                 // nil for ordinary checks, empty for a bridge without a verified version
 	upgradeProblem      string                  // localized key for a declared check that could not run
 	clientConfirmation  *clientConfirmation
 	lastClientNotice    map[clientImpact]struct{}
@@ -203,7 +208,7 @@ func newUpdater(h *Hub) *updater {
 	// Private publishers may atomically deliver verified releases over SSH.
 	// A file source uses the same manifest, checksum and ancestry checks as HTTPS.
 	transport.RegisterProtocol("file", http.NewFileTransport(http.Dir("/")))
-	u := &updater{h: h, dir: update.Dir(), client: &http.Client{Timeout: 10 * time.Minute, Transport: transport},
+	u := &updater{h: h, dir: update.Dir(), client: &http.Client{Timeout: updateDownloadLimit, Transport: transport},
 		devRun: update.DevelopmentRequest,
 		exec: func(path string) error {
 			// The sockets systemd passed go on to the new binary (listen.go): it could not listen otherwise.
@@ -221,12 +226,31 @@ func newUpdater(h *Hub) *updater {
 	transport.Proxy = u.proxyFor
 	if h.slot != nil {
 		u.exec = u.slotExec
+		h.slot.SetIdle(u.canHandoverIdle)
 		u.handover = func(ctx context.Context, target string, build int64) error {
-			return h.slot.Switch(ctx, target, "", hubedge.KindUpdate, build)
+			u.mu.Lock()
+			now := u.now
+			u.mu.Unlock()
+			if now {
+				return h.slot.Switch(ctx, target, "", hubedge.KindUpdate, build)
+			}
+			return h.slot.SwitchIfIdle(ctx, target, "", hubedge.KindUpdate, build)
 		}
 		u.edgeConfirmed = h.slot.Confirmed
+		u.edgeRefresh = h.slot.RefreshEdge
 	}
 	return u
+}
+
+// canHandoverIdle answers the edge's last-moment idle recheck before releasing this slot for an update.
+func (u *updater) canHandoverIdle() bool {
+	u.mu.Lock()
+	now := u.running && u.now
+	u.mu.Unlock()
+	if now {
+		return true
+	}
+	return len(u.h.updateBusy()) == 0
 }
 
 // slotExec is how a slot (the edge started it, hub_edge.go) runs the binary at path instead of exec'ing it: once it
@@ -592,6 +616,11 @@ func (u *updater) recordRolledBack(ctx context.Context) {
 	if ok, err := update.Load(update.RolledBackPath(u.dir), &rb); err != nil || !ok {
 		return
 	}
+	// Do not report a rollback while the build that failed to roll back is still the one serving; the old build
+	// records it when it actually runs.
+	if rb.ToBuild != 0 && rb.ToBuild == u.h.build.Number {
+		return
+	}
 	if err := u.record(ctx, updateRecord{FromVersion: rb.FromVersion, ToVersion: rb.ToVersion, ToBuild: rb.ToBuild, Started: rb.Started,
 		Ended: rb.At, Result: "rolled_back", Reason: rb.Reason, Auto: rb.Auto, Source: pendingSource(update.Pending{Development: rb.Development}), Commit: pendingCommit(update.Pending{Development: rb.Development}), Backup: rb.Backup}); err != nil {
 		return // Keep the marker until the history and bad-build list have been saved.
@@ -638,7 +667,9 @@ func (u *updater) confirm(ctx context.Context, p update.Pending) {
 				if dbOK {
 					why = su(l, "reason_machines_missing", i18n.Args{"machines": strings.Join(missing, su(l, "list_sep"))})
 				}
-				u.rollback(p, why)
+				if err := u.rollback(p, why); err != nil {
+					u.settleFailedRollback(ctx, p, why, err)
+				}
 				return
 			}
 		}
@@ -743,6 +774,37 @@ func (u *updater) finishConfirmation(ctx context.Context, p update.Pending) {
 	if nodeErr == nil {
 		u.removeDownloads(u.stagedDir(p.ToBuild))
 	} // retain failed package preparation for recovery
+	if u.edgeRefresh != nil {
+		go u.refreshEdgeWhenIdle(ctx)
+	}
+}
+
+func (u *updater) refreshEdgeWhenIdle(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(u.idleEvery):
+		}
+		u.mu.Lock()
+		if u.updateActiveLocked() || u.checking {
+			u.mu.Unlock()
+			continue
+		}
+		u.checking = true
+		u.opGen++
+		u.mu.Unlock()
+		err := u.edgeRefresh(ctx, ControlPath())
+		u.mu.Lock()
+		u.checking = false
+		u.mu.Unlock()
+		if !errors.Is(err, hubedge.ErrBusy) {
+			if err != nil && ctx.Err() == nil {
+				u.h.logf("update: edge refresh: %v", err)
+			}
+			return
+		}
+	}
 }
 
 // pruneStaleDeployedCommits drops deployed-commits.txt manifests left over from an earlier direct deploy whose head
@@ -821,6 +883,33 @@ func (u *updater) rollback(p update.Pending, reason string) error {
 		u.removeDownloads(u.stagedDir(p.ToBuild))
 	}
 	return nil
+}
+
+// settleFailedRollback finishes an update whose rollback could not start so the serving build keeps serving, the
+// state settles to failed instead of staying confirming forever, and the owner is told.
+func (u *updater) settleFailedRollback(ctx context.Context, p update.Pending, reason string, rollbackErr error) {
+	if u.edgeConfirmed != nil {
+		u.edgeConfirmed()
+	}
+	l := u.h.userLang()
+	msg := su(l, "rollback_failed", i18n.Args{
+		"to":     p.ToVersion,
+		"from":   p.FromVersion,
+		"reason": reason,
+		"error":  rollbackErr.Error(),
+	})
+	_ = u.record(ctx, updateRecord{
+		FromVersion: p.FromVersion, ToVersion: p.ToVersion, ToBuild: p.ToBuild,
+		Started: p.Started, Ended: time.Now(), Result: "failed", Reason: msg,
+		Auto: p.Auto, Source: pendingSource(p), Commit: pendingCommit(p), Backup: p.Backup,
+	})
+	u.mu.Lock()
+	u.confirmed = true
+	u.setLocked("failed", "", msg)
+	u.mu.Unlock()
+	u.broadcastStatus()
+	u.notify(su(l, "push_failed_title"), msg)
+	u.h.logf("update: %s -> %s rollback failed (%v); staying on %s", p.FromVersion, p.ToVersion, rollbackErr, p.ToVersion)
 }
 
 // updateNodes publishes the confirmed build's packages where Redeploy and standalone Managers can find them. The builds of
@@ -947,6 +1036,7 @@ type updateView struct {
 	Channel          string                    `json:"channel"`
 	CanUpdate        bool                      `json:"can_update"`
 	Why              string                    `json:"why_not,omitempty"`
+	BridgeVersion    *string                   `json:"bridge_version,omitempty"`
 	Latest           *latestView               `json:"latest,omitempty"`
 	State            string                    `json:"state"`
 	Progress         string                    `json:"progress,omitempty"`
@@ -1004,6 +1094,10 @@ func (u *updater) viewIn(l i18n.Lang) updateView {
 	managers, nodes := u.h.layerInputs()
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	return u.viewLocked(l, managers, nodes)
+}
+
+func (u *updater) viewLocked(l i18n.Lang, managers []updatelayers.ManagerInput, nodes []updatelayers.NodeInput) updateView {
 	selfUpdates, source := u.h.selfUpdates(), u.h.updateSource()
 	v := updateView{SupportsPreview: true, Version: u.h.version, Build: u.h.build.Number, Channel: u.h.build.Channel, CanUpdate: selfUpdates,
 		CanCancel: u.attempt != nil, Cancelling: u.attempt != nil && u.attempt.cancelling,
@@ -1103,15 +1197,18 @@ func (u *updater) viewIn(l i18n.Lang) updateView {
 	}
 	v.State = controlledUpdateState(v.State, v.Upgrade)
 	if v.Upgrade != nil && v.Upgrade.Attempt == nil && v.Upgrade.Risk == proto.HubUpgradeRiskHardBlock {
-		v.CanUpdate = false
 		v.Error = su(l, "upgrade_checks_blocked")
-		if u.upgradeProblem != "" {
+		if u.upgradeBridge != nil {
+			v.BridgeVersion = u.upgradeBridge
+			v.Error = i18n.Localize(installupgrade.BridgeMessage(*u.upgradeBridge), l)
+		} else if u.upgradeProblem != "" {
 			v.Error = su(l, u.upgradeProblem)
 		}
+		v.CanUpdate, v.Why = false, v.Error
 	}
 	if v.Upgrade != nil && v.Upgrade.Attempt != nil && v.Upgrade.Attempt.Phase == proto.HubUpgradePhaseRecoveryBlocked {
 		v.Error = su(l, "broadcast_recovery")
-		v.CanUpdate = false
+		v.CanUpdate, v.Why = false, v.Error
 	}
 	return v
 }

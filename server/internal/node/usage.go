@@ -1,7 +1,6 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"hash/fnv"
 	"io"
@@ -9,6 +8,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/usagezst"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sysmon"
 	"github.com/nwverse/persona/server/internal/tokenuse"
@@ -35,6 +35,8 @@ const (
 	usageMaxLine = 16 << 20 // longer lines (pictures) are skipped: usage lines are small
 )
 
+var usageOpen = os.Open // replaceable in tests to assert zero re-opens
+
 type usageKey struct {
 	minute   int64
 	model    string
@@ -50,21 +52,25 @@ type usageFile struct {
 	parser  tokenuse.Parser
 	// The request of the file's latest record that was not More: skip, it was not counted (before the window, after
 	// the backfill's end, a copy counted in another file), so its More records are not either; else at, its bucket.
-	skip bool
-	at   usageKey
+	skip      bool
+	at        usageKey
+	atSession string // More belongs to the same request, even for a database row
+	zst       usagezst.LiveStamp
 }
 
 type usageMeter struct {
 	files   map[string]*usageFile
-	buckets map[usageKey]*proto.UsageBucket
+	buckets map[usageKey]*proto.UsageReportBucket
 	dirty   map[usageKey]bool
 	// counted: every reply counted in the window (its record's Key: Claude's message id, Codex's timestamp and running
 	// total), and the minute it is in, so a fork's copy of it in another file is not counted again.
 	counted map[string]int64
 	// launcherOf names the launcher of a session ("" unknown); nil: none.
-	launcherOf func(session string) string
-	sent       bool // the first report (full) is out
-	sentAt     time.Time
+	launcherOf  func(session string) string
+	sessions    bool   // live reports only, negotiated once per connection
+	legacyCodex string // the only registered home whose session IDs are raw thread IDs
+	sent        bool   // the first report (full) is out
+	sentAt      time.Time
 	// The backfill's (usage_backfill.go): step, its buckets' seconds (0: a minute); until, where it stops counting
 	// (the live window's start); seen instead of counted, the replies it counted by a hash (a year of reply ids would
 	// be large).
@@ -79,7 +85,7 @@ type usageMeter struct {
 }
 
 func newUsageMeter() *usageMeter {
-	return &usageMeter{files: map[string]*usageFile{}, buckets: map[usageKey]*proto.UsageBucket{}, dirty: map[usageKey]bool{},
+	return &usageMeter{files: map[string]*usageFile{}, buckets: map[usageKey]*proto.UsageReportBucket{}, dirty: map[usageKey]bool{},
 		counted: map[string]int64{}}
 }
 
@@ -124,9 +130,13 @@ func (n *Node) meterUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 		st, _ := n.state.get(session)
 		return st.Launcher
 	}
-	if keeps, temps := n.usageKeepsDirs(ctx); keeps {
+	if keeps, temps, sessions := n.usageKeepsDirs(ctx); keeps {
 		dirs := newUsageDirs(n.home)
-		dirs.temps = temps
+		dirs.temps, dirs.sessions = temps, sessions
+		m.sessions = sessions
+		if sessions && n.codices != nil {
+			m.legacyCodex = n.legacyCodexHome()
+		}
 		go dirs.run(ctx)
 		n.usageDirs.p.Store(dirs)
 		defer n.usageDirs.p.CompareAndSwap(dirs, nil)
@@ -173,20 +183,22 @@ func newUsageFile(f usagePath, off int64) *usageFile {
 // scan reads what f gained since the last scan (a file seen for the first time: from about the cutoff), up to the
 // size its stat (usageFiles') says; what it gains after that is read on the next sweep.
 func (m *usageMeter) scan(f usagePath, cutoff time.Time) {
+	if usagezst.IsZst(f.path) {
+		m.scanZst(f, cutoff)
+		return
+	}
 	uf := m.files[f.path]
 	if uf == nil {
 		uf = m.newFile(f, startOffset(f.path, f.st.Size(), cutoff))
 		m.files[f.path] = uf
 	}
 	if f.st.Size() < uf.off { // rewritten: read again, its session's start directory kept
-		dir := uf.dir
-		*uf = *newUsageFile(f, 0)
-		uf.dir = dir
+		*uf = usageFile{dir: uf.dir, session: uf.session, parser: f.ad.parser()}
 	}
 	if f.st.Size() == uf.off {
 		return
 	}
-	fh, err := os.Open(f.path)
+	fh, err := usageOpen(f.path)
 	if err != nil {
 		return
 	}
@@ -199,13 +211,35 @@ func (m *usageMeter) scan(f usagePath, cutoff time.Time) {
 	})
 }
 
+// scanZst streams a compressed .jsonl.zst rollout once per (size, mtime) snapshot through usagezst.
+func (m *usageMeter) scanZst(f usagePath, cutoff time.Time) {
+	uf := m.files[f.path]
+	if uf != nil && uf.zst.Unchanged(f.st.Size(), f.st.ModTime()) {
+		return
+	}
+	if uf == nil {
+		uf = m.newFile(f, 0)
+		m.files[f.path] = uf
+	} else {
+		*uf = usageFile{dir: uf.dir, session: uf.session, parser: f.ad.parser()}
+	}
+	if off, ok := usagezst.StreamLive(f.path, f.st.Size(), usageOpen, eachLine, func(line []byte) {
+		if r, ok := uf.parser.Line(line); ok {
+			m.add(uf, r, cutoff)
+		}
+	}); ok {
+		uf.off = off
+		uf.zst.Mark(f.st.Size(), f.st.ModTime())
+	}
+}
+
 // add counts a record of uf's session: a request, or more of the one before it (More). A request before cutoff or
 // from the meter's until on is not counted, nor one whose Key was counted already (a copy in another file); a record
 // without a Key is counted as it is.
 func (m *usageMeter) add(uf *usageFile, r tokenuse.Record, cutoff time.Time) {
 	if r.More {
 		if !uf.skip {
-			m.addTo(uf.at, r.Tokens, false)
+			m.addTo(uf.at, uf.atSession, r.Tokens, false)
 		}
 		return
 	}
@@ -244,23 +278,22 @@ func (m *usageMeter) add(uf *usageFile, r tokenuse.Record, cutoff time.Time) {
 		launcher = m.launcherOf(session)
 	}
 	uf.skip, uf.at = false, usageKey{minute, model, launcher, r.Agent, uf.dir}
-	m.addTo(uf.at, r.Tokens, true)
+	uf.atSession = session
+	m.addTo(uf.at, session, r.Tokens, true)
 }
 
 // addTo adds t to bucket k, and a request with request.
-func (m *usageMeter) addTo(k usageKey, t tokenuse.Tokens, request bool) {
+func (m *usageMeter) addTo(k usageKey, session string, t tokenuse.Tokens, request bool) {
 	b := m.buckets[k]
 	if b == nil {
-		b = &proto.UsageBucket{Minute: k.minute, Model: k.model, Launcher: k.launcher, Agent: k.agent, Dir: k.dir}
+		b = &proto.UsageReportBucket{UsageBucket: proto.UsageBucket{Minute: k.minute, Model: k.model, Launcher: k.launcher, Agent: k.agent, Dir: k.dir}}
 		m.buckets[k] = b
 	}
-	b.Input += t.Input
-	b.CacheWrite += t.CacheWrite
-	b.CacheRead += t.CacheRead
-	b.Output += t.Output
+	delta := proto.UsageCounts{Input: t.Input, CacheWrite: t.CacheWrite, CacheRead: t.CacheRead, Output: t.Output}
 	if request {
-		b.Requests++
+		delta.Requests = 1
 	}
+	b.Add(session, m.sessions, delta)
 	m.dirty[k] = true
 }
 
@@ -291,7 +324,7 @@ func (m *usageMeter) report(now time.Time) (map[string]any, bool) {
 	if !full && len(m.dirty) == 0 && now.Sub(m.sentAt) < time.Minute {
 		return nil, false
 	}
-	list := []proto.UsageBucket{}
+	list := []proto.UsageReportBucket{}
 	for k, b := range m.buckets {
 		if full || m.dirty[k] {
 			list = append(list, *b)
@@ -316,53 +349,11 @@ func startOffset(path string, size int64, cutoff time.Time) int64 {
 // startOffsetFrom is startOffset with files of up to small bytes read whole (the backfill's weeks take less); probed
 // is what the search read (the backfill counts it against its rate).
 func startOffsetFrom(path string, size int64, cutoff time.Time, small int64) (off, probed int64) {
-	if size <= small {
-		return 0, 0
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, 0
-	}
-	defer f.Close()
-	buf := make([]byte, 256<<10)
-	for step := small; ; step *= 2 {
-		pos := size - step
-		if pos <= 0 {
-			return 0, probed
-		}
-		nr, _ := f.ReadAt(buf, pos)
-		probed += int64(nr)
-		chunk := buf[:nr]
-		nl := bytes.IndexByte(chunk, '\n')
-		if nl < 0 {
-			continue // inside a long line: step further back
-		}
-		if ts := firstTime(chunk[nl+1:]); !ts.IsZero() && ts.Before(cutoff) {
-			return pos + int64(nl) + 1, probed
-		}
-	}
+	return usagezst.StartOffsetFrom(path, size, cutoff, small)
 }
 
 // firstTime is the first "timestamp" or "created_at" value in b (escaped quotes inside messages do not match).
-func firstTime(b []byte) time.Time {
-	bestIdx := -1
-	var bestRest []byte
-	for _, key := range [][]byte{[]byte(`"timestamp":"`), []byte(`"created_at":"`)} {
-		if i := bytes.Index(b, key); i >= 0 && (bestIdx < 0 || i < bestIdx) {
-			bestIdx = i
-			bestRest = b[i+len(key):]
-		}
-	}
-	if bestIdx < 0 {
-		return time.Time{}
-	}
-	j := bytes.IndexByte(bestRest, '"')
-	if j < 0 {
-		return time.Time{}
-	}
-	t, _ := time.Parse(time.RFC3339Nano, string(bestRest[:j]))
-	return t
-}
+func firstTime(b []byte) time.Time { return usagezst.FirstTime(b) }
 
 // loadAverage is the 1-minute load average (0 when unknown). It uses sysmon's kernel read: the old path ran
 // `sysctl -n vm.loadavg` and parsed its text, which under a decimal-comma locale (de_DE, fr_FR) made ParseFloat

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -26,7 +27,7 @@ func waitsForSupervisor(t Todo, w *assistantwire.TaskWaitState) bool {
 	if t.Supervision != nil {
 		sup = t.Supervision.Supervisor
 	}
-	return taskapp.WaitsForSupervisor(sup, w, parkPathSegments)
+	return taskapp.WaitsForSupervisor(sup, w, schedule.ParkPathSegments)
 }
 
 func runtimeWaitPR(ref string) (string, bool) { return taskapp.RuntimeWaitPR(ref) }
@@ -404,7 +405,7 @@ func (s *Service) publishRuntimeStage(id string, st todoStage) {
 	if t := s.todos.todos[id]; t != nil {
 		s.todos.indexTodoLocked(t, false)
 		st.applyRuntime(t)
-		t.Stage, t.StageKind, t.Delivery = st.Stage, st.Kind, st.Delivery
+		t.Stage, t.StageKind, t.Delivery, t.Check = st.Stage, st.Kind, st.Delivery, st.Check
 		t.PRURL, t.PRs, t.PRStatus, t.OtherPRs = st.PR, st.PRs, st.PRStatus, st.otherPRFacts()
 		s.todos.indexTodoLocked(t, true)
 	}

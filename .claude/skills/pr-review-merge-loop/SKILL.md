@@ -18,10 +18,35 @@ heads, a fresh review after every new head, privacy checks and exact-head squash
 `docs/operations/collaboration.md` when publishing comments, continuation PRs or issue updates.
 
 **This skill no longer owns repeated full CI or repairs to `main`.** The two maintainer repositories use their
-`semantic_only` verification profile for independent semantic review plus lightweight privacy/documentation guards.
+`semantic_only` verification profile for independent semantic review plus lightweight repository guards (privacy and
+Core UI Governance for Persona, privacy and documentation for extensions).
 Build/vet, cross-platform checks, full tests and main failures are handled separately by `main-verify-fix-loop`
 (`docs/operations/main-verification.md`). Do not switch those repositories back to the full PR profiles to compensate
 for a missing main verifier. Other repositories retain their configured verification behavior.
+
+## Persona Core UI review
+
+Use `docs/architecture/core-ui-governance.md` from the trusted checkout. Name the audience and compare what
+the same person can reach after upgrading. Review every new Core entry, including page, card, conditional,
+system and single-client actions. Apply only these exclusions.
+
+- Ordinary Settings rows and Labs internals. Top-level Settings categories remain governed.
+- Plugin, extension and optional module business internals as established by `schema/module-classification.txt`.
+  The Web extensions view is Core. Check all launchers supplied to Core shells and attachments.
+- Atomic confirm, cancel, close, form input, expand or collapse, plain copy, Back and Retry.
+- Pure copy, color, icon or accessibility edits and equivalent refactors.
+- Required Send, Stop, approval, pairing, recovery and Settings access. Verify they remain reachable.
+
+Check both layers. Follow client, surface, adapter and binding in the base and candidate `slots.json` through
+containers, builders and final renderers. Then inspect unregistered additions, including new components,
+imports, menu arrays, conditional pushes, filters, badges and changes to visibility or target. Check More,
+post-sort additions and old-hub paths. Use zero historical control exemptions. Preserve existing choices
+and require hidden defaults or explicit opt-in for new optional entries in every applicable scope. Verify
+the existing Go projections and native or host authorities. Reject parallel configuration state.
+
+Require source mutations for a new entry and a bypass plus a harmless control. Verify the trusted
+`changed_ratchets.py --ui-only` result for the reviewed base and head. Cite an actual new effect on a
+changed line and describe any runtime path the static check cannot establish.
 
 ## Default behavior
 
@@ -99,7 +124,7 @@ They never contain a real username, host, token, proxy, repository checkout or r
 
 Keep the repository's existing watcher as the only review, repair and merge policy. P0 findings block and enter bounded
 semantic repair; P1/P2 remain published notes. In an explicitly configured `semantic_only` repository, verification is
-limited to lightweight privacy/documentation guards: do not repeat full build/vet, cross-platform, build-tag or full-test
+limited to those lightweight repository guards: do not repeat full build/vet, cross-platform, build-tag or full-test
 lanes, and do not start CI failure repair. Success comments must disclose that full CI was not run. In the other
 profiles, verification failures continue only when the same failed lane and concrete signature reproduce independently
 on clean main, and are disclosed as base-owned rather than passing tests.

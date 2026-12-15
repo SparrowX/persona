@@ -15,7 +15,7 @@ import (
 // ---- what the hub sends the assistant (Handler) ----
 
 // RoleHeader carries the role of the device a relayed request came from (the hub's auth decides it and sets the
-// header, replacing any the client sent). Absent (a test's own request) means a full device.
+// header, replacing any the client sent). An absent header conveys no authority.
 const RoleHeader = "X-Persona-Role"
 
 // ExtensionHeader carries the extension a relayed request came from when RoleHeader is "extension" (set by the hub
@@ -370,7 +370,8 @@ func CutOff(answer string) bool {
 		return true
 	}
 	return startsWithAny(answer, APIErrorMarkers) || startsWithAny(answer, refusalMarkers) ||
-		UsageLimitText(answer) || ContextTooLongCanonicalLine(answer) || unsupportedAccountModel().MatchString(answer)
+		UsageLimitText(answer) || ContextTooLongCanonicalLine(answer) || InlineMediaBudgetCanonicalLine(answer) ||
+		unsupportedAccountModel().MatchString(answer)
 }
 
 func startsWithAny(s string, prefixes []string) bool {

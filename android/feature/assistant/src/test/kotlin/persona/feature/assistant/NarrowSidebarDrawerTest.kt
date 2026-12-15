@@ -183,7 +183,7 @@ class NarrowSidebarDrawerTest {
         rule.onNodeWithTag("sidebar-header-main").performClick()
         assertEquals(1, mainClicked)
         rule.onNodeWithTag("sidebar-header-main").performTouchInput { longClick() }
-        rule.onNodeWithText("拷贝会话 ID").performClick()
+        rule.onNodeWithText("复制会话 ID").performClick()
         assertTrue(copiedMain)
         rule.onNodeWithTag("sidebar-new-chat").performClick()
         assertEquals(1, newClicked)
@@ -694,7 +694,7 @@ class NarrowSidebarDrawerTest {
         rule.waitForIdle()
         rule.onAllNodesWithContentDescription("对话操作")[0].performClick()
         rule.onNodeWithText("这段预览只应在长按菜单里显示，不在单行里占高度。").assertExists()
-        rule.onNodeWithText("拷贝会话 ID").performClick()
+        rule.onNodeWithText("复制会话 ID").performClick()
 
         // Leading tree disclosure expands flat task & Agent rows without breaking layout.
         rule.onNodeWithContentDescription("Persona 研发 的待办").performClick()
@@ -707,7 +707,7 @@ class NarrowSidebarDrawerTest {
         // Recent ⓘ info button opens lightweight dialog with Web recent_chats_help text and closes cleanly.
         rule.onNodeWithTag("sidebar-recent-info").performClick()
         rule.onNode(
-            hasText("按最近活跃时间排列。主对话、常驻对话、已归档对话，以及定时任务与后台工作产生的对话不在此处显示。") and hasAnyAncestor(isDialog()),
+            hasText("按最近活跃时间排列。主对话、方向、置顶与已归档对话，以及定时任务与后台工作产生的对话不在此处显示。") and hasAnyAncestor(isDialog()),
         ).assertExists()
         rule.onNode(hasText("关闭") and hasAnyAncestor(isDialog())).performClick()
         rule.onAllNodesWithText("按最近活跃时间排列。", substring = true).assertCountEquals(0)

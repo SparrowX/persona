@@ -45,7 +45,6 @@ import (
 	"github.com/nwverse/persona/server/internal/secretkey"
 	"github.com/nwverse/persona/server/internal/subscriptions"
 	"github.com/nwverse/persona/server/internal/update"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Host is the bus connection to the hub (the manager's).
@@ -102,9 +101,6 @@ type Options struct {
 	AssistantEvent func(event string, params json.RawMessage)
 	WorkspaceTurns func() WorkspaceTurns
 	ScopedReview   scopedReviewer
-	// The owner's isolated reviewers and one-shot selection on this manager.
-	WebBundleReviewOptions func(context.Context) []extwire.WebBundleReviewOption
-	WebBundleReviewer      func(context.Context, *extwire.WebBundleReviewerSelection) (wireids.MachineID, func(context.Context, extwire.WebBundleReviewRun) extwire.WebBundleReviewResult, error)
 	// AssistantSocket serves the assistant's WebSocket routes (assistantwire.SocketRoutes: a meeting's audio socket),
 	// which the hub relays here over a relay stream like the extensions' routes; nil: they are 404 (tests).
 	AssistantSocket http.HandlerFunc
@@ -219,23 +215,20 @@ type Manager struct {
 	//	providerReader.mu, kbPostsMu).
 	//
 	// addExtensionConnector and removeExtensionConnector hold connectorChange(imessage).mu and deliberately do not
-	// take imessageSettingsMu; removeExtensionConnector re-runs applyIMessage only after releasing that lock. The
+	// take imessageSettingsMu. The runtime reconciler publishes the reader after the old process stops. The
 	// preference reconciler (retryConnectorPreferences, listedConnectors) runs under ch.mu and never takes
 	// imessageSettingsMu, the runtime lock or ch.restart. AI paths never restart the extension, so they never take
 	// the runtime lock. Lock-free readers (the nodes.call content gate, imessageHeld, the connectors presentation,
 	// extension contributions) take no lock beyond connectorOnForProgram's registering.
 	imessageSettingsMu imessageContextLock
 	imessageArchive    imessageArchiveFence
+	imessageReads      sync.RWMutex // joins node calls before the next reader starts
+	imessageEpoch      atomic.Uint64
 	imessageAIPending  atomic.Bool
-	// imessageProvider is the host-side reader bridge for the approved official imessage package row (#16271,
-	// T16271-6): it asks the picked Mac directly with the scoped list/chats/older reads and serves the same
-	// /api/v1/imessage routes as the module Remote. The pointer is published through atomic.Pointer so the
-	// lock-free decision reads (imessageHeld, the nodes.call gate, the route surface) each load one snapshot even
-	// while applyIMessage replaces or stops the bridge under imessageSettingsMu; the providerReader's own status
-	// fields have their mutex.
+	// Owner routes and sharing gates observe the same selected Mac and revision.
 	imessageProvider atomic.Pointer[providerReader]
 	// imessageSwitch is the single derived switch record for id imessage (#16271, T16271-7): the connector
-	// regime (none/builtin/package/other/outgoing), the owner's stored generic choice G and whether it is known,
+	// regime (none/package/other/outgoing), the owner's stored generic choice G and whether it is known,
 	// the preferences-unread flag, bridge readiness, the effective registry switch E, hostOff (the last registry
 	// write was the package derivation and may differ from G), the published Inbox-visibility capability bit and
 	// the sampled V. It is written only under connectorChange(imessage).mu by imessageSwitchLocked; lock-free
@@ -268,6 +261,7 @@ type Manager struct {
 	legacyCalls      legacyCalls
 	lastLeaseRenewAt atomic.Int64 // unix nanos of last extensionLeaseLoop round (#18578)
 	uiPages          pageSessions
+	uploads          uploads // files on their way to an extension's page (extension_uploads.go)
 	uiDelivery       pageDelivery
 	agents           *agents.Service
 	// orcaBots are the Orca bots found on the computers (orcabots.go, #16891), each an Agents → Bots source.
@@ -288,9 +282,7 @@ type Manager struct {
 		extensions extensionGate
 		now        func() time.Time // the admin UI's clock (tests move it)
 	}
-	// leaseGrants: until when each machine's programs' last lease on known readiness runs; extensionLeaseNow is
-	// the lease round's clock (nil: time.Now; tests move it). extension_nodes.go.
-	leaseGrants       leaseGrants
+	// The lease round's clock (nil: time.Now; tests move it).
 	extensionLeaseNow func() time.Time
 
 	// memorySourcesChangedCb notifies downstream memory caches of live memory.changed events (memory_sources.go).
@@ -711,7 +703,8 @@ func (h *Manager) SyncModules(modules moduleswitch.Set) {
 	defer h.moduleUpdates.Unlock()
 	h.moduleSwitch.Store(&modules)
 	if h.startedNow() {
-		if h.syncGitHubConnector() && h.opts.MCPToolsChanged != nil {
+		mailChanged := h.syncMailConnector()
+		if (h.syncGitHubConnector() || mailChanged) && h.opts.MCPToolsChanged != nil {
 			h.opts.MCPToolsChanged()
 		}
 	}

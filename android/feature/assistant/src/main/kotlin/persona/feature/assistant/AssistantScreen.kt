@@ -9,6 +9,7 @@ import persona.feature.chat.ConversationTopicsUiState
 import persona.feature.chat.rememberConversationHeaderPlacement
 import persona.feature.chat.toBadge
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
@@ -24,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
@@ -79,6 +81,7 @@ import persona.feature.chat.LocalSavedPromptDraftOwner
 import persona.feature.chat.MentionFolders
 import persona.feature.chat.MentionRoles
 import persona.feature.chat.StarterQuoteCards
+import persona.feature.chat.directionMentions
 import persona.feature.chat.rememberChatComposerState
 import persona.feature.chat.rememberStarterMentions
 import persona.feature.chat.savedPromptDraftOwner
@@ -208,6 +211,8 @@ fun AssistantScreen(
     hubGroup: String? = null,
     composerUpload: persona.feature.chat.ComposerAttachmentUpload? = null,
     composerState: persona.feature.chat.ChatComposerState? = null,
+    agentShares: persona.core.contracts.api.AgentSharesProvider? = LocalAssistantHost.current?.agentShares,
+    knowledge: persona.core.contracts.api.KnowledgeConnection? = LocalAssistantHost.current?.knowledge,
 ) = PersonaTheme {
     AssistantScreenContent(
         AssistantScreenInputs(
@@ -248,6 +253,8 @@ fun AssistantScreen(
             hubGroup = hubGroup,
             composerUpload = composerUpload,
             composerState = composerState,
+            agentShares = agentShares,
+            knowledge = knowledge,
         ),
     )
 }
@@ -291,23 +298,30 @@ private class AssistantScreenInputs(
     val hubGroup: String?,
     val composerUpload: persona.feature.chat.ComposerAttachmentUpload?,
     val composerState: persona.feature.chat.ChatComposerState?,
+    val agentShares: persona.core.contracts.api.AgentSharesProvider?,
+    val knowledge: persona.core.contracts.api.KnowledgeConnection?,
 )
 
 @Stable
 private class AssistantPageFlags {
     val ending = mutableStateOf<Session?>(null)
     val endingBusy = mutableStateOf(false)
-    // The 设为常驻 / 取消常驻 menu asks before the hub call (#6214).
-    val leaderConfirm = mutableStateOf<Session?>(null)
+    // Direction transitions (Make / End / Convert to pinned) ask before the hub call (#6214, #31269).
+    val leaderConfirm = mutableStateOf<DirectionActionConfirm?>(null)
     // Archiving a leader conversation via its menu asks before calling the archive API.
     val leaderArchiveConfirm = mutableStateOf<Session?>(null)
     val spaceBusy = mutableStateOf(false)
     val spaceArchiveBusy = mutableStateOf(false)
     val spaceMenu = mutableStateOf(false)
     val menu = mutableStateOf(false)
+    val developerMenu = mutableStateOf(false)
+    val sharing = mutableStateOf<persona.core.contracts.api.AgentShares?>(null)
+    val projectSession = mutableStateOf<SessionKey?>(null)
     val readinessHelp = mutableStateOf<persona.core.designsystem.ReadinessHelp?>(null)
     val mainClearAsk = mutableStateOf<(() -> Unit)?>(null)
     val mentionOpen = mutableStateOf(false)
+    val starterCallError = mutableStateOf<String?>(null)
+    val starterHeld = mutableStateOf(false)
 }
 
 @Stable
@@ -427,6 +441,7 @@ private class AssistantPageContext(
     val currentReadinessAction: State<(ReadinessActionId, String?) -> Unit>,
     val shownCompaction: persona.core.contracts.SessionCompaction?,
     val mainConversation: MainConversationController,
+    val groupController: SidebarConversationGroupController? = null,
     val conversationPreparation: AssistantConversationPreparation,
     val faceState: PersonaState,
     val navigationActions: AssistantNavigationActions,
@@ -514,7 +529,12 @@ private class AssistantPageContext(
         else archive(session)
     }
 
+    fun togglePin(session: Session) =
+        mutations.togglePin(session, session.sessionId in conversationPreparation.groups.pinnedIds, snapshot.conversationPins)
+
     fun setLeader(session: Session) = mutations.setLeader(session, snapshot.leaders)
+
+    fun endDirectionAndPin(session: Session) = mutations.endDirectionAndPin(session)
 
     fun startNewConversation(forCompose: Boolean = false) {
         if (composerState.sendState.sending.value) return
@@ -610,8 +630,54 @@ private class AssistantPageContext(
     suspend fun spaceStartRefused(error: Exception): String =
         assistantSpaceStartRefused(error, readinessPreparation.enabled, readinessPreparation.controller, resources)
 
+    suspend fun openEmptyForStarter(wanted: () -> Boolean): SessionKey? {
+        val sendState = composerState.sendState
+        val currentNewChat = view.newChat.value
+        val startsMain = currentNewChat == null
+        val launcher = sendState.launcher.value.takeIf { active == null && currentNewChat?.space == null }
+        val effectiveTier = sendState.serviceTier.value?.takeIf {
+            persona.core.domain.models.PersonaModelPanel.START_SERVICE_TIER in hubFeatures
+        }
+        val submittedChoice = managerChoice
+        return openStarterEmptyConversation(
+            startsMain = startsMain,
+            launcher = launcher,
+            model = sendState.model.value,
+            effort = sendState.effort.value,
+            serviceTier = effectiveTier,
+            fresh = currentNewChat,
+            shownManager = managerChoice.shown,
+            snapshot = snapshot,
+            submittedChoice = submittedChoice,
+            conversations = conversationsOf,
+            startConversation = inputs.startConversation,
+            startConversationWith = inputs.startConversationWith,
+            startConversationPicked = inputs.startConversationPicked,
+            startConversationWithServiceTier = inputs.startConversationWithServiceTier,
+            onClearStarterPicks = {
+                sendState.launcher.value = null
+                sendState.model.value = null
+                sendState.effort.value = null
+                sendState.serviceTier.value = null
+                sendState.started.value = null
+            },
+            onOpenConversation = { key ->
+                view.openedMain.value = true
+                openConversation(key)
+            },
+            onFailure = { error ->
+                assistantStarterCallRefused(error, readinessPreparation.enabled, readinessPreparation.controller, resources)
+            },
+            onError = { flags.starterCallError.value = it },
+            onRefreshAsync = { scope.launch { assistantAttempt { inputs.repository.refresh() } } },
+            wanted = wanted,
+        )
+    }
+
     /** [resend]: the failed first message's Resend, in place of what the composer holds. */
     fun submit(resend: FirstMessage? = null) {
+        if (flags.starterHeld.value) return
+        flags.starterCallError.value = null
         val blocking = readinessPreparation.blocking
         val composer = composerState.composer
         val draftEditor = composerState.draftEditor
@@ -796,10 +862,22 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
         pageManagement, inputs.repository, inputs.mainConversationSender, resources, feedback, toast,
         managerChoice.shown, shownCompaction, AssistantActiveState(active), AssistantMainState(snapshot.mainSession),
     )
+    val pageFoldStore = remember(context) { SidebarFoldStore(context) }
+    val groupController = rememberSidebarConversationGroupController(
+        management = pageManagement?.takeUnless { inputs.demo },
+        repository = inputs.repository,
+        scope = conversationWriteScope,
+        resources = resources,
+        haptics = haptics,
+        feedback = feedback,
+        toast = toast,
+        onRenameFold = pageFoldStore::renameTagGroupFold,
+    )
     val conversationPreparation = rememberAssistantConversationPreparation(
         snapshot, pageManagement, inputs.demo, inputs.repository, conversationArranger, conversationArrangeUi,
         conversationWriteScope, history, view.ended.value, view.archived.value, view.query.value, { view.query.value = it },
         words, resources, feedback, toast, "${managerChoice.hubId.orEmpty()}|${managerChoice.shown}",
+        groupController = if (pageManagement != null && !inputs.demo) groupController else null,
     )
     val (faceState, onLatestItemChanged) = assistantFaceState(
         active,
@@ -847,6 +925,7 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
         mainActions = mainActions, readinessPreparation = readinessPreparation,
         currentReadinessAction = currentReadinessAction, shownCompaction = shownCompaction,
         mainConversation = mainConversation, conversationPreparation = conversationPreparation,
+        groupController = if (pageManagement != null && !inputs.demo) groupController else null,
         faceState = faceState, navigationActions = navigationActions, mainChatClear = mainChatClear,
         mutations = mutations, needsRoom = needsRoom, focusTarget = focusTarget, latestMain = latestMain,
         onLatestItemChanged = onLatestItemChanged, hubFeatures = hubFeatures,
@@ -898,7 +977,7 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
         AssistantProactiveScreen(
             onBack = { view.proactiveOpen.value = false }, onOpenConversation = openFromSchedule,
             onModelConfiguration = { purpose -> openModelConfiguration(purpose, managerChoice.shown) },
-            management = pageManagement, machines = inputs.machines,
+            management = pageManagement, machines = inputs.machines, owner = managerChoice.shown,
         )
         return
     }
@@ -960,6 +1039,9 @@ private fun AssistantDataEffects(ctx: AssistantPageContext) {
             assistantAttempt { view.assistantMachine.value = pageManagement.notes().machineId }
             assistantAttempt { followPhoneZone(pageManagement.settingsApi(), StoredTimezoneChoice(ctx.context)) }
         }
+    }
+    LaunchedEffect(ctx.active, view.newChat.value, managerChoice.shown) {
+        ctx.flags.starterCallError.value = null
     }
     LaunchedEffect(ctx.healthPage) { if (ctx.healthPage && conversationsOf != null) assistantAttempt { ctx.loadHealth() } }
     val homeSpace = ctx.homeSpace
@@ -1123,7 +1205,17 @@ private fun AssistantSidebarPane(ctx: AssistantPageContext) {
         onArchive = if (pageManagement != null && !inputs.demo) ({ ctx.requestArchive(it) }) else null,
         onDelete = if (deleteSupported) ({ history.requestDelete(it) }) else null,
         canDelete = { session -> conversationDeleteAllowed(session, deleteSupported, snapshot.mainSession, snapshot.backgroundSupervisor) },
-        onLeader = if (pageManagement != null && !inputs.demo) ({ session -> flags.leaderConfirm.value = session }) else null,
+        onPin = if (pageManagement != null && !inputs.demo && snapshot.conversationPinsSupported) ({ ctx.togglePin(it) }) else null,
+        onLeader = if (pageManagement != null && !inputs.demo) ({ session ->
+            flags.leaderConfirm.value = if (session.sessionId in snapshot.leaders) {
+                DirectionActionConfirm.End(session)
+            } else {
+                DirectionActionConfirm.Make(session)
+            }
+        }) else null,
+        onEndDirectionAndPin = if (pageManagement != null && !inputs.demo && snapshot.conversationPinsSupported) ({ session ->
+            flags.leaderConfirm.value = DirectionActionConfirm.EndAndPin(session)
+        }) else null,
         onRename = if (pageManagement != null && !inputs.demo) ({ history.renaming = it }) else null,
         onEditTags = if (pageManagement != null && !inputs.demo) ({ history.editingTags = it }) else null,
         onDiagnostics = { ctx.copyDiagnostics(it) },
@@ -1153,6 +1245,7 @@ private fun AssistantSidebarPane(ctx: AssistantPageContext) {
         onOpenAgent = { key -> ctx.scope.launch { view.drawerOpen.value = false }; inputs.navigator.navigate(ChatRoute(key.machineId, key.sessionId, ConversationKind.Agent)) },
         found = prep.foundChats, searchPartial = prep.searchPartial,
         arranger = ctx.conversationArranger, arrangeScope = ctx.conversationWriteScope, onArrange = prep.beginArrange,
+        groupController = ctx.groupController,
         spaces = ctx.spaces?.sidebar,
         onSpace = { slug -> ctx.scope.launch { view.drawerOpen.value = false }; ctx.openSpacePlace(slug) },
         onNewSpace = ctx.spacesApi?.let { { ctx.scope.launch { view.drawerOpen.value = false }; view.newSpaceOpen.value = true } },
@@ -1409,8 +1502,18 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
     }
     val roleApi = ctx.pageManagement?.takeIf { ctx.snapshot.collaborationRoles == true && !inputs.demo }
     val roles = remember(roleApi) { roleApi?.let { api -> MentionRoles { api.modelRoles().roles } } }
-    val mentions = if (ctx.mentionsHere) inputs.mentionSessions?.collectAsStateWithLifecycle()?.value
-        ?.let { starterMentionSource(it, folders, roles) } else null
+    val untitledDirection = stringResource(persona.feature.chat.R.string.chat_mention_direction_untitled)
+    val mentionSessions = if (ctx.mentionsHere) inputs.mentionSessions?.collectAsStateWithLifecycle()?.value else null
+    val mentionDirections = remember(ctx.snapshot, mentionSessions, ctx.managerChoice.shown, untitledDirection) {
+        if (mentionSessions == null) emptyList()
+        else ctx.snapshot.directionMentions(
+            liveSessions = mentionSessions,
+            current = null,
+            untitled = untitledDirection,
+            expectedManager = ctx.managerChoice.shown,
+        )
+    }
+    val mentions = mentionSessions?.let { starterMentionSource(it, folders, roles, directions = mentionDirections) }
     val homeForwards = if (active == null) persona.feature.chat.ForwardPlacements.home else emptyList()
     val homePhotoHandoffs = if (active == null) persona.feature.chat.ForwardPlacements.homePhotoHandoffs() else emptyMap()
     val assistantImageLimits = persona.core.designsystem.LocalHubImageLimits.current.forAgent(null)
@@ -1470,6 +1573,22 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
     }
     val starterQuotes = ctx.starterQuotes
     val homeSpace = ctx.homeSpace
+    val isNewChatStarter = active == null && !view.viewingMainQueue.value && !ctx.healthPage && !ctx.spacePage && !inputs.demo
+    val starterOnline = inputs.hubOnline && ctx.managers.offline == null &&
+        inputs.connection in setOf(null, persona.core.contracts.api.ConnectionState.Online)
+    val starterCanStart = isNewChatStarter && starterOnline && draftReady && !sending &&
+        firstMessage == null && blocking == null
+    val starterAction = rememberAndRenderStarterSlot(
+        activeStarter = isNewChatStarter,
+        canStart = starterCanStart,
+        assistantName = ctx.assistantName,
+        startsMain = view.newChat.value == null,
+        callError = ctx.flags.starterCallError.value,
+        onDismissError = { ctx.flags.starterCallError.value = null },
+        onHeldChanged = { ctx.flags.starterHeld.value = it },
+        openConversation = { wanted -> ctx.openEmptyForStarter(wanted) },
+    )
+    val starterHeld = ctx.flags.starterHeld.value
     LargeWindowComposer(
         uploadTarget, composer, working = false, sending = sending || !draftReady,
         canClear = false, service = assistantComposerService,
@@ -1480,7 +1599,7 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
         onNotice = { message ->
             if (ctx.feedback?.notice(message) != true) ctx.toast.show(persona.core.designsystem.FeedbackNotice(message))
         },
-        enabled = draftReady && !sending && ctx.managers.offline == null && !(active == null && firstMessage != null),
+        enabled = draftReady && !sending && !starterHeld && ctx.managers.offline == null && !(active == null && firstMessage != null),
         placeholder = ctx.managers.offline ?: if (ctx.healthPage) stringResource(R.string.assistant_health_placeholder)
         else if (ctx.spacePage) stringResource(
             R.string.assistant_spaces_ask_placeholder,
@@ -1505,7 +1624,7 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
                 onNotice = { message ->
                     if (ctx.feedback?.notice(message) != true) ctx.toast.show(persona.core.designsystem.FeedbackNotice(message))
                 },
-                enabled = !sending,
+                enabled = !sending && !starterHeld,
                 pageServiceTier = starterServiceTier,
                 onPageServiceTier = { tier ->
                     if (tier != starterServiceTier) starterStarted = null
@@ -1520,6 +1639,7 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
             }
             if (starterQuotes.isNotEmpty()) StarterQuoteCards(ctx.starterMentions)
         }) else null,
+        trailingAction = starterAction,
     )
 }
 
@@ -1559,6 +1679,7 @@ private fun AssistantMainBodyContent(
                             (if (ctx.onMain && ctx.mainActions.newMain) ({ ctx.mainConversation.newMainOpen = true }) else null),
                         persona.feature.chat.LocalMainChatClear provides (if (ctx.onMain && ctx.mainActions.clear) ctx.mainChatClear else null),
                         persona.feature.chat.LocalMainChatGuidance provides ctx.readinessPreparation.guidance,
+                        persona.feature.chat.LocalMainChatBlocked provides (ctx.readinessPreparation.blocking != null),
                         persona.feature.chat.LocalComposerFocusAsk provides ctx.focusAsk,
                         persona.feature.chat.LocalAssistantChatPlaceholder provides chatPlaceholder,
                     ) {
@@ -1623,7 +1744,7 @@ private fun AssistantMainBodyContent(
         val readinessPrep = ctx.readinessPreparation
         val composer = ctx.composerState.composer
         NewChatPage(
-            enabled = !sending && ctx.composerState.draftReady && composer.ready,
+            enabled = !sending && !ctx.flags.starterHeld.value && ctx.composerState.draftReady && composer.ready,
             machines = inputs.machines, usageHistory = ctx.usageApi,
             onOpenUsage = { inputs.navigator.navigate(UsageCalendarRoute) },
             phoneToolsAvailable = inputs.phoneToolsAvailable, contentPadding = padding, demo = inputs.demo,
@@ -1654,6 +1775,12 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
             pageManagement?.let { api -> assistantAttempt { api.config() }.onSuccess { view.menuConfig.value = it } }
         }
     }
+    LaunchedEffect(ctx.active, inputs.agentShares) {
+        flags.sharing.value = null
+    }
+    LaunchedEffect(ctx.active, pageManagement) {
+        flags.projectSession.value = null
+    }
     val openConnectionDetails = persona.core.designsystem.rememberConnectionDetails(
         inputs.connection ?: persona.core.contracts.api.ConnectionState.Online,
         { inputs.navigator.navigate(persona.core.navigation.ConnectionSettingsRoute) },
@@ -1664,6 +1791,33 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
         val canDeleteActive = shown != null && conversationDeleteAllowed(
             shown, deleteSupported, ctx.snapshot.mainSession, ctx.snapshot.backgroundSupervisor,
         )
+        val projectSupported = pageManagement != null && !inputs.demo
+        val canProjectActive = conversationProjectAllowed(
+            shown, projectSupported, ctx.snapshot.mainSession, ctx.snapshot.backgroundSupervisor,
+        )
+        val shareProvider = inputs.agentShares
+        val shareFailure = stringResource(persona.feature.chat.R.string.chat_agent_share_authority)
+        val shareManager = shown?.manager?.takeIf(String::isNotBlank)
+            ?: ctx.snapshot.managerId.takeIf(String::isNotBlank)
+            ?: ctx.managerChoice.shown.takeIf(String::isNotBlank)
+            ?: ctx.managerChoice.defaultId.takeIf(String::isNotBlank)
+        val activeKey = ctx.active
+        val shareEnabled = inputs.hubOnline && inputs.connection in setOf(null, persona.core.contracts.api.ConnectionState.Online)
+        val onShare: (() -> Unit)? = if (activeKey != null && !inputs.demo && shareProvider != null && shareManager != null) {
+            {
+                try {
+                    flags.sharing.value = shareProvider.forSession(
+                        activeKey,
+                        shareManager,
+                        persona.core.contracts.api.ShareTargetKind.Assistant,
+                    )
+                } catch (_: Exception) {
+                    ctx.say(shareFailure)
+                }
+            }
+        } else {
+            null
+        }
         AssistantTitleMenu(
             ctx.assistantName, inputs.hubGroup, ctx.active, ctx.onMain, ctx.snapshot,
             view.assistantMachine.value, inputs.machines, view.menuConfig.value,
@@ -1682,9 +1836,70 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
             onConnectionDetails = openConnectionDetails,
             canDelete = canDeleteActive,
             onDelete = if (deleteSupported) ctx.history::requestDelete else null,
+            canProject = canProjectActive,
+            onProject = if (canProjectActive && activeKey != null) ({ flags.projectSession.value = activeKey }) else null,
             showSessionInfo = headerActions.inMore(HeaderAction.Overview),
+            onShare = onShare,
+            shareEnabled = shareEnabled,
+            onDeveloper = { flags.developerMenu.value = true },
             extraActions = listOf(HeaderAction.NewChat, HeaderAction.Topics).filter(headerActions::inMore).map(headerActions.actions::getValue),
         )
+    }
+    if (flags.developerMenu.value) {
+        AssistantDeveloperMenu(
+            active = ctx.active,
+            onMain = ctx.onMain,
+            snapshot = ctx.snapshot,
+            assistantMachine = view.assistantMachine.value,
+            machines = inputs.machines,
+            menuConfig = view.menuConfig.value,
+            mainActions = ctx.mainActions,
+            mainConversation = ctx.mainConversation,
+            copy = ctx.copy,
+            showSessionInfo = headerActions.inMore(HeaderAction.Overview),
+            onDismiss = { flags.developerMenu.value = false },
+            onInfo = { view.info.value = it },
+            onCopyId = { ctx.copyId(it) },
+            onCopyDiagnostics = { ctx.copyDiagnostics(it) },
+            onCompact = { ctx.compactConversation() },
+        )
+    }
+    flags.sharing.value?.let { api ->
+        ctx.active?.let { key ->
+            val words = conversationWords()
+            val mainTitle = ctx.assistantName.trim().ifEmpty { stringResource(R.string.assistant_main_chat) }
+            val titleText = assistantShareTitle(
+                active = key,
+                onMain = ctx.onMain,
+                snapshot = ctx.snapshot,
+                words = words,
+                mainTitle = mainTitle,
+            )
+            val machineName = inputs.machines.firstOrNull { it.id == key.machineId }?.displayName.orEmpty()
+            persona.feature.chat.AgentShareSheet(
+                session = key,
+                api = api,
+                onDismiss = { flags.sharing.value = null },
+                title = titleText,
+                computerName = machineName,
+            )
+        }
+    }
+    flags.projectSession.value?.let { targetSession ->
+        if (pageManagement != null) {
+            val knowledgeRepo = inputs.knowledge?.current?.collectAsStateWithLifecycle()?.value
+            ConversationProjectDialog(
+                session = targetSession,
+                management = pageManagement,
+                knowledge = knowledgeRepo,
+                managerId = ctx.managerChoice.shown,
+                onDismiss = { flags.projectSession.value = null },
+                onSaved = { _, notice ->
+                    flags.projectSession.value = null
+                    ctx.say(notice)
+                },
+            )
+        }
     }
     AssistantPageDialogs(
         mainConversation = ctx.mainConversation,
@@ -1709,10 +1924,16 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
             }
         },
         leaderConfirm = flags.leaderConfirm.value,
-        leaders = ctx.snapshot.leaders.toSet(),
+        directionNames = ctx.snapshot.directionNames,
         words = ctx.words,
         onLeaderDismiss = { flags.leaderConfirm.value = null },
-        onSetLeader = { ctx.setLeader(it); flags.leaderConfirm.value = null },
+        onDirectionAction = { action ->
+            flags.leaderConfirm.value = null
+            when (action) {
+                is DirectionActionConfirm.Make, is DirectionActionConfirm.End -> ctx.setLeader(action.session)
+                is DirectionActionConfirm.EndAndPin -> ctx.endDirectionAndPin(action.session)
+            }
+        },
         readinessHelp = flags.readinessHelp.value,
         readinessMachine = ctx.readinessPreparation.readiness?.machine?.name,
         onReadinessDismiss = { flags.readinessHelp.value = null },
@@ -1812,11 +2033,11 @@ private fun AssistantPageDialogs(
     onOpenMain: () -> Unit,
     onRefresh: () -> Unit,
     onEndFailure: () -> Unit,
-    leaderConfirm: Session?,
-    leaders: Set<String>,
+    leaderConfirm: DirectionActionConfirm?,
+    directionNames: Map<String, String>,
     words: ConversationWords,
     onLeaderDismiss: () -> Unit,
-    onSetLeader: (Session) -> Unit,
+    onDirectionAction: (DirectionActionConfirm) -> Unit,
     readinessHelp: persona.core.designsystem.ReadinessHelp?,
     readinessMachine: String?,
     onReadinessDismiss: () -> Unit,
@@ -1869,18 +2090,14 @@ private fun AssistantPageDialogs(
                 }
             }, dismiss = stringResource(R.string.assistant_cancel) to { if (!endingBusy) onEndingDismiss() })
     }
-    leaderConfirm?.let { session ->
-        val leader = session.sessionId in leaders
-        val title = session.conversationTitle(words)
-        JDialog(onDismiss = onLeaderDismiss,
-            title = stringResource(if (leader) R.string.assistant_end_leader_title else R.string.assistant_make_leader_title),
-            text = if (leader) stringResource(R.string.assistant_end_leader_text, title)
-                   else stringResource(R.string.assistant_make_leader_text),
-            confirm = stringResource(if (leader) R.string.assistant_end_leader else R.string.assistant_make_leader) to {
-                // setLeader owns the hub call, the refresh and the failure notice.
-                onSetLeader(session)
-            }, dismiss = stringResource(R.string.assistant_cancel) to onLeaderDismiss)
-    }
+    DirectionActionConfirmDialog(
+        pending = leaderConfirm,
+        directionNames = directionNames,
+        words = words,
+        busy = false,
+        onDismiss = onLeaderDismiss,
+        onConfirm = onDirectionAction,
+    )
     readinessHelp?.let { help ->
         ReadinessHelpDialog(help, readinessMachine, onDismiss = onReadinessDismiss, onAction = onReadinessAction)
     }
@@ -2066,8 +2283,12 @@ internal fun AssistantDrawer(
     onDelete: ((Session) -> Unit)? = null,
     /** Eligibility guard applied per row before offering [onDelete]. */
     canDelete: (Session) -> Boolean = { true },
-    /** Makes a chat a leader (常驻) or ends it, on the hub (#4331); null: the menu offers neither. */
+    /** Pins or unpins an ordinary conversation immediately when the hub supports conversation pins (#31269); null hides it. */
+    onPin: ((Session) -> Unit)? = null,
+    /** Makes a chat a direction or ends its direction role (#4331); null: the menu offers neither. */
     onLeader: ((Session) -> Unit)? = null,
+    /** Atomically ends a current direction and keeps the chat pinned (#31269); null hides conversion. */
+    onEndDirectionAndPin: ((Session) -> Unit)? = null,
     /** Rename… on a chat's menu (not the main one's); null: no Rename. */
     onRename: ((Session) -> Unit)? = null,
     /** Edit tags… on main, ordinary and archived chats; null in demos and on the built-in supervisor. */
@@ -2130,7 +2351,10 @@ internal fun AssistantDrawer(
     overviewCount: Int = 0,
     overviewDot: Boolean = false,
     tasksSplit: SidebarTasksSplit? = null,
+    onHomeTerminal: (() -> Unit)? = null,
     pendingRequests: List<persona.core.contracts.Interaction> = emptyList(),
+    groupController: SidebarConversationGroupController? = null,
+    groupActions: SidebarGroupActions? = null,
 ) {
     // iOS UnifiedSidebar.atRoot (UnifiedSidebar.swift:39–41): a place root shades its row, not a conversation.
     val shadeConversations = shadedPlace == null || shadedPlace == AssistantSidebarShade.Conversation
@@ -2141,6 +2365,17 @@ internal fun AssistantDrawer(
     val foldContext = androidx.compose.ui.platform.LocalContext.current
     val foldStore = remember { SidebarFoldStore(foldContext) }
     var recentFolded by remember { mutableStateOf(foldStore.recentFolded) }
+    var directionsFolded by remember { mutableStateOf(foldStore.directionsFolded) }
+    var directionsOverflowExpanded by rememberSaveable { mutableStateOf(false) }
+    val styleStore = LocalAppStyleStore.current
+    val directionsMaxVisible = if (styleStore != null) {
+        styleStore.directionsMaxVisible.collectAsStateWithLifecycle().value
+    } else DIRECTIONS_MAX_VISIBLE_DEFAULT
+    LaunchedEffect(directionsMaxVisible, groups.directions.size) {
+        if (directionsOverflowExpanded && (directionsMaxVisible <= 0 || groups.directions.size <= directionsMaxVisible)) {
+            directionsOverflowExpanded = false
+        }
+    }
     // The drawer's head and main-conversation row read the same name as the page's top bar and the switcher (#6401):
     // the current manager's name, with the persona pack's name only as the no-roster fallback.
     val drawerRoster = LocalManagerRoster.current
@@ -2153,6 +2388,15 @@ internal fun AssistantDrawer(
     val narrowDrawer = merged == null && !fullWindowSearch
     val holdsActiveRecent = shadeConversations && active != null && groups.recent.any { it.key == active }
     val narrowRecentFold = rememberNarrowChatsFoldState(recentFolded, { recentFolded = it; foldStore.setRecentFolded(it) }, holdsActiveRecent, forceOpen = false)
+    val activeDirection = remember(groups, active, shadedPlace, merged, shadeConversations) {
+        activeDirectionId(groups, active, shadedPlace, merged != null, shadeConversations)
+    }
+    val directionsFold = rememberDirectionsFoldState(
+        directionsFolded = directionsFolded,
+        onDirectionsFoldedChange = { directionsFolded = it; foldStore.setDirectionsFolded(it) },
+        heldDirectionId = activeDirection,
+        forceOpen = false,
+    )
     // Wide / Merged keeps holdsCurrent; narrow drawer uses edge-triggered narrowRecentFold (use-folded.ts).
     val holdsCurrent = (merged == null || shadeConversations) && active != null && groups.recent.any { it.key == active }
     val recentOpen = if (narrowDrawer) narrowRecentFold.open else (!recentFolded || holdsCurrent)
@@ -2173,8 +2417,71 @@ internal fun AssistantDrawer(
     val conversationDrag = arranger?.let { controller ->
         rememberConversationDrag(listState, controller) { groups.others.map { it.sessionId } }
     }
+    val tagGroupsFoldState = rememberTagGroupsFoldState(foldStore)
+    val resolvedGroupActions = groupActions ?: groupController?.let { controller ->
+        SidebarGroupActions(
+            pending = controller.busy,
+            onMoveChat = controller::moveChatToGroup,
+            onRename = { from, to ->
+                controller.renameGroup(from, to) { confirmedFrom, confirmedTo ->
+                    tagGroupsFoldState.onRenamed(confirmedFrom, confirmedTo)
+                }
+            },
+            onRecolor = controller::recolorGroup,
+            onMove = controller::moveGroup,
+            onUngroup = controller::ungroup,
+        )
+    }
+    val canEditGroups = groups.conversationGroupsEditable && resolvedGroupActions != null
+    var groupMenu by remember { mutableStateOf<persona.core.contracts.api.ConversationGroup?>(null) }
+    var groupEditor by remember { mutableStateOf<ConversationGroupEditorTarget?>(null) }
+    var moveToGroupChat by remember { mutableStateOf<Session?>(null) }
+    val groupDefinitions = groups.groupDefinitions
+    val arrangedForDrag = remember(arranging, groups.others, arrangeUi.drag?.order, arrangeUi.order) {
+        if (arranging) orderConversations(groups.others, arrangeUi.drag?.order ?: arrangeUi.order) else emptyList()
+    }
+    val groupedArrange = arranging && canEditGroups && groupDefinitions.isNotEmpty()
+    val partitionedArrange = remember(groupedArrange, arrangedForDrag, groupDefinitions) {
+        if (groupedArrange) persona.core.domain.partitionConversationsByGroup(arrangedForDrag, groupDefinitions, Session::tags)
+        else null
+    }
+    SideEffect {
+        val drag = conversationDrag ?: return@SideEffect
+        if (groupedArrange && partitionedArrange != null) {
+            val sessionById = arrangedForDrag.associateBy { it.sessionId }
+            val groupById = buildMap {
+                partitionedArrange.sections.forEach { sec ->
+                    sec.items.forEach { put(it.sessionId, sec.group.tag) }
+                }
+                partitionedArrange.ungrouped.forEach { put(it.sessionId, "") }
+            }
+            val dropTargets = buildMap {
+                partitionedArrange.sections.forEach { sec ->
+                    put("arrange-group-head:${sec.group.tag}", sec.group.tag)
+                    put("arrange-group-empty:${sec.group.tag}", sec.group.tag)
+                    sec.items.forEach { put("arrange:${it.sessionId}", sec.group.tag) }
+                }
+                put("arrange-ungrouped-head", "")
+                partitionedArrange.ungrouped.forEach { put("arrange:${it.sessionId}", "") }
+            }
+            drag.groupDropTargets = { dropTargets }
+            drag.currentGroupOf = { id -> groupById[id].orEmpty() }
+            drag.onDropIntoGroup = { sessionId, targetGroup ->
+                val droppedSession = sessionById[sessionId]
+                if (droppedSession != null && droppedSession.sessionId != groups.background) {
+                    resolvedGroupActions?.onMoveChat?.invoke(droppedSession, targetGroup, null)
+                }
+            }
+        } else {
+            drag.groupDropTargets = { emptyMap() }
+            drag.currentGroupOf = { "" }
+            drag.onDropIntoGroup = null
+        }
+    }
     val holdsActiveChat = shadeConversations && active != null && active != groups.main?.key && (
         groups.directions.any { it.key == active } ||
+            groups.pinned.any { it.key == active } ||
+            groups.sidebarGroups.any { section -> section.items.any { it.key == active } } ||
             groups.recent.any { it.key == active } ||
             groups.others.any { it.key == active }
         )
@@ -2212,10 +2519,12 @@ internal fun AssistantDrawer(
             onFullSearch = onFullSearch, onFoldColumn = onFoldColumn?.let(haptics::tapped),
             showMainShortcut = !groups.conversationTreeEnabled,
         )
+        val pinnedKeys = groups.pinnedKeys
         val mainRow: @Composable () -> Unit = {
             DirectionLeadRows(groups.secretary, stringResource(R.string.assistant_main_chat),
                 GroupPosition.Single, onOpenTodo, onOpenAgent, shadedPlace,
-                compact = narrowDrawer, mode = SidebarTreeMode.Main, onOpenConversation = onOpen) { _, disclosure ->
+                compact = narrowDrawer, mode = SidebarTreeMode.Main, onOpenConversation = onOpen,
+                hiddenFiledKeys = pinnedKeys) { _, disclosure ->
                 MainConversationRow(groups.main,
                     selected = mainSelected,
                     hasMain = hasMain,
@@ -2235,14 +2544,19 @@ internal fun AssistantDrawer(
             val recentKeys = groups.recent.mapTo(HashSet()) { it.key }
             groups.others.filterNot { it.key in recentKeys }
         } else groups.others
-        val recentHasDisclosure = groups.recent.any { groups.conversationHome(it).hasSidebarChildren() }
-        val othersHaveDisclosure = allChats.any { groups.conversationHome(it).hasSidebarChildren() }
-        val unpinnedRow: @Composable (Session, GroupPosition, Boolean) -> Unit = { session, groupPosition, reserveSlot ->
+        val pinnedHasDisclosure = groups.pinned.any { groups.conversationHome(it).hasSidebarChildren(hiddenFiledKeys = pinnedKeys) }
+        val recentHasDisclosure = groups.recent.any { groups.conversationHome(it).hasSidebarChildren(hiddenFiledKeys = pinnedKeys) }
+        val othersHaveDisclosure = allChats.any { groups.conversationHome(it).hasSidebarChildren(hiddenFiledKeys = pinnedKeys) }
+        val ordinaryRow: @Composable (Session, GroupPosition, Boolean, Boolean) -> Unit = { session, groupPosition, reserveSlot, isPinned ->
             val node = groups.conversationHome(session)
             DirectionLeadRows(node, session.conversationTitle(conversationWords()), groupPosition,
                 onOpenTodo, onOpenAgent, shadedPlace, compact = narrowDrawer,
-                mode = SidebarTreeMode.Conversation, onOpenConversation = onOpen) { position, disclosure ->
+                mode = SidebarTreeMode.Conversation, onOpenConversation = onOpen,
+                hiddenFiledKeys = pinnedKeys) { position, disclosure ->
                 val builtIn = session.sessionId == groups.background
+                val currentGroup = if (canEditGroups && !builtIn && !session.archived) {
+                    persona.core.domain.conversationGroupOf(session.tags, groupDefinitions)
+                } else null
                 ConversationRow(session, selected = shadeConversations && session.key == active,
                     position = position,
                     onOpen = { onOpen(session.key) }, onEnd = onEnd?.takeUnless { builtIn }?.let { action -> { action(session) } },
@@ -2251,8 +2565,15 @@ internal fun AssistantDrawer(
                     onRename = onRename?.takeUnless { builtIn }?.let { action -> { action(session) } },
                     onEditTags = onEditTags?.takeUnless { builtIn }?.let { action -> { action(session) } },
                     onDiagnostics = onDiagnostics?.let { action -> { action(session) } },
+                    pinned = isPinned,
+                    onPin = onPin?.takeIf { !builtIn && groups.conversationPinsSupported }?.let { action -> { action(session) } },
                     onLeader = onLeader?.takeUnless { builtIn }?.let { action -> { action(session) } },
                     onArrange = onArrange,
+                    onNewGroup = if (canEditGroups && !builtIn && !session.archived) ({ groupEditor = ConversationGroupEditorTarget.New(session) }) else null,
+                    onMoveToGroup = if (canEditGroups && !builtIn && !session.archived && groupDefinitions.isNotEmpty()) ({ moveToGroupChat = session }) else null,
+                    onRemoveFromGroup = if (canEditGroups && !builtIn && !session.archived && currentGroup != null) ({
+                        resolvedGroupActions?.onMoveChat?.invoke(session, "", null)
+                    }) else null,
                     named = if (builtIn) stringResource(R.string.assistant_background_supervisor) else null,
                     origin = if (builtIn) AssistantConversationOrigin.Task.id else session.origin,
                     compact = narrowDrawer, disclosure = disclosure,
@@ -2268,6 +2589,7 @@ internal fun AssistantDrawer(
             settingsDot = narrowDrawer && (settingsDot || settingsBadge != null),
             onOverview = onOverview, overviewCount = overviewCount, overviewDot = overviewDot,
             tasksSplit = tasksSplit,
+            onHomeTerminal = onHomeTerminal,
         )
         val chatRows: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
             // Regular window: the field lives in full-window search; any stale query typed before unfolding remains clearable.
@@ -2309,51 +2631,130 @@ internal fun AssistantDrawer(
                         }
                     }
                 }
-                if (groups.directions.isNotEmpty()) item(key = "arrange-directions-header") {
-                    if (narrowDrawer) NarrowSidebarSubHeading(stringResource(R.string.assistant_directions))
-                    else JSectionHeader(stringResource(R.string.assistant_directions), count = groups.directions.size)
-                }
-                itemsIndexed(groups.directions, key = { _, session -> "arrange-direction-" + session.key.path }) { index, session ->
-                    val external = groups.externalDirections[session.sessionId]
-                    val target = external?.target
-                    val open: (() -> Unit)? = when {
-                        external == null -> {{ controller.done(); onOpen(session.key) }}
-                        target != null && onOpenAgent != null -> {{ controller.done(); onOpenAgent(target) }}
-                        else -> null
+                directionSidebarSection(
+                    groups = groups, narrowDrawer = narrowDrawer, active = active, shadedPlace = shadedPlace,
+                    merged = merged != null, shadeConversations = shadeConversations, resources = resources,
+                    keyPrefix = "arrange-direction-", headerKey = "arrange-directions-header", headingTestTag = null,
+                    onOpen = { controller.done(); onOpen(it) },
+                    onOpenAgent = onOpenAgent?.let { open -> { key -> controller.done(); open(key) } },
+                    onOpenTodo = onOpenTodo, onEnd = onEnd, onCopy = onCopy, onArchive = onArchive,
+                    onDelete = onDelete, canDelete = canDelete, onRename = onRename, onDiagnostics = onDiagnostics,
+                    onLeader = onLeader, onEndDirectionAndPin = onEndDirectionAndPin,
+                )
+                pinnedSidebarSection(
+                    pinned = groups.pinned, narrowDrawer = narrowDrawer, keyPrefix = "arrange-pinned-",
+                    headerKey = "arrange-pinned-header", headingTestTag = null,
+                    row = { session, pos -> ordinaryRow(session, pos, pinnedHasDisclosure, true) },
+                )
+                val arranged = arrangedForDrag
+                if (groupedArrange && partitionedArrange != null) {
+                    partitionedArrange.sections.forEach { section ->
+                        val group = section.group
+                        item(key = "arrange-group-head:${group.tag}") {
+                            SidebarConversationGroupCapsuleRow(
+                                group = group,
+                                count = section.items.size,
+                                folded = false,
+                                tally = null,
+                                editable = false,
+                                narrowDrawer = narrowDrawer,
+                                highlighted = drag.hoveredGroupTarget == group.tag,
+                                onToggle = {},
+                                onLongPress = null,
+                                onEdit = null,
+                            )
+                        }
+                        if (section.items.isEmpty()) {
+                            item(key = "arrange-group-empty:${group.tag}") {
+                                SidebarConversationGroupEmptyRow(
+                                    group = group,
+                                    narrowDrawer = narrowDrawer,
+                                    highlighted = drag.hoveredGroupTarget == group.tag,
+                                )
+                            }
+                        } else {
+                            itemsIndexed(section.items, key = { _, session -> "arrange:" + session.sessionId }) { index, session ->
+                                val barColor = PersonaTheme.palette.hue(conversationGroupHue(group.color)).dot
+                                Box(
+                                    Modifier.fillMaxWidth().conversationGroupSideBar(
+                                        barColor = barColor,
+                                        narrowDrawer = narrowDrawer,
+                                        isFirst = index == 0,
+                                        isLast = index == section.items.lastIndex,
+                                    ),
+                                ) {
+                                    ArrangeConversationItem(session, GroupPosition.of(index, section.items.size), drag,
+                                        canMoveUp = index > 0,
+                                        canMoveDown = index < section.items.lastIndex,
+                                        onMoveUp = {
+                                            if (index > 0) {
+                                                writesScope.launch {
+                                                    controller.moveToNeighbor(session.sessionId, section.items[index - 1].sessionId, activityIds)
+                                                }
+                                            }
+                                        },
+                                        onMoveDown = {
+                                            if (index < section.items.lastIndex) {
+                                                writesScope.launch {
+                                                    controller.moveToNeighbor(session.sessionId, section.items[index + 1].sessionId, activityIds)
+                                                }
+                                            }
+                                        },
+                                        named = if (session.sessionId == groups.background) stringResource(R.string.assistant_background_supervisor) else null)
+                                }
+                            }
+                        }
                     }
-                    DirectionLeadRows(groups.tree?.direction(session.sessionId)?.takeUnless { it.secretary },
-                        groups.names[session.sessionId] ?: session.conversationTitle(conversationWords()),
-                        GroupPosition.of(index, groups.directions.size), onOpenTodo, onOpenAgent, shadedPlace.takeIf { merged == null },
-                        compact = narrowDrawer) { position, disclosure ->
-                        ConversationRow(session, selected = when {
-                            external == null -> shadeConversations && session.key == active
-                            target == null || merged != null -> false
-                            shadedPlace != null -> shadedPlace == AssistantSidebarShade.agent(target)
-                            else -> shadeConversations && target == active
-                        },
-                            position = position,
-                            onOpen = open, onEnd = onEnd?.let { action -> { action(session) } },
-                            onCopy = { onCopy(session) }, onArchive = onArchive?.let { action -> { action(session) } },
-                            onDelete = onDelete?.takeIf { canDelete(session) }?.let { action -> { action(session) } },
-                            onRename = onRename?.let { action -> { action(session) } },
-                            onDiagnostics = onDiagnostics?.let { action -> { action(session) } },
-                            leader = true, onLeader = onLeader?.let { action -> { action(session) } },
-                            counts = leaderCountsLabel(groups.counts[session.sessionId], resources),
-                            working = groups.counts[session.sessionId]?.running == true,
-                            named = groups.names[session.sessionId], disclosure = disclosure,
-                            menuEnabled = external == null, showState = external == null,
-                            compact = narrowDrawer, reserveLeadingSlot = narrowDrawer)
+                    if (partitionedArrange.ungrouped.isNotEmpty() || drag.dragging != null) {
+                        item(key = "arrange-ungrouped-head") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (drag.hoveredGroupTarget == "") {
+                                            Modifier
+                                                .clip(PersonaTheme.shapes.controlShape)
+                                                .border(Tokens.Space.xxs, PersonaTheme.palette.accent, PersonaTheme.shapes.controlShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .testTag("arrange-ungrouped-drop-target"),
+                            ) {
+                                JSectionHeader(stringResource(R.string.assistant_recent))
+                            }
+                        }
+                    }
+                    itemsIndexed(partitionedArrange.ungrouped, key = { _, session -> "arrange:" + session.sessionId }) { index, session ->
+                        ArrangeConversationItem(session, GroupPosition.of(index, partitionedArrange.ungrouped.size), drag,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < partitionedArrange.ungrouped.lastIndex,
+                            onMoveUp = {
+                                if (index > 0) {
+                                    writesScope.launch {
+                                        controller.moveToNeighbor(session.sessionId, partitionedArrange.ungrouped[index - 1].sessionId, activityIds)
+                                    }
+                                }
+                            },
+                            onMoveDown = {
+                                if (index < partitionedArrange.ungrouped.lastIndex) {
+                                    writesScope.launch {
+                                        controller.moveToNeighbor(session.sessionId, partitionedArrange.ungrouped[index + 1].sessionId, activityIds)
+                                    }
+                                }
+                            },
+                            named = if (session.sessionId == groups.background) stringResource(R.string.assistant_background_supervisor) else null)
+                    }
+                } else {
+                    itemsIndexed(arranged, key = { _, session -> "arrange:" + session.sessionId }) { index, session ->
+                        ArrangeConversationItem(session, GroupPosition.of(index, arranged.size), drag,
+                            canMoveUp = index > 0, canMoveDown = index < arranged.lastIndex,
+                            onMoveUp = { writesScope.launch { controller.moveUp(session.sessionId, activityIds) } },
+                            onMoveDown = { writesScope.launch { controller.moveDown(session.sessionId, activityIds) } },
+                            named = if (session.sessionId == groups.background) stringResource(R.string.assistant_background_supervisor) else null)
                     }
                 }
-                val arranged = orderConversations(groups.others, arrangeUi.drag?.order ?: arrangeUi.order)
-                itemsIndexed(arranged, key = { _, session -> "arrange:" + session.sessionId }) { index, session ->
-                    ArrangeConversationItem(session, GroupPosition.of(index, arranged.size), drag,
-                        canMoveUp = index > 0, canMoveDown = index < arranged.lastIndex,
-                        onMoveUp = { writesScope.launch { controller.moveUp(session.sessionId, activityIds) } },
-                        onMoveDown = { writesScope.launch { controller.moveDown(session.sessionId, activityIds) } },
-                        named = if (session.sessionId == groups.background) stringResource(R.string.assistant_background_supervisor) else null)
-                }
-                if (groups.directions.isEmpty() && arranged.isEmpty() && groups.main == null) item {
+                if (groups.directions.isEmpty() && groups.pinned.isEmpty() && arranged.isEmpty() && groups.main == null) item {
                     JEmptyState(stringResource(R.string.assistant_empty_title), stringResource(R.string.assistant_empty_detail))
                 }
             } else if (found != null) {
@@ -2373,6 +2774,9 @@ internal fun AssistantDrawer(
                         target != null && onOpenAgent != null -> {{ onOpenAgent(target) }}
                         else -> null
                     }
+                    val isLeader = !row.session.archived && row.session.sessionId in groups.leaderIds
+                    val isPinned = !row.session.archived && !isLeader && row.session.sessionId in groups.pinnedIds
+                    val isBuiltIn = row.session.sessionId == groups.background
                     ConversationRow(row.session, selected = when {
                         external == null -> shadeConversations && row.session.key == active
                         target == null || merged != null -> false
@@ -2384,14 +2788,20 @@ internal fun AssistantDrawer(
                         onEnd = onEnd?.let { action -> { action(row.session) } },
                         onCopy = { onCopy(row.session) },
                         onArchive = onArchive?.let { action -> { action(row.session) } },
-                        onDelete = onDelete?.takeIf { row.session.sessionId != groups.background && canDelete(row.session) }
+                        onDelete = onDelete?.takeIf { !isBuiltIn && canDelete(row.session) }
                             ?.let { action -> { action(row.session) } },
                         onRename = onRename?.let { action -> { action(row.session) } },
-                        onEditTags = if (row.session.sessionId == groups.background) null
+                        onEditTags = if (isBuiltIn) null
                             else onEditTags?.let { action -> { action(row.session) } },
                         onDiagnostics = onDiagnostics?.let { action -> { action(row.session) } },
-                        leader = !row.session.archived && row.session.sessionId in groups.leaderIds,
-                        onLeader = onLeader?.let { action -> { action(row.session) } },
+                        pinned = isPinned,
+                        onPin = onPin?.takeIf { !row.session.archived && !isLeader && !isBuiltIn && external == null && groups.conversationPinsSupported }
+                            ?.let { action -> { action(row.session) } },
+                        leader = isLeader,
+                        onLeader = onLeader?.takeIf { !row.session.archived && !isBuiltIn && external == null }
+                            ?.let { action -> { action(row.session) } },
+                        onEndDirectionAndPin = onEndDirectionAndPin?.takeIf { isLeader && external == null && groups.conversationPinsSupported }
+                            ?.let { action -> { action(row.session) } },
                         onArrange = onArrange,
                         menuEnabled = external == null,
                         showState = external == null,
@@ -2405,45 +2815,39 @@ internal fun AssistantDrawer(
             if (narrowDrawer && !groups.conversationTreeEnabled && activeTag != null && groups.main != null) {
                 item(key = "tag-filtered-main") { mainRow() }
             }
-            // The leader conversations, "常驻" (#4331), under their names, each saying what it has open. Whether a chat
-            // is one is the hub's answer for every device: the row's menu makes it one or ends that.
-            if (groups.directions.isNotEmpty()) item(key = "directions-header") {
-                if (narrowDrawer) NarrowSidebarSubHeading(stringResource(R.string.assistant_directions), Modifier.testTag("sidebar-directions-heading"))
-                else JSectionHeader(stringResource(R.string.assistant_directions), count = groups.directions.size)
-            }
-            itemsIndexed(groups.directions, key = { _, session -> "direction-" + session.key.path }) { index, session ->
-                val external = groups.externalDirections[session.sessionId]
-                val target = external?.target
-                val open: (() -> Unit)? = when {
-                    external == null -> {{ onOpen(session.key) }}
-                    target != null && onOpenAgent != null -> {{ onOpenAgent(target) }}
-                    else -> null
-                }
-                val selected = when {
-                    external == null -> shadeConversations && session.key == active
-                    target == null || merged != null -> false
-                    shadedPlace != null -> shadedPlace == AssistantSidebarShade.agent(target)
-                    else -> shadeConversations && target == active
-                }
-                // With the hub's direction tree a lead folds open to its to-dos and their Agents (#4352, DirectionRows.kt).
-                DirectionLeadRows(groups.tree?.direction(session.sessionId)?.takeUnless { it.secretary },
-                    groups.names[session.sessionId] ?: session.conversationTitle(conversationWords()),
-                    GroupPosition.of(index, groups.directions.size), onOpenTodo, onOpenAgent, shadedPlace.takeIf { merged == null },
-                    compact = narrowDrawer) { position, disclosure ->
-                    ConversationRow(session, selected = selected,
-                        position = position,
-                        onOpen = open, onEnd = onEnd?.let { action -> { action(session) } },
-                        onCopy = { onCopy(session) }, onArchive = onArchive?.let { action -> { action(session) } },
-                        onDelete = onDelete?.takeIf { canDelete(session) }?.let { action -> { action(session) } },
-                        onRename = onRename?.let { action -> { action(session) } },
-                        onDiagnostics = onDiagnostics?.let { action -> { action(session) } },
-                        leader = true, onLeader = onLeader?.let { action -> { action(session) } },
-                        counts = leaderCountsLabel(groups.counts[session.sessionId], resources),
-                        working = groups.counts[session.sessionId]?.running == true,
-                        named = groups.names[session.sessionId], disclosure = disclosure,
-                        menuEnabled = external == null, showState = external == null,
-                        compact = narrowDrawer, reserveLeadingSlot = narrowDrawer)
-                }
+            // The leader conversations ("Directions", #4331), under their names, each saying what it has open.
+            directionSidebarSection(
+                groups = groups, narrowDrawer = narrowDrawer, active = active, shadedPlace = shadedPlace,
+                merged = merged != null, shadeConversations = shadeConversations, resources = resources,
+                keyPrefix = "direction-", headerKey = "directions-header", headingTestTag = "sidebar-directions-heading",
+                sectionOpen = directionsFold.open, onToggleSection = directionsFold.toggle,
+                maxVisible = directionsMaxVisible, overflowExpanded = directionsOverflowExpanded,
+                onToggleOverflow = { directionsOverflowExpanded = !directionsOverflowExpanded },
+                activeDirectionId = activeDirection,
+                onOpen = onOpen, onOpenAgent = onOpenAgent, onOpenTodo = onOpenTodo, onEnd = onEnd, onCopy = onCopy,
+                onArchive = onArchive, onDelete = onDelete, canDelete = canDelete, onRename = onRename,
+                onDiagnostics = onDiagnostics, onLeader = onLeader, onEndDirectionAndPin = onEndDirectionAndPin,
+            )
+            pinnedSidebarSection(
+                pinned = groups.pinned, narrowDrawer = narrowDrawer, keyPrefix = "pinned-",
+                headerKey = "pinned-header", headingTestTag = "sidebar-pinned-heading",
+                row = { session, pos -> ordinaryRow(session, pos, pinnedHasDisclosure, true) },
+            )
+            if (groups.sidebarGroups.isNotEmpty()) {
+                sidebarTagGroupsSection(
+                    sections = groups.sidebarGroups,
+                    foldState = tagGroupsFoldState,
+                    active = active,
+                    shadeConversations = shadeConversations,
+                    counts = groups.counts,
+                    narrowDrawer = narrowDrawer,
+                    editable = canEditGroups,
+                    pinnedKeys = pinnedKeys,
+                    conversationHome = groups::conversationHome,
+                    onEditGroup = { group -> groupEditor = ConversationGroupEditorTarget.Edit(group.tag) },
+                    onGroupMenu = { group -> groupMenu = group },
+                    row = { session, pos, reserveSlot, _ -> ordinaryRow(session, pos, reserveSlot, false) },
+                )
             }
             // The newest eligible chats (#4922, #5196), the same rows and menu; All chats below still lists everything.
             // The heading folds them, and the choice is kept on this device (#6228).
@@ -2455,18 +2859,21 @@ internal fun AssistantDrawer(
                         size = Tokens.Space.l, tint = PersonaTheme.palette.ink3) })
             }
             if (recentOpen) itemsIndexed(groups.recent, key = { _, session -> "recent-" + session.key.path }) { index, session ->
-                unpinnedRow(session, GroupPosition.of(index, groups.recent.size), recentHasDisclosure)
+                ordinaryRow(session, GroupPosition.of(index, groups.recent.size), recentHasDisclosure, false)
             }
             // Every other chat is under one "All chats" row, which opens the list in place (a search lists what it finds
             // at once instead; the drawer's search finds every conversation either way).
             val searching = query.isNotBlank()
-            if (!searching && allChats.isNotEmpty()) item(key = "all-chats") {
-                val label = pluralStringResource(R.plurals.assistant_show_all_recent, allChats.size, allChats.size)
-                if (narrowDrawer) NarrowSidebarUtilityRow(label, if (showAllChats) PersonaIcons.expand else PersonaIcons.groupChat, { showAllChats = !showAllChats }, Modifier.testTag("sidebar-all-chats"))
-                else JGroupItem(GroupPosition.Single) { DrawerItem(label, if (showAllChats) PhIcons.CaretDown else PhIcons.ChatsCircle, onClick = { showAllChats = !showAllChats }) }
+            if (!searching && (allChats.isNotEmpty() || groups.unarchivedChatCount != null)) item(key = "all-chats") {
+                AllChatsSidebarRow(
+                    narrowDrawer = narrowDrawer,
+                    expanded = showAllChats && allChats.isNotEmpty(),
+                    unarchivedChatCount = groups.unarchivedChatCount,
+                    onClick = { if (allChats.isNotEmpty() || showAllChats) showAllChats = !showAllChats },
+                )
             }
             if (searching || showAllChats) itemsIndexed(allChats, key = { _, session -> session.key.path }) { index, session ->
-                unpinnedRow(session, GroupPosition.of(index, allChats.size), othersHaveDisclosure)
+                ordinaryRow(session, GroupPosition.of(index, allChats.size), othersHaveDisclosure, false)
             }
             // Archived (N) at the end, where the archived conversations are (iOS `archivedRow`); a search lists only what it finds.
             if (!searching && archivedCount > 0 && onArchived != null) item(key = "archived") {
@@ -2474,7 +2881,7 @@ internal fun AssistantDrawer(
                 if (narrowDrawer) NarrowSidebarUtilityRow(label, PersonaIcons.archive, onArchived, Modifier.testTag("sidebar-archived-chats"))
                 else JGroupItem(GroupPosition.Single) { DrawerItem(label, PersonaIcons.archive, onClick = onArchived) }
             }
-            if (groups.directions.isEmpty() && groups.others.isEmpty() && (groups.main == null || query.isNotBlank())) {
+            if (groups.directions.isEmpty() && groups.pinned.isEmpty() && groups.others.isEmpty() && (groups.main == null || query.isNotBlank())) {
                 item { JEmptyState(stringResource(if (query.isBlank()) R.string.assistant_empty_title else R.string.assistant_no_match),
                     stringResource(if (query.isBlank()) R.string.assistant_empty_detail else R.string.assistant_no_match_detail)) }
             }
@@ -2543,6 +2950,202 @@ internal fun AssistantDrawer(
             LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(bottom = 12.dp.dense), content = assistantRows)
             footer()
         }
+    }
+    groupMenu?.let { targetGroup ->
+        if (canEditGroups) {
+            val idx = groupDefinitions.indexOfFirst { it.tag == targetGroup.tag }
+            ConversationGroupMenuSheet(
+                group = targetGroup,
+                groups = groupDefinitions,
+                onDismiss = { groupMenu = null },
+                onEdit = { groupEditor = ConversationGroupEditorTarget.Edit(targetGroup.tag) },
+                onMoveUp = { if (idx > 0) resolvedGroupActions?.onMove?.invoke(targetGroup.tag, idx - 1) },
+                onMoveDown = { if (idx in 0 until groupDefinitions.lastIndex) resolvedGroupActions?.onMove?.invoke(targetGroup.tag, idx + 1) },
+                onUngroup = { resolvedGroupActions?.onUngroup?.invoke(targetGroup.tag) },
+            )
+        }
+    }
+    moveToGroupChat?.let { targetChat ->
+        if (canEditGroups) {
+            val currentTag = persona.core.domain.conversationGroupOf(targetChat.tags, groupDefinitions)
+            MoveToConversationGroupSheet(
+                sessionTitle = targetChat.conversationTitle(conversationWords()),
+                groups = groupDefinitions,
+                currentGroupTag = currentTag,
+                onDismiss = { moveToGroupChat = null },
+                onSelectGroup = { destination -> resolvedGroupActions?.onMoveChat?.invoke(targetChat, destination, null) },
+                onNewGroup = { groupEditor = ConversationGroupEditorTarget.New(targetChat) },
+            )
+        }
+    }
+    groupEditor?.let { target ->
+        if (canEditGroups) {
+            ConversationGroupEditorSheet(
+                target = target,
+                groups = groupDefinitions,
+                conversations = (groups.pinned + groups.others).distinctBy { it.key },
+                pending = resolvedGroupActions?.pending == true,
+                onDismiss = { groupEditor = null },
+                onCreate = { chat, name, color -> resolvedGroupActions?.onMoveChat?.invoke(chat, name, color) },
+                onRename = { from, to -> resolvedGroupActions?.onRename?.invoke(from, to) },
+                onRecolor = { tag, color -> resolvedGroupActions?.onRecolor?.invoke(tag, color) },
+                onMove = { tag, toIndex -> resolvedGroupActions?.onMove?.invoke(tag, toIndex) },
+                onUngroup = { tag -> resolvedGroupActions?.onUngroup?.invoke(tag) },
+            )
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.directionSidebarSection(
+    groups: ConversationGroups,
+    narrowDrawer: Boolean,
+    active: SessionKey?,
+    shadedPlace: String?,
+    merged: Boolean,
+    shadeConversations: Boolean,
+    resources: android.content.res.Resources,
+    keyPrefix: String,
+    headerKey: String,
+    headingTestTag: String?,
+    sectionOpen: Boolean = true,
+    onToggleSection: (() -> Unit)? = null,
+    maxVisible: Int = DIRECTIONS_MAX_VISIBLE_DEFAULT,
+    overflowExpanded: Boolean = false,
+    onToggleOverflow: (() -> Unit)? = null,
+    activeDirectionId: String? = null,
+    onOpen: (SessionKey) -> Unit,
+    onOpenAgent: ((SessionKey) -> Unit)?,
+    onOpenTodo: ((String) -> Unit)?,
+    onEnd: ((Session) -> Unit)?,
+    onCopy: (Session) -> Unit,
+    onArchive: ((Session) -> Unit)?,
+    onDelete: ((Session) -> Unit)?,
+    canDelete: (Session) -> Boolean,
+    onRename: ((Session) -> Unit)?,
+    onDiagnostics: ((Session) -> Unit)?,
+    onLeader: ((Session) -> Unit)?,
+    onEndDirectionAndPin: ((Session) -> Unit)?,
+) {
+    if (groups.directions.isEmpty()) return
+    val pinnedKeys = groups.pinnedKeys
+    val sectionTally = if (!sectionOpen) {
+        directionFoldedCounts(groups.directions, groups.counts, groups.externalDirections.keys)
+    } else null
+    item(key = headerKey) {
+        val label = stringResource(R.string.assistant_directions)
+        when {
+            narrowDrawer && onToggleSection != null -> NarrowDirectionsSubHeading(
+                open = sectionOpen,
+                tally = sectionTally,
+                onToggle = onToggleSection,
+                headingTestTag = headingTestTag,
+            )
+            narrowDrawer -> NarrowSidebarSubHeading(label, if (headingTestTag != null) Modifier.testTag(headingTestTag) else Modifier)
+            onToggleSection != null -> JSectionHeader(
+                title = label,
+                modifier = if (headingTestTag != null) Modifier.testTag(headingTestTag) else Modifier,
+                count = groups.directions.size,
+                onClick = onToggleSection,
+                open = sectionOpen,
+                action = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                    ) {
+                        if (!sectionOpen && sectionTally != null && sectionTally.hasAny) {
+                            DirectionsStateTally(sectionTally, Modifier.testTag("sidebar-directions-folded-tally"))
+                        }
+                        JIcon(
+                            if (sectionOpen) PersonaIcons.collapse else PersonaIcons.expand,
+                            null,
+                            size = Tokens.Space.l,
+                            tint = PersonaTheme.palette.ink3,
+                            decorative = true,
+                        )
+                    }
+                },
+            )
+            else -> JSectionHeader(label, count = groups.directions.size)
+        }
+    }
+    if (!sectionOpen) return
+    val plan = partitionVisibleDirections(groups.directions, maxVisible, overflowExpanded, activeDirectionId)
+    val showOverflowRow = plan.hasOverflow && onToggleOverflow != null
+    val totalRows = plan.visible.size + if (showOverflowRow) 1 else 0
+    val overflowTally = if (showOverflowRow && !overflowExpanded) {
+        directionFoldedCounts(plan.hidden, groups.counts, groups.externalDirections.keys)
+    } else null
+    itemsIndexed(plan.visible, key = { _, session -> keyPrefix + session.key.path }) { index, session ->
+        val external = groups.externalDirections[session.sessionId]
+        val target = external?.target
+        val open: (() -> Unit)? = when {
+            external == null -> {{ onOpen(session.key) }}
+            target != null && onOpenAgent != null -> {{ onOpenAgent(target) }}
+            else -> null
+        }
+        val selected = when {
+            external == null -> shadeConversations && session.key == active
+            target == null || merged -> false
+            shadedPlace != null -> shadedPlace == AssistantSidebarShade.agent(target)
+            else -> shadeConversations && target == active
+        }
+        DirectionLeadRows(
+            groups.tree?.direction(session.sessionId)?.takeUnless { it.secretary },
+            groups.names[session.sessionId] ?: session.conversationTitle(conversationWords()),
+            GroupPosition.of(index, totalRows), onOpenTodo, onOpenAgent, shadedPlace.takeIf { !merged },
+            compact = narrowDrawer, hiddenFiledKeys = pinnedKeys,
+        ) { position, disclosure ->
+            ConversationRow(
+                session, selected = selected, position = position,
+                onOpen = open, onEnd = onEnd?.let { action -> { action(session) } },
+                onCopy = { onCopy(session) }, onArchive = onArchive?.let { action -> { action(session) } },
+                onDelete = onDelete?.takeIf { canDelete(session) }?.let { action -> { action(session) } },
+                onRename = onRename?.let { action -> { action(session) } },
+                onDiagnostics = onDiagnostics?.let { action -> { action(session) } },
+                leader = true, onLeader = onLeader?.let { action -> { action(session) } },
+                onEndDirectionAndPin = onEndDirectionAndPin?.takeIf { external == null && groups.conversationPinsSupported }
+                    ?.let { action -> { action(session) } },
+                counts = leaderCountsLabel(groups.counts[session.sessionId], resources),
+                working = groups.counts[session.sessionId]?.running == true,
+                named = groups.names[session.sessionId], disclosure = disclosure,
+                menuEnabled = external == null, showState = external == null,
+                compact = narrowDrawer, reserveLeadingSlot = narrowDrawer,
+            )
+        }
+    }
+    if (showOverflowRow) {
+        item(key = "${keyPrefix}overflow-toggle") {
+            val row: @Composable () -> Unit = {
+                DirectionsOverflowToggleRow(
+                    hiddenCount = plan.hidden.size,
+                    expanded = overflowExpanded,
+                    overflowTally = overflowTally,
+                    onToggle = requireNotNull(onToggleOverflow),
+                    narrowDrawer = narrowDrawer,
+                )
+            }
+            if (narrowDrawer) row()
+            else JGroupItem(GroupPosition.of(plan.visible.size, totalRows)) { row() }
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.pinnedSidebarSection(
+    pinned: List<Session>,
+    narrowDrawer: Boolean,
+    keyPrefix: String,
+    headerKey: String,
+    headingTestTag: String?,
+    row: @Composable (Session, GroupPosition) -> Unit,
+) {
+    if (pinned.isEmpty()) return
+    item(key = headerKey) {
+        val label = stringResource(R.string.assistant_pinned)
+        if (narrowDrawer) NarrowSidebarSubHeading(label, if (headingTestTag != null) Modifier.testTag(headingTestTag) else Modifier)
+        else JSectionHeader(label, count = pinned.size)
+    }
+    itemsIndexed(pinned, key = { _, session -> keyPrefix + session.key.path }) { index, session ->
+        row(session, GroupPosition.of(index, pinned.size))
     }
 }
 
@@ -2627,9 +3230,15 @@ private const val ConversationLiftScale = 0.02f
 internal fun ConversationRow(
     session: Session, selected: Boolean, onOpen: (() -> Unit)?, onEnd: (() -> Unit)?,
     modifier: Modifier = Modifier, position: GroupPosition = GroupPosition.Single,
-    leader: Boolean = false, onLeader: (() -> Unit)? = null, onCopy: () -> Unit = {}, onArchive: (() -> Unit)? = null,
+    leader: Boolean = false, onLeader: (() -> Unit)? = null,
+    pinned: Boolean = false, onPin: (() -> Unit)? = null,
+    onEndDirectionAndPin: (() -> Unit)? = null,
+    onCopy: () -> Unit = {}, onArchive: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onArrange: (() -> Unit)? = null,
+    onNewGroup: (() -> Unit)? = null,
+    onMoveToGroup: (() -> Unit)? = null,
+    onRemoveFromGroup: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null, onEditTags: (() -> Unit)? = null, onDiagnostics: (() -> Unit)? = null,
     counts: String? = null, named: String? = null, origin: String? = session.origin,
     /** A 常驻 lead's caret that folds its to-dos open (#4352, DirectionRows.kt), before its ⋯; null: none. */
@@ -2745,7 +3354,8 @@ internal fun ConversationRow(
         title = title, onDismiss = { menu = false },
         actions = conversationActions(androidx.compose.ui.platform.LocalResources.current, leader, session.isLive, onLeader, onCopy, onEnd,
             onArchive, onRename = onRename, onEditTags = onEditTags, onDiagnostics = onDiagnostics, onArrange = onArrange,
-            onDelete = onDelete, glass = true),
+            onDelete = onDelete, glass = true, pinned = pinned, onPin = onPin, onEndDirectionAndPin = onEndDirectionAndPin,
+            onNewGroup = onNewGroup, onMoveToGroup = onMoveToGroup, onRemoveFromGroup = onRemoveFromGroup),
         // The long press's preview (iOS's context menu): what it last said (the row shows only the title) and when.
         preview = session.lastText?.let { persona.core.domain.plainMarkdown(it) }?.takeIf { it.isNotBlank() },
         previewCaption = historyTime(session.updated, resources),
@@ -2803,14 +3413,55 @@ internal fun conversationActions(
     onEnd: (() -> Unit)?, onArchive: (() -> Unit)? = null, onRename: (() -> Unit)? = null,
     onEditTags: (() -> Unit)? = null, onDiagnostics: (() -> Unit)? = null, glass: Boolean = false,
     onArrange: (() -> Unit)? = null, onDelete: (() -> Unit)? = null,
+    pinned: Boolean = false, onPin: (() -> Unit)? = null, onEndDirectionAndPin: (() -> Unit)? = null,
+    onNewGroup: (() -> Unit)? = null, onMoveToGroup: (() -> Unit)? = null, onRemoveFromGroup: (() -> Unit)? = null,
 ): List<JAction> =
     buildList {
-        onLeader?.let { add(JAction(resources.getString(if (leader) R.string.assistant_end_leader else R.string.assistant_make_leader), PersonaIcons.pin, onClick = it)) }
-        onRename?.let { add(JAction(resources.getString(R.string.assistant_rename_menu), PersonaIcons.edit, onClick = it)) }
-        onEditTags?.let { add(JAction(resources.getString(R.string.assistant_edit_tags_menu), PersonaIcons.edit, onClick = it)) }
-        onArrange?.let { add(JAction(resources.getString(R.string.assistant_arrange_chats), PhIcons.ChatsCircle, onClick = it)) }
-        onArchive?.let { add(JAction(resources.getString(R.string.assistant_archive), PersonaIcons.archive, onClick = it)) }
-        add(JAction(resources.getString(R.string.assistant_copy_session_id), if (glass) PersonaIcons.id else PhIcons.Copy, onClick = onCopy))
+        val hasGroupActions = !leader && (onNewGroup != null || onMoveToGroup != null || onRemoveFromGroup != null)
+        if (hasGroupActions) {
+            onNewGroup?.let {
+                add(JAction(resources.getString(R.string.assistant_group_new), PersonaIcons.add, onClick = it))
+            }
+            onMoveToGroup?.let {
+                add(JAction(resources.getString(R.string.assistant_group_move_to), PersonaIcons.groupChat, onClick = it))
+            }
+            onRemoveFromGroup?.let {
+                add(JAction(resources.getString(R.string.assistant_group_remove_from), PersonaIcons.close, onClick = it))
+            }
+        }
+        var needsGroupSeparator = hasGroupActions
+        fun addWithGroupSep(action: JAction) {
+            if (needsGroupSeparator) {
+                add(action.copy(separatorBefore = true))
+                needsGroupSeparator = false
+            } else {
+                add(action)
+            }
+        }
+        if (!leader) {
+            onPin?.let {
+                addWithGroupSep(JAction(
+                    resources.getString(if (pinned) R.string.assistant_unpin_conversation else R.string.assistant_pin_conversation),
+                    if (pinned) PersonaIcons.pinned else PersonaIcons.pin,
+                    onClick = it,
+                ))
+            }
+            onLeader?.let {
+                addWithGroupSep(JAction(resources.getString(R.string.assistant_make_leader), PersonaIcons.goal, onClick = it))
+            }
+        } else {
+            onEndDirectionAndPin?.let {
+                add(JAction(resources.getString(R.string.assistant_convert_direction_to_pin), PersonaIcons.pin, onClick = it))
+            }
+            onLeader?.let {
+                add(JAction(resources.getString(R.string.assistant_end_leader), PersonaIcons.goal, onClick = it))
+            }
+        }
+        onRename?.let { addWithGroupSep(JAction(resources.getString(R.string.assistant_rename_menu), PersonaIcons.edit, onClick = it)) }
+        onEditTags?.let { addWithGroupSep(JAction(resources.getString(R.string.assistant_edit_tags_menu), PersonaIcons.edit, onClick = it)) }
+        onArrange?.let { addWithGroupSep(JAction(resources.getString(R.string.assistant_arrange_chats), PhIcons.ChatsCircle, onClick = it)) }
+        onArchive?.let { addWithGroupSep(JAction(resources.getString(R.string.assistant_archive), PersonaIcons.archive, onClick = it)) }
+        addWithGroupSep(JAction(resources.getString(R.string.assistant_copy_session_id), if (glass) PersonaIcons.id else PhIcons.Copy, onClick = onCopy))
         onDiagnostics?.let { add(JAction(resources.getString(R.string.assistant_copy_diagnostics), PersonaIcons.diagnostics, onClick = it)) }
         onDelete?.let {
             add(JAction(resources.getString(R.string.assistant_delete_menu), PersonaIcons.delete,
@@ -2868,8 +3519,82 @@ private fun MainConversationRow(main: Session?, selected: Boolean, hasMain: Bool
 }
 
 @Composable
+private fun AllChatsSidebarRow(
+    narrowDrawer: Boolean,
+    expanded: Boolean,
+    unarchivedChatCount: Int?,
+    onClick: () -> Unit,
+) {
+    val label = stringResource(R.string.assistant_all_chats)
+    val countDescription = unarchivedChatCount?.let {
+        pluralStringResource(R.plurals.assistant_unarchived_chat_count, it, it)
+    }
+    if (narrowDrawer) {
+        NarrowSidebarUtilityRow(
+            title = label,
+            icon = if (expanded) PersonaIcons.expand else PersonaIcons.groupChat,
+            onClick = onClick,
+            modifier = Modifier.testTag("sidebar-all-chats"),
+            trailingCount = unarchivedChatCount,
+            trailingCountDescription = countDescription,
+            trailingCountTestTag = "sidebar-all-chats-total",
+        )
+    } else {
+        JGroupItem(GroupPosition.Single) {
+            DrawerItem(
+                title = label,
+                icon = if (expanded) PhIcons.CaretDown else PhIcons.ChatsCircle,
+                trailingCount = unarchivedChatCount,
+                trailingCountDescription = countDescription,
+                trailingCountTestTag = "sidebar-all-chats-total",
+                modifier = Modifier.testTag("sidebar-all-chats"),
+                onClick = onClick,
+            )
+        }
+    }
+}
+
+@Composable
 private fun DrawerItem(title: String, icon: PhIcon, onClick: () -> Unit, selected: Boolean = false) {
     JRow(title, leadingIcon = icon, onClick = onClick, selected = selected)
+}
+
+@Composable
+private fun DrawerItem(
+    title: String,
+    icon: PhIcon,
+    trailingCount: Int?,
+    trailingCountDescription: String?,
+    trailingCountTestTag: String? = null,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    selected: Boolean = false,
+) {
+    val palette = PersonaTheme.palette
+    JRow(
+        title = title,
+        modifier = modifier,
+        leadingIcon = icon,
+        onClick = onClick,
+        selected = selected,
+        chevron = true,
+        trailing = trailingCount?.let { count ->
+            {
+                Text(
+                    text = count.toString(),
+                    modifier = Modifier
+                        .then(if (trailingCountTestTag != null) Modifier.testTag(trailingCountTestTag) else Modifier)
+                        .semantics {
+                            if (trailingCountDescription != null) contentDescription = trailingCountDescription
+                        },
+                    style = PersonaTheme.type.micro,
+                    color = palette.ink2,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        },
+    )
 }
 
 @Composable

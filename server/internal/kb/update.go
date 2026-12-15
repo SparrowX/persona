@@ -87,6 +87,8 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 	var dups map[string]time.Time
 	// repairs: already-received larksync messages arriving with a resolved SenderName to backfill pre-#15486 "?:" lines.
 	var repairs []SourceMessage
+	// reactionUpdates: already-archived messages arriving with updated emoji reactions to refresh their continuation line in place.
+	var reactionUpdates []SourceMessage
 	for _, m := range msgs {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -95,6 +97,11 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 			if exists && syncSource(src) && !m.Mine && strings.TrimSpace(m.SenderName) != "" {
 				if lr, hasLine := r.Lines[m.ID]; hasLine && !lr.Mine && lr.Hash != "" {
 					repairs = append(repairs, m)
+				}
+			}
+			if exists && (m.ReactionsUpdated || len(m.Reactions) > 0) {
+				if lr, hasLine := r.Lines[m.ID]; hasLine && lr.Hash != "" {
+					reactionUpdates = append(reactionUpdates, m)
 				}
 			}
 			continue
@@ -176,6 +183,11 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 		}
 		if needChatNameFill {
 			c.Name = sc.Name
+		}
+	}
+	if len(reactionUpdates) > 0 {
+		if err := e.updateMessageReactions(src, sc, cut, reactionUpdates); err != nil {
+			return 0, err
 		}
 	}
 	if len(lines) == 0 {
@@ -394,6 +406,14 @@ func (e *Engine) Get(kind, id string, recentChars int) (*Detail, error) {
 	}
 	if kind == KindTopic {
 		d.Points = e.Store.TopicPoints(id)
+		// The fingerprint is of what this answer shows, so edits made from it are checked against it (topic_organize.go).
+		var t Topic
+		if json.Unmarshal(d.Meta, &t) == nil {
+			d.Fingerprint = organizeFingerprint(&t, d.Points)
+		}
+		if b := e.TopicBatches(d.ID); len(b) > 0 {
+			d.Organizing = b
+		}
 	}
 	if kind == KindPerson {
 		if all := e.Store.profiles(SafeID(id)); len(all) > 0 {
@@ -1018,6 +1038,9 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 		if uu.replayPrimaryApplied {
 			return id, nil
 		}
+		if writer == UserWriter {
+			e.Store.noteUserTopicEdit(e.now()) // a pass that rearranges topics waits while the user is at it (TopicEditedByUserAt)
+		}
 		// The curation owns the points (topics.go); by hand the name, the one line, aliases, tags and pinned facts,
 		// which the merge reads and never overwrites.
 		if u.Summary != "" {
@@ -1040,6 +1063,7 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			t.Parent = parent
 			t.LockedFields = addUnique(t.LockedFields, "parent")
 			slices.Sort(t.LockedFields)
+			delete(t.Provenance, "parent") // the user takes over an organizing extension's hold (topic_organize.go)
 		}
 		tagUpdate(u, &t.Tagging)
 		protectUpdate(u, &t.Tagging, le)

@@ -360,22 +360,23 @@ func (c *Component) settleBusyBudgetExhausted(ctx context.Context, cur Task, w D
 		id, _ := c.recordRunResult(run)
 		run.ID = id
 		if cur.PageID != "" {
-			c.host.PageStatusChanged(cur.PageID)
+			c.pages.StatusChanged(cur.PageID)
 		} else {
 			c.OneOffFailed(ctx, cur, run)
 		}
 	} else {
 		run := ScheduleRun{
-			ID:        "run_" + w.ID,
-			Kind:      cur.Kind(),
-			RefID:     cur.ID,
-			Title:     cur.Label(),
-			Due:       d.Due,
-			At:        now,
-			Status:    RunSkipped,
-			Of:        d.StartedAt,
-			MachineID: cur.MachineID,
-			SessionID: cur.SessionID,
+			ID:         "run_" + w.ID,
+			Kind:       cur.Kind(),
+			RefID:      cur.ID,
+			Title:      cur.Label(),
+			SpaceAtRun: new(cur.Space),
+			Due:        d.Due,
+			At:         now,
+			Status:     RunSkipped,
+			Of:         d.StartedAt,
+			MachineID:  cur.MachineID,
+			SessionID:  cur.SessionID,
 		}
 		runID, _ := c.SkipRunID(run, ErrTaskBusy)
 		if m, ok := c.host.Device(ctx, cur.MachineID); ok {

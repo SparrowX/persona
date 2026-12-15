@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { decide, inspectImage, installMediaGuard, stableNodePath } from '../lib/media-guard.js'
+import { clearMediaBudget, decide, inspectImage, installMediaGuard, MEDIA_BUDGET_DEFAULTS, stableNodePath } from '../lib/media-guard.js'
 
 const SCRIPT = fileURLToPath(new URL('../media-guard.mjs', import.meta.url))
 // A baseline JPEG: SOI, a quantization table, a frame header, SOS, two bytes of image data, EOI.
@@ -411,4 +411,176 @@ test('header-first reading preserves short-read loops, tiny image denial, partia
   const denied = decide({ toolCall: { name: 'read_file', args: { Path: jpgFile } } }, state, headerEof)
   assert.equal(denied.decision, 'deny')
   assert.equal(eofCalls, 2)
+})
+
+test('cumulative per-conversation image budget enforces count and byte caps, isolates sessions, and resets via clearMediaBudget (#31201)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-budget-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const convA = '11111111-2222-4333-8444-555555555555'
+  const convB = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  const imgFile = join(dir, 'photo.jpg')
+  writeFileSync(imgFile, jpeg)
+  const cutFile = join(dir, 'cut.jpg')
+  writeFileSync(cutFile, jpeg.subarray(0, jpeg.length - 3))
+
+  // Corrupt/truncated images deny without consuming the conversation budget.
+  const cutRes = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: cutFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 })
+  assert.equal(cutRes.decision, 'deny')
+  assert.match(cutRes.reason, /truncated/)
+
+  // Valid reads count against maxImages; the (maxImages + 1)-th read is denied with actionable guidance.
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(
+      decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+      { decision: 'ask' },
+    )
+  }
+  const overCount = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 })
+  assert.equal(overCount.decision, 'deny')
+  assert.match(overCount.reason, /image payload budget \(2\/2 images/)
+  assert.match(overCount.reason, /subagent|contact sheet|fresh context/)
+
+  // A different conversation keeps its own fresh budget.
+  assert.deepEqual(
+    decide({ conversationId: convB, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+
+  // Clearing the budget (e.g. after compaction or rewind) allows reads again.
+  clearMediaBudget(state, convA)
+  assert.deepEqual(
+    decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+
+  // Cumulative byte budget blocks images that push total bytes over maxBytes without mutating recorded total.
+  const bigJpg = Buffer.concat([jpeg.subarray(0, jpeg.length - 2), Buffer.alloc(600, 0x11), Buffer.from([0xff, 0xd9])])
+  const bigFile = join(dir, 'big.jpg')
+  writeFileSync(bigFile, bigJpg)
+  const overBytes = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: bigFile } } }, state, undefined, { maxImages: 8, maxBytes: 500 })
+  assert.equal(overBytes.decision, 'deny')
+  assert.match(overBytes.reason, /image payload budget/)
+
+  // Transcript path UUID and env ANTIGRAVITY_CONVERSATION_ID fallbacks both scope the budget.
+  const convC = '22222222-3333-4444-8555-666666666666'
+  const tPath = join(dir, 'brain', convC, '.system_generated', 'logs', 'transcript.jsonl')
+  assert.deepEqual(
+    decide({ transcriptPath: tPath, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 1, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+  assert.equal(
+    decide({ toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, {
+      maxImages: 1, maxBytes: 1024, env: { ANTIGRAVITY_CONVERSATION_ID: convC },
+    }).decision,
+    'deny',
+  )
+
+  // Giant > 64 MiB image file is denied via budget without reading the entire file.
+  const hugeImg = join(dir, 'huge.jpg')
+  writeFileSync(hugeImg, jpeg)
+  truncateSync(hugeImg, (65 << 20))
+  const hugeRes = decide({ conversationId: convB, toolCall: { name: 'read_file', args: { Path: hugeImg } } }, state)
+  assert.equal(hugeRes.decision, 'deny')
+  assert.match(hugeRes.reason, /image payload budget/)
+  assert.equal(MEDIA_BUDGET_DEFAULTS.maxImages, 8)
+  assert.equal(MEDIA_BUDGET_DEFAULTS.maxBytes, 6 << 20)
+})
+
+test('parallel media-guard hooks serialize per-conversation image budget enforcement without races (#31201)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-parallel-budget-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = '33333333-4444-4555-8666-777777777777'
+  const file = join(dir, 'shot.jpg')
+  writeFileSync(file, jpeg)
+  const payload = JSON.stringify({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: file } } })
+  const runAsync = () => new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [SCRIPT, '--state', state], {
+      env: { ...process.env, PERSONA_AGY_MEDIA_MAX_IMAGES: '3', PERSONA_AGY_MEDIA_MAX_BYTES: String(1 << 20) },
+    }, (err, stdout) => {
+      if (err) reject(err)
+      else resolve(JSON.parse(stdout.toString()))
+    })
+    child.stdin.end(payload)
+  })
+  const answers = await Promise.all(Array.from({ length: 6 }, runAsync))
+  assert.equal(answers.filter((a) => a.decision === 'ask').length, 3)
+  assert.equal(answers.filter((a) => a.decision === 'deny').length, 3)
+  const leftovers = readdirSync(state).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock'))
+  assert.deepEqual(leftovers, [])
+})
+
+test('mixed video, audio, PDF, and image reads share one cumulative inline media budget below 24 MiB (#32515)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-mixed-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = '44444444-5555-4666-8777-888888888888'
+
+  // Synthetic QuickTime .mov (ftypqt), legacy .mov (wide atom), MP4 (ftypisom), WebM, PDF, WAV, and a .ts code file.
+  const movFtyp = join(dir, 'clip1.mov')
+  writeFileSync(movFtyp, Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20]), Buffer.alloc(3_000_000)]))
+  const movLegacy = join(dir, 'clip2.mov')
+  writeFileSync(movLegacy, Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x08, 0x77, 0x69, 0x64, 0x65, 0x00, 0x00, 0x00, 0x08]), Buffer.alloc(3_500_000)]))
+  const mp4 = join(dir, 'demo.mp4')
+  writeFileSync(mp4, Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]), Buffer.alloc(1_000_000)]))
+  const webm = join(dir, 'screen.webm')
+  writeFileSync(webm, Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81]), Buffer.alloc(1_000_000)]))
+  const pdf = join(dir, 'spec.pdf')
+  writeFileSync(pdf, Buffer.concat([Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3'), Buffer.alloc(1_000_000)]))
+  const preview = join(dir, 'preview.jpg')
+  writeFileSync(preview, Buffer.concat([jpeg.subarray(0, jpeg.length - 2), Buffer.alloc(400_000, 0x22), Buffer.from([0xff, 0xd9])]))
+  const tsCode = join(dir, 'index.ts')
+  writeFileSync(tsCode, 'export const answer = 42\n')
+
+  // TypeScript .ts files are never mistaken for MPEG-TS video.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: tsCode } } }, state), { decision: 'ask' })
+
+  // Non-image inline media reads only the 12-byte header, never the whole multi-megabyte video.
+  for (const [label, target] of [['mov', movFtyp], ['mp4', mp4], ['pdf', pdf]]) {
+    let calls = 0
+    let totalBytes = 0
+    let maxLen = 0
+    const spyRead = (fd, buf, off, len, pos) => {
+      calls++
+      maxLen = Math.max(maxLen, len)
+      const n = readSync(fd, buf, off, len, pos)
+      totalBytes += n
+      return n
+    }
+    const res = decide({ conversationId: `55555555-6666-4777-8888-${label.padEnd(12, '0')}`, toolCall: { name: 'read_file', args: { Path: target } } }, state, spyRead)
+    assert.deepEqual(res, { decision: 'ask' }, label)
+    assert.deepEqual({ calls, totalBytes, maxLen }, { calls: 1, totalBytes: 12, maxLen: 12 }, label)
+  }
+
+  // Default cumulative budget (6 MiB, well below Antigravity's 24 MiB limit):
+  // Reading a ~3 MiB QuickTime .mov + ~1 MiB MP4 + ~0.4 MiB JPEG succeeds (~4.4 MiB),
+  // then a ~3.5 MiB legacy .mov pushes total past 6 MiB and is denied BEFORE crossing 24 MiB.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: movFtyp } } }, state), { decision: 'ask' })
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'view_file', args: { AbsolutePath: mp4 } } }, state), { decision: 'ask' })
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: preview } } }, state), { decision: 'ask' })
+  const blockedVideo = decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: movLegacy } } }, state)
+  assert.equal(blockedVideo.decision, 'deny')
+  assert.match(blockedVideo.reason, /inline media payload budget/)
+  assert.match(blockedVideo.reason, /24 MiB|ffprobe|ffmpeg|subagent/)
+
+  // A subsequent image that fits the remaining budget (~1.6 MiB left) is still allowed, proving the denied video did not charge the budget.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: preview } } }, state), { decision: 'ask' })
+
+  // A WebM + PDF reading past the remaining budget is also denied.
+  const blockedPdf = decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: pdf } } }, state, undefined, { maxBytes: 5 << 20 })
+  assert.equal(blockedPdf.decision, 'deny')
+  assert.match(blockedPdf.reason, /inline media payload budget/)
+
+  // Single oversized video (> default 6 MiB budget, e.g. 9 MiB QuickTime .mov) is denied even when conversationId is absent.
+  const giantMov = join(dir, 'giant.mov')
+  writeFileSync(giantMov, Buffer.from([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20]))
+  truncateSync(giantMov, 9 << 20)
+  const deniedWithoutConv = decide({ toolCall: { name: 'read_file', args: { Path: giantMov } } }, state)
+  assert.equal(deniedWithoutConv.decision, 'deny')
+  assert.match(deniedWithoutConv.reason, /inline media payload budget/)
+
+  // Clearing the budget allows reading WebM in the same conversation again.
+  clearMediaBudget(state, conv)
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: webm } } }, state), { decision: 'ask' })
 })

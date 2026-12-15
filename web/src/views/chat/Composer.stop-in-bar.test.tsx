@@ -6,6 +6,7 @@ import { t } from "../../i18n";
 import { loadPages } from "../../lib/lazy-page";
 import { sendDraft } from "../../lib/drafts";
 import { COMPACT_COMPOSER } from "./composer-grow";
+import { iconNodes } from "../../ui/icon-library/Icon";
 
 const view = vi.hoisted(() => {
   const state = { wide: true };
@@ -73,10 +74,16 @@ describe("Composer Stop and Send", () => {
     expect(send()?.disabled).toBe(true);
   });
 
+  it.each([true, false])("rejects an unknown module action in either position (primary %s)", (primary) => {
+    draw({ working: false, action: { placementId: "module/example/new", icon: "heart", name: "New", label: "New", primary, onClick() {} } });
+    expect(host.querySelector('[data-testid="composer-action"]')).toBeNull();
+    expect(host.querySelector('[data-testid="composer-send"]')).toBeTruthy();
+  });
+
   it.each(["send", "queue"] as const)("puts the secondary action and dictation before Stop and %s", (deliveryMode) => {
     vi.stubGlobal("isSecureContext", true);
     vi.stubGlobal("SpeechRecognition", class {});
-    draw({ deliveryMode, action: { icon: "voice", name: "Voice chat", label: "Voice chat", primary: false, onClick() {} } });
+    draw({ deliveryMode, action: { placementId: "module/voice/call", icon: "voice", name: "Voice chat", label: "Voice chat", primary: false, onClick() {} } });
     type("one more thing");
 
     const action = host.querySelector('[data-testid="composer-action"]');
@@ -103,7 +110,7 @@ describe("Composer Stop and Send", () => {
     expect(button.classList.contains("touch-hit")).toBe(true);
     expect(button.classList.contains("bg-ink")).toBe(false);
     expect(button.classList.contains("text-red")).toBe(true);
-    expect(button.querySelector('svg[aria-hidden="true"] rect')).not.toBeNull();
+    expect(button.querySelector('svg[aria-hidden="true"] path')?.getAttribute("d")).toBe(iconNodes("stop")?.[0]?.[1].d); // the stop square
     act(() => button.click());
     expect(onStop).toHaveBeenCalledOnce();
 

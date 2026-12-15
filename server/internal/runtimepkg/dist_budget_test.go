@@ -541,7 +541,54 @@ func TestDistBudget(t *testing.T) {
 	// Supporting OpenCode 2.x `opencode api model.list` fallback with allowlisted metadata extraction and
 	// ACP `effort`/`thought_level` option parsing in `integrations/opencode/lib/{models,companion}.js` (#31226)
 	// adds 613 B packed (471,067 B to 471,680 B, measured on upstream/main 8db61337cd).
-	const budget = 471_680
+	// Keeping acknowledged Antigravity follow-ups across companion restarts (#17774), including the
+	// shared runtime-sdk queue journal, adds 4,315 B packed (471,680 B on 7aba74b4e7 to 475,995 B
+	// on 3bdc9fdd2a, measured with Go 1.27.1).
+	// Handing agy's ACP-reported version to the Antigravity MCP proxy (`PERSONA_AGY_VERSION`, `lib/acp.js`) and the
+	// proxy's check that keeps the whole folded tool list for agy 1.5.26 and later (`mcp-proxy.mjs`, #31520) add
+	// 167 B packed (475,995 B on main d4e5e00bd6 to 476,162 B); the owner approved this raise on 2026-12-14.
+	// Lowering a read tool's max_bytes above the Antigravity MCP proxy's result cap before forwarding, and starting the
+	// result with a note saying so (`mcp-proxy.mjs`, #31561), adds 329 B packed (476,162 B on main 5046a376b8 to
+	// 476,491 B, measured with Go 1.27.1).
+	// Supporting unprivileged Windows directory junctions in `installCurrent` and `currentHash`
+	// (`integrations/runtime-sdk/lib/package.js`, #31702) adds 154 B packed (477,004 B on main 8b8bb55c07 to
+	// 477,158 B, measured with Go 1.27.1).
+	// #31689 had grown the packages 513 B past the 476,491 B budget (476,491 B on bf9033d9f5 to 477,004 B on
+	// 079e00e077), and the 477,158 B above counted those 513 B in. Building `integrations/antigravity/lib/provider.js`
+	// minified from `src/provider.js` (#31729) takes the packages to 476,276 B, so the budget comes back to 476,491 B
+	// plus the 154 B of the Windows junction change above (#31711), without #31689's 513 B: 476,645 B, 369 B above the
+	// measured size (Go 1.27.3).
+	// Subsequent Antigravity changes on main (087d293b2d) measured 476,853 B; surfacing OpenCode 2.x background shell
+	// jobs from the `job` table and refreshing on job/shell events (`integrations/opencode/lib/{map,opencode,companion}.js`,
+	// #32087) adds 1,482 B packed (476,853 B -> 478,335 B, Go 1.27.3).
+	// Per-conversation cumulative image payload budget in `integrations/antigravity/{src,lib}/media-guard.js` and
+	// compaction/rewind budget reset in `integrations/antigravity/lib/runtime.js` (#31201) add 861 B packed over
+	// origin/main (477,858 B on 0d78e40f -> 478,719 B, Go 1.27.4).
+	// #32317 (replace an agy process whose start directory was deleted; `integrations/antigravity/src/acp.js` ->
+	// `lib/acp.js`) and #32094 landed as squashes 15 s apart and both edit the same packed module. Measured separately
+	// each PR was green: #32317 alone moves 477,858 B on 4a37d7df to 478,116 B on f12ffc1 (+258 B, Go 1.27.1), and
+	// #32094's CI merge-ref ffbc41f7 measured exactly 478,719 B against its own ceiling. The combined main tree
+	// (c5fb8c92) measures 478,966 B, i.e. +247 B over the 478,719 ceiling once gzip-window reuse and archive ordering
+	// are shared; go1.27.1 (the pinned toolchain), go1.27.3 and go1.27.4 all report 478,966 B. Issue #32349 carries
+	// the accounting; this is the exact measured size, not a headroom raise.
+	// Recognizing agy 1.5.31 unified OAuth token files (`antigravity-oauth-token-unified` +
+	// `antigravity-oauth-token-unified-session`) in `integrations/antigravity/{src/sign-in.ts,lib/sign-in.js,lib/inbox-policy.js}`
+	// (#32446) adds 137 B packed (478,966 B -> 479,103 B, measured on d7c198e301 with Go 1.27.1).
+	// Awaiting an in-flight update and waking the idle-wait timer in `createLoader().stop()`
+	// (`integrations/runtime-sdk/lib/loader.js`, #32543) adds 86 B packed (478,966 B on main 70ef752de1 to
+	// 479,052 B, measured with Go 1.27.1).
+	// The merge keeps both raises in separate packed parts: #32446 only repacks the antigravity directory part
+	// and #32543 only the runtime-sdk directory part, and `byDirectory`/`pack` writes each directory as its own
+	// gzip stream, so the two measured deltas add exactly (478,966 + 137 + 86 = 479,189 B); the fixed-length
+	// 16-char part hashes leave index.json the same size. This is the exact combined ceiling, not a headroom raise.
+	// Antigravity ACP failure diagnostics and bounded session recovery add 1,863 B on top of 479,189 B.
+	// The generated archives measure 481,052 B with the pinned toolchain.
+	// Extending `integrations/antigravity/{src,lib}/media-guard.js` to budget mixed inline media (QuickTime/MP4/WebM/
+	// audio/PDF alongside images), classifying `mediaresolve: request inline media budget exceeded` as non-transient
+	// `media_budget_exceeded` in `integrations/antigravity/{src,lib}/errors.js` and `lib/map.js`, and retaining
+	// completed live tool steps on failed turns in `integrations/antigravity/lib/runtime.js` (#32515) add 982 B
+	// packed over origin/main (481,052 B on ba6f25deb5 -> 482,034 B, exact measured size).
+	const budget = 482_034
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

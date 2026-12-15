@@ -1,0 +1,318 @@
+"""Incremental checks for native conversation, task and navigation hosts (#28869)."""
+from pathlib import Path
+import sys
+import time
+import unittest
+from unittest.mock import Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ui_governance import native_host_guard as guard, parity, slots
+
+
+CATALOG = slots.local()
+ROOT = Path(__file__).resolve().parents[2]
+CHAT = 'apple/Persona/Views/Chat/ChatView.swift'
+SCREEN = parity.ANDROID_CHAT + 'ChatScreen.kt'
+CHROME = parity.ANDROID_CHAT + 'ChatChrome.kt'
+FOOTER = parity.ANDROID_CHAT + 'MessageActionBar.kt'
+TASKS = 'android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/'
+ETS = 'harmony/entry/src/main/ets/'
+INDEX = ETS + 'pages/Index.ets'
+SHORTCUTS = ETS + 'components/ConversationHeaderShortcuts.ets'
+
+
+def read(path):
+    return (ROOT / path).read_text(encoding='utf-8')
+
+
+def toolbar(contents):
+    return '.toolbar { ToolbarItemGroup(placement: .topBarTrailing) { ' + contents + ' } }'
+
+
+def app_bar(contents):
+    return 'TopAppBar(title = { Text(name) }, actions = { ' + contents + ' })'
+
+
+def collection(contents):
+    return 'private collectChatActions(): ChatActionEntry[] { ' + contents + ' return sheets; }'
+
+
+class NativeHosts(unittest.TestCase):
+    def blocked(self, path, before, after, expected):
+        failures = guard.compare({path: before}, {path: after})
+        self.assertIn(expected, '\n'.join(failures))
+        self.assertIn(path, '\n'.join(failures))
+
+    def mutate(self, path, anchor, addition, expected, *, before=False):
+        original = read(path)
+        self.assertEqual(original.count(anchor), 1, anchor)
+        replacement = addition + anchor if before else anchor + addition
+        self.blocked(path, original, original.replace(anchor, replacement), expected)
+
+    def test_real_native_baseline(self):
+        started = time.perf_counter()
+        sources = {path: read(path) for path in CATALOG.native_paths}
+        self.assertEqual(guard.compare(sources, dict(sources)), [])
+        self.assertLess(time.perf_counter() - started, 2)
+
+    def test_all_native_slot_declarations_are_live(self):
+        for path, scopes in CATALOG.builders.items():
+            with self.subTest(path=path):
+                source = guard.Source(read(path), Path(path).suffix[1:])
+                found = {scope for _, _, scope in guard.regions(path, source, scopes)}
+                self.assertLessEqual(scopes, found)
+
+    def test_outer_chat_and_assistant_top_bars_and_page_content(self):
+        for path in (SCREEN, 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'):
+            button = 'IconButton(onClick = onExtra) {} '
+            self.mutate(path, 'topBar = { ', button, 'JPage.topBar')
+            before = read(path)
+            after = before.replace('JPage(', button + 'JPage(')
+            self.assertNotEqual(before, after)
+            self.blocked(path, before, after, "onExtra")
+
+    def test_apple_action_collections_and_mac_menu(self):
+        path = guard.VIEWS + 'Chat/MessageMenu.swift'
+        self.mutate(path, 'var all: [Action] = []', '\n all.append(Action(placement: .extra, title: title, symbol: icon) {})', '.extra')
+        self.mutate(path, 'var all: [Action] = []', '\n all.append(Action(title: title, symbol: icon) {})', 'action')
+        self.mutate(CHAT, 'all.append(.terminal)', '\n all.append(.extra)', 'extra')
+        self.mutate('apple/Mac/Sources/PersonaMac/StatusMenu.swift', 'menu.addItem(row)',
+                    '\n menu.addItem(withTitle: title, action: #selector(open), keyEquivalent: "")', 'addItem')
+        self.mutate('apple/Mac/Sources/PersonaMacKit/Shortcuts.swift', 'let all: [Shortcut] = [',
+                    '\n Shortcut("j", [.command], .action(.jump), title: "Jump"),', 'jump')
+        before = read(path)
+        after = before.replace('placement: .quote, title: String(localized: "Quote")', 'placement: .quote, title: name')
+        self.assertNotEqual(before, after)
+        self.assertEqual(guard.compare({path: before}, {path: after}), [])
+
+    def test_real_apple_toolbar_menu_and_action_factory(self):
+        self.mutate(CHAT, 'ToolbarItemGroup(placement: .topBarTrailing) {', ' Button(action: extra) { Text(name) }', 'Button')
+        self.mutate(CHAT, 'var moreMenuItems: some View {', ' Button("Extra") { open() }', 'Button')
+        self.mutate('apple/Persona/Views/Chats/AgentActionMenu.swift', 'add(.pin, .session)', '\n add(.example)', 'example')
+        self.mutate('apple/Persona/Views/Assistant/AssistantTopBar.swift', 'var drawerRow: some View {',
+                    ' ShellCircleButton(symbol: icon, label: title, id: "new", action: run)', 'new')
+
+    def test_toolbar_wrappers_menu_and_placement_are_distinct(self):
+        self.blocked(CHAT, '', 'ToolbarItem(placement: .primaryAction) { Shortcut() }', 'ToolbarItem')
+        item = 'Button(action: open) { Label(title, systemImage: icon) }'
+        self.blocked(CHAT, toolbar(item), toolbar(item + item), 'Button')
+        self.blocked(CHAT, toolbar(item), toolbar(item.replace('open', 'export')), 'export')
+        self.blocked(CHAT, toolbar('Menu { ' + item + ' } label: { icon }'), toolbar(item), 'Button')
+        self.blocked(CHAT, toolbar(item), toolbar(item).replace('topBarTrailing', 'topBarLeading'), 'topBarLeading')
+        self.blocked(CHAT, toolbar(item), toolbar(item + ' Menu("More") { Spacer() }'), 'Menu')
+
+    def test_real_compose_named_and_trailing_slots_and_overflow(self):
+        self.mutate(CHROME, 'if (sidesShown) JIconButton(', 'JIconButton(icon, label, onExtra)\n', 'JIconButton', before=True)
+        self.mutate(CHROME, 'actions = buildList {', ' add(JAction(label, onClick = onExport))', 'JAction')
+        self.mutate('android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt',
+                    '            actions = {\n', '                IconButton(onClick = onOpen) { Icon(image) }\n', 'IconButton')
+
+    def test_compose_actions_only(self):
+        button = 'IconButton(onClick = { open() }) { Icon(image) }'
+        self.blocked(SCREEN, app_bar(''), app_bar(button), 'IconButton')
+        menu = 'DropdownMenu(expanded, dismiss) { DropdownMenuItem(text = { Text(name) }, onClick = ::open) }'
+        self.blocked(SCREEN, app_bar(button), app_bar(button + menu), 'DropdownMenuItem')
+        self.blocked(SCREEN, app_bar(menu), app_bar(menu.replace('::open', '::export')), 'export')
+        self.blocked(SCREEN, '', 'Body { ' + button + menu + ' }', 'IconButton')
+
+    def test_message_bars_and_task_toolbars(self):
+        button = 'IconButton(onClick = onExtra) { Icon(image) }\n'
+        self.mutate(FOOTER, 'val buttons: @Composable () -> Unit = {', button, 'IconButton')
+        self.mutate(FOOTER, 'for (button in actions) key(button.placement) {',
+                    'QuickActionIconButton(onClick = onExtra)', 'QuickActionIconButton')
+        for name in ('CoreTasksScreen.kt', 'CoreTaskDetailScreen.kt'):
+            self.mutate(TASKS + name, 'actions = {', button, 'IconButton')
+        self.mutate(TASKS + 'CoreTaskDetailScreen.kt', 'val actions = placement.menu(buildList {',
+                    '\nadd(null to JAction(label, onClick = onExtra))', 'JAction')
+        self.assertEqual(len(guard.compare({}, {
+            FOOTER: 'fun ReplyFooterMetadata() { ' + button + ' }',
+            TASKS + 'CoreTasksScreen.kt': 'JListPage(actions = {}) { item { ' + button + ' } }',
+        })), 2)
+
+    def test_apple_and_harmony_message_and_task_actions(self):
+        swift = ' Button(action: extra) { Text(name) }'
+        self.mutate(guard.VIEWS + 'Chat/MessageMenu.swift', 'ForEach(actions) { action in', swift, 'Button')
+        self.mutate('apple/Persona/Features/TasksKernel/CoreTasksListView.swift', '.pageToolbar {', swift, 'Button')
+        self.mutate('apple/Persona/Features/TasksKernel/CoreTaskDetailView.swift',
+                    'ToolbarItem(placement: .primaryAction) {', swift, 'Button')
+        button = 'Button(label).onClick(run)\n'
+        self.mutate(ETS + 'components/ConversationMessageFooter.ets', 'build() {', button, 'Button')
+        tasks = ETS + 'components/CoreTasksView.ets'
+        self.mutate(tasks, "if (this.boardPlacement.visibility.get('core/tasks.board-find') === 'more') {",
+                    button, 'Button')
+        self.mutate(tasks, 'ForEach(this.topTaskActions()', button, 'Button', before=True)
+        self.blocked(tasks, '', '@Builder detailBody() { Row() { ' + button + ' } }', 'Button')
+
+    def test_android_new_enum_cases_must_explicitly_hide(self):
+        path = parity.ANDROID_HEADER
+        original = read(path)
+        for suffix in ('', ', UIPlacementVisibility.More', ', UIPlacementVisibility.Pinned',
+                       ', icon(Extra.Hidden)', ', if (flag) UIPlacementVisibility.Hidden else UIPlacementVisibility.More'):
+            with self.subTest(suffix=suffix):
+                addition = 'Extra("extra", nested(a, b), icon' + suffix + '),\n'
+                self.blocked(path, original, original.replace('    Overview(', addition + '    Overview('), 'Extra')
+        for suffix in ('UIPlacementVisibility.Hidden', 'defaultVisibility = UIPlacementVisibility.Hidden,'):
+            addition = 'Extra("extra", nested(a, b), icon, ' + suffix + '),\n'
+            updated = original.replace('    Overview(', addition + '    Overview(')
+            self.assertEqual(guard.compare({path: original}, {path: updated}), [])
+        self.blocked(path, original, original.replace('"files"', '"example"'), 'example')
+
+    def test_harmony_independent_model_action_like_31228(self):
+        button = "Button({ type: ButtonType.Normal }) { Text(title) }.id('chat.reply.model.' + this.identity).onClick(() => { this.open = true; })"
+        self.mutate(SHORTCUTS, 'build() {', button, 'Button')
+        self.blocked(SHORTCUTS, 'build() { ' + button + ' }',
+                     'build() { ' + button.replace('reply.model', 'reply.details') + ' }', 'reply.details')
+        extra = '''if (eligible) sheets.push({ title: tr('model'), identity: 'chat.actions.extra_model',
+                    group: 'controls', symbol: $r('sys.symbol.square'), action: () => { if (valid()) open(); } });'''
+        self.mutate(INDEX, 'const sheets: ChatActionEntry[] = [];', extra, 'chat.actions.extra_model')
+        self.blocked(INDEX, collection(extra), collection(extra.replace('extra_model', 'another')), 'chat.actions.another')
+        self.blocked(INDEX, collection(extra), collection(extra + extra), 'extra_model')
+        self.mutate(ETS + 'components/RemovalActions.ets', 'onDeleted: (deletedId: string) => void\n): void {',
+                    extra, 'extra_model')
+
+    def test_real_harmony_shortcuts_clickable_title_and_overflow(self):
+        self.mutate(SHORTCUTS, 'build() {', "PhoneIconButton({identity: 'new', action: () => run()})", 'new')
+        self.mutate(INDEX, '@Builder destinationMenus(name: string, param: Object) {',
+                    "Text(title).onClick(() => this.open()).id('new')", 'new')
+        self.mutate(ETS + 'components/SessionReviewMenu.ets', 'ForEach(this.actions.filter',
+                    "MenuItem({ content: name }).onClick(run).id('new')\n", 'new', before=True)
+        original = read(INDEX)
+        self.blocked(INDEX, original, original.replace('actions: this.placedChatMenuActions',
+                                                      'actions: this.chatMenuActions'), 'unfiltered')
+
+    def test_harmony_hidden_binding_applies_only_to_filtered_collection(self):
+        path = parity.HARMONY_CHAT
+        action = "sheets.push({title: name, identity: 'chat.extra', action: run})"
+        binding = "{ id: 'core/conversation.extra', menuID: 'chat.extra', defaultVisibility: 'hidden' }"
+        before = {INDEX: collection(''), path: 'const HEADER_ACTIONS = []'}
+        after = {INDEX: collection(action), path: 'const HEADER_ACTIONS = [' + binding + ']'}
+        self.assertEqual(guard.compare(before, after), [])
+        for change in (binding.replace('hidden', 'more'), binding.replace('chat.extra', 'chat.other'), ''):
+            self.assertTrue(guard.compare(before, {**after, path: after[path].replace(binding, change)}))
+        self.assertTrue(guard.compare(after, {**after, path: before[path]}))
+        raw = "build() { PhoneIconButton({identity: 'chat.extra', action: run}) }"
+        self.assertTrue(guard.compare(before, {**after, SHORTCUTS: raw}))
+        self.assertTrue(guard.compare(after, {**after, INDEX: collection(action + action)}))
+        self.assertTrue(guard.compare(after, {**after, SHORTCUTS: 'function overflowConversationActions() { return [' +
+                                             "{ title: name, identity: 'chat.extra', action: run }]; }"}))
+
+    def test_hidden_native_bindings_are_not_blanket_exceptions(self):
+        path = parity.APPLE_HEADER
+        swift = read(path).replace('case overview =', 'case example = "core/conversation.example"\n    case overview =')
+        swift = swift.replace('case .overview, .newChat:', 'case .example: return .hidden\n        case .overview, .newChat:')
+        button = 'Button(action: open) { Text(title) }'
+        gated = 'if headerVisibility(.example) == .more { ' + button + ' }'
+        before = {path: read(path), CHAT: toolbar('')}
+        after = {path: swift, CHAT: toolbar(gated)}
+        self.assertEqual(guard.compare(before, after), [])
+        self.assertTrue(guard.compare(after, {**after, CHAT: toolbar(button)}))
+        self.assertTrue(guard.compare(before, {**after, path: swift.replace('case .example: return .hidden',
+                                                                          'case .example: return .more')}))
+        path = parity.ANDROID_HEADER
+        kotlin = read(path).replace('    Overview(', '    Extra("extra", label, icon, UIPlacementVisibility.Hidden),\n    Overview(')
+        before = {path: read(path), CHROME: 'val optional = buildMap {}'}
+        after = {path: kotlin, CHROME: 'val optional = buildMap { put(HeaderAction.Extra, JAction(label, onClick = run)) }'}
+        self.assertEqual(guard.compare(before, after), [])
+        self.assertTrue(guard.compare(after, {**after, CHROME: after[CHROME] + app_bar('IconButton(onClick = run) {}')}))
+
+    def test_changed_blobs_use_merged_sources_and_recheck_unchanged_consumers(self):
+        change = Mock(touched=['unrelated.kt'])
+        self.assertEqual(guard.check(change, CATALOG), [])
+        change.repo.blobs.assert_not_called()
+        placement = parity.HARMONY_CHAT
+        change.touched = [placement]
+        change.repo.blobs.return_value = {
+            placement: b"const HEADER_ACTIONS = [{ id:'core/conversation.extra', menuID:'extra', defaultVisibility:'hidden' }]",
+            INDEX: collection("sheets.push({title: label, identity: 'extra', action: run})").encode(),
+        }
+        change.as_merged.return_value = {placement: b'const HEADER_ACTIONS = []'}
+        self.assertIn(INDEX, '\n'.join(guard.check(change, CATALOG)))
+        self.assertIn(INDEX, change.repo.blobs.call_args.args[1])
+        self.assertNotIn(CHAT, change.repo.blobs.call_args.args[1])
+        change.as_merged.return_value = {placement: object()}
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            guard.check(change, CATALOG)
+
+    def test_stable_identity_in_existing_clickable_and_positional_controls(self):
+        self.blocked(CHROME, app_bar('JIconButton(icon, label, onOld)'),
+                     app_bar('JIconButton(icon, label, onNew)'), 'onNew')
+        self.blocked(SHORTCUTS, "build() { Text(name).id('old').onClick(run) }",
+                     "build() { Text(name).id('new').onClick(run) }", 'new')
+        self.blocked(CHAT, toolbar('Menu(content: { Button(action: old) {} }, label: label)'),
+                     toolbar('Menu(content: { Button(action: new) {} }, label: label)'), 'new')
+
+    def test_real_navigation_factories(self):
+        self.mutate('apple/Persona/DesignSystem/ShellTabBar.swift', 'let pins = TabPins.shown(model: model)',
+                    '\nTab("Extra", value: .extra) { Extra() }', 'Tab')
+        self.mutate('android/app/src/main/java/persona/android/ui/Root.kt', 'List<NavItem> = listOf(',
+                    'NavItem(AppTab.Extra.name, name, icon, 0),', 'NavItem')
+        self.mutate(INDEX, '@Builder shellMenu() {', 'Button(label).onClick(run)', 'Button')
+
+    def test_cosmetics_callbacks_reformatting_and_debt_removal(self):
+        for path, wrap, button in [
+            (CHAT, toolbar, 'Button { old() } label: { Label("Old", systemImage: icon) }.tint(color)'),
+            (SCREEN, app_bar, 'IconButton(onClick = { old() }) { Icon(icon, "Old", tint = color) }'),
+            (INDEX, collection, 'sheets.push({title: "Old", identity: "stable", symbol: icon, action: () => { old() }})'),
+        ]:
+            with self.subTest(path=path):
+                original = wrap(button)
+                updated = original.replace('Old', 'New').replace('icon', 'other').replace('color', 'newColor')
+                updated = updated.replace('old()', 'log(); old()').replace('{', '{\n    ')
+                self.assertEqual(guard.compare({path: original}, {path: '\n' * 50 + updated}), [])
+                self.assertEqual(guard.compare({path: original}, {path: wrap('')}), [])
+
+    def test_lexical_noise_and_nested_delimiters(self):
+        for path, wrap, noise in [
+            (CHAT, toolbar, '/* a /* } */ Button {} */ let name = #"ToolbarItem { Button() }"#'),
+            (SCREEN, app_bar, 'val title = """ }\nIconButton(onClick = {}) { } """ // }\n'),
+            (INDEX, collection, "let title = `} \n Button().onClick(f)`; /* sheets.push({ action: f }) */"),
+            (CHAT, toolbar, r'let title = "\(localized("Button { action() }") )"'),
+            (SCREEN, app_bar, 'val title = "${localized("IconButton(onClick = run)")}"'),
+            (INDEX, collection, 'const copy = `text ${format(`Button().onClick(run)`)}`;'),
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(guard.compare({path: wrap('')}, {path: wrap(noise)}), [])
+                self.blocked(path, wrap(''), wrap(noise + '\nButton() {}'), 'Button')
+        with self.assertRaisesRegex(ValueError, 'ChatScreen'):
+            guard.compare({}, {SCREEN: 'TopAppBar(actions = { IconButton() }) {'})
+
+    def test_conditional_content_controls_31079_and_31324(self):
+        form = ETS + 'components/InteractionDecisionForm.ets'
+        tray = parity.ANDROID_CHAT + 'AssistantParkedTray.kt'
+        self.assertIn('this.canClarify()', read(form))
+        self.assertIn('wait.watch', read(tray))
+        for path, source in {
+            form: read(form), tray: read(tray),
+            INDEX: '@Builder approval() { if (this.canClarify()) Button(label).onClick(ask) }',
+            SCREEN: 'fun Tray() { wait.watch?.let { IconButton(onClick = check) {} } }',
+            CHAT: 'var card: some View { Button(action: inspect) { Text(label) } }',
+        }.items():
+            self.blocked(path, '', source, 'Button')
+        self.assertEqual(guard.compare({}, {CHAT: '.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") {} } }'}), [])
+
+    def test_real_equal_count_rebinding_and_filter_bypasses(self):
+        for path, old, new in [
+            (TASKS + 'CoreTaskDetailScreen.kt', 'TaskQuiet to JAction', 'null to JAction'),
+            (TASKS + 'CoreTaskDetailScreen.kt', '.filter(placement::pinned)', ''),
+            (guard.VIEWS + 'Chat/MessageMenu.swift', 'if shows(.quote)', 'if true'),
+            (guard.VIEWS + 'Chat/MessageMenu.swift', 'compactMap { byID[$0] }', 'compactMap { byID[$0] } + all'),
+            ('apple/Mac/Sources/PersonaMac/StatusMenu.swift', '#selector(showCompatibilityGuide)', '#selector(showWindow)'),
+            (ETS + 'components/Conversation.ets', "id === 'read-aloud') return true",
+             "id === 'read-aloud' || id === 'core/message.translate') return true"),
+            (SHORTCUTS, "visibility !== 'hidden'", 'true'),
+        ]:
+            with self.subTest(path=path, old=old):
+                source = read(path)
+                self.assertIn(old, source)
+                self.blocked(path, source, source.replace(old, new, 1), path)
+
+    def test_body_controls_and_essential_paths(self):
+        for operation in ('onConfirm', 'cancel', 'dismiss', 'onRetry', 'onCopy', 'sendMessage', 'onApprove', 'pairDevice'):
+            self.assertFalse(guard.compare({}, {SCREEN: app_bar('Button(onClick = ' + operation + ') {}')}))
+        self.blocked(CHAT, toolbar('Button { open() }'), toolbar('Button { export() }'), 'export')
+        self.blocked(SCREEN, 'if (enabled) { Switch(checked, onCheckedChange = setMode) }',
+                     'Switch(checked, onCheckedChange = setMode)', 'Switch')
+
+
+if __name__ == '__main__':
+    unittest.main()

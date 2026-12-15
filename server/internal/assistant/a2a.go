@@ -29,10 +29,10 @@ const (
 	a2aComplete  = "completed"
 	a2aFailed    = "failed"
 	a2aCanceled  = "canceled"
-	a2aQueued    = "queued"
-	a2aSending   = "sending"
-	a2aDelivered = "delivered"
-	a2aUncertain = "uncertain"
+	a2aQueued    = relaypriority.A2AQueued
+	a2aSending   = relaypriority.A2ASending
+	a2aDelivered = relaypriority.A2ADelivered
+	a2aUncertain = relaypriority.A2AUncertain
 	a2aExpired   = "unconfirmed"
 	a2aDiscarded = "discarded"
 	a2aMaxText   = 12000
@@ -56,7 +56,7 @@ type a2aStore interface {
 	A2AGet(context.Context, string) (*db.A2ARow, error)
 	A2AList(context.Context, string, string, string, string, string, string, bool, *time.Time, int) ([]db.A2ARow, error)
 	A2ACount(context.Context, string, string, string, string, string, *time.Time) (int, error)
-	A2AUpdate(context.Context, db.A2ARow, time.Time, *time.Time) (bool, error)
+	A2AUpdate(context.Context, *db.A2ARow, time.Time, *time.Time) (bool, error)
 	A2AClaim(context.Context, int) ([]db.A2ARow, error)
 	A2AReady(context.Context, string, string) error
 	A2ADispatches(context.Context, string, string, string, time.Time) ([]db.A2ARow, error)
@@ -221,6 +221,20 @@ func (s *Service) a2aMachineAllowed(ctx context.Context, cfg assistantwire.A2ACo
 	return ok && dev.ID == machine
 }
 
+// dispatchRetry: messageID names a dispatch this Agent asked for already (admitDispatchA2A answers it and matches the
+// tier it named then), so its tier is not resolved again.
+func (s *Service) dispatchRetry(ctx context.Context, from a2aRef, messageID string) bool {
+	if messageID == "" {
+		return false
+	}
+	st, err := s.a2aStore()
+	if err != nil {
+		return false
+	}
+	row, err := st.A2ARequest(ctx, a2aSessionCaller(from).Owner, messageID)
+	return err == nil && row != nil
+}
+
 // Persona binds callers to Node-attested sessions and keeps discovery and delivery
 // within the owning manager's confirmed computers. Peer discovery and unsolicited
 // peer sends exclude subagents; A2A-launched subagents remain eligible as the target
@@ -375,15 +389,14 @@ func (s *Service) a2aSave(ctx context.Context, st a2aStore, t *a2aTask) error {
 			break
 		}
 	}
-	ok, err := st.A2AUpdate(ctx, t.A2ARow, status, next)
+	ok, err := st.A2AUpdate(ctx, &t.A2ARow, status, next)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return errA2AConflict
 	}
-	t.Revision++
-	if relaypriority.A2ATerminal(t.State) {
+	if relaypriority.A2ATerminal(t.State) || t.State == a2aInput || t.State == a2aAuth {
 		s.a2aSignal()
 	}
 	return nil
@@ -487,8 +500,7 @@ func (s *Service) a2aStart(ctx context.Context, st a2aStore, cfg assistantwire.A
 			return nil, errA2AUnavailable
 		}
 		var err error
-		targetSess, err = s.a2aSession(ctx, cfg, to)
-		if err != nil {
+		if targetSess, err = s.a2aSession(ctx, cfg, to); err != nil {
 			if errors.Is(err, errA2ANotFound) && s.a2aTargetMachineOffline(ctx, to) {
 				return nil, fmt.Errorf("%w: the receiving computer is offline", errA2AUnavailable)
 			}
@@ -499,19 +511,14 @@ func (s *Service) a2aStart(ctx context.Context, st a2aStore, cfg assistantwire.A
 	}
 	if contextID == "" {
 		contextID = randomHex(16)
-	} else {
-		rows, err := st.A2AList(ctx, c.Owner, to.Machine, to.Session, contextID, "", "", false, nil, 1)
-		if err != nil {
-			return nil, err
-		}
-		if len(rows) == 0 {
-			return nil, errA2ANotFound
-		}
+	} else if rows, err := st.A2AList(ctx, c.Owner, to.Machine, to.Session, contextID, "", "", false, nil, 1); err != nil {
+		return nil, err
+	} else if len(rows) == 0 {
+		return nil, errA2ANotFound
 	}
 	var initialReason string
-	var disconnected bool
+	var disconnected, hopAnswer bool
 	var hop int
-	var hopAnswer bool
 	if launch == nil {
 		now := s.a2aWakes.clock()
 		var err error
@@ -522,8 +529,7 @@ func (s *Service) a2aStart(ctx context.Context, st a2aStore, cfg assistantwire.A
 			A2ARow:  db.A2ARow{Owner: c.Owner, TargetMachine: to.Machine, TargetSession: to.Session, SourceMachine: c.Ref.Machine, SourceSession: c.Ref.Session},
 			a2aBody: a2aBody{Wake: wake, Priority: opts.Priority, OwnerAuthorized: opts.OwnerAuthorized, Interrupt: opts.Interrupt, UrgentInterrupt: cfg.UrgentInterruptEnabled()},
 		}
-		initialReason, disconnected, err = s.a2aPlanDelivery(ctx, &probe, targetSess, now)
-		if err != nil {
+		if initialReason, disconnected, err = s.a2aPlanDelivery(ctx, &probe, targetSess, now); err != nil {
 			return nil, err
 		}
 	}
@@ -543,8 +549,15 @@ func (s *Service) a2aStart(ctx context.Context, st a2aStore, cfg assistantwire.A
 	if err == nil && out != nil {
 		if out.Launch != nil {
 			s.recordA2ASubagent(out)
-		} else if out.ID == t.ID && hopAnswer {
-			s.a2aConsumeHopAnswer(ctx, c.Ref.Session)
+		} else if out.ID == t.ID {
+			if hopAnswer {
+				s.a2aConsumeHopAnswer(ctx, c.Ref.Session)
+			}
+			if out.Wake && c.Ref.Machine != "" && c.Ref.Session != "" && to.Session != "" {
+				// Retiring the sender's pending agent_send wait avoids a duplicate turn-end wake
+				// when an outside session replies directly through a2a_send (#16407).
+				s.dismissAgentSendReplyTarget(to.Session, SessionRef{MachineID: c.Ref.Machine, SessionID: c.Ref.Session}, s.a2aWakes.clock())
+			}
 		}
 	}
 	return out, err

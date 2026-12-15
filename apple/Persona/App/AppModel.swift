@@ -721,12 +721,17 @@ final class AppModel {
         #endif
         return .standard
     }
+    /// Incremented whenever `visibleSession` changes, so late conversation-scoped responses stay silent after A -> B -> A switches.
+    @ObservationIgnored private var visibleSessionGeneration: UInt64 = 0
     /// Session whose chat is on screen; its completion pings are suppressed.
     var visibleSession: SessionKey? {
         didSet {
             if heldInList != visibleSession { heldInList = nil; heldJustFinished = false }
             // the recently opened conversations: the home screen menu's (#2191)
-            if visibleSession != oldValue { RecentChatsStore.shared.shown(visibleSession) }
+            if visibleSession != oldValue {
+                visibleSessionGeneration &+= 1
+                RecentChatsStore.shared.shown(visibleSession)
+            }
         }
     }
     /// The open agent that was Unread or Just finished: the Agents list keeps it in that section until
@@ -771,7 +776,8 @@ final class AppModel {
             if intelligentUIV1Enabled != nextIntelligentUI { intelligentUIV1Enabled = nextIntelligentUI }
             saveSnapshot()
             #if os(iOS)
-            if oldValue?.main != assistantConfig?.main || oldValue?.leaders != assistantConfig?.leaders {
+            if oldValue?.main != assistantConfig?.main || oldValue?.leaders != assistantConfig?.leaders
+                || oldValue?.pinnedConversations != assistantConfig?.pinnedConversations {
                 HomeWidgetWriter.shared.schedule()
             }
             #endif
@@ -788,6 +794,10 @@ final class AppModel {
     var collaborationRolesEnabled: Bool { collaborationRolesManager != nil }
     @ObservationIgnored private var assistantSettingsReadSequence = 0
     @ObservationIgnored private var collaborationRolesAppliedSequence = 0
+    @ObservationIgnored private var assistantRoleSnapshotSequence = 0
+    @ObservationIgnored private var assistantRoleSnapshotApplied = 0
+    /// Per-manager pending optimistic state for ordinary conversation pins and direction-to-pin conversions (#31269).
+    private(set) var conversationPinsPending = ConversationPinsPending()
     @ObservationIgnored private(set) lazy var modelRoles = ModelRolesModel { [weak self] in
         guard let self, let manager = self.collaborationRolesManager else { return nil }
         return self.api?.manager(manager)
@@ -870,6 +880,8 @@ final class AppModel {
     var starterComposerFocus: UUID?
     @ObservationIgnored var homeQuickActionTask: Task<Void, Never>?
     #endif
+    /// The Persona page's one start at a time, typed or for a call (#31254 review B1, `AssistantStarts`).
+    let assistantStarts = AssistantStarts()
     @ObservationIgnored private var currentStore: SessionKey?
     var assistantCurrent: SessionKey? {
         get {
@@ -1142,14 +1154,27 @@ final class AppModel {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { @Sendable [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    #if DEBUG || PERF_SIGNPOST
+                    let boundary: StaticString = name == UIApplication.didEnterBackgroundNotification ? "Background flush" : "Termination flush"
+                    let flush = ChatBaseline.begin(boundary)
+                    #endif
                     self.flushSnapshot()
                     self.flushChatCaches()
                     if self.stateFolder == nil { TodoStore.flushSharedCache() }
                     if name == UIApplication.didEnterBackgroundNotification {
-                        AppDelegate.inBackground("disk-caches", done: {}) { await CacheWrites.drain() }
+                        AppDelegate.inBackground("disk-caches", done: {}) {
+                            #if DEBUG || PERF_SIGNPOST
+                            let drain = ChatBaseline.begin("Cache drain")
+                            defer { ChatBaseline.end("Cache drain", drain) }
+                            #endif
+                            await CacheWrites.drain()
+                        }
                     }
                     #if os(iOS)
                     HomeWidgetWriter.shared.flush() // the widgets keep what the app last showed
+                    #endif
+                    #if DEBUG || PERF_SIGNPOST
+                    ChatBaseline.end(boundary, flush)
                     #endif
                 }
             }
@@ -2182,6 +2207,14 @@ final class AppModel {
             if !applyCollaborationRoles(st, sequence: settingsRead) {
                 st.collaborationRoles = assistantConfig?.collaborationRoles
             }
+            if settingsRead >= assistantRoleSnapshotApplied {
+                assistantRoleSnapshotApplied = settingsRead
+                assistantRoleSnapshotSequence &+= 1
+            } else if let current = assistantConfig {
+                st.leaders = current.leaders
+                st.pinnedConversations = current.pinnedConversations
+                st.conversationPinsSupported = current.conversationPinsSupported
+            }
             // Unchanged settings tell no reader (and write no snapshot): the tree's pushes used to read them again.
             if st != assistantConfig { assistantConfig = st }
             // A different main for the manager that was cleared: the empty page is over, and someone looking at it
@@ -2284,23 +2317,162 @@ final class AppModel {
     }
 
     /// The assistant's leader conversations (the sidebar's Directions), never the main one, in the hub's order
-    /// or with a pending optimistic reorder applied (#26887).
+    /// or with a pending optimistic reorder or direction-to-pin conversion applied (#26887, #31269).
     var assistantLeaders: [String] {
         let main = assistantConfig?.main
-        return LeaderOrderArrange.shared.shown(in: conversationOrderScope, saved: savedAssistantLeaders)
+        let scope = conversationOrderScope
+        let ordered = LeaderOrderArrange.shared.shown(in: scope, saved: savedAssistantLeaders)
+        return conversationPinsPending.effectiveLeaders(ordered, in: scope)
             .filter { !$0.isEmpty && $0 != main }
+    }
+
+    /// Whether the currently shown hub and manager support ordinary conversation pins (#31269).
+    var conversationPinsSupported: Bool { assistantConfig?.conversationPinsSupported == true }
+
+    /// The hub's last acknowledged ordinary pinned conversations for the shown manager, excluding main,
+    /// background supervisor, and active directions.
+    var savedPinnedConversations: [APIClient.AssistantState.ConversationPin] {
+        guard conversationPinsSupported else { return [] }
+        let main = assistantConfig?.main
+        let background = assistantConfig?.backgroundSupervisor
+        let leaders = Set(savedAssistantLeaders)
+        var seen = Set<String>()
+        return (assistantConfig?.pinnedConversations ?? []).filter { pin in
+            let id = pin.conversationId
+            return !id.isEmpty && id != main && id != background && !leaders.contains(id) && seen.insert(id).inserted
+        }
+    }
+
+    /// The shown manager's ordinary pinned conversations in newest-pinned-first order, with per-manager pending
+    /// optimistic mutations applied and role-mutually-exclusive with main, background supervisor, and directions.
+    var pinnedConversations: [APIClient.AssistantState.ConversationPin] {
+        guard conversationPinsSupported else { return [] }
+        var excluded = Set(assistantLeaders)
+        if let main = assistantConfig?.main, !main.isEmpty { excluded.insert(main) }
+        if let background = assistantConfig?.backgroundSupervisor, !background.isEmpty { excluded.insert(background) }
+        return conversationPinsPending.effectivePins(savedPinnedConversations, in: conversationOrderScope, excluding: excluded)
+    }
+
+    var pinnedConversationIDs: [String] { pinnedConversations.map(\.conversationId) }
+
+    func isConversationPinned(_ id: String) -> Bool {
+        !id.isEmpty && pinnedConversations.contains { $0.conversationId == id }
+    }
+
+    func isConversationPinPending(_ id: String) -> Bool {
+        !id.isEmpty && conversationPinsPending.isPending(id, in: conversationOrderScope)
+    }
+
+    /// Pins an ordinary conversation for navigation without granting direction supervision (#31269).
+    /// Applies optimistic state scoped to the selected manager and rolls back on failure.
+    func pinConversation(_ id: String, machineID: String? = nil) async {
+        guard let api, conversationPinsSupported, !id.isEmpty,
+              id != assistantConfig?.main, !isBackgroundSupervisor(id), !assistantLeaders.contains(id) else { return }
+        let scope = conversationOrderScope
+        let resolvedMachine = machineID?.isEmpty == false ? machineID!
+            : (assistantConfig?.conversations.first { $0.sessionID == id }?.machineID.isEmpty == false
+                ? assistantConfig?.conversations.first { $0.sessionID == id }?.machineID ?? ""
+                : assistantConfig?.machineID ?? "")
+        let pin = APIClient.AssistantState.ConversationPin(conversationId: id, machineId: resolvedMachine)
+        let token = conversationPinsPending.begin(.pin(pin), id: id, in: scope)
+        Haptics.tap()
+        do {
+            let receipt = try await api.pinConversation(id)
+            if showsPage(of: api), var cfg = assistantConfig, receipt.pinned {
+                if !cfg.pinnedConversations.contains(where: { $0.conversationId == id }) {
+                    cfg.pinnedConversations.insert(pin, at: 0)
+                }
+                assistantRoleSnapshotSequence &+= 1
+                assistantConfig = cfg
+            }
+            conversationPinsPending.finish(id: id, token: token, in: scope)
+            if showsPage(of: api) { await refreshAssistant() }
+        } catch {
+            conversationPinsPending.finish(id: id, token: token, in: scope)
+            if showsPage(of: api), Self.shouldRefreshAfterPinError(error) { await refreshAssistant() }
+            show(error)
+        }
+    }
+
+    /// Removes an ordinary conversation pin (#31269). Applies immediately and rolls back on failure.
+    func unpinConversation(_ id: String) async {
+        guard let api, conversationPinsSupported, !id.isEmpty else { return }
+        let scope = conversationOrderScope
+        let token = conversationPinsPending.begin(.unpin, id: id, in: scope)
+        Haptics.tap()
+        do {
+            let receipt = try await api.unpinConversation(id)
+            if showsPage(of: api), var cfg = assistantConfig, !receipt.pinned {
+                cfg.pinnedConversations.removeAll { $0.conversationId == id }
+                assistantRoleSnapshotSequence &+= 1
+                assistantConfig = cfg
+            }
+            conversationPinsPending.finish(id: id, token: token, in: scope)
+            if showsPage(of: api) { await refreshAssistant() }
+        } catch {
+            conversationPinsPending.finish(id: id, token: token, in: scope)
+            if showsPage(of: api), Self.shouldRefreshAfterPinError(error) { await refreshAssistant() }
+            show(error)
+        }
+    }
+
+    /// Ends a conversation-backed direction and keeps it pinned atomically (`POST …/directions/{id}/end-and-pin`).
+    /// Never falls back to legacy `/end` when the hub/manager refuses or lacks support (#31269).
+    func endDirectionAndPin(_ id: String, machineID: String? = nil) async {
+        guard let api, conversationPinsSupported, !id.isEmpty,
+              id != assistantConfig?.main, !isBackgroundSupervisor(id) else { return }
+        let scope = conversationOrderScope
+        LeaderOrderArrange.shared.clearPending(in: scope)
+        let resolvedMachine = machineID?.isEmpty == false ? machineID!
+            : (assistantConfig?.conversations.first { $0.sessionID == id }?.machineID.isEmpty == false
+                ? assistantConfig?.conversations.first { $0.sessionID == id }?.machineID ?? ""
+                : assistantConfig?.machineID ?? "")
+        let pin = APIClient.AssistantState.ConversationPin(conversationId: id, machineId: resolvedMachine)
+        let token = conversationPinsPending.begin(.endDirectionAndPin(pin), id: id, in: scope)
+        Haptics.tap()
+        do {
+            let receipt = try await api.endDirectionAndPin(id)
+            if showsPage(of: api), var cfg = assistantConfig {
+                if receipt.ended {
+                    cfg.leaders?.removeAll { $0 == id }
+                }
+                if receipt.pinned, !cfg.pinnedConversations.contains(where: { $0.conversationId == id }) {
+                    cfg.pinnedConversations.insert(pin, at: 0)
+                }
+                assistantRoleSnapshotSequence &+= 1
+                assistantConfig = cfg
+            }
+            conversationPinsPending.finish(id: id, token: token, in: scope)
+            if showsPage(of: api) {
+                await refreshAssistant()
+                toast = Toast(String(localized: "Moved to Pinned [Conversation Pins]"), style: .success)
+            }
+        } catch {
+            conversationPinsPending.finish(id: id, token: token, in: scope)
+            if showsPage(of: api), Self.shouldRefreshAfterPinError(error) { await refreshAssistant() }
+            show(error)
+        }
+    }
+
+    private nonisolated static func shouldRefreshAfterPinError(_ error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        return apiError.status == 409 || apiError.status == 410 || apiError.status == 404
     }
 
     /// Makes conversation `id` a direction on the hub, or ends it (#4331): the hub's new list is read back, and an
     /// error is shown as it is.
     func setDirectionLead(_ id: String, _ lead: Bool) async {
         guard let api else { return }
+        let scope = conversationOrderScope
+        LeaderOrderArrange.shared.clearPending(in: scope)
         Haptics.tap()
         do {
             if lead { try await api.makeDirection(id) } else { try await api.endDirection(id) }
+            if lead { conversationPinsPending.clear(id: id, in: scope) }
+            assistantRoleSnapshotSequence &+= 1
             await refreshAssistant()
-            toast = Toast(lead ? String(localized: "Direction Pinned [Assistant Sidebar 2e8a51]")
-                               : String(localized: "Direction Ended [Assistant Sidebar 9c07f3]"), style: .success)
+            toast = Toast(lead ? String(localized: "Direction Set [Conversation Pins]")
+                               : String(localized: "Direction Ended [Conversation Pins]"), style: .success)
         } catch { show(error) }
     }
 
@@ -2324,6 +2496,7 @@ final class AppModel {
         guard let api = from ?? api, assistantShows(nil), showsPage(of: api) else { return }
         directionTreeAsk += 1
         let ask = directionTreeAsk
+        let roleSnapshotBeforeTree = assistantRoleSnapshotSequence
         let conversationHomes = sidebarConversationTreeEnabled
         let read: DirectionTree?
         do { read = try await api.directionsTree(conversationHomes: conversationHomes) } catch { return }
@@ -2344,8 +2517,16 @@ final class AppModel {
         guard let tree = read else { return }
         let names = tree.leaderNames
         if names != directionNames { directionNames = names }
+        // Never let a direction-tree response started before a newer full profile snapshot overwrite the authoritative
+        // `leaders` / `pinnedConversations` role state (#31269).
         let ids = tree.leaders.map(\.id)
-        if ids != savedAssistantLeaders, var cfg = assistantConfig {
+        if roleSnapshotBeforeTree == assistantRoleSnapshotSequence,
+           ids != savedAssistantLeaders, var cfg = assistantConfig {
+            let pinnedIDs = Set(cfg.pinnedConversations.map(\.conversationId))
+            if ids.contains(where: { pinnedIDs.contains($0) }) {
+                if followLeaders { await refreshAssistant() }
+                return
+            }
             cfg.leaders = ids
             assistantConfig = cfg
         }
@@ -2497,6 +2678,10 @@ final class AppModel {
     @discardableResult
     func assistantSettingsReadSaved(_ st: APIClient.AssistantState, sequence: Int) -> Bool {
         guard applyCollaborationRoles(st, sequence: sequence) else { return false }
+        if sequence >= assistantRoleSnapshotApplied {
+            assistantRoleSnapshotApplied = sequence
+            assistantRoleSnapshotSequence &+= 1
+        }
         if assistantConfig != st {
             assistantConfig = st
             if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
@@ -2639,6 +2824,7 @@ final class AppModel {
     /// the hub and assistant it was written to only.
     func keepLeaderOrder(_ order: [String], from api: APIClient) {
         guard showsPage(of: api), assistantConfig != nil else { return }
+        assistantRoleSnapshotSequence &+= 1
         if assistantConfig?.leaders != order { assistantConfig?.leaders = order }
     }
 
@@ -4466,13 +4652,17 @@ final class AppModel {
             state.conversations.removeAll { row in
                 row.sessionID == key.sessionID && (row.machineID.isEmpty ? defaultMachine : row.machineID) == key.machineID
             }
+            state.pinnedConversations.removeAll { $0.conversationId == key.sessionID }
+            state.leaders?.removeAll { $0 == key.sessionID }
             return state
         }
+        conversationPinsPending.clearAll(id: key.sessionID)
         assistantByGroup[key.group] = withoutConversation(assistantByGroup[key.group])
         for manager in assistantByManager.keys where manager.hasPrefix(Self.managerKey(key.group, "")) {
             assistantByManager[manager] = withoutConversation(assistantByManager[manager])
         }
         if key.group == hub?.group, let updated = withoutConversation(assistantConfig), updated != assistantConfig {
+            assistantRoleSnapshotSequence &+= 1
             assistantConfig = updated
         }
         if assistantCurrent == key {
@@ -5040,6 +5230,7 @@ final class AppModel {
             if isHub {
                 ExtensionSlots.shared.received(plugin: plugin, id: id, badge: badge, group: group, manager: pushedBy(manager))
             }
+        case .webBundleRevoked: break // Delivered directly to pages on this connection.
         case .extensionInvalidate(let ext, let id):
             ExtensionUIRegistry.shared.invalidate(extension: ext, ui: id, group: group)
             if isHub, ext == textLookup.state.extensionID { textLookup.refresh() }
@@ -5272,6 +5463,7 @@ final class AppModel {
         case .terminal: "terminal"
         case .fsChanged: "fs_changed"
         case .pluginBadge: "plugin_ui"
+        case .webBundleRevoked: "extensions.web_bundle_grant_revoked"
         case .extensionInvalidate: "extension_ui"
         case .meetingLive: "meeting_live"
         case .urgentCall: "urgent_call"
@@ -5695,6 +5887,67 @@ final class AppModel {
             Haptics.tap()
         } catch {
             show(error)
+        }
+    }
+
+    /// Conversations with a `POST …/relays/deliver` request currently in flight (per-conversation double-submit guard).
+    private(set) var deliveringRelays: Set<SessionKey> = []
+
+    /// Whether the owner can promote kept quiet or deferred relays in `key` to delivery right now.
+    /// Matches Web (`QueuePanel.tsx`) and HarmonyOS (`RelayDelivery.ets`): assistant conversation,
+    /// owner-editable, online, not compacting, not demo, and at least one quiet or deferred relay waiting.
+    func canDeliverQueuedRelays(_ key: SessionKey) -> Bool {
+        guard !isDemo, isLive(key.group), let session = session(key) else { return false }
+        return Self.canDeliverQueuedRelays(session: session, compactionInFlight: compactionRequests[key] != nil)
+    }
+
+    nonisolated static func canDeliverQueuedRelays(session: Session, compactionInFlight: Bool = false) -> Bool {
+        guard session.assistant,
+              session.canSend,
+              session.archived != true,
+              session.deleted != true,
+              session.guest != true,
+              session.origin != "aside",
+              session.compaction?.state != .running,
+              !compactionInFlight,
+              let queued = session.queued,
+              session.ownQueuedCount < queued.count else { return false }
+        return queued.dropFirst(session.ownQueuedCount).contains { QueuedRelay($0)?.noWake == true }
+    }
+
+    /// Promotes kept quiet or deferred relays in an assistant conversation to delivery without manufacturing an owner
+    /// message (`POST /api/v1/assistant/conversations/{id}/relays/deliver`). Guarded per conversation against double
+    /// submission, leaves queued rows untouched until the hub projects the update, and suppresses late feedback after a
+    /// conversation switch.
+    func deliverQueuedRelays(_ key: SessionKey) async {
+        guard !deliveringRelays.contains(key), canDeliverQueuedRelays(key), let api = api(key.group) else { return }
+        let startedGeneration = visibleSessionGeneration
+        let startedVisible = visibleSession
+        deliveringRelays.insert(key)
+        defer { deliveringRelays.remove(key) }
+        let isSameConversation = { [weak self] () -> Bool in
+            guard let self else { return false }
+            return self.visibleSession == key
+                && self.visibleSessionGeneration == startedGeneration
+                && startedVisible == key
+        }
+        do {
+            let reply = try await api.deliverQueuedRelays(key.sessionID)
+            guard isSameConversation() else { return }
+            if reply.queuedCount > 0 {
+                Haptics.success()
+                toast = Toast(String(localized: "Queued \(reply.queuedCount) messages for delivery. [Queue Strip]"), style: .success)
+            } else {
+                toast = Toast(String(localized: "No messages were waiting for delivery. [Queue Strip]"), style: .info)
+            }
+        } catch {
+            guard isSameConversation() else { return }
+            if (error as? APIError)?.code == DemoText.code {
+                toast = Toast(DemoText.notSent)
+                return
+            }
+            Haptics.error()
+            toast = Toast(String(localized: "Couldn't queue messages for delivery. Try again. [Queue Strip]"), style: .error)
         }
     }
 
@@ -6698,17 +6951,39 @@ final class AppModel {
 
     /// Keeps a launcher / model / effort pick for the assistant conversation `key` (#5033, PUT
     /// …/assistant/conversations/{id}/model): drawn at once, put back with the hub's words if it says no. The pick
-    /// holds from the next message, on every device.
+    /// holds from the next message, on every device. A pinned pick stays pinned when another model is picked.
     @discardableResult
     func keepConversationModel(_ key: SessionKey, pick: ModelPick) async -> Bool {
         guard let api = api(key.group) else { return false }
         let before = session(key)?.modelPick
-        patchSession(key) { $0.modelPick = pick }
+        var next = pick
+        if before?.isPinned == true { next.pinned = true }
+        patchSession(key) { $0.modelPick = next }
         do {
             try await api.putConversationModel(machine: key.machineID, conversation: key.sessionID,
                                                 body: APIClient.ConversationModelBody(launcher: pick.launcher, model: pick.model,
                                                                                       effort: pick.effort, machineID: key.machineID,
                                                                                       runtime: pick.runtime, channel: pick.channel))
+            Haptics.success()
+            return true
+        } catch {
+            patchSession(key) { $0.modelPick = before }
+            show(error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Pins or unpins a conversation's own model pick (`assistant_model_pick_pin`), sending `{"pinned"}` without
+    /// re-sending the model. Drawn optimistically and reverted if the hub refuses.
+    @discardableResult
+    func keepConversationModelPin(_ key: SessionKey, pinned: Bool) async -> Bool {
+        guard let api = api(key.group), let before = session(key)?.modelPick else { return false }
+        var next = before
+        next.pinned = pinned ? true : nil
+        patchSession(key) { $0.modelPick = next }
+        do {
+            try await api.putConversationModelPin(machine: key.machineID, conversation: key.sessionID, pinned: pinned)
             Haptics.success()
             return true
         } catch {
@@ -6741,6 +7016,11 @@ final class AppModel {
     /// keeps nothing and the app leaves the model row read-only.
     func keepsConversationModelPick(_ group: String) -> Bool {
         features(group).contains("assistant_model_pick")
+    }
+
+    /// Whether the connected hub lets a conversation's own model pick be pinned (`assistant_model_pick_pin`, #31884).
+    func pinsConversationModelPick(_ group: String) -> Bool {
+        features(group).contains("assistant_model_pick_pin")
     }
 
     /// Whether this hub remembers typed model IDs (`typed_models`), independently of conversation picks.
@@ -7020,6 +7300,9 @@ final class AppModel {
         healthReports = healthReports.filter { !gone.contains($0.key) }
         TodosV1.shared.forget(gone)
         TodoOutbox.forgetHubs(gone) // the To-dos list's writes on those hubs: never sent, and off the disk
+        #if os(iOS)
+        LarkMeetingJoinModel.shared.forget(groups: gone, in: stateFolder)
+        #endif
         if let k = openChat, gone.contains(k.group) { openChat = nil }
         if let k = assistantCurrent, gone.contains(k.group) { assistantCurrent = nil }
         for g in gone {
@@ -7070,6 +7353,7 @@ final class AppModel {
         TodoStore.shared.reload()
         SavedPromptStore.shared.forget()
         #if os(iOS)
+        LarkMeetingJoinModel.shared.syncHubState()
         refreshSavedPromptPlacements()
         #endif
         SavedPromptStore.shared.reload()
@@ -7566,6 +7850,22 @@ final class AppModel {
         do {
             try await api.archiveConversation(k.sessionID, archived: archived)
             guard !isDeletedConversation(k) else { return }
+            if archived {
+                conversationPinsPending.clearAll(id: k.sessionID)
+                func withoutPin(_ state: APIClient.AssistantState?) -> APIClient.AssistantState? {
+                    guard var state else { return nil }
+                    state.pinnedConversations.removeAll { $0.conversationId == k.sessionID }
+                    return state
+                }
+                assistantByGroup[k.group] = withoutPin(assistantByGroup[k.group])
+                for manager in assistantByManager.keys where manager.hasPrefix(Self.managerKey(k.group, "")) {
+                    assistantByManager[manager] = withoutPin(assistantByManager[manager])
+                }
+                if k.group == hub?.group, let updated = withoutPin(assistantConfig), updated != assistantConfig {
+                    assistantRoleSnapshotSequence &+= 1
+                    assistantConfig = updated
+                }
+            }
             toast = Toast(archived ? String(localized: "Archived") : String(localized: "Unarchived"), style: .success)
         } catch {
             guard !isDeletedConversation(k) else { return }
@@ -8002,5 +8302,93 @@ nonisolated struct AssistantLists: Equatable {
         archived = mine.filter { $0.archived == true }
         health = all.filter { $0.isHealth && $0.archived != true && owned($0, by: \.roster.defaultID) }
         spaces = all.filter { $0.isDomainSpace && $0.archived != true && owned($0, by: \.roster.defaultID) }
+    }
+}
+
+/// Per-manager pending optimistic state for ordinary conversation pins and direction-to-pin conversions (#31269).
+/// Keyed by `AppModel.conversationOrderScope` so mutations on one manager never leak onto another manager's view.
+nonisolated struct ConversationPinsPending: Equatable, Sendable {
+    struct Mutation: Equatable, Sendable {
+        enum Kind: Equatable, Sendable {
+            case pin(APIClient.AssistantState.ConversationPin)
+            case unpin
+            case endDirectionAndPin(APIClient.AssistantState.ConversationPin)
+        }
+
+        var token: Int
+        var kind: Kind
+    }
+
+    private var nextToken = 0
+    private var byScope: [String: [String: Mutation]] = [:]
+
+    mutating func begin(_ kind: Mutation.Kind, id: String, in scope: String) -> Int {
+        nextToken &+= 1
+        let token = nextToken
+        byScope[scope, default: [:]][id] = Mutation(token: token, kind: kind)
+        return token
+    }
+
+    mutating func finish(id: String, token: Int, in scope: String) {
+        guard byScope[scope]?[id]?.token == token else { return }
+        byScope[scope]?[id] = nil
+        if byScope[scope]?.isEmpty == true { byScope[scope] = nil }
+    }
+
+    mutating func clear(id: String, in scope: String) {
+        byScope[scope]?[id] = nil
+        if byScope[scope]?.isEmpty == true { byScope[scope] = nil }
+    }
+
+    mutating func clearAll(id: String) {
+        for scope in Array(byScope.keys) {
+            clear(id: id, in: scope)
+        }
+    }
+
+    func isPending(_ id: String, in scope: String) -> Bool {
+        byScope[scope]?[id] != nil
+    }
+
+    func effectiveLeaders(_ saved: [String], in scope: String) -> [String] {
+        guard let pending = byScope[scope], !pending.isEmpty else { return saved }
+        return saved.filter { id in
+            guard let mutation = pending[id] else { return true }
+            if case .endDirectionAndPin = mutation.kind { return false }
+            return true
+        }
+    }
+
+    func effectivePins(
+        _ saved: [APIClient.AssistantState.ConversationPin],
+        in scope: String,
+        excluding excluded: Set<String>
+    ) -> [APIClient.AssistantState.ConversationPin] {
+        var out: [APIClient.AssistantState.ConversationPin] = []
+        var seen = Set<String>()
+        let pending = byScope[scope] ?? [:]
+        let savedIDs = Set(saved.map(\.conversationId))
+        let additions = pending.values
+            .sorted { $0.token > $1.token }
+            .compactMap { mutation -> APIClient.AssistantState.ConversationPin? in
+                switch mutation.kind {
+                case .pin(let pin), .endDirectionAndPin(let pin):
+                    return savedIDs.contains(pin.conversationId) ? nil : pin
+                case .unpin:
+                    return nil
+                }
+            }
+        for pin in additions {
+            let id = pin.conversationId
+            guard !id.isEmpty, !excluded.contains(id), seen.insert(id).inserted else { continue }
+            out.append(pin)
+        }
+        for pin in saved {
+            let id = pin.conversationId
+            if case .unpin = pending[id]?.kind { continue }
+            guard !id.isEmpty, !excluded.contains(id), seen.insert(id).inserted else { continue }
+            out.append(pin)
+        }
+        return out
     }
 }

@@ -59,8 +59,9 @@ type codexRegistry struct {
 	desktopAsks        map[string]codexSource
 	unknownDesktopAsks map[string]bool
 	remotes            map[string]*codexRemote
-	retries            map[string]codexRetry // server id -> attempts that did not connect (codex_backoff.go)
-	daemonRestarts     map[string]time.Time  // canonical home -> last idle restart attempt, under mu
+	retries            map[string]codexRetry   // server id -> attempts that did not connect (codex_backoff.go)
+	rejects            map[string]*codexReject // endpoint -> refused handshakes not yet logged (codex_reject_log.go)
+	daemonRestarts     map[string]time.Time    // canonical home -> last idle restart attempt, under mu
 	report             func(proto.CodexConfig)
 	// handed: the hub handed this connection the inventory it keeps for the computer (node.configure's codex, every
 	// connection: devices.connected). Until then the registry is a new Node's, without the threads the user joined, the
@@ -140,7 +141,7 @@ func canonicalCodexHome(home, base string) string {
 }
 
 func canonicalCodexHomeIn(home, base string, pass *codexListPass) string {
-	p := proto.ExpandHome(home, base)
+	p := stripWinExtendedPath(proto.ExpandHome(home, base))
 	if !filepath.IsAbs(p) {
 		return ""
 	}
@@ -296,6 +297,8 @@ func (n *Node) registerCodex(home, thread, path string) string {
 }
 
 func (n *Node) registerCodexAssistant(home, thread, path string) string {
+	home = stripWinExtendedPath(home)
+	path = stripWinExtendedPath(path)
 	if !rolloutUUID(thread) || path != "" && !codexAssistantRolloutIn(home, path) {
 		return ""
 	}
@@ -323,6 +326,8 @@ func (n *Node) registerCanonicalCodex(home, thread, path string) string {
 	if r == nil || !validID(thread) {
 		return ""
 	}
+	home = stripWinExtendedPath(home)
+	path = stripWinExtendedPath(path)
 	if n.sessionScope != nil && !sameScopePath(home, n.sessionScope.codex) {
 		return ""
 	}
@@ -336,18 +341,21 @@ func (n *Node) registerCanonicalCodex(home, thread, path string) string {
 	}
 	id := codexSourceID(home, thread, r.config.LegacyHome)
 	old := r.threads[id]
+	oldPath := stripWinExtendedPath(old.path)
 	if path == "" {
-		path = old.path
-	} else if old.path != "" && old.path != path {
+		path = oldPath
+	} else if oldPath != "" && oldPath != path {
 		// A process may still hold an older segment, or SQLite/remote metadata may still name a stale .jsonl
 		// path after Codex compressed it to .jsonl.zst. Never replace a live existing path with a missing or older one.
-		if previous, err := os.Stat(old.path); err == nil {
+		if runtime.GOOS == "windows" && strings.EqualFold(filepath.Clean(oldPath), filepath.Clean(path)) {
+			path = oldPath
+		} else if previous, err := os.Stat(oldPath); err == nil {
 			if next, err := os.Stat(path); err == nil {
-				if previous.ModTime().After(next.ModTime()) || previous.ModTime().Equal(next.ModTime()) && old.path > path {
-					path = old.path
+				if previous.ModTime().After(next.ModTime()) || previous.ModTime().Equal(next.ModTime()) && oldPath > path {
+					path = oldPath
 				}
 			} else if errors.Is(err, os.ErrNotExist) {
-				path = old.path
+				path = oldPath
 			}
 		}
 	}
@@ -359,6 +367,7 @@ func (n *Node) registerCanonicalCodex(home, thread, path string) string {
 // .jsonl.zst paths (or moved/deleted rollouts) are reused directly on subsequent 1s list passes without
 // clobbering concurrent updates from discoverCodex or registerCodex.
 func (n *Node) cacheCodexSourcePath(id, oldPath, newPath string) {
+	newPath = stripWinExtendedPath(newPath)
 	r := n.codices
 	if r == nil || oldPath == newPath {
 		return
@@ -842,6 +851,63 @@ type codexListPass struct {
 	// Lstat every projects root for every row (#27051). Nil until built; an empty
 	// non-nil map means the pass enumerated the roots and found nothing.
 	claudeTranscriptIndex map[string][]string
+	// assistantRoutes memoizes assistantSessionRoute(id, pass) within one list pass
+	// so sibling Codex subagents sharing a parent/root and repeated per-row checks do
+	// not re-run transcript lookups for the same id.
+	assistantRoutes map[string]assistantRouteMemo
+	// writerLockDirs caches <home>/thread-writer-locks entry names per home for this pass
+	// (backed by pollDirNames across polling passes) so offline Codex rows with no lock file
+	// do not call os.Open on every 1s pass.
+	writerLockDirs map[string]writerLockDirEntry
+	// writerLocks memoizes codexWriterLockHeldIn per (home, thread) within one pass so
+	// codexResumableIn and codexTakeoverRowIn probe an existing lock file at most once per pass.
+	writerLocks map[codexWriterLockKey]bool
+}
+
+type assistantRouteMemo struct {
+	assistant bool
+	cwd       string
+}
+
+type codexWriterLockKey struct {
+	home   string
+	thread string
+}
+
+type writerLockDirEntry struct {
+	names map[string]bool
+	ok    bool
+}
+
+func (p *codexListPass) writerLockNames(home string) (map[string]bool, bool) {
+	if p == nil || home == "" {
+		return nil, false
+	}
+	if entry, seen := p.writerLockDirs[home]; seen {
+		return entry.names, entry.ok
+	}
+	if p.writerLockDirs == nil {
+		p.writerLockDirs = make(map[string]writerLockDirEntry)
+	}
+	lockDir := filepath.Join(home, "thread-writer-locks")
+	names, err := p.dirNames(lockDir)
+	switch {
+	case err == nil:
+		set := make(map[string]bool, len(names))
+		for _, name := range names {
+			set[name] = true
+		}
+		p.writerLockDirs[home] = writerLockDirEntry{names: set, ok: true}
+		return set, true
+	case errors.Is(err, os.ErrNotExist):
+		// A missing lock directory means no lock files exist in this pass.
+		p.writerLockDirs[home] = writerLockDirEntry{ok: true}
+		return nil, true
+	default:
+		// Permission or I/O error: fall back to direct os.Open probes (which fail closed as held).
+		p.writerLockDirs[home] = writerLockDirEntry{ok: false}
+		return nil, false
+	}
 }
 
 func (p *codexListPass) markHomeUnavailable(home string, failure codexHomeFailure) {
@@ -1027,8 +1093,9 @@ func (p *codexListPass) desktopRunning(n *Node, home string) bool {
 			return run
 		}
 	}
+	canon := canonicalCodexHomeIn(home, n.home, p)
 	n.codices.mu.Lock()
-	run := n.codices.desktopHomes[canonicalCodexHome(home, n.home)]
+	run := n.codices.desktopHomes[canon]
 	n.codices.mu.Unlock()
 	if p != nil {
 		if p.desktopRun == nil {
@@ -1301,7 +1368,14 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 			readPath = p
 		}
 		if readPath != "" {
-			if st, err := pass.stat(readPath); err == nil {
+			var st os.FileInfo
+			var err error
+			if readPath == src.path && liveRollouts[id] == "" {
+				st, err = pass.archiveStat(readPath)
+			} else {
+				st, err = pass.stat(readPath)
+			}
+			if err == nil {
 				m = n.meta(readPath, st)
 				if !n.codexAgentEligible(id, src.path, m.cwd, n.keptSessions(), allowAssistantChild) {
 					continue

@@ -39,11 +39,31 @@ const COMPACT_DESC_MAX = 160;
 const COMPACT_PROP_DESC_MAX = 80;
 const DEFAULT_TOOL_RESULT_MAX_BYTES = 9600;
 const RESULT_GUARD_SKIP = new Set([FOLD_SEARCH, WORK_SEARCH]);
+// Tools whose max_bytes is the budget of their own text result: Persona fits the result in it and starts a cut one with
+// what it left out and how to page on. A budget above this proxy's result cap would be cut a second time by the guard
+// below, which keeps head + tail with its marker in the middle, so the caller sees a fraction of what it asked for
+// and the notice no longer describes it (#31561). lowerResultBudget lowers such a budget before the call goes out.
+const RESULT_BUDGET_TOOLS = new Set(["conversation_read", "agent_read", "a2a_read", "agents_list", "kb_get"]);
 
 function configuredResultMaxBytes() {
   const raw = Number.parseInt(process.env.PERSONA_MCP_RESULT_MAX_BYTES || "", 10);
   if (Number.isFinite(raw) && raw >= 512) return Math.min(raw, 256 * 1024);
   return DEFAULT_TOOL_RESULT_MAX_BYTES;
+}
+
+// Lowers, in place, a max_bytes on a RESULT_BUDGET_TOOLS call (direct or through persona_call / persona_tool_call)
+// that the guard would cut again, leaving 600 bytes for lines the MCP server may append. Returns the note the result
+// then starts with, or "".
+function lowerResultBudget(params) {
+  const folded = params?.name === FOLD_CALL || params?.name === DISPATCH;
+  const name = folded ? params.arguments?.name : params?.name;
+  const args = folded ? params.arguments?.arguments : params?.arguments;
+  const max = configuredResultMaxBytes();
+  const lowered = Math.max(256, max - 600);
+  if (!RESULT_BUDGET_TOOLS.has(typeof name === "string" ? name.trim() : name) || !isObject(args) || !(args.max_bytes > lowered)) return "";
+  const note = `[max_bytes ${args.max_bytes} lowered to ${lowered}: this runtime keeps at most ${max} bytes of a tool result.]\n`;
+  args.max_bytes = lowered;
+  return note;
 }
 
 function countTextLines(text) {
@@ -168,6 +188,12 @@ const LEADER_PRIORITY = [
   "supervision_finish", "agent_read", "todo_create", "agent_send",
   "task_plan", "task_review", "leader_progress", "todo_update",
 ];
+// The agy version comes from agy's ACP initialize reply (agentInfo.version): the companion passes it to this proxy as
+// PERSONA_AGY_VERSION on the persona server's ACP mcpServers entry. agy 1.5.26 and later load ACP servers' tools
+// lazily through call_mcp_tool and refuse any name missing from this server's tools/list, so a folded list passes
+// through whole there instead of being trimmed to AGENT_BUDGET. An unknown or unparsable version keeps the trim.
+const [agyMajor, agyMinor, agyPatch] = (process.env.PERSONA_AGY_VERSION || "").split(".").map((n) => parseInt(n, 10) || 0);
+const AGY_LAZY_TOOLS = agyMajor * 1e6 + agyMinor * 1e3 + agyPatch >= 1005026;
 
 const receipt = process.argv[2] === "--receipt" ? process.argv[3] : undefined;
 const offset = receipt ? 4 : 2;
@@ -223,6 +249,7 @@ let listing = 0, listed = 0, latestList;
 const pendingDispatch = new Map();
 const pendingSearch = new Map();
 const pendingCallNames = new Map();
+const pendingNotes = new Map();
 
 function parameterHint(schema) {
   const required = Array.isArray(schema?.required) ? schema.required.filter((name) => typeof name === "string") : [];
@@ -488,9 +515,15 @@ createInterface({ input: process.stdin, crlfDelay: 1 / 0 }).on("line", (line) =>
     pendingDispatch.delete(msg.id);
     pendingSearch.delete(msg.id);
     pendingCallNames.delete(msg.id);
+    pendingNotes.delete(msg.id);
   }
   if (msg?.method === "tools/call") {
     const callName = msg.params?.name;
+    const note = lowerResultBudget(msg.params);
+    if (note) {
+      line = JSON.stringify(msg);
+      if (Object.hasOwn(msg, "id")) pendingNotes.set(msg.id, note);
+    }
     if (Object.hasOwn(msg, "id") && typeof callName === "string") {
       let effectiveName = callName;
       if ((callName === FOLD_CALL || callName === DISPATCH) && typeof msg.params?.arguments?.name === "string" && msg.params.arguments.name.trim()) {
@@ -575,6 +608,16 @@ createInterface({ input: child.stdout, crlfDelay: 1 / 0 }).on("line", (line) => 
       }
     }
   }
+  if (response && pendingNotes.has(msg.id)) {
+    const note = pendingNotes.get(msg.id);
+    pendingNotes.delete(msg.id);
+    const block = !msg.error && !msg.result?.isError && Array.isArray(msg.result?.content) &&
+      msg.result.content.find((item) => item?.type === "text" && typeof item.text === "string");
+    if (block) {
+      block.text = note + block.text;
+      line = JSON.stringify(msg);
+    }
+  }
   if (response && pendingCallNames.has(msg.id)) {
     const toolName = pendingCallNames.get(msg.id);
     pendingCallNames.delete(msg.id);
@@ -619,7 +662,7 @@ createInterface({ input: child.stdout, crlfDelay: 1 / 0 }).on("line", (line) => 
         upstreamFolded = true;
         advertised = all;
         const totalW = all.reduce((sum, t) => sum + size(t) + 256, 0);
-        if (totalW > AGENT_BUDGET) {
+        if (!AGY_LAZY_TOOLS && totalW > AGENT_BUDGET) {
           const kept = new Set();
           let budget = 0;
           let metaMax = 0;

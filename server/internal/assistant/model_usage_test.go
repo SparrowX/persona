@@ -92,10 +92,10 @@ func TestBestEffortShortBudgetTimeoutExemptFromFailuresAndCircuit(t *testing.T) 
 	if err := s.models().SaveModelRecord(ctx, "inbox.triage", 0, ModelBinding{Provider: "launcher.claude", Model: "m-best-effort"}); err != nil {
 		t.Fatal(err)
 	}
-	devs := &runDevs{viaDevs: viaDevs{err: &rpc.Error{Code: proto.CodeModelRunTimeout, Message: "timed out"}}}
+	devs := &viaDevs{run: true, err: &rpc.Error{Code: proto.CodeModelRunTimeout, Message: "timed out"}}
 	s.devs = devs
 
-	// 5 consecutive short-budget (3s) timeouts must not record failures or trip purpose_circuit.
+	// 5 consecutive short-budget (the outbound budget, 3s by default and compressed in tests) timeouts must not record failures or trip purpose_circuit.
 	for range 5 {
 		shortCtx, cancel := context.WithTimeout(ctx, infoTagExitTimeout)
 		_, err := s.models().PurposeModel(models.PurposeInfoTag).Complete(shortCtx, "", "x", 16)

@@ -3,21 +3,19 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -87,30 +85,12 @@ type leaderTold struct {
 	Ended   bool   `json:"ended,omitempty"`
 }
 
-// titlePrefix is an assistant conversation title's "MMDD | kind | " (titles.go), which a direction's name leaves out.
-var titlePrefix = lazyre.New(`^\s*\d{4}\s*\|[^|]*\|\s*`)
-
-// titleRole is the wrapping a leader's title often has when its first message set its role ("你是「基建」这条线的主管…",
-// i18n-ignore: matches the owner's own words): the name is what the brackets hold (#3744).
-var titleRole = lazyre.New(`^你是「([^」]+)」`) // i18n-ignore
-
-// directionName is what a direction is called (#3679): the name the owner or the secretary gave it, else its
-// knowledge-base project's name, else its conversation's title without the "MMDD | kind | " prefix and, when what is
-// left starts 你是「X」 (a role given in the first message), just X (the title as it is when nothing is left).
 func directionName(d *direction, title, projectName string) string {
-	if d != nil && d.Name != "" {
-		return d.Name
+	explicit := ""
+	if d != nil {
+		explicit = d.Name
 	}
-	if projectName != "" {
-		return projectName
-	}
-	if t := strings.TrimSpace(titlePrefix.ReplaceAllString(title, "")); t != "" {
-		if m := titleRole.FindStringSubmatch(t); m != nil && strings.TrimSpace(m[1]) != "" {
-			return strings.TrimSpace(m[1])
-		}
-		return t
-	}
-	return title
+	return convpins.DirectionName(explicit, title, projectName)
 }
 
 // projectNames are the knowledge base's names of the projects slugs name, by slug (one missing from the knowledge base
@@ -174,6 +154,7 @@ func nameOf(d *direction, title string, pn map[string]string, ok bool) string {
 }
 
 type directionBook struct {
+	seats      supervisionstore.Cache
 	mu         sync.Mutex
 	loaded     bool
 	m          map[string]*direction // by leader conversation id
@@ -188,6 +169,7 @@ type directionBook struct {
 	inflight  map[string]*notesFlight
 	ownerSeen map[string][]string
 	namedOn   uint64
+	handoffs  convpins.DirectionHandoff
 }
 
 // clock is now on b's clock; b.mu is held.
@@ -251,6 +233,7 @@ func (s *Service) saveDirectionsCheckedLocked(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	defer s.directions.seats.Invalidate()
 	return st.PutSetting(ctx, directionsKey, s.directions.m)
 }
 
@@ -296,7 +279,7 @@ func (s *Service) directionMachine(ctx context.Context, cfg Settings, id string)
 	if cfg.BackgroundSupervisor != "" && id == cfg.BackgroundSupervisor {
 		return cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID)
 	}
-	if d := s.directionOf(id); d != nil && d.Outside == nil && d.MachineID != "" {
+	if d := s.directionOf(id); d != nil && d.EndedAt == nil && d.Outside == nil && d.MachineID != "" {
 		return d.MachineID
 	}
 	if m := s.conversationMachineWithSettings(ctx, cfg, id); m != "" {
@@ -594,14 +577,7 @@ func directionLeaderView(id string, d *direction, title string, pnames map[strin
 // told of (installed after they were made); the events keep it up to date from then on.
 func (s *Service) directionRoutes() {
 	s.handle("GET /api/v1/assistant/leaders", func(w http.ResponseWriter, r *http.Request) {
-		list, err := s.directionList(r.Context())
-		if err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, err)
-			return
-		}
-		raw, _ := json.Marshal(map[string]any{"leaders": list})
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write(raw)
+		supervisionstore.Leaders(s.supervisors(r.Context()), w, r, s.directionList, s.privateSupervisor)
 	})
 }
 
@@ -609,14 +585,9 @@ func (s *Service) directionList(ctx context.Context) ([]leaderView, error) {
 	titles, ok := s.conversationTitles()
 	pnames, pok := s.projectNames(ctx, s.directionProjects(ctx)...)
 	cfg := s.settings(ctx)
-	rank := make(map[string]int, len(cfg.Leaders))
-	for _, id := range cfg.Leaders {
-		if id == "" || id == cfg.Main {
-			continue
-		}
-		if _, exists := rank[id]; !exists {
-			rank[id] = len(rank)
-		}
+	terms, rank, err := s.supervisors(ctx).Directions(ctx, cfg.Leaders)
+	if err != nil {
+		return nil, err
 	}
 	b := &s.directions
 	b.mu.Lock()
@@ -625,26 +596,23 @@ func (s *Service) directionList(ctx context.Context) ([]leaderView, error) {
 		return nil, errors.New("the leaders could not be read")
 	}
 	list := make([]leaderView, 0, len(b.m))
-	for id, d := range b.m {
-		list = append(list, directionLeaderView(id, d, titles[id].title, pnames, pok))
+	if terms == nil {
+		for id, d := range b.m {
+			list = append(list, directionLeaderView(id, d, titles[id].title, pnames, pok))
+		}
+	} else {
+		for id, term := range terms {
+			var d direction
+			if detail := b.m[id]; detail != nil {
+				d = *detail
+			}
+			d.Name, d.Notes, d.MachineID, d.At, d.EndedAt = term.Name, term.Notes, term.MachineID, term.CreatedAt, term.EndedAt
+			d.Outside = (*directionOutside)(term.Binding)
+			list = append(list, directionLeaderView(id, &d, titles[id].title, pnames, pok))
+		}
 	}
 	b.mu.Unlock()
-	slices.SortFunc(list, func(a, b leaderView) int {
-		if a.Ended != b.Ended {
-			return cond(a.Ended, 1, -1)
-		}
-		if !a.Ended {
-			ra, oka := rank[a.ID]
-			rb, okb := rank[b.ID]
-			if oka != okb {
-				return cond(oka, -1, 1)
-			}
-			if oka && ra != rb {
-				return cmp.Compare(ra, rb)
-			}
-		}
-		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID))
-	})
+	supervisionstore.SortLeaders(list, rank, func(v leaderView) (string, bool, time.Time) { return v.ID, v.Ended, v.At })
 	return list, nil
 }
 
@@ -720,7 +688,7 @@ func (s *Service) conversationMachineWithSettings(ctx context.Context, cfg Setti
 	if best := s.dedupeAssistantConversations(cfg, found); len(best) > 0 {
 		return best[0].MachineID
 	}
-	if d := s.directionOf(sid); d != nil && d.Outside == nil && d.MachineID != "" {
+	if d := s.directionOf(sid); d != nil && d.EndedAt == nil && d.Outside == nil && d.MachineID != "" {
 		return d.MachineID
 	}
 	if m := s.originMachine(ctx, sid); m != "" {

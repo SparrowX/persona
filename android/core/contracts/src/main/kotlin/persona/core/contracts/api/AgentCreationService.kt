@@ -1,6 +1,7 @@
 package persona.core.contracts.api
 
 import persona.core.contracts.CoreText
+import persona.core.contracts.ModelNames
 import persona.core.contracts.PaseoAgent
 import persona.core.contracts.ServiceTier
 import persona.core.contracts.Session
@@ -210,6 +211,8 @@ data class LauncherModels(
     @SerialName("local_default") val localDefault: LocalCLIDefault? = null,
     /** Server-declared effort rule ("any", "listed", or "none"). Optional; null falls back to legacy client rules. */
     @SerialName("effort_rule") val effortRule: String? = null,
+    /** How this launcher's channel treats models outside [models]: `"fixed"` (listed only) or `"passthrough"` (any ID). */
+    @SerialName("model_policy") val modelPolicy: String? = null,
 )
 
 @Serializable
@@ -235,6 +238,7 @@ data class AgentModel(
     val custom: Boolean = false,
     @SerialName("effort_models") val effortModels: Map<String, String>? = null,
     @SerialName("orchestrator") val orchestrator: OrchestratorSpec? = null,
+    @SerialName("context_window") val contextWindow: Int? = null,
 ) {
     val label: String get() = modelName(id, name)
 
@@ -248,17 +252,18 @@ data class AgentModel(
             ?: id
 }
 
-private val gptModelId = Regex("^gpt-([a-z0-9]+(?:\\.[a-z0-9]+)*(?:-[a-z0-9]+(?:\\.[a-z0-9]+)*)*)$", RegexOption.IGNORE_CASE)
-
-/** Display only: explicit names win, and GPT versions and variants preserve the GPT- prefix and every component. */
+/**
+ * Display only (#26575 / #26534): an explicit list name differing from the ID stays as written minus a trailing
+ * context-window qualifier; an ID named only by itself reads through [ModelNames.display] without gateway routing,
+ * context markers, or snapshot dates.
+ */
 fun modelName(id: String?, name: String? = null): String {
     val raw = id.orEmpty()
-    if (!name.isNullOrBlank() && !name.equals(raw, ignoreCase = true)) return name
-    val label = name?.takeIf { it.isNotBlank() } ?: raw
-    val model = gptModelId.matchEntire(label)?.groupValues?.get(1) ?: return label
-    return "GPT-" + model.split('-').mapIndexed { index, part ->
-        if (index == 0) part else part.replaceFirstChar { it.titlecase(java.util.Locale.ROOT) }
-    }.joinToString(" ")
+    val explicit = name?.trim()?.takeIf(String::isNotEmpty)
+    if (explicit != null && !explicit.equals(raw, ignoreCase = true)) {
+        return ModelNames.withoutContextQualifier(explicit).first
+    }
+    return ModelNames.display(raw).ifEmpty { explicit ?: raw }
 }
 
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
@@ -290,9 +295,22 @@ data class AgentLauncher(
     val source: String? = null,
     /** Whether a runtime launcher can receive separate task follow-up supervision instructions. */
     @SerialName("supervision_policy") val supervisionPolicy: Boolean = false,
+    /** Whether the node can start this launcher inside an existing shell pane (`panes.agent`, #5504). */
+    @SerialName("run_here") val runHere: Boolean = false,
+    /** Effective permission mode when a new agent starts with "Launcher default"; absent on older hubs. */
+    @SerialName("default_permission_mode") val defaultPermissionMode: String? = null,
 ) {
     /** What people read for it: its display name, else its startup name (the web's `providerTitle`). */
     val title: String get() = launcherTitle(name, agentType, displayName?.trim()?.takeIf(String::isNotEmpty), baseUrl, source)
+
+    /**
+     * Whether this launcher can be started in an existing plain shell pane (`web/src/lib/node-actions.ts`
+     * `launchableHere`): Claude Code launchers and launchers whose node reports `run_here = true`, excluding
+     * desktop-app launchers that never type into a terminal.
+     */
+    val canRunHere: Boolean
+        get() = source != "claude_desktop" && source != "codex_app" &&
+            (runHere || agentType.ifBlank { "claude" } == "claude")
 }
 
 /**
@@ -306,8 +324,11 @@ object AgentLauncherSerializer : JsonTransformingSerializer<AgentLauncher>(Agent
         val agent = sequenceOf("agent_type", "agent").mapNotNull { fields[it] as? JsonPrimitive }
             .firstOrNull { it != JsonNull && it.content.isNotEmpty() } ?: JsonPrimitive("claude")
         val modes = fields["permission_modes"]
-        val kept = if (modes == null || (modes is JsonArray && modes.all { it is JsonPrimitive && it.isString })) fields
+        val keptModes = if (modes == null || (modes is JsonArray && modes.all { it is JsonPrimitive && it.isString })) fields
             else fields - "permission_modes"
+        val defaultPerm = keptModes["default_permission_mode"]
+        val kept = if (defaultPerm == null || defaultPerm is JsonNull || (defaultPerm is JsonPrimitive && defaultPerm.isString)) keptModes
+            else keptModes - "default_permission_mode"
         return JsonObject((kept - "agent_type") + ("agent" to agent))
     }
 }
@@ -372,9 +393,9 @@ data class PickerTierProfile(val id: String, val name: String)
 fun launcherExplicitModel(launcher: AgentLauncher): String? = launcher.model
     ?.takeUnless { it.isBlank() || it == "默认" } // i18n-ignore: legacy wire value, never displayed
 
-/** The model a launcher names, short. */
+/** The model a launcher names, friendly for display. */
 fun launcherModel(launcher: AgentLauncher): String? = launcherExplicitModel(launcher)
-    ?.substringAfterLast('/')
+    ?.let { id -> ModelNames.display(id).ifEmpty { id.substringAfterLast('/') } }
     ?.takeIf(String::isNotBlank)
 
 /** A purpose's effective setup ([provider] is a launcher's name). */
@@ -383,7 +404,9 @@ data class LauncherDefault(
     val provider: String = "",
     val model: String? = null,
     val effort: String? = null,
+    @SerialName("permission_mode") val permissionMode: String? = null,
     val orchestrator: OrchestratorConfig? = null,
+    @SerialName("model_source") val modelSource: String? = null,
 )
 
 /**

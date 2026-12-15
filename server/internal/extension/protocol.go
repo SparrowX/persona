@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/nwverse/persona/server/internal/extension/negotiation"
 )
 
 // Protocol is the version of the process plugin protocol: the hub sends it with initialize, the program answers with
@@ -50,17 +52,11 @@ const (
 	MManifest = "manifest"
 )
 
-// EventBusy is the event a program sends with BusyParams while it serves long-lived work the host cannot see (a
+// EventBusy is the event a program sends with {"sessions": n} while it serves long-lived work the host cannot see (a
 // media session in another service, for example): until it reports zero, its run ends or the report expires
 // (host.BusyExpiry after the last one), the host counts it as in use, so automatic upgrades and idle stops wait
 // (docs/extensions/extensions.md "Process extension protocol (extension protocol 1)").
 const EventBusy = "host.busy"
-
-// BusyParams is host.busy's params: how many sessions it serves now (0: none). The latest report replaces the one
-// before.
-type BusyParams struct {
-	Sessions *int64 `json:"sessions"`
-}
 
 // Error codes (rpc.Error.Code), for callers that act on the kind of failure.
 const (
@@ -190,12 +186,14 @@ const (
 	// on model.complete and reports the effective effort in the result and failed attempts.
 	HubModelCandidateEffort = "model_candidate_effort"
 	HubAppointmentCalls     = "appointment_calls"
+	// HubModelCacheSystem accepts cache_system on model.complete.
+	HubModelCacheSystem = "model_cache_system"
 )
 
 // HubCapabilities are this hub's.
 func HubCapabilities() []string {
 	return []string{HubInboxGroup, HubInboxGroupState, HubToolImages, HubToolViews, HubReleaseEntities,
-		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort, HubAppointmentCalls}
+		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort, HubAppointmentCalls, HubModelCacheSystem}
 }
 
 // ExtensionInfo is the plugin as the hub installed it.
@@ -214,6 +212,9 @@ type InitializeResult struct {
 	ID          string                     `json:"id"`
 	Version     string                     `json:"version"`
 	Contributes map[string]json.RawMessage `json:"contributes,omitempty"`
+	// HostCapabilities is the extension's explicit declaration of host features it supports. Nil means an older peer
+	// with no declaration; a non-nil empty list opts into negotiation without claiming any capability.
+	HostCapabilities negotiation.Set `json:"host_capabilities,omitempty"`
 	// UIPageCancellation negotiates request-ID scoped rpc.cancel for page lifecycle calls only.
 	UIPageCancellation int `json:"ui_page_cancellation,omitempty"`
 }

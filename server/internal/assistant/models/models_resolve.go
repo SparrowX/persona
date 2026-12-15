@@ -7,18 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/ai"
-	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func (c *Component) ModelBaseline(ctx context.Context, p ModelPurpose) (assistantwire.ModelBinding, string, error) {
@@ -99,9 +95,25 @@ func modelRunSourceSupported(source, agent string, builtinCompanion bool) bool {
 	return true
 }
 
-// modelRunViewSupported reports whether launcher name is known to the manager and backed by a CLI or verified built-in
-// Antigravity companion that model.run can execute (on machine when one is set, or on any machine otherwise).
-func (c *Component) modelRunViewSupported(ctx context.Context, name, machine string) bool {
+func modelRunLauncherSupported(l proto.Launcher) bool {
+	agent := viewAgent(LauncherView{Name: l.Name, Agent: l.Agent})
+	return modelRunSourceSupported(l.Source, agent, l.BuiltinCompanion || l.ModelRun) && !l.RemoteAgent
+}
+
+// The zero modelRunViewStatus is a refusal.
+type modelRunViewStatus struct {
+	value string
+}
+
+var (
+	modelRunViewRefused     = modelRunViewStatus{}
+	modelRunViewSupported   = modelRunViewStatus{value: "supported"}
+	modelRunViewUnavailable = modelRunViewStatus{value: "unavailable"}
+	modelRunViewUnlisted    = modelRunViewStatus{value: "unlisted"}
+)
+
+// modelRunView reports whether the target can run the launcher or needs a fresh launcher list.
+func (c *Component) modelRunView(ctx context.Context, name, machine string) modelRunViewStatus {
 	// Catalog reconciliation resolves model bindings and can reach this check again.
 	views := c.LauncherViewsFrom(ctx, c.ZshrcLaunchers(ctx, false), c.StoredLaunchers(ctx))
 	for _, v := range views {
@@ -109,17 +121,42 @@ func (c *Component) modelRunViewSupported(ctx context.Context, name, machine str
 			continue
 		}
 		if v.Source == "persona" {
-			return modelRunAgentSupported(viewAgent(v))
-		}
-		if v.ModelRunMachines != nil {
-			if machine == "" {
-				return len(v.ModelRunMachines) > 0
+			if modelRunAgentSupported(viewAgent(v)) {
+				return modelRunViewSupported
 			}
-			return slices.Contains(v.ModelRunMachines, machine)
+			return modelRunViewRefused
 		}
-		return modelRunSourceSupported(v.Source, viewAgent(v), v.builtinCompanion)
+		if v.ModelRunMachines == nil {
+			if modelRunSourceSupported(v.Source, viewAgent(v), v.builtinCompanion) {
+				return modelRunViewSupported
+			}
+			return modelRunViewRefused
+		}
+		if machine == "" {
+			if len(v.ModelRunMachines) > 0 {
+				return modelRunViewSupported
+			}
+			return modelRunViewRefused
+		}
+		if slices.Contains(v.ModelRunMachines, machine) {
+			return modelRunViewSupported
+		}
+		if slices.Contains(v.Machines, machine) {
+			return modelRunViewRefused // the target listed it without model.run support
+		}
+		break
 	}
-	return false
+	// The projected view only includes computers in the hub's current inventory (#31796).
+	for _, l := range c.discoveredSeenSnapshot(ctx)[machine] {
+		if l.Name != name {
+			continue
+		}
+		if listedRCLauncher(l) && modelRunLauncherSupported(l) && c.IsDiscoveredAllowed(ctx, machine, l) {
+			return modelRunViewUnavailable
+		}
+		return modelRunViewRefused
+	}
+	return modelRunViewUnlisted
 }
 
 // NoAPIStatus is the catalog key for an unconfigured API use, on the settings row and on a done judge's task alike.
@@ -276,8 +313,17 @@ func (s *Component) apiConfig(ctx context.Context, b assistantwire.ModelBinding,
 			// backed by a CLI or the verified built-in Antigravity companion: a deleted or unsupported launcher/runtime
 			// is an error (#12027).
 			viaMachine := s.host.Settings(ctx).machineID
-			if connect && name != "claude" && !s.modelRunViewSupported(ctx, name, viaMachine) {
-				return c, i18n.Err("assistant-models.err_not_callable")
+			if connect && name != "claude" {
+				status := s.modelRunView(ctx, name, viaMachine)
+				if status != modelRunViewSupported {
+					if viaMachine != "" && (status == modelRunViewUnavailable || status == modelRunViewUnlisted) {
+						s.refreshModelRunLauncher(ctx, viaMachine, name, false)
+						if status == modelRunViewUnavailable {
+							return c, modelRunUnavailable(name)
+						}
+					}
+					return c, i18n.Err("assistant-models.err_not_callable")
+				}
 			}
 			c = ai.Config{RunLauncher: name, ViaMachine: viaMachine}
 			if connect && c.ViaMachine == "" {
@@ -356,149 +402,6 @@ func apiModelEffort(api string, models []proto.ProviderModel, model, effort stri
 	default:
 		return effort
 	}
-}
-
-func (c *Component) WebBundleReviewCatalog(ctx context.Context, fleet webbundlereview.Fleet) webbundlereview.Catalog {
-	ctx = WithSettingsMemo(ctx)
-	binding, err := c.ResolveModel(ctx, "assistant")
-	if err != nil {
-		binding = assistantwire.ModelBinding{}
-	}
-	catalog := webbundlereview.NewCatalog(binding)
-	machine, trusted := webbundlereview.TrustedMachine(ctx, fleet, c.host.MainMachine(ctx))
-	directAllowed, lang := c.host.Hello(ctx).WebBundleReviewSelection, c.RequestCtxLang(ctx)
-	var launchers []ZshrcLaunchers
-	var local ZshrcLaunchers
-	if trusted {
-		list := c.ZshrcLaunchers(ctx, false)
-		if i := slices.IndexFunc(list, func(m ZshrcLaunchers) bool { return m.MachineID == machine.ID }); i >= 0 {
-			local, launchers = list[i], list[i:i+1]
-		}
-	}
-	ctx = WithManagedSnapshot(ctx, c.StoredLaunchers(ctx))
-	providers, hidden := c.connectionProviders(ctx, launchers), c.HiddenLaunchers(ctx)
-	claude := local.webBundleClaudeLauncher()
-	for _, p := range providers {
-		name, _ := strings.CutPrefix(p.ID, "launcher.")
-		if p.Hidden || slices.Contains(hidden, name) || proto.IsExternalLauncher(name) {
-			continue
-		}
-		option := extwire.WebBundleReviewOption{Label: p.Name,
-			WebBundleReviewerSelection: extwire.WebBundleReviewerSelection{Provider: p.ID, Model: p.Model, Effort: p.Effort}}
-		direct := p.Kind == "api"
-		var managed *StoredLauncher
-		if directAllowed && p.Source == "persona" && (direct || p.HasKey && MessagesAPI(p.API)) {
-			if launcher, ok := c.ManagedNamed(ctx, name); ok {
-				managed = &launcher
-				direct = direct || managed.BaseURL != "" && (managed.Model != "" || binding.Provider == p.ID && binding.Model != "")
-			}
-		}
-		switch {
-		case directAllowed && direct:
-			model := option.Model
-			if binding.Provider == p.ID {
-				model = cmp.Or(model, binding.Model)
-			}
-			option.Agent, option.Direct = p.webBundleAPIAgent(model), true
-			option.Models = p.webBundleReviewModels(option.Agent, option.Direct, managed)
-			catalog.Offer(option, func(b extwire.WebBundleReviewerSelection) (wireids.MachineID, webbundlereview.Run, error) {
-				return webbundlereview.APIReviewer(ctx, fleet, c.host.AssistantID(), b, lang, func(ctx context.Context) (ai.Config, error) {
-					cfg, err := c.ApiConfig(ctx, assistantwire.ModelBinding{Provider: b.Provider, Model: b.Model, Effort: b.Effort})
-					if b.Model != "" && b.Model != p.Model && b.Effort == "" {
-						// ApiConfig inherits the connection's effort. A model-only review pick uses the model's own default.
-						cfg.ReasoningEffort = ""
-					}
-					return cfg, err
-				}, c.AiClient)
-			})
-		case trusted && p.Kind == "launcher":
-			agent := cmp.Or(p.Agent, "claude")
-			switch {
-			case agent == "claude" && name == "claude" && p.Source == "builtin" && claude,
-				agent == "claude" && p.Source == "persona" && (claude || local.ClaudeVersion != "") && c.LauncherScopeErr(ctx, machine.ID, name) == nil,
-				machine.WebBundleReviewModels && (name == "codex" || name == "agy") && agent == name &&
-					slices.Contains(p.modelRunMachines, machine.ID):
-				option.Agent, option.MachineID = agent, wireids.MachineID(machine.ID)
-				option.Models = p.webBundleReviewModels(agent, option.Direct, nil)
-				catalog.Offer(option, func(b extwire.WebBundleReviewerSelection) (wireids.MachineID, webbundlereview.Run, error) {
-					return webbundlereview.LocalReviewer(fleet, c.host.AssistantID(), machine.ID, agent, p.Models, b, lang)
-				})
-			}
-		}
-	}
-	return catalog
-}
-
-func (p ModelProvider) webBundleAPIAgent(model string) string {
-	if p.Agent != "" {
-		return p.Agent
-	}
-	switch proto.ModelFamily(proto.ChannelModel{}, path.Base(model)) {
-	case "claude":
-		return "claude"
-	case "gpt":
-		return "codex"
-	case "gemini":
-		return "gemini"
-	}
-	switch {
-	case MessagesAPI(p.API):
-		return "claude"
-	case p.API == "responses":
-		return "codex"
-	default:
-		return "api"
-	}
-}
-
-func (p ModelProvider) webBundleReviewModels(agent string, direct bool, managedAPI *StoredLauncher) []extwire.WebBundleReviewModel {
-	var models []extwire.WebBundleReviewModel
-	for _, m := range p.Models {
-		if !proto.ValidModelID(m.ID) || !direct && agent == "agy" && proto.IsOrchestratorModelID(m.ID) {
-			continue
-		}
-		model, declared := m.ID, []proto.ProviderModel{m}
-		if managedAPI != nil {
-			resolved, err := resolveAPITierAlias(*managedAPI, model)
-			if err != nil {
-				continue
-			}
-			if resolved != model {
-				model, declared = resolved, p.Models
-			}
-		}
-		efforts, noEffort := ai.ProviderModelCapabilities(declared, model)
-		row := extwire.WebBundleReviewModel{ID: extwire.WebBundleReviewModelID(m.ID), Name: m.Name, NoEffort: noEffort}
-		accepts := func(effort string) bool {
-			if !direct {
-				return proto.ValidModelRunEffort(agent, effort)
-			}
-			return webbundlereview.SupportsAPIEffort(ai.Config{API: p.API, Model: model,
-				ModelNoEffort: noEffort, ModelEfforts: efforts,
-				ReasoningEffort: apiModelEffort(p.API, declared, model, effort)}, effort)
-		}
-		for _, effort := range efforts {
-			if accepts(effort) {
-				row.Efforts = append(row.Efforts, effort)
-			}
-		}
-		if !noEffort && m.DefaultEffort != "" && (slices.Contains(row.Efforts, m.DefaultEffort) || len(efforts) == 0 && accepts(m.DefaultEffort)) {
-			row.DefaultEffort = m.DefaultEffort
-		}
-		models = append(models, row)
-	}
-	return models
-}
-
-// A runtime can offer a launcher named claude even when the computer has the
-// real CLI installed. The plain choice must refer to the local launcher.
-func (m ZshrcLaunchers) webBundleClaudeLauncher() bool {
-	for _, l := range m.Launchers {
-		if l.Name == "claude" {
-			return !l.RemoteAgent && cmp.Or(l.Agent, "claude") == "claude" && !RuntimeSource(l.Source)
-		}
-	}
-	return m.ClaudeVersion != ""
 }
 
 // PurposeModel is purpose id's model, resolved at the start of every request.

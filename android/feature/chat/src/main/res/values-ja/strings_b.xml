@@ -13,6 +13,16 @@
     <plurals name="chat_api_error_repeated">
         <item quantity="other">%1$d回連続</item>
     </plurals>
+    <string name="chat_api_error_context_too_long_hint">Persona が以前のメッセージを圧縮し、最後のメッセージを送り直します。</string>
+    <string name="chat_api_error_compact_and_resend">圧縮して再送信</string>
+    <string name="chat_api_error_compacting">圧縮中…</string>
+    <string name="chat_api_error_resending">再送信中…</string>
+    <string name="chat_compact_resend_unrecoverable">元のメッセージの添付ファイルを復元できませんでした。手動で圧縮してから再送信してください。</string>
+    <string name="chat_compact_resend_text_unavailable">元のメッセージ全文を読み込めませんでした。手動で圧縮してから再送信してください。</string>
+    <string name="chat_compact_resend_start_failed">圧縮を開始できませんでした：%1$s</string>
+    <string name="chat_compact_resend_failed">圧縮が完了しなかったため、自動再送信を中止しました。もう一度試すか手動で圧縮してください。</string>
+    <string name="chat_compact_resend_failed_reason">圧縮に失敗しました：%1$s。自動再送信を中止しました。</string>
+    <string name="chat_compact_resend_timeout">圧縮がタイムアウトしたため、自動再送信を中止しました。完了後にもう一度お試しください。</string>
     <string name="chat_recap_title">不在中のまとめ</string>
     <string name="chat_recap_written">%1$sに作成</string>
     <plurals name="chat_recap_count">
@@ -62,6 +72,11 @@
     <string name="chat_chrome_mute">通知をミュート</string>
     <string name="chat_chrome_copy_resume">再開コマンドをコピー</string>
     <string name="chat_chrome_resume_copied">再開コマンドをコピーしました</string>
+    <string name="chat_chrome_copy_folder_path">フォルダパスをコピー</string>
+    <string name="chat_chrome_folder_path_copied">フォルダパスをコピーしました</string>
+    <string name="chat_chrome_copy_session_id">セッションIDをコピー</string>
+    <string name="chat_chrome_session_id_copied">セッションIDをコピーしました</string>
+    <string name="chat_chrome_developer">開発者向け</string>
     <string name="chat_chrome_close_agent">エージェントを閉じる</string>
     <string name="chat_chrome_delete_chat">チャットを削除</string>
     <string name="chat_chrome_notice_verify">確認</string>
@@ -215,6 +230,7 @@
     <string name="chat_request_unsupported">このリクエストはまだスマートフォンで対応できません。コンピューターで確認して対応してください。</string>
     <string name="chat_request_terminal_help">ターミナルでの対応</string>
     <string name="chat_request_dismiss">コンピューターに任せる</string>
+    <string name="chat_request_dismiss_hint">回答や拒否をせずにカードを閉じます。コンピューターのターミナルで回答できます。</string>
     <string name="chat_terminal_help_title">コンピューターで対応</string>
     <string name="chat_terminal_help_text">このセッションのコンピューターでターミナルを開き、現在の質問を確認してから操作してください。</string>
     <string name="chat_terminal_help_ok">OK</string>
@@ -388,6 +404,7 @@
     </plurals>
     <string name="chat_queue_deleted">キューから削除しました</string>
     <string name="chat_queue_restored">入力欄に戻しました。編集してから送信してください。</string>
+    <string name="chat_withdrawn_restored">%1$sが返信する前に中断しました。メッセージを入力欄に戻しました。</string>
     <plurals name="chat_queue_photos_lost">
         <item quantity="other">入力欄に戻しました。画像%1$d枚は戻せませんでした。</item>
     </plurals>

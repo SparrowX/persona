@@ -122,24 +122,44 @@ func (s *Service) autonomousCaller(ctx context.Context, machine, session string)
 	}
 	eff := s.effective(ctx, cfg)
 	policy := orchestrationPolicyOf(eff)
-	if !settings.IsAutonomousOrchestration(policy) {
-		return autonomy.EvaluateCaller(autonomy.NewCallerContext(policy, machine, session))
-	}
 	if st := s.store(); st != nil {
 		var live Settings
 		if _, err := st.Setting(ctx, settingsKey, &live); err != nil {
 			return autonomy.EvaluateCaller(autonomy.NewCallerContext(policy, machine, session).WithTrustVerificationError(true))
 		}
 		eff = s.effective(ctx, live)
-		if policy = orchestrationPolicyOf(eff); !settings.IsAutonomousOrchestration(policy) {
-			return autonomy.EvaluateCaller(autonomy.NewCallerContext(policy, machine, session))
-		}
+		policy = orchestrationPolicyOf(eff)
 	}
 	if machine == "" || session == "" {
 		return autonomy.EvaluateCaller(autonomy.NewCallerContext(policy, machine, session).WithUnauthenticated(true))
 	}
 	canon := s.canonical(machine)
 	cc := autonomy.NewCallerContext(policy, canon, session).WithWebBundleReview(extwire.IsWebBundleReviewSession(session))
+	restrictions := s.callerRestrictions(ctx, canon, session)
+	isMain := eff.Main != "" && eff.Main == session && s.sameMachine(canon, eff.mainRouteMachine())
+	isLeader := s.runtimeLeadEligible(ctx, session)
+	if isLeader {
+		lead := s.directionMachine(ctx, eff, session)
+		isLeader = lead == "" || s.sameMachine(canon, lead)
+	}
+	isBg := s.isBackgroundCallerOn(ctx, canon, session)
+	supervised, sched, owner, trustErr, originErr := false, false, false, false, false
+	if !isMain && !isLeader && !isBg {
+		if supervised, trustErr = s.trustedSupervisedTaskChain(ctx, eff, canon, session); !supervised && !trustErr {
+			owner, sched, originErr = s.autonomyOriginRole(ctx, canon, session)
+		}
+	}
+	cc = cc.WithTrustVerificationError(restrictions.failed || trustErr || originErr)
+	return autonomy.EvaluateCallerTrust(cc.WithGuest(restrictions.guest).WithExternalWatchWake(restrictions.waking).
+		WithExternalOrigin(restrictions.external).WithExternalDataTurn(restrictions.tainted).
+		WithRoles(isMain, isLeader, isBg, supervised).WithTrustedSchedule(sched).WithOwnerConversation(owner))
+}
+
+type callerRestrictions struct {
+	guest, waking, external, tainted, failed bool
+}
+
+func (s *Service) callerRestrictions(ctx context.Context, canon, session string) callerRestrictions {
 	_, guest, guestErr := s.guestOf(ctx, canon, session)
 	isGuest := guest || s.isRoom(session)
 	if sess, ok := s.nodeSession(canon, session); !isGuest && ok {
@@ -155,21 +175,8 @@ func (s *Service) autonomousCaller(ctx context.Context, machine, session string)
 		s.isPageRoutineConversation(ctx, canon, session)
 	extDataTurn := meetingRunning || s.meetingTurnNow(canon, session) || s.justMeNow(canon, session) ||
 		autonomy.IsExternalDataTurnContext(ctx) || s.autonomyEngine().HasExternalDataTurn(canon, session, time.Now())
-	isMain := eff.Main != "" && eff.Main == session && s.sameMachine(canon, eff.mainRouteMachine())
-	isLeader := s.isLeader(ctx, session) && s.validateSupervisorLead(ctx, session) == nil
-	if isLeader {
-		lead := s.directionMachine(ctx, eff, session)
-		isLeader = lead == "" || s.sameMachine(canon, lead)
-	}
-	isBg := s.isBackgroundCallerOn(ctx, canon, session)
-	supervised, sched, owner, trustErr, originErr := false, false, false, false, false
-	if !isMain && !isLeader && !isBg {
-		if supervised, trustErr = s.trustedSupervisedTaskChain(ctx, eff, canon, session); !supervised && !trustErr {
-			owner, sched, originErr = s.autonomyOriginRole(ctx, canon, session)
-		}
-	}
-	cc = cc.WithTrustVerificationError(guestErr != nil || meetingErr != nil || inboxErr != nil || trustErr || originErr)
-	return autonomy.EvaluateCaller(cc.WithGuest(isGuest).WithExternalWatchWake(waking).WithExternalOrigin(extOrigin).WithExternalDataTurn(extDataTurn).WithRoles(isMain, isLeader, isBg, supervised).WithTrustedSchedule(sched).WithOwnerConversation(owner))
+	return callerRestrictions{guest: isGuest, waking: waking, external: extOrigin, tainted: extDataTurn,
+		failed: guestErr != nil || meetingErr != nil || inboxErr != nil}
 }
 
 // autonomyOriginRole: session on machine is, as the origin book noted at its start (never a backfill's guess, no
@@ -198,13 +205,7 @@ func (s *Service) isTrustedSupervisorID(ctx context.Context, eff Settings, sid s
 	if sid == "" || sid == OriginInbox || s.isRoom(sid) {
 		return false
 	}
-	if eff.Main != "" && sid == eff.Main {
-		return true
-	}
-	if eff.BackgroundSupervisor != "" && sid == eff.BackgroundSupervisor {
-		return true
-	}
-	return s.isLeader(ctx, sid) && s.validateSupervisorLead(ctx, sid) == nil
+	return sid == eff.Main || sid == eff.BackgroundSupervisor || s.runtimeLeadEligible(ctx, sid)
 }
 
 func (s *Service) trustedSupervisedTaskChain(ctx context.Context, eff Settings, machine, session string) (bool, bool) {
@@ -243,13 +244,25 @@ func (s *Service) isPrivacySpaceOutbound(ctx context.Context, ix proto.Interacti
 	return s.ixPolicy(ctx, ix).ConfirmOutbound || s.sessionSpacePolicyBlocked(ctx, ix.MachineID, ix.SessionID)
 }
 
-func (s *Service) tryAutonomousPreparedCard(ctx context.Context, ix proto.Interaction, op approvalops.Operation) (approvalops.Outcome, bool, error) {
+func (s *Service) tryAutonomousPreparedCard(ctx context.Context, ix *proto.Interaction, operation *approvalops.Operation) (approvalops.Outcome, bool, error) {
+	if operation.ScopedSwitch != nil && !s.autonomousOrchestration(ctx) {
+		return s.autonomyEngine().PrepareSwitch(ctx, s.store(), *ix, operation, func(ctx context.Context) (autonomy.TrustDecision, string, bool) {
+			caller := s.autonomousCaller(ctx, ix.MachineID, ix.SessionID)
+			valid := !s.isPrivacySpaceOutbound(ctx, *ix) && s.ensureTodosLoaded(ctx) == nil
+			t, open := s.openTodoOfAgent(ix.MachineID, ix.SessionID)
+			return caller, t.ID, valid && (!open || !s.todoPolicyBlocked(ctx, ix.MachineID, t))
+		})
+	}
+	op := *operation
 	caller := s.autonomousCaller(ctx, ix.MachineID, ix.SessionID)
-	gate := autonomy.EvaluatePreparedCard(caller, ix, func() bool { return s.isPrivacySpaceOutbound(ctx, ix) }, func(cmd string) string { r, _ := classifyParkWatchCommand(cmd); return r })
+	gate := autonomy.EvaluatePreparedCard(caller, *ix, func() bool { return s.isPrivacySpaceOutbound(ctx, *ix) }, func(cmd string) string { r, _ := classifyParkWatchCommand(cmd); return r }, op)
 	if !gate.Allowed() {
+		if op.ExtensionConfig != nil && !caller.Trusted() {
+			autonomy.MarkTaintedFallback(ix)
+		}
 		return approvalops.Outcome{}, false, nil
 	}
-	out, err := autonomy.ExecutePreparedCard(ctx, s.autonomyEngine(), s.store(), caller, gate, ix, op, s.autonomyCaptureHooks())
+	out, err := autonomy.ExecutePreparedCard(ctx, s.autonomyEngine(), s.store(), caller, gate, *ix, op, s.autonomyCaptureHooks())
 	return out, true, err
 }
 
@@ -261,28 +274,13 @@ func (s *Service) tryAutonomousAgentCard(ctx context.Context, ix proto.Interacti
 	return autonomy.ExecuteAgentCard(ctx, s.autonomyEngine(), s.store(), s.autonomousCaller(ctx, ix.MachineID, ix.SessionID), ix, ownerAuthLinkQuestion(ix), func() bool { return confirmsOutbound || s.isPrivacySpaceOutbound(ctx, ix) })
 }
 
-func (s *Service) tryAutonomousPhoneWrite(ctx context.Context, machine, session, name string, args json.RawMessage) (*autonomyPlanAudit, bool) {
+func (s *Service) tryAutonomousPhoneWrite(ctx context.Context, machine, session, name string, args json.RawMessage) (*autonomy.AuditInput, bool) {
 	if !autonomy.IsPhoneWriteTool(name) || s.isRoom(session) {
 		return nil, false
 	}
-	caller := s.autonomousCaller(ctx, machine, session)
-	if gate := autonomy.EvaluatePhoneWrite(caller, name, args, func() bool {
+	return autonomy.PhoneAudit(s.autonomousCaller(ctx, machine, session), name, args, func() bool {
 		return s.selfPolicy(ctx, session).ConfirmOutbound || s.sessionSpacePolicyBlocked(ctx, machine, session)
-	}); gate.Allowed() {
-		return &autonomyPlanAudit{caller: caller, gate: gate}, true
-	}
-	return nil, false
-}
-
-func (s *Service) recordAutonomousPhoneWrite(ctx context.Context, audit *autonomyPlanAudit, name string, isErr bool) {
-	if audit == nil || s.store() == nil {
-		return
-	}
-	sum, before, after := autonomy.RedactedAuditSummary(audit.gate.ActionKind(), name, audit.gate.Target())
-	if isErr {
-		after = "phone_error (payload redacted)"
-	}
-	_, _ = s.autonomyEngine().Record(ctx, s.store(), autonomy.NewAuditInput(audit.caller, audit.gate.ActionKind(), name, audit.gate.Target(), sum).WithBeforeAfter(before, after))
+	})
 }
 
 func (s *Service) trackAutonomyTurnSource(device string, p map[string]any, source *proto.MessageSource) {
@@ -306,32 +304,8 @@ func (s *Service) clearAutonomyExternalTurn(machine, session string) {
 	s.autonomyEngine().ClearExternalDataTurn(s.canonical(machine), session)
 }
 
-type autonomyPlanAudit struct {
-	caller autonomy.TrustDecision
-	gate   autonomy.GateDecision
-}
-
-func (s *Service) tryAutonomousTaskPlan(ctx context.Context, machine, sessionID string, confirmsOutbound bool, ownerStep string, tasks []PlanTask) (*autonomyPlanAudit, bool) {
-	hasGate := slices.ContainsFunc(tasks, func(t PlanTask) bool { return t.RequestGate != "" })
-	caller := s.autonomousCaller(ctx, machine, sessionID)
-	gate := autonomy.EvaluateTaskPlan(caller, confirmsOutbound, ownerStep, hasGate)
-	if !gate.Allowed() {
-		return nil, false
-	}
-	return &autonomyPlanAudit{caller: caller, gate: gate}, true
-}
-
-func (s *Service) recordAutonomousTaskPlan(ctx context.Context, audit *autonomyPlanAudit, started *TaskPlan) {
-	if audit == nil || started == nil || s.store() == nil {
-		return
-	}
-	var targets []string
-	for _, t := range started.Tasks {
-		targets = append(targets, fmt.Sprintf("%s:%s", t.Machine, t.Cwd))
-	}
-	_, _ = s.autonomyEngine().Record(ctx, s.store(),
-		autonomy.NewAuditInput(audit.caller, audit.gate.ActionKind(), "task_plan", started.ID, strings.Join(targets, ", ")).
-			WithBeforeAfter("plan_card", fmt.Sprintf("started %d task(s)", len(started.Tasks))))
+func (s *Service) tryAutonomousTaskPlan(ctx context.Context, machine, session string, outbound bool, step string, p *TaskPlan, eligible bool) bool {
+	return s.autonomyEngine().RecordPlan(ctx, s.store(), s.autonomousCaller(ctx, machine, session), outbound, step, eligible, p.ID, len(p.Tasks), slices.ContainsFunc(p.Tasks, func(t PlanTask) bool { return t.RequestGate != "" }))
 }
 
 func (s *Service) tryAutonomousParkWatch(ctx context.Context, ask parkWatchAsk, w *parkWatch) bool {
@@ -452,7 +426,7 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 		func(ctx context.Context, action, taskID string, beforeRaw json.RawMessage, expectedAfterDigest string) error {
 			return s.schedule().RollbackTask(ctx, action, taskID, beforeRaw, expectedAfterDigest)
 		},
-	)
+	).WithExtensionConfig(s.ext)
 }
 
 // setOrchestrationPolicy is assistant.orchestration_policy's persona_settings write. A write of the retired model_led
@@ -589,6 +563,11 @@ func (s *Service) allowWaitBacklogHint(self, todoID, verdict, digest string, act
 	return true
 }
 
+func (s *Service) runtimeLeadEligible(ctx context.Context, id string) bool {
+	seat, _ := s.activeSupervisor(ctx, id)
+	return seat.IsSpace() || seat.IsDirection() && s.validateSupervisorLead(ctx, id) == nil
+}
+
 func (s *Service) collectSupervisorBacklog(ctx context.Context, self, excludeTodoID string) ([]Todo, int, int) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return nil, 0, 0
@@ -598,7 +577,7 @@ func (s *Service) collectSupervisorBacklog(ctx context.Context, self, excludeTod
 	if cur, ok := s.todoNow(excludeTodoID); ok {
 		taskDir, taskProject = strings.TrimSpace(cur.DirectionID), strings.TrimSpace(cur.Project)
 	}
-	if taskProject == "" && s.isLeader(ctx, self) {
+	if seat, _ := s.activeSupervisor(ctx, self); taskProject == "" && seat.IsDirection() {
 		s.directions.mu.Lock()
 		if s.directionsLocked(ctx) && s.directions.m[self] != nil {
 			taskProject = strings.TrimSpace(s.directions.m[self].Project)

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/larkfamily"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -116,7 +117,10 @@ func (h *Manager) recordMentionSent(ctx context.Context, pc extensionChannel, p 
 	if source == "" {
 		source = pc.item.ID
 	}
-	where := map[string]string{"contribution": pc.item.ID}
+	where := map[string]string{
+		"contribution": pc.item.ID,
+		"identity":     string(connectorwire.OutboundIdentityUser),
+	}
 	if v := shortValue(p.ReplyTo); v != "" {
 		where["reply_to"] = v
 	}
@@ -143,6 +147,13 @@ func (h *Manager) writeSentRow(ctx context.Context, row db.SentAsUser, what stri
 	}
 	if strings.TrimSpace(row.Text) != "" {
 		row.Lang = voicelint.DetectLanguage(row.Text)
+		if row.Authored != proto.SentAuthoredOwner && !outboundvoice.IsBotIdentitySend(row) {
+			prefixes, autolinks := connectorVisibleMeta(h, nil, "", row.Connector)
+			row.LintHits = outboundvoice.AttachObservationsWithMeta(row.LintHits, row.Text, row.Connector, prefixes, autolinks)
+			if row.LintHits != nil && len(row.LintHits.Observations) > 0 {
+				h.logf("visiblewrite: %s", formatObservationsLog("sent_authored", row.Connector, row.Action, row.LintHits.Observations))
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
