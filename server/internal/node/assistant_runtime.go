@@ -822,12 +822,8 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if len(images) > 0 {
 		params["images"] = images
 	}
-	// The message's own client_msg_id, none when it came without one (#5225): a runtime may put the id it is sent with
-	// on the message's line, and the apps match their pending bubble by the id a line carries, or by its words when it
-	// carries none. One of the node's own there showed the message twice (#5200).
-	if cm := clientMsgIDFrom(ctx); cm != "" {
-		params["client_msg_id"] = cm
-	}
+	// Forward explicit client_msg_id and independent relay once_id without mixing them (#5225, #33163).
+	nodekit.ApplyRuntimeSendIDs(ctx, params, clientMsgIDFrom(ctx))
 	for k, v := range turn {
 		params[k] = v
 	}

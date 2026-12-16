@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -115,6 +116,7 @@ func (n *Node) promptChanged(id, pane, rev string, d *screen.Dialog) error {
 type sendOpts struct {
 	Steer          bool   `json:"steer,omitempty"`
 	ClientMsgID    string `json:"client_msg_id"`
+	OnceID         string `json:"once_id,omitempty"`
 	TaskID         string `json:"task_id"`
 	WorkspaceID    string `json:"workspace_id"`
 	WorkspaceLabel string `json:"workspace_label"`
@@ -612,28 +614,30 @@ func draftMessage(draft string) string {
 	return "电脑上的输入框里有没发出去的内容：「" + draft + "」。这条消息没有发出去，免得拼在一起。"
 }
 
-// sentLog remembers the client_msg_id of recent sends (10 minutes) so a retry is not typed twice.
+// sentLog remembers recent send IDs so a retry is not executed twice, preserving queued receipts.
 type sentLog struct {
 	mu   sync.Mutex
 	sent map[string]*sendRecord
 }
 
 type sendRecord struct {
-	at   time.Time
-	done chan struct{}
-	err  error
+	at     time.Time
+	done   chan struct{}
+	queued bool
+	err    error
 }
 
-const sentTTL = 10 * time.Minute
+const sentTTL = nodekit.SentTTL
 
-// once runs send for a client_msg_id at most once: a retry waits for a send in flight and returns its outcome, or
-// succeeds at once after a delivered one. Refused sends (nothing typed) are forgotten, so their retry runs again.
 func (l *sentLog) once(id string, send func() error) error {
-	return l.onceReplacing(id, nil, send)
+	_, err := l.onceReplacingQueued(id, nil, func() (bool, error) { return false, send() })
+	return err
 }
 
-// completed returns the cached attempt and whether it can be replaced after an echo check. An in-flight or
-// acknowledged send may still be written to the transcript later.
+func (l *sentLog) onceQueued(id string, send func() (bool, error)) (bool, error) {
+	return l.onceReplacingQueued(id, nil, send)
+}
+
 func (l *sentLog) completed(id string) (*sendRecord, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -649,8 +653,12 @@ func (l *sentLog) completed(id string) (*sendRecord, bool) {
 	}
 }
 
-// onceReplacing allows an echo-checked retry to supersede only the specific ambiguous attempt it checked.
 func (l *sentLog) onceReplacing(id string, previous *sendRecord, send func() error) error {
+	_, err := l.onceReplacingQueued(id, previous, func() (bool, error) { return false, send() })
+	return err
+}
+
+func (l *sentLog) onceReplacingQueued(id string, previous *sendRecord, send func() (bool, error)) (bool, error) {
 	if id == "" {
 		return send()
 	}
@@ -670,17 +678,17 @@ func (l *sentLog) onceReplacing(id string, previous *sendRecord, send func() err
 	if r := l.sent[id]; r != nil && r != previous {
 		l.mu.Unlock()
 		<-r.done
-		return r.err
+		return r.queued, r.err
 	}
 	r := &sendRecord{at: time.Now(), done: make(chan struct{})}
 	l.sent[id] = r
 	l.mu.Unlock()
-	r.err = send()
+	r.queued, r.err = send()
 	if r.err != nil && !maybeDelivered(r.err) {
 		l.mu.Lock()
 		if l.sent[id] == r {
 			if previous != nil && rpcCode(r.err) == proto.CodeEchoUnconfirmed {
-				l.sent[id] = previous // the recheck declined before replacing the ambiguous attempt
+				l.sent[id] = previous
 			} else {
 				delete(l.sent, id)
 			}
@@ -688,7 +696,7 @@ func (l *sentLog) onceReplacing(id string, previous *sendRecord, send func() err
 		l.mu.Unlock()
 	}
 	close(r.done)
-	return r.err
+	return r.queued, r.err
 }
 
 // uncertain marks a failure while typing into the pane: the message may have arrived. A refusal (nothing delivered)

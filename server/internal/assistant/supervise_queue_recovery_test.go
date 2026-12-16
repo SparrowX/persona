@@ -135,17 +135,12 @@ func TestUnconfirmedSupervisionTriedMismatchRetiresAndUnblocksPending(t *testing
 	}
 }
 
-// A logical switch queue and a runtime busy queue use the same queued acceptance contract. Once that exact attempt is
-// accepted, later drains only recheck its transcript: waiting past the old retry limit neither retires it nor sends it
-// again, including across a manager restart. Final completion still requires a transcript item that carries this
-// relay's id. An RPC queued:true with no item does not complete; an absorbed queued_command is a separate case.
-func TestQueuedSupervisionAcceptanceWaitsForTranscript(t *testing.T) {
-	oldLimit, oldDelays := supervisionConfirmRetryLimit, supervisionConfirmDelays
-	supervisionConfirmRetryLimit, supervisionConfirmDelays = 2, nil
-	t.Cleanup(func() {
-		supervisionConfirmRetryLimit = oldLimit
-		supervisionConfirmDelays = oldDelays
-	})
+// Explicit queued:true acceptance settles a supervision relay immediately without holding the hub queue head
+// or triggering unconfirmed alerts (#33163), while deferring its push-hold lease until the queued turn runs.
+func TestQueuedSupervisionAcceptanceSettlesImmediately(t *testing.T) {
+	oldDelays := supervisionConfirmDelays
+	supervisionConfirmDelays = nil
+	t.Cleanup(func() { supervisionConfirmDelays = oldDelays })
 
 	for _, initiallyWorking := range []bool{false, true} {
 		name := "direct runtime acceptance"
@@ -167,7 +162,7 @@ func TestQueuedSupervisionAcceptanceWaitsForTranscript(t *testing.T) {
 				proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 				initial,
 			)
-			_, g := directSupervisionTask(t, s, f, "conv2", "Accepted supervision waits downstream")
+			_, g := directSupervisionTask(t, s, f, "conv2", "Accepted supervision settles")
 			tries := relayTries(f, "conv2")
 			f.mu.Lock()
 			f.omitSentItems = true
@@ -176,7 +171,7 @@ func TestQueuedSupervisionAcceptanceWaitsForTranscript(t *testing.T) {
 			}
 			f.mu.Unlock()
 
-			failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "queued supervision acceptance was not retained")
+			failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "queued supervision acceptance failed")
 			if initiallyWorking {
 				if got := triesOf(f, tries); len(got) != 0 {
 					t.Fatalf("working conversation sent before its drain: %q", got)
@@ -187,55 +182,12 @@ func TestQueuedSupervisionAcceptanceWaitsForTranscript(t *testing.T) {
 			stopRelayTimer(s, "conv2")
 			got := triesOf(f, tries)
 			failSupervisionIf(t, len(got) != 1 || got[0] == "", "accepted sends = %q, want one send with once_id", got)
-			msg := savedRelay(t, store, "conv2")
-			if !msg.DeliveryQueued || msg.Looks != 0 || msg.ConfirmFails != 0 || msg.LookAfter.IsZero() {
-				t.Fatalf("accepted relay state = %+v, want durable queued acceptance with no spent checks", msg)
+			if q := s.queuedFor("conv2"); q != 0 {
+				t.Fatalf("explicit queued supervision remained in hub queue: queued=%d", q)
 			}
-
-			for cycle := 0; cycle < supervisionConfirmRetryLimit+2; cycle++ {
-				advanceRelayLook(t, s, "conv2", 0)
-				drainRelayTest(t, s, idle)
-				stopRelayTimer(s, "conv2")
-				if q := s.queuedFor("conv2"); q != 1 {
-					t.Fatalf("cycle %d retired the accepted relay: queued=%d", cycle+1, q)
-				}
-				if got := triesOf(f, tries); len(got) != 1 {
-					t.Fatalf("cycle %d resent the accepted attempt: %q", cycle+1, got)
-				}
-				if msg := savedRelay(t, store, "conv2"); msg.ConfirmFails != 0 || msg.Looks != 0 {
-					t.Fatalf("cycle %d spent confirmation budget: %+v", cycle+1, msg)
-				}
-			}
-
-			// Restore the durable relay in a new manager, then make only its transcript item visible. No second send is
-			// needed to settle it, and neither manager raises the genuine-unconfirmed alert.
-			restarted, f2 := newQuietServiceOn(t, store)
-			t.Cleanup(func() { stopRelayTimer(restarted, "conv2") })
-			restarted.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-			f2.mu.Lock()
-			f2.known["conv2"] = true
-			f2.sentItems = map[string][]proto.Item{"conv2": {{Seq: 1, Role: "user", Kind: proto.KindText, Text: sentRelayText(t, f, "conv2"), TS: time.Now()}}}
-			f2.mu.Unlock()
-			f2.setSessions("server", idle)
-			advanceRelayLook(t, restarted, "conv2", 0)
-			drainRelayTest(t, restarted, idle)
-			stopRelayTimer(restarted, "conv2")
-			if q := restarted.queuedFor("conv2"); q != 0 {
-				t.Fatalf("visible transcript did not settle the accepted relay: queued=%d", q)
-			}
-			if got := f2.sentTo("conv2"); got != 0 {
-				t.Fatalf("restarted manager resent the accepted attempt %d time(s)", got)
-			}
-			wantBody := i18n.T(s.lang(ctx), "assistant-conversations.supervision_delivery_unconfirmed")
-			for _, hub := range []*fakeHub{f, f2} {
-				hub.mu.Lock()
-				for _, p := range hub.pushes {
-					if p.Body == wantBody {
-						hub.mu.Unlock()
-						t.Fatal("accepted queued supervision raised the unconfirmed-delivery alert")
-					}
-				}
-				hub.mu.Unlock()
+			assertNoSupervisionUnconfirmedPush(t, s.lang(ctx), f)
+			if len(laterFor(s, "conv1")) != 0 || len(laterFor(s, "conv2")) != 0 {
+				t.Fatalf("explicit queued supervision kept unconfirmed notice: conv1=%+v conv2=%+v", laterFor(s, "conv1"), laterFor(s, "conv2"))
 			}
 		})
 	}
@@ -672,13 +624,14 @@ func TestDeliveryQueuedExpiredRestartStaleRetiresQuietly(t *testing.T) {
 	task, g := directSupervisionTask(t, s, f, "conv2", "Zombie queued supervision task")
 	f.mu.Lock()
 	f.omitSentItems = true
-	f.assistantAnswer = func(map[string]any) map[string]any {
-		return map[string]any{"queued": true, "delivered": "later"}
-	}
+	f.failAssistant = context.DeadlineExceeded
 	f.mu.Unlock()
 
 	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "initial queued supervision was not persisted")
 	stopRelayTimer(s, "conv2")
+	f.mu.Lock()
+	f.failAssistant = nil
+	f.mu.Unlock()
 
 	// Simulate a 23-hour-old persisted DeliveryQueued head whose task has since closed before a hub restart.
 	staleAt := time.Now().Add(-23 * time.Hour).UTC()
@@ -775,13 +728,14 @@ func TestDeliveryQueuedPushedPastThreeTurnWindowUnsticks(t *testing.T) {
 	f.mu.Lock()
 	f.omitSentItems = true
 	f.pageTurns = true
-	f.assistantAnswer = func(map[string]any) map[string]any {
-		return map[string]any{"queued": true, "delivered": "later"}
-	}
 	f.mu.Unlock()
 
 	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "queued supervision was not retained")
 	stopRelayTimer(s, "conv2")
+	s.relays.mu.Lock()
+	s.relays.st.Queue["conv2"][0].DeliveryQueued = true
+	s.relays.st.Queue["conv2"][0].Looks = 0
+	s.relays.mu.Unlock()
 	sent := sentRelayText(t, f, "conv2")
 
 	// The original supervision turn exists in history, followed by 3 newer turns so turns:3 cannot see it.
@@ -876,9 +830,6 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 		tries := relayTries(f, "conv2")
 		f.mu.Lock()
 		f.omitSentItems = true
-		f.assistantAnswer = func(map[string]any) map[string]any {
-			return map[string]any{"queued": true, "delivered": "later"}
-		}
 		f.mu.Unlock()
 
 		failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "initial queued supervision was not persisted")
@@ -888,6 +839,8 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 		// Age past relayDeliveryQueuedMaxWait: first drain clears DeliveryQueued and records Looks=1 without resending.
 		s.relays.mu.Lock()
 		expired := time.Now().Add(-(relayDeliveryQueuedMaxWait + time.Minute)).UTC()
+		s.relays.st.Queue["conv2"][0].DeliveryQueued = true
+		s.relays.st.Queue["conv2"][0].Looks = 0
 		s.relays.st.Queue["conv2"][0].TriedAt = expired
 		s.relays.st.Queue["conv2"][0].DoubtedAt = expired
 		s.relays.st.Queue["conv2"][0].LookAfter = time.Now().Add(-time.Second).UTC()
@@ -925,20 +878,23 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 			proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 			idle,
 		)
-		_, g := directSupervisionTask(t, s, f, "conv2", "Perpetually queued runtime")
+		_, g := directSupervisionTask(t, s, f, "conv2", "Perpetually unconfirmed runtime")
 		tries := relayTries(f, "conv2")
 		f.mu.Lock()
 		f.omitSentItems = true
-		f.assistantAnswer = func(map[string]any) map[string]any {
-			return map[string]any{"queued": true, "delivered": "later"}
-		}
+		f.failAssistant = context.DeadlineExceeded
 		f.mu.Unlock()
 
 		failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "initial queued supervision was not persisted")
 		stopRelayTimer(s, "conv2")
+		f.mu.Lock()
+		f.failAssistant = nil
+		f.mu.Unlock()
 
 		s.relays.mu.Lock()
 		expired := time.Now().Add(-(relayDeliveryQueuedMaxWait + time.Minute)).UTC()
+		s.relays.st.Queue["conv2"][0].DeliveryQueued = true
+		s.relays.st.Queue["conv2"][0].Looks = 0
 		s.relays.st.Queue["conv2"][0].TriedAt = expired
 		s.relays.st.Queue["conv2"][0].DoubtedAt = expired
 		s.relays.st.Queue["conv2"][0].LookAfter = time.Now().Add(-time.Second).UTC()
@@ -995,18 +951,21 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 		tries := relayTries(f, "conv2")
 		f.mu.Lock()
 		f.omitSentItems = true
-		f.assistantAnswer = func(map[string]any) map[string]any {
-			return map[string]any{"queued": true, "delivered": "later"}
-		}
+		f.failAssistant = context.DeadlineExceeded
 		f.mu.Unlock()
 
 		failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g1, g2}, "", time.Now(), time.Time{}), "initial queued mixed digest was not persisted")
 		stopRelayTimer(s, "conv2")
+		f.mu.Lock()
+		f.failAssistant = nil
+		f.mu.Unlock()
 
 		// Close one task and expire the queued wait so recheckQueuedDigestDetailed hits triedMismatch.
 		closeTodo(t, s, task1.ID)
 		s.relays.mu.Lock()
 		expired := time.Now().Add(-(relayDeliveryQueuedMaxWait + time.Minute)).UTC()
+		s.relays.st.Queue["conv2"][0].DeliveryQueued = true
+		s.relays.st.Queue["conv2"][0].Looks = 0
 		s.relays.st.Queue["conv2"][0].TriedAt = expired
 		s.relays.st.Queue["conv2"][0].DoubtedAt = expired
 		s.relays.st.Queue["conv2"][0].LookAfter = time.Now().Add(-time.Second).UTC()
@@ -1094,5 +1053,28 @@ func TestDeliveryQueuedNonSupervisionExpiresAndRetries(t *testing.T) {
 	}
 	if got := triesOf(f, tries); len(got) != 1 {
 		t.Fatalf("expired non-supervision retry count = %d (%q), want 1", len(got), got)
+	}
+}
+
+func TestSupervisionUnconfirmedNoticeFoldsWithoutEvictingLater(t *testing.T) {
+	s, f := newQuietServiceOn(t, &memStore{})
+	ctx := context.Background()
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	for range 5 {
+		if _, ok := s.keepRelayLater("conv1", relayMsg{From: "conv-other", Tool: "conversation_send", Text: "unrelated", At: time.Now().UTC()}); !ok {
+			t.Fatal("failed to seed unrelated later message")
+		}
+	}
+	for range 24 {
+		s.reportSupervisionUnconfirmed(ctx, "server", "conv2")
+	}
+	kept := laterFor(s, "conv1")
+	if len(kept) != 6 {
+		t.Fatalf("later count = %d, want 6 (5 unrelated + 1 folded); kept=%+v", len(kept), kept)
+	}
+	last := kept[len(kept)-1]
+	if last.FoldCount != 24 || !strings.Contains(last.Text, "24") {
+		t.Fatalf("folded notice = %+v, want FoldCount=24 and count in text", last)
 	}
 }

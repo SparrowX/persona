@@ -1197,7 +1197,7 @@ function backgroundTasks(rawId,steps,now=Date.now()){let tasks=backgroundCache.g
     const pid = toPersonaId(rawId);
     queuedTurns.set(pid, inputs.map(input => ({
       input, recovered: true, queueText: input.text, images: input.images,
-      params: { session_id: pid, text: input.text, images: input.images, client_msg_id: input.clientMsgId },
+      params: { session_id: pid, text: input.text, images: input.images, client_msg_id: input.clientMsgId, ...(input.onceId ? { once_id: input.onceId } : {}) },
     })));
   }
 
@@ -1216,7 +1216,7 @@ function backgroundTasks(rawId,steps,now=Date.now()){let tasks=backgroundCache.g
     if (isInboxSession(rawId) || isGuestSession(rawId) || profileChannelOf(rawId) ||
         assistantWriteProfiles.get(rawId)?.profile || envKey(assistantAcps.get(rawId)?.assistantEnv) ||
         envKey(assistantAcps.get(rawId)?.pendingAssistantEnv) ||
-        Object.keys(params).some(k => !["session_id", "text", "images", "client_msg_id", "assistant",
+        Object.keys(params).some(k => !["session_id", "text", "images", "client_msg_id", "once_id", "assistant",
           "steer", "supervision_instructions", "mode", "model", "effort"].includes(k))) return;
     return policyHash(JSON.stringify([cwd, isAsst, nextPolicy, params.mode || effectiveModeOf(rawId),
       params.model || readStoredModel(rawId), params.effort || readStoredMode(rawId)?.effort]));
@@ -1224,6 +1224,7 @@ function backgroundTasks(rawId,steps,now=Date.now()){let tasks=backgroundCache.g
   function acceptedInput(rawId, entry) {
     return {
       text: entry.queueText, images: entry.images, clientMsgId: entry.params.client_msg_id,
+      ...(entry.params.once_id ? { onceId: entry.params.once_id } : {}),
       resumeKey: resumeKey(rawId, entry),
     };
   }
@@ -4296,7 +4297,7 @@ function withPromptNotices(rawId,steps){const receipts=promptNotices.get(rawId);
 async function sendTurn(params, preserveLatest = false, policyFollowUpCount = 0) {
   const rawId = ownedId(params.session_id), pid = toPersonaId(rawId);
   checkQueue(rawId);
-  switch (queuedInputs.lookup(rawId, params.client_msg_id)) {
+  switch (queuedInputs.lookup(rawId, params.client_msg_id, params.once_id)) {
     case "waiting": return { queued: true };
     case "uncertain": throw unconfirmedQueue();
     case "confirmed": return {};
@@ -4307,7 +4308,8 @@ async function sendTurn(params, preserveLatest = false, policyFollowUpCount = 0)
   if (runner || waiting) {
     const queue = queuedTurns.get(pid) ?? [];
     const release = released(runner?.turn) || runner?.waiting && !runner.finishPending;
-    const duplicate = params.client_msg_id && queue.find(item => item.params.client_msg_id === params.client_msg_id);
+    const duplicate = (params.client_msg_id && queue.find(item => item.params.client_msg_id === params.client_msg_id)) ||
+      (params.once_id && queue.find(item => item.params.once_id === params.once_id));
     if (duplicate) {
       duplicate.input ??= acceptedInput(rawId, duplicate);
       replaceQueue(pid, queue);

@@ -159,6 +159,62 @@ func RelayMsgIDText(to, from, tool, state string, at time.Time, text string) str
 	return "relay-" + hex.EncodeToString(h.Sum(nil)[:12])
 }
 
+// QueuedReceiptCompletesSupervision reports whether an explicit queued:true RPC receipt settles a supervision
+// relay immediately without waiting for transcript echo or resending (#33163). Standalone permission cards
+// (isSupervise == false) and in-doubt sends (inDoubt == true) still require transcript confirmation.
+func QueuedReceiptCompletesSupervision(isSupervise, resQueued, inDoubt bool) bool {
+	return isSupervise && resQueued && !inDoubt
+}
+
+// TranscriptCutoffSince returns the earliest non-zero attempt timestamp so refreshing TriedAt on retry
+// never narrows the transcript scan window past an earlier in-doubt try.
+func TranscriptCutoffSince(triedAt, doubtedAt time.Time) time.Time {
+	switch {
+	case !doubtedAt.IsZero() && (triedAt.IsZero() || doubtedAt.Before(triedAt)):
+		return doubtedAt
+	default:
+		return triedAt
+	}
+}
+
+// PrepareRetryAttempt advances triedAt to now while preserving the earliest try in doubtedAt.
+// It reports whether this call is a retry of a prior attempt.
+func PrepareRetryAttempt(triedAt, doubtedAt *time.Time, now time.Time) bool {
+	isRetry := !triedAt.IsZero()
+	if isRetry && doubtedAt.IsZero() {
+		*doubtedAt = *triedAt
+	}
+	*triedAt = now
+	return isRetry
+}
+
+// AdvanceRelayLook advances a relay's poll schedule after an unconfirmed transcript check.
+// When an accepted DeliveryQueued wait exceeds maxWait, it clears DeliveryQueued and returns released=true.
+func AdvanceRelayLook(
+	deliveryQueued *bool,
+	looks *int,
+	lookAfter *time.Time,
+	triedAt, doubtedAt, queuedAt, at, now time.Time,
+	lookGap, maxWait time.Duration,
+	lookLimit int,
+) (wait time.Duration, releasedElapsed time.Duration, released bool) {
+	if *deliveryQueued {
+		since := DeliveryQueuedSince(triedAt, doubtedAt, queuedAt, at)
+		elapsed := DeliveryQueuedElapsed(since, now, maxWait)
+		if !DeliveryQueuedExpired(since, now, maxWait) {
+			wait = DeliveryQueuedGap(elapsed, lookGap, maxWait)
+			*lookAfter = now.Add(wait)
+			return wait, 0, false
+		}
+		*deliveryQueued = false
+		released = true
+		releasedElapsed = elapsed
+	}
+	*looks = min(*looks+1, lookLimit)
+	*lookAfter = now.Add(lookGap)
+	return lookGap, releasedElapsed, released
+}
+
 // DeliveryQueuedSince returns the earliest relevant timestamp for a queued delivery wait.
 func DeliveryQueuedSince(triedAt, doubtedAt, queuedAt, at time.Time) time.Time {
 	switch {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -239,26 +240,19 @@ func (s *Service) supervisionUnconfirmedTarget(ctx context.Context, machine, to 
 }
 
 // reportSupervisionUnconfirmed tells a conversation that can act when an unconfirmed supervision relay
-// exhausts its confirmation retries and is retired, so newer supervision digests can deliver. The notice
-// is kept quietly (keepRelayLater), the same hand-off a failed scheduled run uses. It is not pushed: an
-// unconfirmed delivery is not one of the six kinds, and a failed keep does not fall through to a push.
+// exhausts its confirmation retries and is retired. Repeated notices for the same receiver fold in Later (#33163).
 func (s *Service) reportSupervisionUnconfirmed(ctx context.Context, machine, to string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	lang := s.lang(ctx)
-	title := i18n.T(lang, "assistant-conversations.relay_delivery_failed")
-	body := i18n.T(lang, "assistant-conversations.supervision_delivery_unconfirmed")
 	target := s.supervisionUnconfirmedTarget(ctx, machine, to)
 	if target == "" {
 		s.logf("relay to %s: supervision send unconfirmed; no conversation is configured to take the notice", short(to))
 		return
 	}
+	title, text := keptwatch.SupervisionUnconfirmedNoticeText(s.lang(ctx), 1)
 	if _, ok := s.keepRelayLater(target, relayMsg{
-		From:      to,
-		FromTitle: title,
-		Tool:      cardRelayRefusal,
-		Text:      title + "\n" + body,
-		At:        time.Now().UTC(),
+		From: to, FromTitle: title, Tool: cardRelayRefusal, OnceID: keptwatch.SupervisionUnconfirmedOnceID(to),
+		Text: text, At: time.Now().UTC(), FoldCount: 1,
 	}); !ok {
 		s.logf("relay to %s: supervision send unconfirmed; the notice for %s could not be kept", short(to), short(target))
 		return

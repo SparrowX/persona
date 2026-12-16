@@ -107,3 +107,31 @@ test('amend updates only confirmed receipts with matching ordinal and valid echo
   assert.equal(reloaded.state('s').receipts.find(r => r.clientMsgId === 'one').echo.tag, 'b')
   assert.equal(reloaded.lookup('s', 'two'), 'withdrawn')
 })
+
+test('onceId deduplicates waiting, uncertain, confirmed, and withdrawn inputs without setting clientMsgId', () => {
+  const { open, snapshot } = fixture()
+  const queue = open()
+  const relayA = { text: 'Supervision digest A', images: [], onceId: 'relay-aaa' }
+  const relayB = { text: 'Supervision digest B', images: [], onceId: 'relay-bbb' }
+  queue.replace('s', [], [relayA, relayB])
+  assert.equal(queue.lookup('s', undefined, 'relay-aaa'), 'waiting')
+  assert.equal(queue.lookup('s', 'relay-aaa', undefined), undefined, 'onceId must not match clientMsgId namespace')
+
+  queue.replace('s', [relayB], [])
+  assert.equal(queue.lookup('s', undefined, 'relay-bbb'), 'withdrawn')
+
+  queue.dispatch('s', relayA, { cursor: 1 })
+  const restarted = open()
+  const [restoredA] = restarted.restore('s')
+  assert.equal(restoredA.onceId, 'relay-aaa')
+  assert.equal(restoredA.clientMsgId, undefined)
+  assert.equal(restarted.lookup('s', undefined, 'relay-aaa'), 'uncertain')
+  assert.equal(restarted.lookup('s', undefined, 'relay-bbb'), 'withdrawn')
+
+  restarted.confirm('s', new Map([[restoredA, { index: 1, ordinal: 1 }]]))
+  const afterConfirm = open()
+  assert.deepEqual(afterConfirm.restore('s'), [])
+  assert.equal(afterConfirm.lookup('s', undefined, 'relay-aaa'), 'confirmed')
+  assert.equal(afterConfirm.state('s').receipts.find(r => r.onceId === 'relay-aaa').clientMsgId, undefined)
+  assert.doesNotMatch(snapshot(), /"clientMsgId":"relay-aaa"/)
+})

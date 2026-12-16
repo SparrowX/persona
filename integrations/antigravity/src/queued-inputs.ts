@@ -777,7 +777,7 @@ export function createQueuedInputs(agyDir: string, identity: SessionIdentity, op
     let byOrdinal = ordinalIndex.get(state);
     if (!byOrdinal) {
       byOrdinal = new Map();
-      for (const r of state.receipts) if (r.echo) byOrdinal.set(r.echo.ordinal, r);
+      for (const r of state.receipts) if (r.echo && r.clientMsgId) byOrdinal.set(r.echo.ordinal, r);
       ordinalIndex.set(state, byOrdinal);
     }
     return byOrdinal;
@@ -1659,7 +1659,7 @@ export function createQueuedInputs(agyDir: string, identity: SessionIdentity, op
             }
           }
         }
-        amended.set(receipt.clientMsgId, nextEcho);
+        if (receipt.clientMsgId) amended.set(receipt.clientMsgId, nextEcho);
         if ((!matchesRaw && nextBound) || (matchesRaw && !nextBound)) {
           if (seq !== undefined) changedSeqs.add(seq);
         }
