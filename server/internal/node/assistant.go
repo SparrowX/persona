@@ -27,9 +27,11 @@ import (
 	"github.com/nwverse/persona/server/internal/node/codexspare"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/subagentlife"
+	"github.com/nwverse/persona/server/internal/node/turnresume"
 	"github.com/nwverse/persona/server/internal/promptcontent"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -228,7 +230,7 @@ type assistantProc struct {
 
 	// owner: the Node that started it, or the one that took it over from an earlier connection of a resident node
 	// (assistant_keep.go); nil in synthetic tests that never went through spawn.
-	owner atomic.Pointer[Node]
+	owner sessionexec.ConnectionRef[*Node]
 	// stopped: stop() has been invoked on this process, so its exit waiter sweeps any straggler descendants from its
 	// process group before dropping it from liveAssistants and closing exited.
 	stopped atomic.Bool
@@ -328,19 +330,17 @@ func (n *Node) detachReaped(p *assistantProc, id, key string, ownsRecovery func(
 	owner = p.ownerOr(n)
 	owner.mu.Lock()
 	defer owner.mu.Unlock()
-	if key != "" && owner.akeys[key] == p {
-		delete(owner.akeys, key)
-	}
+	current := owner.processes.Forget(id, key, p)
 	if wasSpare = owner.spare == p; wasSpare {
 		owner.spare = nil
 	}
-	if id != "" && owner.procs[id] == p {
+	if current {
 		if owner.recoveryClosed && owner.keeper != nil {
 			owner.keeper.mu.Lock()
 			owner.keeper.rememberPendingTaskStopLocked(p)
 			owner.keeper.mu.Unlock()
 		}
-		delete(owner.procs, id)
+
 		keepLaunch(&owner.policy, p) // a crash keeps it too (launchWritePolicy)
 		if ownsRecovery == nil || ownsRecovery() {
 			recovery = owner.recoveries[id]
@@ -372,7 +372,7 @@ func (n *Node) assistantSessionRoute(id string, pass *codexListPass) (assistant 
 		}()
 	}
 	n.mu.Lock()
-	_, ok := n.procs[id]
+	ok := n.processes.Has(id)
 	a := n.agents[id]
 	knownPath := n.paths[id]
 	n.mu.Unlock()
@@ -439,7 +439,7 @@ func (n *Node) assistantResumable(id string) bool {
 		return false
 	}
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	return (p != nil && p.alive()) || n.transcriptPath(id) != ""
 }
@@ -677,7 +677,11 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	}
 	var previousStopAt int64
 	if id != "" {
-		defer n.typing.lock(id)()
+		release, err := n.execution().Begin(ctx, id, admissionFrom(ctx), nil)
+		if err != nil {
+			return "", err
+		}
+		defer release()
 		state, _ := n.state.get(id)
 		previousStopAt = state.StopCauseAt
 		if err := n.a2aSendReady(ctx, id); err != nil {
@@ -692,12 +696,12 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	}
 	timing.mark("typing_locked", true)
 	n.mu.Lock()
-	runningProc := n.procs[id]
+	runningProc := n.processes.Session(id)
 	n.mu.Unlock()
 	if err := n.checkLiveAssistantDir(runningProc); err != nil {
 		return "", err
 	}
-	if err := n.answerAgainCurrent(ctx, id); err != nil {
+	if err := turnresume.SendGate(ctx, n, id); err != nil {
 		return "", err
 	}
 	if strings.HasPrefix(clientMsgIDFrom(ctx), "model-retry:") {
@@ -717,7 +721,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		n.mu.Lock()
 		valid := n.recoveries[id] == recovery
 		recoverySwitched = valid && recovery.switched
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		n.mu.Unlock()
 		if !valid {
 			return "", errAssistantRecoveryCancelled
@@ -895,7 +899,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		runtimeAgent := ""
 		if resume {
 			n.mu.Lock()
-			p := n.procs[id]
+			p := n.processes.Session(id)
 			running = p != nil && p.alive()
 			n.mu.Unlock()
 			if row, h, ok := n.runtimes.rowOf(id); ok {
@@ -947,7 +951,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		keepCurrent := false
 		if resume && alreadyInbox {
 			n.mu.Lock()
-			p := n.procs[id]
+			p := n.processes.Session(id)
 			keepCurrent = p != nil && p.alive()
 			n.mu.Unlock()
 			if !keepCurrent {
@@ -990,6 +994,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		crossEngineResume = true
 	}
 	execution := executionOption(options)
+	turnresume.ArmFlags(ctx, &execution.TurnResumeToolsDisabled, &execution.OriginDecisionRequired)
 	execution.Public = public
 	execution.Origin = origin
 	// A new conversation has no legacy origin to recover. A resumed one gets here only with the manager's explicit
@@ -1207,7 +1212,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	var existing *assistantProc
 	if proto.IsExternalLauncher(launcher) {
 		n.mu.Lock()
-		existing = n.procs[id]
+		existing = n.processes.Session(id)
 		n.mu.Unlock()
 	}
 	if execution.Model != "" && !sameExternalProcessModel(existing, launcher, execution.Model) {
@@ -1387,10 +1392,10 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	// One at a time with restoreModel and compactions on this conversation's process (model_restore.go): a restore
 	// either sees the process this send made busy, or this send starts a new one after the restore closed it.
 	lockedID := id
-	defer n.assistantLife.lock(lockedID)()
+	defer n.assistantExec().Life().Take(lockedID)()
 	timing.mark("lifecycle_locked", true)
 	n.mu.Lock()
-	p = n.procs[id]
+	p = n.processes.Session(id)
 	n.mu.Unlock()
 	var why nodekit.RestartWhy // why this send starts the conversation's process instead of writing into the live one
 	if resume {
@@ -1498,8 +1503,9 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	// assistant.background_supervisor_keeps_context is on, any message of a manager that asks for no round, and a round
 	// that goes in as before. A process a round started has fewer tools and is never idle-compacted, so once it settled
 	// it is replaced by a plain --resume with every tool, compacted when idle as any other process (assistant_round.go).
-	otherTools := p != nil && p.toolSet != round.toolSet
-	if otherTools && p.round && superviseRoundFrom(ctx) == nil && recovery == nil {
+	resumeToolsDisabled := turnresume.From(ctx) != nil
+	otherTools := p != nil && (p.toolSet != round.toolSet || p.model.TurnResumeToolsDisabled != resumeToolsDisabled)
+	if otherTools && p.round && superviseRoundFrom(ctx) == nil && recovery == nil && !resumeToolsDisabled {
 		// A message that needs every tool, for a round's process at work: it waits for the turn to end (bounded), so it
 		// goes into a plain resume with every tool below rather than into the round's process (assistant_round.go).
 		n.awaitRoundTurn(ctx, p)
@@ -1757,6 +1763,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if startTier == "" {
 		n.noteModes(id, mode, noteEffort) // the ordinary start keeps its original ordering
 	}
+	turnresume.ArmFlags(ctx, &execution.TurnResumeToolsDisabled, nil)
 	if p == nil {
 		if resume {
 			n.logf("assistant %s: starts its process (%s)", short(id), why)
@@ -1976,7 +1983,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if strings.TrimSpace(text) != "" || len(images) == 0 {
 		content = append(content, map[string]any{"type": "text", "text": text})
 	}
-	in := assistantInput{text: text, images: images, content: content, supervision: ctx.Value(supervisionDeliveryKey{}) == true}
+	in := assistantInput{text: text, images: images, content: content, supervision: ctx.Value(supervisionDeliveryKey{}) == true, beforeWrite: turnresume.BeforeWriteHook(ctx, n, id)}
 	startAttemptsAt := time.Now()
 	if fresh && !p.born.IsZero() {
 		startAttemptsAt = p.born
@@ -2529,7 +2536,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 				if p.cacheWarmTripped() {
 					go func() {
 						n := p.ownerOr(n)
-						defer n.assistantLife.lock(p.id)()
+						defer n.assistantExec().Life().Take(p.id)()
 						n.recycleTrippedCacheWarm(p)
 					}()
 				}
@@ -2681,7 +2688,7 @@ func (n *Node) recoverAssistantTaskBatch(ctx context.Context, send func(id, text
 		}
 		tasks := st.Tasks
 		n.mu.Lock()
-		_, running := n.procs[id]
+		running := n.processes.Has(id)
 		n.mu.Unlock()
 		if running {
 			continue
@@ -2760,14 +2767,14 @@ func (n *Node) assistantSessions() []proto.Session {
 
 func (n *Node) assistantSessionsIn(pass *codexListPass) []proto.Session {
 	n.mu.Lock()
-	procs := make([]*assistantProc, 0, len(n.procs))
-	for _, p := range n.procs {
+	procs := make([]*assistantProc, 0, n.processes.Count())
+	for _, p := range n.processes.Active() {
 		procs = append(procs, p)
 	}
 	recovering := make(map[string]bool, len(n.recoveries))
 	for id, r := range n.recoveries {
 		recovering[id] = true
-		if _, running := n.procs[id]; !running && r.running && r.proc != nil {
+		if running := n.processes.Has(id); !running && r.running && r.proc != nil {
 			// A model switch has already stopped the old process and not registered its replacement yet. Keep the turn
 			// working: an offline row here can fail and rerun a scheduled task while its fallback is still starting.
 			procs = append(procs, r.proc)
@@ -2974,4 +2981,31 @@ func assistantAnswer(m quickMeta) string {
 		return m.lastText
 	}
 	return m.answer
+}
+
+func (n *Node) StopCause(id string) proto.StopCause            { return n.stopCause(id) }
+func (n *Node) Refusal(code, reason string) error              { return refusal(code, reason, nil) }
+func (n *Node) PeerCall() turnresume.PeerCall                  { return n.peer }
+func (n *Node) Transcript(id string) (*transcript.File, error) { return n.file(id) }
+func (n *Node) Refresh(id string, f *transcript.File) error    { return n.refresh(id, f) }
+func (n *Node) EchoTag(id string, items []proto.Item) []proto.Item {
+	return n.echoes.tag(id, echoInTranscript, items)
+}
+func (n *Node) RunnerSlot(id string) (<-chan struct{}, bool, bool) {
+	s := runnerSlots.owner(id)
+	if s == nil {
+		return nil, false, false
+	}
+	return s.done, s.childFinished(), true
+}
+func (n *Node) ProcState(id string) (bool, bool, bool) {
+	n.mu.Lock()
+	p := n.processes.Session(id)
+	n.mu.Unlock()
+	if p == nil {
+		return false, false, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.alive(), p.model.TurnResumeToolsDisabled, p.workingLocked() || p.stopReason != "" || p.turnError != ""
 }

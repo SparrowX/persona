@@ -162,7 +162,7 @@ test('session.send deduplicates retries by independent once_id and preserves que
   const rt = createRuntime(minimal({
     send: async (params) => {
       received.push(params)
-      return { queued: true }
+      return params.once_id ? { queued: true, queued_durable: true } : { queued: true }
     },
   }), { runtime: 'toy', socketPath: node.path, pushDelayMs: 5, refreshMs: 0 })
   t.after(() => rt.stop())
@@ -171,8 +171,8 @@ test('session.send deduplicates retries by independent once_id and preserves que
 
   const first = await node.peer.call('session.send', { session_id: 's1', text: 'digest', once_id: 'relay-123' })
   const retry = await node.peer.call('session.send', { session_id: 's1', text: 'digest', once_id: 'relay-123' })
-  assert.deepEqual(first, { ok: true, queued: true })
-  assert.deepEqual(retry, { ok: true, queued: true })
+  assert.deepEqual(first, { ok: true, queued: true, queued_durable: true })
+  assert.deepEqual(retry, { ok: true, queued: true, queued_durable: true })
   assert.equal(received.length, 1)
   assert.equal(received[0].once_id, 'relay-123')
   assert.equal(received[0].client_msg_id, undefined)
@@ -1780,7 +1780,7 @@ test('supervision_policy and assistant_environment are explicit assistant-only c
 
 test('session.send passes on context_reset and queued, and nothing else the driver returns', async (t) => {
   const node = await startFakeNode(t)
-  const answers = [{ context_reset: true }, { queued: true, context_reset: true }, { context_reset: 'yes', secret: 1 }, undefined]
+  const answers = [{ context_reset: true, queued_durable: true }, { queued: true, context_reset: true, queued_durable: 'yes' }, { context_reset: 'yes', secret: 1 }, undefined]
   const rt = createRuntime(minimal({ start: async () => ({ session: { session_id: 's1', status: 'idle' } }), send: async () => answers.shift() }),
     { runtime: 'reset-like', socketPath: node.path, retryMs: 20, assistant: true })
   t.after(() => rt.stop())

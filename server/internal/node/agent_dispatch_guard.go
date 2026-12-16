@@ -9,8 +9,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 // The destination owns path resolution: the hub cannot resolve a remote symlink.
@@ -39,13 +39,11 @@ func (n *Node) guardAgentDirectory(ctx context.Context, cwd string) error {
 				}
 				continue
 			}
-			if low != "guest" && !identity.IsManagerDirName(low, "assistant") && !identity.IsManagerDirName(low, identity.SpaceHealth) {
+			if low != "guest" && low != "assistant" && !strings.HasPrefix(low, "assistant-m-") && !identity.IsManagerDirName(low, identity.SpaceHealth) {
 				continue
 			}
 			expected := filepath.Join(state, dir.Name())
-			// The assistant's and the health space's directory itself (in any letter case); a guest directory with all
-			// below it.
-			if foldGuestPath(cwd) == foldGuestPath(expected) || low == "guest" && pathEqualOrUnder(cwd, expected) {
+			if dir.Type()&os.ModeSymlink != 0 && managedworkspace.ProtectedAlias(cwd, expected, low) || foldGuestPath(cwd) == foldGuestPath(expected) || low == "guest" && pathEqualOrUnder(cwd, expected) {
 				blocked = true
 			}
 			info, err := os.Stat(expected)

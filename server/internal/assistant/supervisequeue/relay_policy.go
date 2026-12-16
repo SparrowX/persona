@@ -159,11 +159,10 @@ func RelayMsgIDText(to, from, tool, state string, at time.Time, text string) str
 	return "relay-" + hex.EncodeToString(h.Sum(nil)[:12])
 }
 
-// QueuedReceiptCompletesSupervision reports whether an explicit queued:true RPC receipt settles a supervision
-// relay immediately without waiting for transcript echo or resending (#33163). Standalone permission cards
-// (isSupervise == false) and in-doubt sends (inDoubt == true) still require transcript confirmation.
-func QueuedReceiptCompletesSupervision(isSupervise, resQueued, inDoubt bool) bool {
-	return isSupervise && resQueued && !inDoubt
+// QueuedReceiptCompletesSupervision requires an explicit handoff to a replayable queue.
+// Older nodes and process-local holds must still prove delivery in the transcript.
+func QueuedReceiptCompletesSupervision(isSupervise, queued, durable, inDoubt bool) bool {
+	return isSupervise && queued && durable && !inDoubt
 }
 
 // TranscriptCutoffSince returns the earliest non-zero attempt timestamp so refreshing TriedAt on retry

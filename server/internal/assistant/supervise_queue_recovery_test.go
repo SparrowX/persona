@@ -135,19 +135,17 @@ func TestUnconfirmedSupervisionTriedMismatchRetiresAndUnblocksPending(t *testing
 	}
 }
 
-// Explicit queued:true acceptance settles a supervision relay immediately without holding the hub queue head
-// or triggering unconfirmed alerts (#33163), while deferring its push-hold lease until the queued turn runs.
-func TestQueuedSupervisionAcceptanceSettlesImmediately(t *testing.T) {
-	oldDelays := supervisionConfirmDelays
-	supervisionConfirmDelays = nil
-	t.Cleanup(func() { supervisionConfirmDelays = oldDelays })
-
-	for _, initiallyWorking := range []bool{false, true} {
-		name := "direct runtime acceptance"
-		if initiallyWorking {
-			name = "drained logical queue acceptance"
-		}
-		t.Run(name, func(t *testing.T) {
+func TestQueuedSupervisionAcceptance(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		working, durable bool
+	}{
+		{"direct durable", false, true},
+		{"drained durable", true, true},
+		{"legacy node", false, false},
+		{"volatile hold", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			store := &memStore{}
 			s, f := newQuietServiceOn(t, store)
 			t.Cleanup(func() { stopRelayTimer(s, "conv2") })
@@ -155,24 +153,28 @@ func TestQueuedSupervisionAcceptanceSettlesImmediately(t *testing.T) {
 			ctx := context.Background()
 			idle := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 			initial := idle
-			if initiallyWorking {
+			if tc.working {
 				initial.Status = proto.StatusWorking
 			}
 			f.setSessions("server",
 				proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 				initial,
 			)
-			_, g := directSupervisionTask(t, s, f, "conv2", "Accepted supervision settles")
+			_, g := directSupervisionTask(t, s, f, "conv2", "Queued supervision")
 			tries := relayTries(f, "conv2")
 			f.mu.Lock()
 			f.omitSentItems = true
 			f.assistantAnswer = func(map[string]any) map[string]any {
-				return map[string]any{"queued": true, "delivered": "later"}
+				reply := map[string]any{"queued": true}
+				if tc.working || tc.durable {
+					reply["queued_durable"] = tc.durable
+				}
+				return reply
 			}
 			f.mu.Unlock()
 
 			failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "queued supervision acceptance failed")
-			if initiallyWorking {
+			if tc.working {
 				if got := triesOf(f, tries); len(got) != 0 {
 					t.Fatalf("working conversation sent before its drain: %q", got)
 				}
@@ -182,13 +184,22 @@ func TestQueuedSupervisionAcceptanceSettlesImmediately(t *testing.T) {
 			stopRelayTimer(s, "conv2")
 			got := triesOf(f, tries)
 			failSupervisionIf(t, len(got) != 1 || got[0] == "", "accepted sends = %q, want one send with once_id", got)
-			if q := s.queuedFor("conv2"); q != 0 {
-				t.Fatalf("explicit queued supervision remained in hub queue: queued=%d", q)
-			}
 			assertNoSupervisionUnconfirmedPush(t, s.lang(ctx), f)
-			if len(laterFor(s, "conv1")) != 0 || len(laterFor(s, "conv2")) != 0 {
-				t.Fatalf("explicit queued supervision kept unconfirmed notice: conv1=%+v conv2=%+v", laterFor(s, "conv1"), laterFor(s, "conv2"))
+			if tc.durable {
+				failSupervisionIf(t, s.queuedFor("conv2") != 0 || len(laterFor(s, "conv1"))+len(laterFor(s, "conv2")) != 0, "durable send was not settled cleanly")
+				return
 			}
+			msg := savedRelay(t, store, "conv2")
+			failSupervisionIf(t, !msg.DeliveryQueued || msg.Looks != 0 || msg.ConfirmFails != 0 || msg.LookAfter.IsZero(), "unsafe queued wait: %+v", msg)
+			advanceRelayLook(t, s, "conv2", 0)
+			drainRelayTest(t, s, idle)
+			stopRelayTimer(s, "conv2")
+			failSupervisionIf(t, s.queuedFor("conv2") != 1 || len(triesOf(f, tries)) != 1, "volatile send retired or retried prematurely")
+			f.setItems(proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: sentRelayText(t, f, "conv2"), TS: time.Now()})
+			advanceRelayLook(t, s, "conv2", 0)
+			drainRelayTest(t, s, idle)
+			stopRelayTimer(s, "conv2")
+			failSupervisionIf(t, s.queuedFor("conv2") != 0 || len(triesOf(f, tries)) != 1, "expected settlement by transcript alone")
 		})
 	}
 }
@@ -867,7 +878,7 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 		}
 	})
 
-	t.Run("persistent queued retries bound and retire", func(t *testing.T) {
+	t.Run("lost volatile hold retries after expiry", func(t *testing.T) {
 		store := &memStore{}
 		s, f := newQuietServiceOn(t, store)
 		t.Cleanup(func() { stopRelayTimer(s, "conv2") })
@@ -882,19 +893,17 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 		tries := relayTries(f, "conv2")
 		f.mu.Lock()
 		f.omitSentItems = true
-		f.failAssistant = context.DeadlineExceeded
+		f.assistantAnswer = func(map[string]any) map[string]any { return map[string]any{"queued": true} }
 		f.mu.Unlock()
 
 		failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "initial queued supervision was not persisted")
 		stopRelayTimer(s, "conv2")
 		f.mu.Lock()
-		f.failAssistant = nil
+		f.assistantAnswer = nil
 		f.mu.Unlock()
 
 		s.relays.mu.Lock()
 		expired := time.Now().Add(-(relayDeliveryQueuedMaxWait + time.Minute)).UTC()
-		s.relays.st.Queue["conv2"][0].DeliveryQueued = true
-		s.relays.st.Queue["conv2"][0].Looks = 0
 		s.relays.st.Queue["conv2"][0].TriedAt = expired
 		s.relays.st.Queue["conv2"][0].DoubtedAt = expired
 		s.relays.st.Queue["conv2"][0].LookAfter = time.Now().Add(-time.Second).UTC()

@@ -6,23 +6,20 @@ import (
 )
 
 func TestQueuedReceiptCompletesSupervision(t *testing.T) {
-	cases := []struct {
-		name        string
-		isSupervise bool
-		resQueued   bool
-		inDoubt     bool
-		want        bool
+	for _, tc := range []struct {
+		name                                        string
+		supervision, queued, durable, inDoubt, want bool
 	}{
-		{"supervision explicit queued receipt settles", true, true, false, true},
-		{"supervision non-queued still confirms transcript", true, false, false, false},
-		{"supervision in-doubt does not settle", true, true, true, false},
-		{"standalone permission card keeps queued confirmation", false, true, false, false},
-	}
-	for _, tc := range cases {
+		{"durable queue", true, true, true, false, true},
+		{"legacy or memory queue", true, true, false, false, false},
+		{"durability without queued", true, false, true, false, false},
+		{"ordinary send", true, false, false, false, false},
+		{"in doubt", true, true, true, true, false},
+		{"standalone permission", false, true, true, false, false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := QueuedReceiptCompletesSupervision(tc.isSupervise, tc.resQueued, tc.inDoubt); got != tc.want {
-				t.Fatalf("QueuedReceiptCompletesSupervision(%v,%v,%v) = %v, want %v",
-					tc.isSupervise, tc.resQueued, tc.inDoubt, got, tc.want)
+			if got := QueuedReceiptCompletesSupervision(tc.supervision, tc.queued, tc.durable, tc.inDoubt); got != tc.want {
+				t.Fatalf("settled = %v, want %v", got, tc.want)
 			}
 		})
 	}

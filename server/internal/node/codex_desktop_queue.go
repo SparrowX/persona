@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // A message for a Codex App chat that is running a turn waits on the node and is delivered once, when the turn ends.
@@ -77,19 +78,11 @@ func (q *codexDesktopThreads) thread(src codexSource) *codexDesktopThread {
 	return t
 }
 
-type sendQueuedKey struct{}
-
-// withSendQueued lets a send say the message only waits behind the running turn (the session.send answer's `queued`).
 func withSendQueued(ctx context.Context) (context.Context, *bool) {
-	q := new(bool)
-	return context.WithValue(ctx, sendQueuedKey{}, q), q
+	return sessionexec.WithQueuedFlag(ctx)
 }
 
-func markSendQueued(ctx context.Context) {
-	if q, ok := ctx.Value(sendQueuedKey{}).(*bool); ok {
-		*q = true
-	}
-}
+func markSendQueued(ctx context.Context) { sessionexec.MarkQueued(ctx, false) }
 
 // sendOrHoldCodexDesktop starts a turn with m in src's thread, enqueues it through the native thread queue when the
 // legacy follower bus is absent, or holds m until the turn running on the legacy bus ends.
@@ -215,14 +208,7 @@ func (n *Node) recordCodexHeldFailure(t *codexDesktopThread, msgs []codexDesktop
 			continue
 		}
 		ctx := i18n.With(context.Background(), m.lang)
-		receipt := &sendRecord{at: time.Now(), done: make(chan struct{}), err: codexDesktopDeliveryError(ctx, err)}
-		close(receipt.done)
-		n.sends.mu.Lock()
-		if n.sends.sent == nil {
-			n.sends.sent = make(map[string]*sendRecord)
-		}
-		n.sends.sent[m.clientID] = receipt
-		n.sends.mu.Unlock()
+		n.execution().Deliveries().Replace(m.clientID, codexDesktopDeliveryError(ctx, err))
 		if !maybeDelivered(err) {
 			if _, ok := n.echoes.record(id, m.clientID); ok {
 				n.echoes.forget(id, m.clientID)

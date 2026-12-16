@@ -34,6 +34,7 @@ import (
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // assistantOnRuntime is assistantAgent's answer for a launcher a runtime offers as an assistant launcher.
@@ -645,7 +646,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		id = s.SessionID
 		bindCache(id)
 		if localAgy && id != "" {
-			defer n.typing.lock(id)()
+			defer n.execution().Writes().Take(id)()
 		}
 		if id == "" {
 			releaseEnv()
@@ -1036,7 +1037,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if !command {
 			n.ttft.disarm(id, sentAt)
 		}
-		markSendQueued(ctx)
+		sessionexec.MarkQueued(ctx, runtimeAnswerFlag(said, "queued_durable"))
 	}
 	if !compactCommand && !queued && (st.AwaitingFirstMessage || beforeSend != nil) {
 		n.noteRuntimeWorking(h, id, beforeSend)
@@ -1112,11 +1113,9 @@ func isAgyAutoModeUnavailableErr(err error) bool {
 // assistantSendResult builds the assistant.send RPC payload, including the settled permission_mode when known so the
 // hub reflects runtime-side mode degradation (for example agy falling back from auto to bypassPermissions). Queued
 // means the runtime accepted the input behind its active turn; it is not yet a transcript delivery.
-func (n *Node) assistantSendResult(id string, queued bool) map[string]any {
+func (n *Node) assistantSendResult(id string, queued sessionexec.QueueReceipt) map[string]any {
 	res := map[string]any{"session_id": id}
-	if queued {
-		res["queued"] = true
-	}
+	queued.AddTo(res)
 	if id != "" {
 		if m := n.assistantModeOf(id); m != "" {
 			res["permission_mode"] = m

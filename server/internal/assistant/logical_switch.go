@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/promisecheck"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -88,14 +89,9 @@ func (s *Service) checkLogicalTarget(ctx context.Context, machine, launcher, res
 	return target, nil
 }
 
-// sessionEngineAgent is the agent a session row runs: an empty agent outside a runtime is Claude Code, as the node
-// lists a native Claude Code session without one (proto.Session.Agent). A runtime's empty agent stays unknown.
-func sessionEngineAgent(row proto.Session) string {
-	if row.Agent == "" && row.SourceKind != proto.SourceRuntime {
-		return "claude"
-	}
-	return row.Agent
-}
+// sessionEngineAgent is the agent a session row runs; the rule lives with the
+// turnresume component that shares it.
+func sessionEngineAgent(row proto.Session) string { return turnresume.SessionEngineAgent(row) }
 
 // conversationExecutionNow is what a conversation runs on now: its logical conversation's active segment once it
 // switched, else what its row says (on machine when the row names none).
@@ -287,6 +283,10 @@ func (s *Service) conversationSwitchBlocked(machine, id string, row proto.Sessio
 }
 
 func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p logicalSwitchRequest) (any, error) {
+	return s.beginLogicalSwitchWithBinding(ctx, machine, id, p, nil)
+}
+
+func (s *Service) beginLogicalSwitchWithBinding(ctx context.Context, machine, id string, p logicalSwitchRequest, binding *models.BindingSnapshot) (any, error) {
 	st, ok := s.store().(logicalSwitchStore)
 	if !ok {
 		return nil, logicalRefusal(ctx, "unavailable")
@@ -405,6 +405,11 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	if !ok {
 		return nil, logicalRefusal(ctx, "unavailable")
 	}
+	if binding != nil {
+		if err := s.models().CheckBinding(ctx, *binding); err != nil {
+			return nil, err
+		}
+	}
 	if err = st.BeginConversationSwitch(ctx, machine, id, db.ConversationSwitch{OperationID: p.OperationID, ExpectedEpoch: p.ExpectedEpoch, SourceSegment: a.ID, Request: request}); err != nil {
 		if errors.Is(err, db.ErrConversationSwitchBusy) {
 			return nil, logicalRefusal(ctx, "busy")
@@ -416,7 +421,7 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	return map[string]any{"operation_id": p.OperationID, "phase": "preparing", "epoch": c.Epoch}, nil
 }
 
-func (s *Service) adoptLogicalSwitchSource(ctx context.Context, st logicalSwitchStore, machine, id string, row proto.Session, known, offlineSource bool) (*db.LogicalConversation, error) {
+func (s *Service) adoptLogicalSwitchSource(ctx context.Context, st logicalConversationStore, machine, id string, row proto.Session, known, offlineSource bool) (*db.LogicalConversation, error) {
 	var err error
 	var historyGen string
 	var sourceEngine string

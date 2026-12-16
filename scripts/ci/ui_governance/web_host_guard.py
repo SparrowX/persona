@@ -30,9 +30,11 @@ from ui_governance.lexical import source_without_comments
 
 PARSER = Path(__file__).with_name("web_ast.mjs")
 LOCK = "web/package-lock.json"
+SIDEBAR = "web/src/views/sidebar-placements.ts"
 TYPESCRIPT = PARSER.resolve().parents[3] / "web/node_modules/typescript/lib/typescript.js"
 EXTENSIONS = (".tsx", ".ts", ".jsx", ".js")
 MAX_DEPTH = 6
+CHAT_PREVIEW = "web/src/views/settings-v2/layout-workbench/preview/scenes/ChatScene.tsx"
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,7 @@ def violations(before, after, moved=()):
     base, head = Counter(before), Counter(after)
     removed = base - head
     offered = {entry.identity for entry in base if entry.surface == "offers"}
+    mounted = {(entry.surface, entry.identity) for entry in base if entry.registered}
     failures = []
     if moved:
         # A moved caller also owns the controls reached through its imports.
@@ -71,9 +74,9 @@ def violations(before, after, moved=()):
                     used = min(count, removed[old])
                     removed[old] -= used
                     count -= used
-        if entry.registered and entry.identity not in offered:
+        if entry.registered and entry.identity not in offered and (entry.surface, entry.identity) not in mounted:
             count -= 1
-            offered.add(entry.identity)
+            mounted.add((entry.surface, entry.identity))
         if count > 0:
             description = f"{entry.identity} {entry.target} {entry.hint}".strip()
             failures.append(f"{entry.path}:{entry.line}: {entry.surface}: {count} new "
@@ -133,7 +136,10 @@ def locked_parser(change, config):
 @contextmanager
 def parser(compiler=TYPESCRIPT, version="", config=None):
     """One trusted TypeScript process for both trees; never execute code from either tree."""
-    config = slots.local().web if config is None else config
+    if config is None:
+        catalog = slots.local()
+        config = {**catalog.web, "rowHosts": catalog.row_hosts}
+    config = {**config, "sidebarPlacements": SIDEBAR}
     with subprocess.Popen(["node", str(PARSER), str(compiler), version], cwd=PARSER.parent,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8") as process:
@@ -193,11 +199,11 @@ def relevant(before, changed, config):
     host = config["container"]["path"]
     for files in (before, changed):
         for path, data in files.items():
-            if not data or not caller_path(path) or b"ChatView" not in data:
+            if not data or not caller_path(path):
                 continue
             source = source_without_comments(data.decode("utf-8"))
             if re.search(r"\b(?:headerActions|panel|actions)\s*=", source):
-                imports = re.findall(r'''["'](\.[^"'\n]*ChatView(?:\.[jt]sx?)?)["']''', source)
+                imports = re.findall(r'''["'](\.[^"'\n]*)["']''', source)
                 if any(host in candidates(path, specifier) for specifier in imports):
                     return True
     return False
@@ -262,7 +268,7 @@ def snapshot(read, parse, touched=(), config=None, optional=False, *, locate=can
             row = mount.get("surface")
             primitive = mount.get("primitive")
             component = not row and name[0].isupper() and not primitive
-            boundaries = ("Dialog", "Modal", "Form") if mount.get("bucket") == "panel launcher" else ("Dialog", "Modal", "Form", "Page")
+            boundaries = ("Dialog", "Modal", "Form")
             child = None
             if component and not name.endswith(boundaries) and len(seen) < MAX_DEPTH:
                 child = resolve(path, module, mount["local"])
@@ -319,12 +325,14 @@ def snapshot(read, parse, touched=(), config=None, optional=False, *, locate=can
                 visit(*renderer, components[name], owner=name)
     for path in sorted(callers | {host}):
         text = modules[path]
-        if not text or (path != host and "ChatView" not in text):
+        # Resolve each supplied JSX binding in its own tree. Neither the filename
+        # nor the local import alias has to survive a host move.
+        if not text:
             continue
         module = parse(path, text)
         for supplied in module["supplied"]:
             binding = module["imports"].get(supplied["local"])
-            if path == host or (binding and host in locate(path, binding[0])):
+            if (path == host and not binding) or (binding and host in locate(path, binding[0])):
                 visit(path, module, supplied["mounts"], caller=path, via=(host,))
     return entries
 
@@ -344,7 +352,19 @@ def signals(path, data):
     return data and (SIGNAL.search(data) or path.endswith((".jsx", ".tsx")) and JSX.search(data))
 
 
-def page_entries(files, parse, owners, catalog, read=None, previous=None, *, locate=candidates, prior_locate=candidates):
+def row_placements(read, parse):
+    """Only IDs in both the sidebar binding and the public Web registry can authorize a mark."""
+    sources = read([SIDEBAR, parity.WEB])
+    if SIDEBAR not in sources or parity.WEB not in sources:
+        return {}
+    region = "core/navigation.sidebar-conversations"
+    live = {entry for area, entry in parity.web_registry(source_without_comments(sources[parity.WEB]), {region})
+            if area == region and entry.startswith("core/navigation.conversation-row-")}
+    return {name: entry for name, entry in parse(SIDEBAR, sources[SIDEBAR])["registered"].items() if entry in live}
+
+
+def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
+                 locate=candidates, prior_locate=candidates, row_ids=None):
     """Unregistered siblings still count when one slot in the file is registered."""
     def binding(path, module, local, resolve):
         if local not in module["imports"]:
@@ -356,6 +376,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *, loc
                 specifier = paths[0]
         return specifier, symbol
 
+    row_ids = row_ids or {}
     summaries = {path: parse(path, text) for path, text in files.items()}
     entries, filters = [], Counter()
     # Attribute a direct extraction to its sole caller, so moving a button
@@ -368,21 +389,45 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *, loc
                 specifier, _ = module["imports"][local]
                 paths = locate(path, specifier)
                 child = next((p for p in paths if p in summaries), None)
-                if child and child != path:
+                if child and child != path and not owners.internal(child):
                     mounts.setdefault(child, []).append((path, item))
 
     extracted = {child: refs[0] for child, refs in mounts.items()
                  if len(refs) == 1 and summaries[child]["entries"]}
     for path, module in summaries.items():
         existing = Counter()
+        previews = set()
         if previous and path in previous:
             prior = parse(path, previous[path])
             existing.update((item["local"], binding(path, prior, item["local"], prior_locate), item["condition"])
                             for item in prior["entries"] if item["kind"] == "mount")
+            if path == CHAT_PREVIEW and read:
+                regions = {item["preview"][0] for item in module["entries"] if item.get("preview")}
+                registry = read([parity.WEB]).get(parity.WEB) if regions else None
+                if registry:
+                    previews = set(parity.web_registry(source_without_comments(registry), regions))
+                    previews.difference_update(tuple(e["preview"]) for e in prior["entries"] if e.get("preview"))
         filters.update((path, value) for value in module["filters"])
         for item in module["entries"]:
             kind, local, target = item["kind"], item["local"], item["target"]
             if discovery.atomic(target or kind):
+                continue
+            if mark := item.get("mark"):
+                placement = mark["placement"]
+                imported = module["imports"].get(placement)
+                wire = None
+                if mark["literal"] and placement in row_ids.values():
+                    wire = placement
+                elif imported and SIDEBAR in locate(path, imported[0]):
+                    wire = row_ids.get(imported[1])
+                surface = catalog.location(path, mark["owner"])
+                condition = item["condition"]
+                label = f"row mark {wire or placement or local}"
+                # Removing a text span's ID leaves plain text and no new mount to compare.
+                if local == "span":
+                    filters[path, f"{label} in {mark['owner']}"] = 1
+                entries.append(Entry(surface, label, bool(condition), path,
+                                     item["line"], registered=bool(wire), condition=condition))
                 continue
             if local in module["imports"]:
                 specifier, symbol = module["imports"][local]
@@ -390,7 +435,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *, loc
                 if any(p in extracted and extracted[p][1] is item for p in paths):
                     continue
                 if kind == "mount":
-                    if any(owners.internal(p) for p in paths):
+                    if any(p in owners.pages or owners.internal(p) for p in paths):
                         kind = "external " + local
                     elif any(p in catalog.roles for p in paths):
                         kind = "slot " + local
@@ -417,6 +462,10 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *, loc
                 if not any(e["owner"] == local and e["kind"] != "mount" for e in module["entries"]):
                     continue
                 kind = "control " + local
+            registered = kind == "opt-in preference"
+            if path == CHAT_PREVIEW and item.get("preview"):
+                kind = "preview choice"
+                registered = tuple(item["preview"]) in previews
             owner, mount = extracted.get(path, (path, {}))
             condition = " && ".join(filter(None, [mount.get("condition"), item["condition"]]))
             position = item["position"] or mount.get("position")
@@ -424,7 +473,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *, loc
             surface = (catalog.location(path, item["owner"]) or catalog.location(owner, mount.get("owner"))
                        or "Core UI in " + owner)
             entries.append(Entry(surface, label, bool(condition), path, item["line"],
-                                 registered=kind == "opt-in preference", condition=condition, via=(owner,)))
+                                 registered=registered, condition=condition, via=(owner,)))
     return entries, filters
 
 
@@ -480,6 +529,8 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
         return locate
 
     prior_locate, locate = resolver(False), resolver(True)
+    if catalog:
+        config = {**config, "rowHosts": catalog.row_hosts}
     with locked_parser(change, config) as parse:
         failures = []
         if exact:
@@ -493,11 +544,16 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
             after = snapshot(lambda paths: read(paths, merged=True), parse, callers, config, locate=locate)
             failures.extend(violations(before, after, moved))
         if discover:
+            def merged(paths):
+                return read(paths, merged=True)
+
             prior = read(discover)
-            old, filters = page_entries(prior, parse, owners, catalog, locate=prior_locate)
-            new, kept = page_entries(read(discover, merged=True), parse, owners, catalog,
-                                     lambda paths: read(paths, merged=True), prior,
-                                     locate=locate, prior_locate=prior_locate)
+            rows = catalog.row_hosts.keys() & set(discover)
+            old, filters = page_entries(prior, parse, owners, catalog, locate=prior_locate,
+                                        row_ids=row_placements(read, parse) if rows else None)
+            new, kept = page_entries(merged(discover), parse, owners, catalog, merged, prior,
+                                     locate=locate, prior_locate=prior_locate,
+                                     row_ids=row_placements(merged, parse) if rows else None)
             failures.extend(violations(old, new, moved))
             failures.extend(f"{path}: lost action visibility filter {value[:80]}" for path, value in filters - kept)
         return failures

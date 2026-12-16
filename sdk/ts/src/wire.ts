@@ -6593,6 +6593,12 @@ export function syncSubject(raw: string): SyncSubject {
  * Latest synchronization outcome for one stage of a source or one of its accounts or bindings.
  */
 export interface SyncHealth {
+  /** Stable channel slug without account information. */
+  channel?: string;
+  /** Fraction covered over the last fourteen days. */
+  coverage_14d?: number;
+  pending?: number;
+  livelock?: boolean;
   subject?: SyncSubject;
   stage: SyncStage;
   state: SyncState;
@@ -7970,6 +7976,10 @@ export interface ConnectorKBItem {
   aliases?: string[];
   /** Only grows: an item handed over with a lower revision than the stored one does not replace it. */
   revision?: number;
+  body_state?: string;
+  body_bytes?: number;
+  body_fetched_at?: string;
+  body_source_updated_at?: string;
   body_hash?: string;
   /** The item's text (a document as Markdown, a meeting's transcript), bounded by the source. */
   content?: string;
@@ -8743,6 +8753,9 @@ export interface KBHandle {
  */
 export interface KBListParams {
   kind: KBKind;
+  /** Match any listed body state before pagination. An empty list allows all states. */
+  body_state?: string[];
+  include_untitled?: boolean;
   tag?: string;
   /** 0 is 30. */
   limit?: number;
@@ -8771,6 +8784,10 @@ export interface KBEntry {
   relevance: number;
   tags?: string[];
   updated: string;
+  body_state?: string;
+  body_bytes?: number;
+  body_fetched_at?: string;
+  body_source_updated_at?: string;
   /**
    * When the entity was last modified on disk (for recordings: meta.updated, advancing when minutes or summary are
    * rewritten; for controlled docs: last write time). Absent when unset or from an older hub.
@@ -12813,6 +12830,11 @@ export interface MemoryEntriesParams {
    * has_more and after, so the answer stays within 1 MB.
    */
   limit: number;
+  space?: string;
+  domain?: string;
+  query?: string;
+  projects?: string[];
+  layers?: string[];
   /** The previous page's after, to read on; empty for the first page. */
   after?: string;
 }
@@ -12835,10 +12857,9 @@ export interface MemoryEntriesResult {
   after?: string;
   /**
    * The bytes of standing entries' text the program wants a standing channel to carry (its own setting, say). The hub
-   * keeps this budget apart from its own memory ledger's and takes the largest any page states; it caps it at 8192,
-   * or at the owner's choice of 8192, 16384 or 32768 bytes when larger (assistant.memory_extension_standing_bytes:
-   * 4096 by default, 8192, 16384 or 32768); left out or 0: that choice, 4096 by default. Entries past it are left
-   * out, the most important kept.
+   * keeps this budget apart from its own memory ledger's and takes the largest any page states; the rendered standing
+   * section is limited to 4096 bytes, including when this field is omitted or zero. Entries past it are left out, the
+   * most important kept.
    */
   standing_bytes?: number;
 }
@@ -12888,6 +12909,13 @@ export interface MemoryEntry {
    * are matched with, besides its text.
    */
   subjects?: string[];
+  layer?: string;
+  domain?: string;
+  source_ref?: string;
+  /** RFC 3339 timestamp. */
+  updated_at?: string;
+  speaker_verified?: boolean;
+  topic?: string;
   /**
    * Optional applicability location (where the entry's rule or fact holds): the wide-to-narrow line of system, space,
    * project/workspace and task places, with the three-way mode limited / any / unstated. Left out: the extension

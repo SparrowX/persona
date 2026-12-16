@@ -3,7 +3,6 @@ package nodekit
 import (
 	"context"
 	"testing"
-	"time"
 )
 
 func TestApplyRuntimeSendIDsKeepsOnceIDSeparateFromClientMsgID(t *testing.T) {
@@ -43,7 +42,7 @@ func TestApplyRuntimeSendIDsKeepsOnceIDSeparateFromClientMsgID(t *testing.T) {
 	})
 }
 
-func TestResolveAssistantDedupKeyAndSentTTL(t *testing.T) {
+func TestResolveAssistantDedupKey(t *testing.T) {
 	if got := ResolveAssistantDedupKey("relay-1", "client-1"); got != "relay-1" {
 		t.Fatalf("ResolveAssistantDedupKey(once, client) = %q, want relay-1", got)
 	}
@@ -52,8 +51,5 @@ func TestResolveAssistantDedupKeyAndSentTTL(t *testing.T) {
 	}
 	if got := ResolveAssistantDedupKey("", ""); got != "" {
 		t.Fatalf("ResolveAssistantDedupKey('', '') = %q, want empty", got)
-	}
-	if SentTTL < 30*time.Minute {
-		t.Fatalf("SentTTL = %s, want >= 30m", SentTTL)
 	}
 }

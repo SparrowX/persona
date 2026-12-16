@@ -15,7 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// Every try carries the same once_id. The node keeps it for ten minutes or until restart (sentLog).
+// Every try carries the same once_id. The node caches the receipt until expiry or restart.
 // The queue also saves the start of a try before sending and checks the transcript when the outcome is in doubt.
 // A line can appear late even after a successful read, so both a miss and a read error get another look.
 const (
@@ -148,9 +148,9 @@ func (s *Service) advanceRelayLook(to string, msg *relayMsg) time.Duration {
 }
 
 // confirmSupervisionRelay checks the destination transcript after a supervision send, including a successful RPC
-// return (#12567). Explicit queued:true supervision receipts settle immediately once durable receipts persist (#33163).
+// return (#12567). Only a durable queue can take over delivery without a transcript item (#33163).
 func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to string, msg *relayMsg, res superviseRoundReply, round, inDoubt bool) (bool, time.Duration) {
-	if supervisequeue.QueuedReceiptCompletesSupervision(msg.Tool == superviseTool, res.Queued, inDoubt) {
+	if supervisequeue.QueuedReceiptCompletesSupervision(msg.Tool == superviseTool, res.Queued, res.QueuedDurable, inDoubt) {
 		if s.confirmTodoRelay(ctx, *msg) {
 			s.deferSupervisionHoldLease(to, res.holdLease, true)
 			s.relayDelivered(ctx, to, *msg)
@@ -252,8 +252,7 @@ func (s *Service) recordQueuedDoubt(to string, msg *relayMsg) {
 	b.mu.Unlock()
 }
 
-// tryDirectRelay carries an immediate try's start into the queue if the send ends in doubt. Supervision sends always
-// confirm their user item in the destination transcript before completing delivery (#12567).
+// tryDirectRelay carries an immediate try's start into the queue if the send ends in doubt.
 func (s *Service) tryDirectRelay(ctx context.Context, machine, to string, msg *relayMsg) error {
 	_, err := s.tryDirectRelayWithHold(ctx, machine, to, msg)
 	return err

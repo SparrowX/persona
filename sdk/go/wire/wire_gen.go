@@ -6603,6 +6603,12 @@ func (v SyncSubject) String() string { return string(v) }
 
 // SyncHealth: latest synchronization outcome for one stage of a source or one of its accounts or bindings.
 type SyncHealth struct {
+	// Stable channel slug without account information.
+	Channel string `json:"channel,omitempty"`
+	// Fraction covered over the last fourteen days.
+	Coverage14d   *float64     `json:"coverage_14d,omitempty"`
+	Pending       *int         `json:"pending,omitempty"`
+	Livelock      *bool        `json:"livelock,omitempty"`
 	Subject       SyncSubject  `json:"subject,omitempty"`
 	Stage         SyncStage    `json:"stage"`
 	State         SyncState    `json:"state"`
@@ -7752,8 +7758,12 @@ type ConnectorKBItem struct {
 	// Other ids other sources store the same content under (a wiki node token).
 	Aliases []string `json:"aliases,omitempty"`
 	// Only grows: an item handed over with a lower revision than the stored one does not replace it.
-	Revision int    `json:"revision,omitempty"`
-	BodyHash string `json:"body_hash,omitempty"`
+	Revision            int       `json:"revision,omitempty"`
+	BodyState           string    `json:"body_state,omitempty"`
+	BodyBytes           int       `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time `json:"body_source_updated_at,omitzero"`
+	BodyHash            string    `json:"body_hash,omitempty"`
 	// The item's text (a document as Markdown, a meeting's transcript), bounded by the source.
 	Content string `json:"content,omitempty"`
 	// The document's summary, as kb.get shows it.
@@ -8440,7 +8450,10 @@ type KBHandle struct {
 // KBListParams: kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed).
 type KBListParams struct {
 	Kind string `json:"kind"`
-	Tag  string `json:"tag,omitempty"`
+	// Match any listed body state before pagination. An empty list allows all states.
+	BodyState       []string `json:"body_state,omitempty"`
+	IncludeUntitled bool     `json:"include_untitled,omitempty"`
+	Tag             string   `json:"tag,omitempty"`
 	// 0 is 30.
 	Limit  int `json:"limit,omitempty"`
 	Offset int `json:"offset,omitempty"`
@@ -8465,9 +8478,13 @@ type KBEntry struct {
 	// P0 (critical) … P3 (ignorable).
 	Importance string `json:"importance,omitempty"`
 	// 0–100: how much it concerns the owner.
-	Relevance int       `json:"relevance"`
-	Tags      []string  `json:"tags,omitempty"`
-	Updated   time.Time `json:"updated"`
+	Relevance           int       `json:"relevance"`
+	Tags                []string  `json:"tags,omitempty"`
+	Updated             time.Time `json:"updated"`
+	BodyState           string    `json:"body_state,omitempty"`
+	BodyBytes           int       `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time `json:"body_source_updated_at,omitzero"`
 	// When the entity was last modified on disk (for recordings: meta.updated, advancing when minutes or summary are
 	// rewritten; for controlled docs: last write time). Absent when unset or from an older hub.
 	ModifiedAt time.Time `json:"modified_at,omitzero"`
@@ -12431,7 +12448,12 @@ type MemoryEntriesParams struct {
 	Contribution string `json:"contribution"`
 	// At most this many entries on the page (the manager asks 200). Only a cap: the program ends a page early, with
 	// has_more and after, so the answer stays within 1 MB.
-	Limit int `json:"limit"`
+	Limit    int      `json:"limit"`
+	Space    string   `json:"space,omitempty"`
+	Domain   string   `json:"domain,omitempty"`
+	Query    string   `json:"query,omitempty"`
+	Projects []string `json:"projects,omitempty"`
+	Layers   []string `json:"layers,omitempty"`
 	// The previous page's after, to read on; empty for the first page.
 	After string `json:"after,omitempty"`
 }
@@ -12450,9 +12472,8 @@ type MemoryEntriesResult struct {
 	// Opaque: what to send as after for the next page; required in practice whenever has_more is true.
 	After string `json:"after,omitempty"`
 	// The bytes of standing entries' text the program wants a standing channel to carry (its own setting, say). The hub
-	// keeps this budget apart from its own memory ledger's and takes the largest any page states; it caps it at 8192, or
-	// at the owner's choice of 8192, 16384 or 32768 bytes when larger (assistant.memory_extension_standing_bytes: 4096
-	// by default, 8192, 16384 or 32768); left out or 0: that choice, 4096 by default. Entries past it are left out, the
+	// keeps this budget apart from its own memory ledger's and takes the largest any page states; the rendered standing
+	// section is limited to 4096 bytes, including when this field is omitted or zero. Entries past it are left out, the
 	// most important kept.
 	StandingBytes int `json:"standing_bytes,omitempty"`
 }
@@ -12487,7 +12508,14 @@ type MemoryEntry struct {
 	Rank int `json:"rank,omitempty"`
 	// The names whose mention brings the entry in (a person, a project, a place): what a task's or a message's words are
 	// matched with, besides its text.
-	Subjects []string `json:"subjects,omitempty"`
+	Subjects  []string `json:"subjects,omitempty"`
+	Layer     string   `json:"layer,omitempty"`
+	Domain    string   `json:"domain,omitempty"`
+	SourceRef string   `json:"source_ref,omitempty"`
+	// RFC 3339 timestamp.
+	UpdatedAt       string `json:"updated_at,omitempty"`
+	SpeakerVerified *bool  `json:"speaker_verified,omitempty"`
+	Topic           string `json:"topic,omitempty"`
 	// Optional applicability location (where the entry's rule or fact holds): the wide-to-narrow line of system, space,
 	// project/workspace and task places, with the three-way mode limited / any / unstated. Left out: the extension
 	// states no location condition and the hub's current behavior is unchanged. A malformed block or an unknown enum is
