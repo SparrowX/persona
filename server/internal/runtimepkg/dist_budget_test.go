@@ -633,9 +633,11 @@ func TestDistBudget(t *testing.T) {
 	// Listing pinned assistant conversations on top of the agy companion's 14-day / 80-session window instead of
 	// inside it, so they cannot leave ordinary coding sessions no place (`integrations/antigravity/lib/runtime.js`,
 	// #33405), adds 28 B packed (501,602 B -> 501,630 B, exact measured size).
+	// Matching compact Antigravity replies without the marker's synthetic newlines (#33494) saves 2 B packed
+	// in integrations/antigravity/lib/turn-lifecycle.js (501,630 B on f14085cb8f -> 501,628 B, Go 1.27.3).
 	// Deduplicating queued and in-flight relay sends by independent `once_id` without populating `client_msg_id`
 	// (`integrations/runtime-sdk/lib/{runtime,queue-journal}.js`, `integrations/antigravity/{src/queued-inputs.ts,lib/{queued-inputs,runtime}.js}`,
-	// #33163) adds 286 B packed (501,630 B -> 501,916 B, exact measured size).
+	// #33163) adds 288 B packed (501,628 B -> 501,916 B, exact measured size).
 	const budget = 501_916
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
