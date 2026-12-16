@@ -19,7 +19,7 @@ func querySessionUsage(t *testing.T, n *Node, ids ...wireids.SessionID) []proto.
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err, handled := nodeMethods.answer(n, t.Context(), proto.MethodSessionUsage, raw)
+	out, err, handled := n.methods().Dispatch(t.Context(), proto.MethodSessionUsage, raw)
 	if err != nil || !handled {
 		t.Fatalf("usage.sessions: handled=%v, err=%v", handled, err)
 	}
