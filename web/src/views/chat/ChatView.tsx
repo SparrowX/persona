@@ -57,6 +57,7 @@ import { splitSkillDraft } from "../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../lib/todos";
 import { sendDraft, type CommentImagePicker } from "../../lib/drafts";
 import { backgroundSource, chatLines, emptyResponseKey, exchangeSteps, freshWords, isUserInput, openRecap, parseUserText, segments, unconfirmedEmptyResponses, withoutEmptyResponses, withoutTrailingEmptyResponse, withSessionTurnError, type ChatLine, type UserMessage } from "../../lib/turns";
+import { collectBlockedReviewIds } from "../../lib/internal-card-review";
 import { foldsBackgroundRounds, relayNeedsAttention } from "../../lib/background-fold";
 import type { BackgroundTask, BranchRef, Interaction, Item, Session, Subagent } from "../../lib/types";
 import { REVIEW_FEATURE, SESSION_REVIEW_FEATURE } from "../../lib/types";
@@ -109,9 +110,7 @@ import { LazyCloseoutCard } from "./closeout-chunks";
 import { shownCloseout } from "../../lib/closeout";
 import { AWAIT_MS, awaitingTurn, cardLine, dockMaxHeight, isTaskNoticeStep, pickupStateForWait, RETRY_IDLE_GRACE_MS, turnStart } from "./dock";
 const ChatEmptyState = lazyPage(() => import("./ChatEmptyState").then((m) => m.ChatEmptyState));
-// The cards waiting on the user (a question, a plan, an approval) and what was just answered: most chats have none, so
-// they load with a chat's first card, drawn the moment their chunk is in.
-const PendingCards = lazyPage(() => import("./Interactions").then((m) => m.PendingCards));
+import { messageStream, preloadInteractiveCards } from "./MessageStream";
 import { FoldRow } from "./FoldRow";
 import { ChatHeaderActions, ChatHeaderContribution, type HeaderContribution } from "./ChatHeaderActions";
 import {
@@ -687,7 +686,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // a card waiting anywhere: its chunk comes now, so the chat it is in draws it at once
   const anyCard = useStore((s) => s.interactions.length > 0);
   useEffect(() => {
-    if (anyCard) void PendingCards.preload().catch(() => {});
+    if (anyCard) void preloadInteractiveCards().catch(() => {});
   }, [anyCard]);
   const mainConversation = assistantInfo?.main;
   const isMain = Boolean(assistant && (mainCache || sid === mainConversation));
@@ -3022,6 +3021,44 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const unconfirmed = withoutEmptyResponses(rawTimeline, new Set(unconfirmedEmpty ? unconfirmedEmpty.split("\n") : []));
     return confirmingEmpty ? withoutTrailingEmptyResponse(unconfirmed) : unconfirmed;
   }, [confirmingEmpty, rawTimeline, unconfirmedEmpty]);
+
+  // --- Derivations shared by grouping and the render-time failed-bubble placement -----------------------------
+  // Moved above groupAssistantLines so grouping breaks at the exact same `placed.before` anchors the render uses
+  // (no loading-window drift). All inputs (lines, outbox, pending sends, session) are available here.
+  const liveSeg = useMemo(() => {
+    const live = lines.flatMap((l) => l.kind === "supervision" ? l.lines : [l]).findLast((l) => l.kind === "segment" && l.live);
+    return live?.kind === "segment" ? live.seg : undefined;
+  }, [lines]);
+  const waitingPending = shownPending.some((p) => p.waits);
+  const postingPending = shownPending.some((p) => p.posting);
+  const prePromoteHandoff = shownPending.some((p) => p.queueAccepted && !p.handoff);
+  const handoffPending = prePromoteHandoff || shownPending.some((p) => p.handoff);
+  const acceptedPending = !postingPending && shownPending.length > 0 && (state !== "working" || handoffPending) && !liveSeg;
+  const feedbackOwnedByLive = Boolean(liveSeg);
+  const sendFeedbackShown = sendFeedback === "unknown" ? sendFeedback : feedbackOwnedByLive ? "" : sendFeedback;
+  const hasFeedback = Boolean(
+    (!feedbackOwnedByLive && (waitingPending || prePromoteHandoff)) ||
+    (sendFeedback !== undefined ? Boolean(sendFeedbackShown) : (!feedbackOwnedByLive && (postingPending || acceptedPending || outbox.some((e) => e.state === "sending") || (starting && outgoing > 0)))),
+  );
+  const itemsLoadError = !tr.items.length ? (tr.pageError || tr.error) : tr.anchored === false ? (tr.pageError ?? "") : "";
+  const showItemsLoadError = Boolean(itemsLoadError && !detached && !notFound);
+  // Keep empty-transcript "Loading chat" and inline "Processing…" mutually exclusive so at most one loader shows.
+  const loadingChat = tr.loading && !tr.items.length && !opening && !hasFeedback && !showItemsLoadError;
+  // While the first transcript page is not anchored, restored failed bubbles wait for the transcript; in-flight sends
+  // and failures from this page stay visible for immediate feedback.
+  const outboxInWindow = useMemo(
+    () => (loadingChat || holdUnanchoredFeed || unanchoredTranscript ? outboxWhileLoading(visibleOutbox) : visibleOutbox),
+    [loadingChat, holdUnanchoredFeed, unanchoredTranscript, visibleOutbox],
+  );
+  // failed messages where they were sent: before the first message written after them, scoped to the loaded history
+  // window (lib/outbox.ts placeFailed)
+  const placed = useMemo(() => placeFailed(lines, outboxInWindow, historyFrom), [lines, outboxInWindow, historyFrom]);
+  const failedAnchorIds = useMemo(() => new Set(placed.before.keys()), [placed]);
+  // Review turns that lack positive closure (answer or successful terminal tool) or sit by an error, computed on the
+  // error-aware raw projection before emptyResponse is cleared. This is state-independent so stale / needs_you /
+  // pending / stateUnknown / compactingTail / idle-no-receipt are all covered by the same root criterion.
+  const blockedReviewIds = useMemo(() => collectBlockedReviewIds(rawTimeline), [rawTimeline]);
+
   const liveRefreshRef = useRef(live.refresh);
   liveRefreshRef.current = live.refresh;
   const latestPageEpochRef = useRef(pageEpoch);
@@ -3109,7 +3146,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const rows = displayLines(lines, quiet.timelineFeed, feedFrom);
     return section ? section.insertDivider(rows, oldestSectionSeq, section) : rows;
   }, [assistant, holdUnanchoredFeed, lines, quiet.timelineFeed, feedFrom, section, oldestSectionSeq]);
-  const groupedAssistantLines = useMemo(() => (assistant ? groupAssistantLines(assistantLines) : NO_DISPLAY_LINES), [assistant, assistantLines]);
+  const groupedAssistantLines = useMemo(
+    () => (assistant
+      ? groupAssistantLines(assistantLines, {
+        internalReviews: inlineBackgroundFold,
+        failedAnchorIds,
+        blockedReviewIds,
+      })
+      : NO_DISPLAY_LINES),
+    [assistant, assistantLines, inlineBackgroundFold, failedAnchorIds, blockedReviewIds],
+  );
   // Whether the replacement page paints any row on the main timeline. A page whose rounds are all unpromoted
   // background rounds is split into Background activity and leaves the timeline empty; the rewrite cascade guard
   // must not lock older-page paging in that case (#25188).
@@ -3988,41 +4034,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   });
   // the run's time counts from the turn's start, as its "Working…" does (not from the session's last state change)
   const stateSince = session?.state_since;
-  const liveSeg = useMemo(() => {
-    const live = lines.flatMap((l) => l.kind === "supervision" ? l.lines : [l]).findLast((l) => l.kind === "segment" && l.live);
-    return live?.kind === "segment" ? live.seg : undefined;
-  }, [lines]);
-  const waitingPending = shownPending.some((p) => p.waits);
-  const postingPending = shownPending.some((p) => p.posting);
-  const prePromoteHandoff = shownPending.some((p) => p.queueAccepted && !p.handoff);
-  const handoffPending = prePromoteHandoff || shownPending.some((p) => p.handoff);
-  const acceptedPending = !postingPending && shownPending.length > 0 && (state !== "working" || handoffPending) && !liveSeg;
-  const feedbackOwnedByLive = Boolean(liveSeg);
-  const sendFeedbackShown = sendFeedback === "unknown" ? sendFeedback : feedbackOwnedByLive ? "" : sendFeedback;
-  const hasFeedback = Boolean(
-    (!feedbackOwnedByLive && (waitingPending || prePromoteHandoff)) ||
-    (sendFeedback !== undefined ? Boolean(sendFeedbackShown) : (!feedbackOwnedByLive && (postingPending || acceptedPending || outbox.some((e) => e.state === "sending") || (starting && outgoing > 0)))),
-  );
-  // Newest-page /items load failure when transcript is empty or not yet anchored to the latest tail page.
-  const itemsLoadError = !tr.items.length ? (tr.pageError || tr.error) : tr.anchored === false ? (tr.pageError ?? "") : "";
-  const showItemsLoadError = Boolean(itemsLoadError && !detached && !notFound);
   const itemsRetrying = Boolean(tr.reloading || tr.retrying || tr.loading);
   const retryItems = () => {
     if (tr.reloading || tr.retrying || tr.loading) return;
     tr.reload();
     onRefresh?.();
   };
-  // Keep empty-transcript "Loading chat" and inline "Processing…" mutually exclusive so at most one loader shows.
-  const loadingChat = tr.loading && !tr.items.length && !opening && !hasFeedback && !showItemsLoadError;
-  // While the first transcript page is not anchored, restored failed bubbles wait for the transcript; in-flight sends
-  // and failures from this page stay visible for immediate feedback.
-  const outboxInWindow = useMemo(
-    () => (loadingChat || holdUnanchoredFeed || unanchoredTranscript ? outboxWhileLoading(visibleOutbox) : visibleOutbox),
-    [loadingChat, holdUnanchoredFeed, unanchoredTranscript, visibleOutbox],
-  );
-  // failed messages where they were sent: before the first message written after them, scoped to the loaded history
-  // window (lib/outbox.ts placeFailed)
-  const placed = useMemo(() => placeFailed(lines, outboxInWindow, historyFrom), [lines, outboxInWindow, historyFrom]);
   const failedBefore = (id: string) => {
     const list = placed.before.get(id);
     return list ? [<OutboxBubbles key={`failed:${id}`} mid={mid} sid={sid} entries={list} canRetry={!refusedNoRow} hasCurrentTerminal={hasCurrentTerminal} online={online} />] : [];
@@ -4302,20 +4319,18 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const answeredHere = teamShown || sideShown || subagentShown ? answered.filter((a) => !elsewhere(a.ix)) : answered;
   const delegatedHere = teamShown || sideShown || subagentShown ? delegated.filter((d) => !elsewhere(d.ix)) : delegated;
   const [pendingCardOpen, setPendingCardOpen] = useState(false);
-  const pendingCards = (stacked.length > 0 || answeredHere.length > 0 || delegatedHere.length > 0) && (
-    <Suspense fallback={null}><PendingCards
-      interactions={focusedFirst(stacked, commandInSlot ? commandReveal?.id : routeCardId)}
-      answered={answeredHere}
-      delegated={delegatedHere}
-      offerNext={inPage && !assistant ? { mid, sid } : undefined}
-      narrow={compactDock}
-      short={short && !cardField}
-      keyboard={keyboard}
-      reveal={commandInSlot && commandReveal?.pending === true}
-      onDismissKeyboard={() => composerBox.current?.querySelector<HTMLElement>(COMPOSER_INPUT)?.blur()}
-      onOpenChange={setPendingCardOpen}
-    /></Suspense>
-  );
+  const pendingCards = messageStream["core/conversation.interactive-cards"]({
+    interactions: focusedFirst(stacked, commandInSlot ? commandReveal?.id : routeCardId),
+    answered: answeredHere,
+    delegated: delegatedHere,
+    offerNext: inPage && !assistant ? { mid, sid } : undefined,
+    narrow: compactDock,
+    short: short && !cardField,
+    keyboard,
+    reveal: commandInSlot && commandReveal?.pending === true,
+    onDismissKeyboard: () => composerBox.current?.querySelector<HTMLElement>(COMPOSER_INPUT)?.blur(),
+    onOpenChange: setPendingCardOpen,
+  });
 
   // One card slot (#23417): the Agent's own cards block it from going on, so they lead; the task decision its linked
   // task waits on opens from a row under them that says what it is. With only one of the two, no row and no extra press.
