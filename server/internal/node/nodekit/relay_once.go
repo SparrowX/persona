@@ -1,15 +1,16 @@
 package nodekit
 
-import "context"
+import (
+	"context"
 
-// OnceID identifies a retried relay independently of a transcript message.
-type OnceID string
+	"github.com/nwverse/persona/server/internal/assistantwire"
+)
 
 type onceIDKey struct{}
 
 // WithOnceID attaches an independent relay once_id to ctx so runtimes can deduplicate retries
 // without setting client_msg_id on transcript items or owner-authored send tracking.
-func WithOnceID(ctx context.Context, id OnceID) context.Context {
+func WithOnceID(ctx context.Context, id assistantwire.RelayOnceID) context.Context {
 	if id == "" {
 		return ctx
 	}
@@ -17,11 +18,11 @@ func WithOnceID(ctx context.Context, id OnceID) context.Context {
 }
 
 // OnceIDFrom returns the relay once_id carried on ctx, or "" when absent.
-func OnceIDFrom(ctx context.Context) OnceID {
+func OnceIDFrom(ctx context.Context) assistantwire.RelayOnceID {
 	if ctx == nil {
 		return ""
 	}
-	id, _ := ctx.Value(onceIDKey{}).(OnceID)
+	id, _ := ctx.Value(onceIDKey{}).(assistantwire.RelayOnceID)
 	return id
 }
 
@@ -39,7 +40,7 @@ func ApplyRuntimeSendIDs(ctx context.Context, params map[string]any, clientMsgID
 
 // ResolveAssistantDedupKey returns the node deduplication key for an assistant.send call,
 // preferring once_id over client_msg_id.
-func ResolveAssistantDedupKey(onceID OnceID, clientMsgID string) string {
+func ResolveAssistantDedupKey(onceID assistantwire.RelayOnceID, clientMsgID string) string {
 	if onceID != "" {
 		return string(onceID)
 	}

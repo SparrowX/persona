@@ -1115,7 +1115,12 @@ func isAgyAutoModeUnavailableErr(err error) bool {
 // means the runtime accepted the input behind its active turn; it is not yet a transcript delivery.
 func (n *Node) assistantSendResult(id string, queued sessionexec.QueueReceipt) map[string]any {
 	res := map[string]any{"session_id": id}
-	queued.AddTo(res)
+	if queued.Queued() {
+		res["queued"] = true
+		if queued.Durable() {
+			res["queued_durable"] = true
+		}
+	}
 	if id != "" {
 		if m := n.assistantModeOf(id); m != "" {
 			res["permission_mode"] = m

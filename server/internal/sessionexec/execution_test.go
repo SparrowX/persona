@@ -227,10 +227,8 @@ func TestQueuedReceiptSurvivesRetryUntilRestartOrExpiry(t *testing.T) {
 		check := func(log *Deliveries, want int) {
 			t.Helper()
 			q, err := log.OnceQueued("relay", send)
-			reply := map[string]any{}
-			q.AddTo(reply)
-			if err != nil || calls != want || reply["queued"] != true || (reply["queued_durable"] == true) != durable {
-				t.Fatalf("durable=%v: reply=%v calls=%d want=%d err=%v", durable, reply, calls, want, err)
+			if err != nil || calls != want || !q.Queued() || q.Durable() != durable {
+				t.Fatalf("durable=%v: receipt=%+v calls=%d want=%d err=%v", durable, q, calls, want, err)
 			}
 		}
 		check(&d, 1)

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -42,7 +43,7 @@ var (
 const codexDesktopDeliveryUnknownKey = "apierr-apierr.computer_delivery_unknown_here"
 
 type codexDesktopMessage struct {
-	onceID   nodekit.OnceID
+	onceID   assistantwire.RelayOnceID
 	text     string
 	paths    []string // the pictures, saved on this computer
 	clientID string   // stable clientUserMessageId carried across held/native-queue fallback

@@ -55,14 +55,8 @@ func MarkQueued(ctx context.Context, durable bool) {
 	}
 }
 
-func (q QueueReceipt) AddTo(result map[string]any) {
-	if q.queued {
-		result["queued"] = true
-		if q.durable {
-			result["queued_durable"] = true
-		}
-	}
-}
+func (q QueueReceipt) Queued() bool  { return q.queued }
+func (q QueueReceipt) Durable() bool { return q.queued && q.durable }
 
 // Deliveries remembers recent sends so a retry is not typed twice.
 type Deliveries struct {
