@@ -163,8 +163,7 @@ func AgentsOverride(id string) bool { return id == PurposeAgent }
 
 const PurposeMain = dispatchcap.PurposeMain
 
-// LockModels takes the model configuration's lock (models.mu): the settings tool's model entries, the entity graph and
-// the schedule's model edits hold it while they read and write the configuration with the models' Locked methods.
+// LockModels protects model configuration while the settings tool and the schedule use the Locked methods.
 func (c *Component) LockModels() { c.models.Mu.Lock() }
 
 // UnlockModels releases lockModels.
@@ -224,6 +223,8 @@ const (
 	PurposeSupervise = dispatchcap.PurposeSupervise
 	// PurposeTimelineImportance judges a chat timeline's highlights (assistant/views/timeline_importance.go).
 	PurposeTimelineImportance = "timeline.importance"
+	// PurposeOrganize proposes groups for recent Persona chats from their titles (assistant/convorganize, #32854).
+	PurposeOrganize = "assistant.organize"
 	// PurposeReviewCode is the opt-in model purpose for independent code reviews.
 	PurposeReviewCode = "review.code"
 	// PurposeReviewPlan is the opt-in direct-API model purpose for second opinions on plans and decisions.
@@ -272,6 +273,9 @@ var ModelPurposes = []ModelPurpose{
 	// Judging which conversation turns set direction or reach a conclusion for timeline highlights
 	// (assistant/views/timeline_importance.go, #18813): short calls with no tools, always on Sorting's model.
 	sharedModelPurpose(ModelPurpose{ID: PurposeTimelineImportance, Group: "group_triage", Kind: "api"}, "inbox.triage"),
+	// Proposing groups for the recent Persona chats from their titles (assistant/convorganize, #32854): one short call
+	// with no tools when the owner asks, always on Sorting's model.
+	sharedModelPurpose(ModelPurpose{ID: PurposeOrganize, Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	// The owner-words triage (ownerwords/triage): Sorting's model until it is given its own (OwnModelRecord, #28773).
 	inheritedModelPurpose(ModelPurpose{ID: assistantwire.PurposeOwnerWordsTriage, Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	sharedModelPurpose(ModelPurpose{ID: assistantwire.PurposeOwnerWordsProgressRead, Group: "group_processing", Kind: "api"}, "kb"), // ownerwords/progress
