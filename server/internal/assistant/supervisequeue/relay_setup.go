@@ -278,10 +278,16 @@ func ExtractMissingLauncher(err error, code string) string {
 			Launcher string `json:"launcher"`
 		}
 		if json.Unmarshal(re.Data, &d) == nil {
+			if proto.IsAgySignInRefusal(code) {
+				return proto.SignInLauncher(d.Launcher, "Antigravity")
+			}
 			if l := strings.TrimSpace(d.Launcher); l != "" {
 				return l
 			}
 		}
+	}
+	if proto.IsAgySignInRefusal(code) {
+		return "Antigravity"
 	}
 	if err != nil {
 		msg := err.Error()
@@ -321,9 +327,6 @@ func ExtractMissingLauncher(err error, code string) string {
 	if code == proto.CodeClaudeMissing {
 		return "Claude Code"
 	}
-	if code == proto.CodeAgyNotLoggedIn {
-		return "Antigravity"
-	}
 	return ""
 }
 
@@ -336,9 +339,9 @@ func SetupHeldNotice(lang i18n.Lang, machine, conv, convName, code, launcher str
 		// The launcher is there; its tools did not load. Nothing for the owner to fix first: delivery resumes by itself.
 		title = i18n.T(lang, "assistant-conversations.relay_tools_held_title")
 		body = i18n.T(lang, "assistant-conversations.relay_tools_held", i18n.Args{"conversation": convName})
-	} else if code == proto.CodeAgyNotLoggedIn || code == "auth_required" {
+	} else if proto.IsAgySignInRefusal(code) {
 		title = i18n.T(lang, "assistant-conversations.relay_auth_held_title")
-		if trimmed := strings.TrimSpace(launcher); trimmed != "" {
+		if trimmed := proto.SignInLauncher(launcher); trimmed != "" {
 			body = i18n.T(lang, "assistant-conversations.relay_auth_held_launcher", i18n.Args{
 				"conversation": convName,
 				"launcher":     trimmed,

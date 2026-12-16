@@ -633,14 +633,10 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 			h.conversationSent(m.cfg.ID, sid, id, f.status, f.body, outcome)
 		}
 		keepCode := errorCodeOf(f.body)
-		// A conversation at work whose task-follow-up role changed, or one that is compacting its context, refuses
-		// the message (nothing typed): it waits for the work or compaction to end instead of answering the owner
-		// "try again later" (assistantwire.CodeConversationBusy, assistantwire.CodeConversationCompacting).
-		busy := clientop.KeepableConflictCode(f.status, keepCode)
-		if !strict && assistantConv && (outcome == sendUnknown || f.status >= http.StatusInternalServerError || busy) && asSent != nil {
-			// Nothing was typed, or the connection ended before the outcome was known: the manager keeps the message,
-			// sends it again in the first case and only looks for it in the second (the owner decides when it is not
-			// found), and the app is told it is kept (#10194, #10503, #10669).
+		// The manager retries busy and compacting refusals once the conversation settles.
+		// A sign-in refusal waits for the owner's Retry. An uncertain send is only looked up.
+		keepConflict := clientop.KeepableConflictCode(f.status, keepCode)
+		if !strict && assistantConv && (outcome == sendUnknown || f.status >= http.StatusInternalServerError || keepConflict) && asSent != nil {
 			if outcome == sendUnknown {
 				keepCode = assistantwire.CodeDeliveryUnknown
 			}

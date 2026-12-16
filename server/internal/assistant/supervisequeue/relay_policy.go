@@ -104,7 +104,7 @@ func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, m
 		return FailureLocal
 	case code == "not_found":
 		return FailureGone
-	case code == "auth_required" || (code == "" && relayAuthRequiredRe.MatchString(err.Error())):
+	case proto.IsAgySignInRefusal(code) || (code == "" && relayAuthRequiredRe.MatchString(err.Error())):
 		return FailureSetup
 	case code == "" || code == "internal" || code == machineOfflineCode || code == devicewire.CodeNodeReconnecting || code == nodeClosedCode:
 		return FailureNotNow

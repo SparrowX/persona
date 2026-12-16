@@ -66,3 +66,25 @@ func TestAgyNotLoggedInLocalizedAndCoded(t *testing.T) {
 		t.Fatalf("Call body = %v, want code=%s delivered=none retryable=false launcher=agy@work error=%q", out, proto.CodeAgyNotLoggedIn, want)
 	}
 }
+
+func TestLegacyAgyRefusalKeepsCodeAndDropsProviderDetails(t *testing.T) {
+	for _, delivered := range []string{"", "unknown", "yes"} {
+		re := &rpc.Error{
+			Code: "auth_required", Message: "private-value",
+			Data: json.RawMessage(`{"launcher":"/private-value","secret":"private-value","delivered":"` + delivered + `"}`),
+		}
+		rec := httptest.NewRecorder()
+		Call(langWriter{rec, i18n.En}, re)
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusConflict || out["code"] != re.Code || out["retryable"] != false ||
+			out["error"] != Sentence(i18n.En, proto.CodeAgyNotLoggedIn, nil) || strings.Contains(rec.Body.String(), "private-value") {
+			t.Fatalf("unexpected legacy refusal: %d %s", rec.Code, rec.Body)
+		}
+		if delivered != "" && out["delivered"] != delivered {
+			t.Fatalf("lost delivery evidence %q: %v", delivered, out)
+		}
+	}
+}

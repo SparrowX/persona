@@ -12,10 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-var (
-	agyAuthRequiredRe = lazyre.New(`(?i)\bauth(?:entication)?[ _-]required\b`)
-	safeLauncherRe    = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9@._-]{0,63}$`)
-)
+var agyAuthRequiredRe = lazyre.New(`(?i)\bauth(?:entication)?[ _-]required\b`)
 
 // BackendStartGrace returns the cancel grace window held on a workspace-backed runtime session.start.
 func BackendStartGrace(hasBackendLaunch bool) time.Duration {
@@ -33,15 +30,6 @@ func PickLauncher(own string, known bool) string {
 		}
 	}
 	return "agy"
-}
-
-// SafeLauncherName returns launcher when it is a plain launcher/profile identifier without paths or whitespace.
-func SafeLauncherName(launcher string) string {
-	trimmed := strings.TrimSpace(launcher)
-	if trimmed == "" || !safeLauncherRe.MatchString(trimmed) {
-		return ""
-	}
-	return trimmed
 }
 
 // NormalizeAgyAuthError converts an Antigravity companion authentication refusal (including older
@@ -66,13 +54,12 @@ func NormalizeAgyAuthError(isAgy bool, err error, launcher string) error {
 			return err
 		}
 	}
-	matched := re.Code == proto.CodeAgyNotLoggedIn ||
-		re.Code == "auth_required" ||
+	matched := proto.IsAgySignInRefusal(re.Code) ||
 		(re.Code == "" && agyAuthRequiredRe.MatchString(re.Message))
 	if !matched {
 		return err
 	}
-	safe := SafeLauncherName(launcher)
+	safe := proto.SignInLauncher(launcher)
 	payload := map[string]any{
 		"delivered": "none",
 		"retryable": false,

@@ -68,3 +68,20 @@ func TestClassifyRelayFailureAgyAuthRequiredAsSetup(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacySignInNoticeDropsProviderDetails(t *testing.T) {
+	err := &rpc.Error{
+		Code: "auth_required", Message: "command not found: private-value",
+		Data: json.RawMessage(`{"launcher":"/private-value"}`),
+	}
+	if got := supervisequeue.ExtractMissingLauncher(err, err.Code); got != "Antigravity" {
+		t.Fatalf("unsafe launcher fallback = %q", got)
+	}
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		got := supervisequeue.SetupHeldNotice(lang, "m1", "conv1", "Ops", err.Code, "/private-value")
+		want := supervisequeue.SetupHeldNotice(lang, "m1", "conv1", "Ops", proto.CodeAgyNotLoggedIn, "")
+		if got.Title != want.Title || got.Body != want.Body {
+			t.Fatalf("%s legacy notice: %q %q", lang, got.Title, got.Body)
+		}
+	}
+}

@@ -268,13 +268,13 @@ func (c *Component) KeepUndelivered(ctx context.Context, p assistantwire.KeepUnd
 			k.TriedAt = now
 		}
 	}
-	if undeliveredbg.IsAuthRequiredCode(p.Code) || ((p.Code == "" || p.Code == "internal") && undeliveredbg.IsAuthRequiredText(p.Error)) {
+	if proto.IsAgySignInRefusal(p.Code) || ((p.Code == "" || p.Code == "internal") && undeliveredbg.IsAuthRequiredText(p.Error)) {
 		// Actionable launcher sign-in failure before anything ran (#33481): retain the owner's message once as
 		// failed (DeleteOnly=false) with zero automatic retries and a launcher-naming prompt to sign in and Retry.
 		k.State, k.NextAt, k.TriedAt = proto.UndeliveredFailed, time.Time{}, time.Time{}
 		k.WaitIdle, k.WaitBackground, k.WaitCompaction, k.WaitAvailable, k.WaitBehind = false, false, false, false, false
 		k.Blocker, k.BackgroundTasks, k.BackgroundTasksCount = "", nil, 0
-		k.Error = undeliveredbg.AuthRequiredReason(lang, undeliveredbg.SafeLauncher(p.Launcher, paramString(params, "launcher")))
+		k.Error = undeliveredbg.AuthRequiredReason(lang, proto.SignInLauncher(p.Launcher, paramString(params, "launcher")))
 	}
 	if b.revoked[k.CredentialID] {
 		k.failSignedOut()

@@ -501,6 +501,27 @@ func CallStatusBody(w http.ResponseWriter, status int, err error) map[string]any
 	if errors.As(err, &re) && re.Code != "" {
 		code = re.Code
 	}
+	// Older nodes can include provider diagnostics in both the message and data.
+	// Keep the original wire code and delivery evidence, but forward only safe sign-in fields.
+	if re != nil && proto.IsAgySignInRefusal(code) {
+		var data struct {
+			Launcher  string `json:"launcher"`
+			Delivered string `json:"delivered"`
+		}
+		_ = json.Unmarshal(re.Data, &data)
+		body := map[string]any{"code": code, "retryable": false, "delivered": "none"}
+		if data.Delivered == "unknown" || data.Delivered == "yes" {
+			body["delivered"] = data.Delivered
+		}
+		if launcher := proto.SignInLauncher(data.Launcher); launcher != "" {
+			body["launcher"] = launcher
+		}
+		if machine := machineOfWriter(w); machine != "" {
+			body["machine_name"] = machine
+		}
+		body["error"] = Sentence(i18n.OfWriter(w), proto.CodeAgyNotLoggedIn, body)
+		return body
+	}
 	body := Body(status, code, err)
 	// delivered stays what the node said (sendsafe.go): the iOS app treats "unknown" as "maybe typed" and stops
 	// retrying by itself, so a bare timeout must not claim it. Newer clients read code (timeout, node_unreachable).

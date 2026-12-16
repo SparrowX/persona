@@ -19,7 +19,7 @@ func KeepableConflictCode(status int, code string) bool {
 	}
 	return code == assistantwire.CodeConversationBusy ||
 		code == assistantwire.CodeConversationCompacting ||
-		code == proto.CodeAgyNotLoggedIn
+		proto.IsAgySignInRefusal(code)
 }
 
 // KeepLauncher extracts the launcher name from a refused send's JSON error body, falling back to the kept message's

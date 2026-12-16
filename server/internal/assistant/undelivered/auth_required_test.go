@@ -55,6 +55,14 @@ func TestAuthRequiredKeptAsFailedZeroAutoRetriesAndSafeOwnerRetry(t *testing.T) 
 			wantWord: "agy",
 		},
 		{
+			name:     "legacy first send without recognizable auth text",
+			keepCode: "auth_required",
+			keepErr:  "provider detail private-value",
+			launcher: "/private/private-value",
+			lang:     i18n.En,
+			wantWord: "Antigravity",
+		},
+		{
 			name:     "rolling upgrade older hub 502 internal Authentication required",
 			keepCode: "internal",
 			keepErr:  "Authentication required",
@@ -77,8 +85,8 @@ func TestAuthRequiredKeptAsFailedZeroAutoRetriesAndSafeOwnerRetry(t *testing.T) 
 				tries++
 				if refuse {
 					return nil, &rpc.Error{
-						Code:    proto.CodeAgyNotLoggedIn,
-						Message: "Authentication required",
+						Code:    tc.keepCode,
+						Message: tc.keepErr,
 						Data:    json.RawMessage(`{"delivered":"none","retryable":false,"launcher":"agy@work"}`),
 					}
 				}
@@ -101,7 +109,11 @@ func TestAuthRequiredKeptAsFailedZeroAutoRetriesAndSafeOwnerRetry(t *testing.T) 
 			if shown.State != proto.UndeliveredFailed || shown.DeleteOnly || shown.NextAt != nil {
 				t.Fatalf("initial shown = %+v, want state=failed delete_only=false next_at=nil", shown)
 			}
-			if !strings.Contains(shown.Error, tc.wantWord) {
+			initial, _ := c.Views(t.Context())
+			if q := initial["conv1"]; len(q) != 1 || !q[0].TriedAt.IsZero() || !q[0].NextAt.IsZero() || q[0].Shown().Text != "keep my message" {
+				t.Fatalf("expected one retained message with no retry pending, got %+v", q)
+			}
+			if !strings.Contains(shown.Error, tc.wantWord) || strings.Contains(shown.Error, "private-value") {
 				t.Fatalf("error copy = %q, want launcher/name %q", shown.Error, tc.wantWord)
 			}
 			if shown.Error == i18n.T(tc.lang, "assistant-undelivered.not_started") {
@@ -150,7 +162,7 @@ func TestAuthRequiredKeptAsFailedZeroAutoRetriesAndSafeOwnerRetry(t *testing.T) 
 				t.Fatalf("tries after still-signed-out Retry = %d, want 1", afterFailedRetry)
 			}
 			views, _ := c.Views(context.Background())
-			if q := views["conv1"]; len(q) != 1 || q[0].State != proto.UndeliveredFailed || q[0].SignedOut || !strings.Contains(q[0].Error, "agy@work") {
+			if q := views["conv1"]; len(q) != 1 || q[0].State != proto.UndeliveredFailed || q[0].SignedOut || strings.Contains(q[0].Error, "private-value") || !strings.Contains(q[0].Error, "agy@work") {
 				t.Fatalf("row after failed owner retry = %+v, want failed retryable row naming agy@work", q)
 			}
 

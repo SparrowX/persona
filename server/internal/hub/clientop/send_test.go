@@ -14,6 +14,7 @@ func TestKeepableConflictAndLauncher(t *testing.T) {
 		assistantwire.CodeConversationBusy,
 		assistantwire.CodeConversationCompacting,
 		proto.CodeAgyNotLoggedIn,
+		"auth_required", // Older Antigravity nodes still send this code.
 	} {
 		if !KeepableConflictCode(http.StatusConflict, code) {
 			t.Fatalf("KeepableConflictCode(409, %q) = false, want true", code)
