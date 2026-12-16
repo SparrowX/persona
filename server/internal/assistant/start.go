@@ -72,6 +72,11 @@ func (s *Service) claudeMD(ctx context.Context, here string, larkCLI bool) strin
 	return prompts.RenderAssistantClaudeMD(s.assistantPrompt(ctx, here, larkCLI, s.settings(ctx)))
 }
 
+func (s *Service) automaticCompactPolicy(ctx context.Context, language string) prompts.AutoCompact {
+	c := assistantsettings.ReadCompact(ctx, s.store())
+	return prompts.AutoCompact{CompactMode: c.Mode, CompactCustom: c.Custom, CompactSizeClause: prompts.CompactSizeClause(language, c.MaxBytes)}
+}
+
 func (s *Service) assistantPrompt(ctx context.Context, here string, larkCLI bool, settings Settings) prompts.AssistantClaudeMD {
 	hello := s.hello(ctx)
 	compact := assistantsettings.ReadCompact(ctx, s.store())
@@ -557,10 +562,14 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 			s.limitFallbackStartLauncher(ctx, machine, purpose, params)
 		}
 	}
-	// A guest's profile is its own: the main chat's setting is for the user's conversations only. So is the Inbox AI
-	// twin's: it acts on what strangers sent, and the user's own setup (allow rules, hooks, MCP servers) stays out of it
-	// in Persona's profile (#10859).
-	fromSetting := p.GuestTools == nil && purpose != models.PurposeAgent && s.models().WithNewConversationProfile(ctx, machine, params)
+	// Keep explicit profiles separate from the signed-in and settings defaults.
+	taskOrSupervisor := p.TaskExecution || p.Origin == OriginTask || ctx.Value(supervisionStartup{}) != nil
+	implicit := p.GuestTools == nil && purpose != models.PurposeAgent && p.ConfigDir == ""
+	if implicit && ctx.Value(signedInProfileKey{}) != nil {
+		params["config_dir"] = meetingProfile
+	} else {
+		implicit = implicit && s.models().WithNewConversationProfile(ctx, machine, params)
+	}
 	used, _ := params["launcher"].(string)
 	// Settle permission_mode after model resolution so Model Configuration's permission_mode applies before falling
 	// back to the assistant default / bypassPermissions, while preserving Inbox and guest safety boundaries.
@@ -587,12 +596,8 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 			params[assistantwire.DefaultPermissionModeParam] = mode
 		}
 	}
-	// A profile is Claude Code's: the node refuses a config_dir for any other agent before starting it (#6467). Judged
-	// here, by the launcher the start finally runs on, not the one asked for: the model configuration and a fallback
-	// can both change it. One hidden from the pickers still runs what it runs (withUnhidden, as finishMainChatModel
-	// reads it); one whose agent is not known here keeps the profile, which the node refuses for another agent before
-	// starting anything, and the start goes again without it: startSignedIn's, and the main chat's below (#6884).
-	if _, asked := params["config_dir"]; asked && used != "" && used != "claude" {
+	// Only implicit profiles can be omitted for a known non-Claude launcher.
+	if (implicit || taskOrSupervisor) && params["config_dir"] != nil && used != "" && used != "claude" {
 		if agent := s.models().LauncherAgent(models.WithUnhidden(ctx, used), machine, used); agent != "" && agent != "claude" {
 			delete(params, "config_dir")
 		}
@@ -622,14 +627,23 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 	if ctx.Value(appStartTimingKey{}) != nil {
 		s.interactiveTurnTiming("prepare_start", used, preparing, nil)
 	}
+	if err := startops.BindTarget(ctx, p.StartOpID, wireids.MachineID(machine)); err != nil {
+		return proto.Session{}, false, err
+	}
 	runtimeStart := time.Now()
 	ctx, toneStart := s.tonecards().Starting(ctx, p.NewSessionID) // its first message's tone card, for the id it gets
-	err = s.call(ctx, machine, DeviceAssistantSend, params, &res)
-	if fromSetting && (nodeOutdated(err) || profileRefused(err)) {
-		// A node too old to be told a profile starts it where it always has; a launcher running another agent than
-		// Claude Code, which alone has profiles, starts without one.
-		delete(params, "config_dir")
-		err = s.call(ctx, machine, DeviceAssistantSend, params, &res)
+	send := func() error { return s.call(ctx, machine, DeviceAssistantSend, params, &res) }
+	if taskOrSupervisor {
+		err = send()
+		if implicit && (nodeOutdated(err) || profileRefused(err)) {
+			delete(params, "config_dir")
+			err = send()
+		}
+	} else {
+		err = startops.Dispatch(ctx, params, implicit, send)
+		if err == nil && res.SessionID == "" {
+			err = io.ErrUnexpectedEOF
+		}
 	}
 	s.tonecards().Started(toneStart, res.SessionID) // "" when it failed
 	if ctx.Value(appStartTimingKey{}) != nil {
@@ -1409,13 +1423,12 @@ func (s *Service) launchAppConversation(ctx context.Context, app appConversation
 	return appConversationStarted{Session: sess, LauncherNote: *note}, nil
 }
 
-func (s *Service) reconcileAppConversationStart(ctx context.Context, lang i18n.Lang, app appConversationStart, opID proto.StartOpID) (startops.Outcome, bool) {
-	var reconciled *proto.Session
-	return startops.ReconcileNodeStart(ctx, lang, cmp.Or(app.Start.MachineID, s.settings(ctx).MachineID), opID,
+func (s *Service) reconcileAppConversationStart(ctx context.Context, lang i18n.Lang, app appConversationStart, opID proto.StartOpID, target wireids.MachineID) (startops.Outcome, bool) {
+	return startops.ReconcileNodeStart(ctx, lang, target.String(), opID,
 		app.Start.Space, firstNonEmpty(app.Start.Origin, OriginUser), app.Start.OriginRef, app.OpenedBy,
 		func(cctx context.Context, m string, params proto.StartStatusParams, out *proto.StartStatus) error {
 			return startops.UntilConnected(cctx, func() error { return s.call(cctx, m, proto.MethodStartStatus, params, out) })
-		}, s.session, func(cctx context.Context, sess proto.Session) {
+		}, validSessionID, s.session, func(cctx context.Context, sess proto.Session) proto.Session {
 			s.originSet(cctx, sess.MachineID, sess.SessionID, sess.Origin, sess.OriginRef, sess.OpenedBy)
 			s.noteConversationSpaces(cctx, []db.ConversationSpace{{MachineID: sess.MachineID, SessionID: sess.SessionID, Space: app.Start.Space}})
 			s.setConversationOriginDevice(sess.SessionID, string(app.Device))
@@ -1441,11 +1454,8 @@ func (s *Service) reconcileAppConversationStart(ctx context.Context, lang i18n.L
 			} else if app.ReportTasks {
 				s.markReporter(cctx, sess.MachineID, sess.SessionID)
 			}
-			reconciled = &sess
+			return sess
 		}, func(sess proto.Session) any {
-			if reconciled != nil {
-				sess = *reconciled
-			}
 			return appConversationStarted{Session: sess}
 		})
 }
@@ -1534,18 +1544,18 @@ func (s *Service) startRoutes() {
 				return
 			}
 		}
-		s.main.startOps.ServeStart(ctx, startops.StoreOf(s.store()), w, r, p, 110*time.Second, func(execCtx context.Context, lang i18n.Lang, opID proto.StartOpID) startops.Outcome {
+		store := startops.StoreOf(s.store())
+		s.main.startOps.ServeStart(ctx, store, w, r, p, 110*time.Second, func(execCtx context.Context, lang i18n.Lang, opID proto.StartOpID) startops.Outcome {
 			launch := p
 			launch.Start.StartOpID = opID
+			execCtx, attempt := startops.Track(execCtx, store)
 			result, err := s.launchAppConversation(execCtx, launch)
-			var refused *models.PickError
-			refusedStatus := 0
-			if errors.As(err, &refused) {
-				refusedStatus, err = refused.Status, refused.Err
+			if refused, ok := errors.AsType[*models.PickError](err); ok {
+				return attempt.EncodeResult(lang, nil, refused.Status, refused.Err)
 			}
-			return startops.EncodeResult(lang, result, refusedStatus, err, err != nil && (startResultUnknown(err) || nodeMayHaveTaken(err) || relayInDoubt(err)))
-		}, func(rctx context.Context, lang i18n.Lang, opID proto.StartOpID) (startops.Outcome, bool) {
-			return s.reconcileAppConversationStart(rctx, lang, p, opID)
+			return attempt.EncodeResult(lang, result, 0, err)
+		}, func(rctx context.Context, lang i18n.Lang, opID proto.StartOpID, target wireids.MachineID) (startops.Outcome, bool) {
+			return s.reconcileAppConversationStart(rctx, lang, p, opID, target)
 		})
 	})
 	s.handle("POST /api/v1/assistant/conversations/{id}/compact", func(w http.ResponseWriter, r *http.Request) {
@@ -1695,12 +1705,12 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 			s.humanSent.noteShareTurn(p.SessionID, id, sharedelegation.NewTurnToken(p.ShareTurnToken, p.Caller.Issuer, p.Caller.OwnerSubject))
 		}
 		if said {
-			s.rememberReplyInput(ctx, p.MachineID, p.SessionID, id, received)
+			s.missingReply().RememberInput(ctx, p.MachineID, p.SessionID, id, received)
 		}
 	case err == nil:
 		s.humanSent.noteForReply(p.SessionID, id, sent)
 		if said {
-			s.rememberReplyInput(ctx, p.MachineID, p.SessionID, id, received)
+			s.missingReply().RememberInput(ctx, p.MachineID, p.SessionID, id, received)
 		}
 	}
 	if err == nil && approvalTarget != "" && owner && p.Human && !p.ReplyInput && own && !marked {
@@ -1717,6 +1727,8 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 	if err == nil && said {
 		if owner && (p.Human || p.ReplyInput) && !marked && id != "" {
 			sharedelegation.RecordAssistantOwnerText(ctx, s.store(), p.MachineID, p.SessionID, id, text)
+			finalText, _ := params["text"].(string)
+			s.turnResumeComponent().RecordOwner(ctx, p.MachineID, p.SessionID, id, finalText, params)
 		}
 		s.clearDeliveryFollowupTurn(p.SessionID)
 		s.setConversationOriginDevice(p.SessionID, string(p.OriginDeviceID))

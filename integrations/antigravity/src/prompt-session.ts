@@ -165,6 +165,7 @@ export class PromptSession {
       if (entry && deadline && performance.now() >= deadline) {
         options.expired(entry);
         deadline = 0;
+        continue;
       }
       await new Promise<void>(resolve => {
         const timer = deadline ? setTimeout(() => this.wake(), Math.max(0, deadline - performance.now())) : undefined;
@@ -308,7 +309,8 @@ export function comparablePromptText(text: unknown) {
 function emptyPrompt(turn: RetryTurn, result: PromptResult | undefined, steps: readonly TurnStep[]) {
   return !isCompactCommand(turn.userText) && result?.stopReason === "end_turn" &&
     turn.liveSteps[0]?.type === "USER_INPUT" && !promptWork(turn, steps) && !steps.some(step =>
-      step.type === "ERROR_MESSAGE" || ["ERROR", "CANCELLED", "CANCELED"].includes(step.status ?? ""));
+      step.type === "ERROR_MESSAGE" ||
+      ["ERROR", "CANCELLED", "CANCELED"].includes((step.status ?? "").replace(/^CORTEX_STEP_STATUS_/, "")));
 }
 
 export function createPromptRetries(options: {

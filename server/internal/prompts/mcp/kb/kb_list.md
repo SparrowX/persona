@@ -1,4 +1,4 @@
-List knowledge-base entities of one kind ranked by importance (P0 first), relevance to the user, recency: projects (short = a feature / launch, long = a team mission), chats, people, docs, meetings, events, recordings (the user's phone / watch recordings; newest first, saying which have meeting minutes, which are all-day recordings with a day recap and its state, and which transcripts have expired), topics (knowledge points curated by subject out of the timelines and chats: concepts, decisions with their reasons, practices, pitfalls, facts, open questions; the biggest first). Transcripts stay for recording_text_days, minutes and recaps for minutes_days (both forever by default). Meetings, events and recordings show when they started, in the user's time zone. Optional tag filter.{{template "shared/mcp_language" .}}
+Browse by importance, relevance and recency. Topics by size, recordings newest first. Local times. Use kb_get or include_provenance for project sources and freshness. Retention recording_text_days/minutes_days (forever by default).{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -11,6 +11,22 @@ List knowledge-base entities of one kind ranked by importance (P0 first), releva
     },
     "tag": {
       "type": "string"
+    },
+    "include_provenance": {
+      "type": "boolean",
+      "default": false
+    },
+    "include_untitled": {
+      "type": "boolean",
+      "description": "Include untitled items. Default false."
+    },
+    "body_state": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(complete|pending_sync|truncated|denied_permission|restricted_l4|unsupported_type|no_minutes|not_found|too_large)?$"
+      },
+      "description": "Docs, meetings or events. Empty string matches unspecified."
     },
     "limit": {
       "type": "integer",

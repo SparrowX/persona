@@ -25,7 +25,7 @@ func commandGateUsageNode(t *testing.T) (*Node, *fakeHub, string) {
 	fh := withFakeHub(t, n)
 	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: proto.Bool(false)} }
 	cwd := filepath.Join(n.dir, "assistant")
-	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})}
+	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})})
 	n.noteModes(testThread, proto.ModeBypass, "")
 	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{
 		{
@@ -130,8 +130,7 @@ func TestCommandGateUsageRequiresManagedWrapper(t *testing.T) {
 func TestCommandGateUsageWrapper(t *testing.T) {
 	n, _, cwd := commandGateUsageNode(t)
 	wrapper := filepath.Join(n.assistantBin(cwd), "ats")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	for _, flag := range []string{"--help", "-h", "help", "--version"} {
 		out, err := exec.CommandContext(ctx, wrapper, flag).CombinedOutput()
 		var exit *exec.ExitError
@@ -139,6 +138,7 @@ func TestCommandGateUsageWrapper(t *testing.T) {
 			t.Fatalf("%s output=%q err=%v, want usage and exit 2 without running the skill", flag, out, err)
 		}
 	}
+	t.Setenv("PERSONA_ASSISTANT_BIN", filepath.Dir(wrapper))
 	out, err := exec.CommandContext(ctx, wrapper, "POST", "/tasks", "--help").CombinedOutput()
 	if err != nil || string(out) != "script argument: <POST>\nscript argument: </tasks>\nscript argument: <--help>\n" {
 		t.Fatalf("output=%q err=%v, want the script to receive all three argument words", out, err)
@@ -194,7 +194,7 @@ func TestCommandGateUsageRuntimeTool(t *testing.T) {
 
 func TestCommandGateUsageRuntimeBash(t *testing.T) {
 	n, fh, cwd := commandGateUsageNode(t)
-	delete(n.procs, testThread)
+	n.processes.Forget(testThread, "", n.processes.Session(testThread))
 	n.state.put(testThread, sessionState{Cwd: cwd})
 	ix := proto.Interaction{
 		SessionID: testThread, ToolName: "Bash", ExpiresAt: time.Now().Add(time.Minute),

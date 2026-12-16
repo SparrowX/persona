@@ -3144,7 +3144,9 @@ func (s *Component) TellWaitingSkipRun(ctx context.Context, t Task, m assistantw
 		return
 	}
 	key := ""
+	var sess proto.Session
 	if c, ok := s.host.Session(ctx, m.ID, t.RunSessionID); ok && (c.State == proto.StateNeedsYou || c.PendingInteractions > 0) {
+		sess = c
 		key = s.host.WaitKey(m.ID, t.RunSessionID, c)
 	}
 	s.sched.Mu.Lock()
@@ -3167,14 +3169,16 @@ func (s *Component) TellWaitingSkipRun(ctx context.Context, t Task, m assistantw
 	l := s.host.Lang(ctx)
 	name := t.LabelIn(l)
 	// the lock screen does not name a task whose name says something sensitive (sceneuse, scene 4)
-	if s.host.ExitRedact(ctx, name, t.RunSessionID, t.Space) {
+	redacted := s.host.ExitRedact(ctx, name, t.RunSessionID, t.Space)
+	if redacted {
 		name, _ = s.host.RedactedNotice(ctx, l, t.Space)
 	}
+	link := waitingSkipLink(m.ID, t.RunSessionID, sess, t.ContinuesSource())
 	skipTitle := i18n.T(l, "assistant-schedule.waiting_skipped", i18n.Args{"name": name})
-	skipBody := i18n.T(l, "assistant-schedule.waiting_skipped_body")
+	skipBody := waitingSkipBody(ctx, s.host, l, t, key, link, redacted)
 	notifID := waitingSkipNotifID(runID)
 	_ = s.pushRoutine(ctx, cardScheduleSkipped, assistantwire.Notification{ID: notifID, Subtitle: m.Name, DeviceID: m.ID, SessionID: t.RunSessionID,
-		Title: skipTitle, Body: skipBody}, t.ID, name, runID, assistantwire.NotificationRunStatusSkipped, t.Space, true) // the task's own space: "" is the main one
+		Title: skipTitle, Body: skipBody, Link: link}, t.ID, name, runID, assistantwire.NotificationRunStatusSkipped, t.Space, true) // the task's own space: "" is the main one
 }
 
 // waitingSkipNotifID derives the deterministic notification id for one skipped run. Run ids are unique per recorded
@@ -3499,6 +3503,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 			c.logWatchSettlement(run, t.StateRunKey, watchSettlement{exitReason: "turn_ended", promptStatus: promptStatusNotRead})
 		}
 		if baseCtx.Err() != nil {
+			cancelVerify()
 			c.EndRound(m.ID, run.SessionID, t.ID, run)
 			return // leave a durable watch for the next manager
 		}
@@ -3513,6 +3518,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 		if run.Phase != "" && (settlement.exitReason != "" && settlement.exitReason != "turn_ended" ||
 			!verifiedQuiet && (!hasSession || !c.runSucceeded(ctx, run, failedSession, t.StateRunKey))) {
 			unconfirmed()
+			cancelVerify()
 			return
 		}
 		c.UpdateRun(run, RunOK, "")
@@ -3539,6 +3545,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 		}
 		finishWatch()
 		c.EndRound(m.ID, run.SessionID, t.ID, run)
+		cancelVerify()
 		return
 	}
 	// Its turn failed: end the live round before any retry delay, so a later turn is not taken for this round.

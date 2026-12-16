@@ -506,10 +506,12 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		tools, full := out["tools"].([]proto.Tool)
 		guest := p.Guest || s.isGuest(ctx, machine, session)
 		folding := s.ToolFoldingOn(ctx)
-		compact := p.WithSOTASurface && p.Assistant && !guest && s.sotaToolSurfaceOn(ctx)
+		// A side chat lists its source's tools, so it is folded as its source too (#33555).
+		listCtx, listed, side := s.toolListingSource(ctx, machine, session, p.Assistant && !guest)
+		compact := p.WithSOTASurface && p.Assistant && !guest && !side && s.sotaToolSurfaceOn(ctx)
 		var scene toolfold.Scene
 		if compact || folding && full {
-			scene = s.toolFoldingScene(ctx, machine, session, p.Assistant, guest, tools)
+			scene = s.toolFoldingScene(listCtx, machine, listed, p.Assistant, guest, tools)
 		}
 		if compact && scene.SupportsSOTASurface() && p.WithSOTASurfaceScene {
 			s.fleet.telemetry.ApplySOTASurface(ctx, scene, out, visibility, session, s.toolLanguage(ctx), p.SOTAClient, s.capabilitySensitivity())
@@ -519,16 +521,23 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			// Legacy path defers only an assistant non-guest; with tool_folding on toolfold decides per Scene (Agents too).
 			deferring := p.Assistant && !guest
 			if folding {
-				marked, folded := s.withToolFolding(ctx, session, scene, tools, deferring)
+				marked, folded := s.withToolFolding(listCtx, listed, scene, tools, deferring)
 				out["tools"] = marked
 				if folded {
 					out["folding"] = true
 				}
 			} else {
-				out["tools"] = s.withToolLoading(ctx, session, tools, deferring)
+				out["tools"] = s.withToolLoading(listCtx, listed, tools, deferring)
 			}
 		}
 		return out, true, nil
+	case assistantwire.NodeInTurn:
+		var q assistantwire.InTurnQuery
+		if err := json.Unmarshal(params, &q); err != nil {
+			return nil, true, err
+		}
+		out, err := s.pullInTurn(ctx, machine, q)
+		return out, true, err
 	case "mcp.call":
 		p, err := mcpdedup.DecodeRequest(params)
 		if err != nil {
@@ -590,7 +599,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 				return s.guests.dm.Dispatch(ctx, key, p.SessionID(), p.Name(), p.Args(), p.Origin(),
 					func(ctx context.Context, session, name string, args json.RawMessage, origin string) proto.ToolResult {
 						res := s.mcpCallWithOrigin(ctx, machine, session, name, args, true, origin)
-						return s.a2aAttachInTurn(ctx, session, res)
+						return s.a2aAttachInTurn(ctx, session, res, machine)
 					})
 			}
 			if key, group, err := s.groupGuestOf(ctx, machine, p.SessionID()); err == nil && group {
@@ -621,7 +630,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			session := s.guestEffectiveSession(ctx, machine, p.SessionID())
 			res := s.mcpCallWithOrigin(ctx, machine, session, p.Name(), p.Args(), p.Assistant(), p.Origin())
 			if p.Assistant() {
-				res = s.a2aAttachInTurn(ctx, session, res)
+				res = s.a2aAttachInTurn(ctx, session, res, machine)
 			}
 			return res
 		})

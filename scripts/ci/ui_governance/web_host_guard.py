@@ -31,9 +31,11 @@ from ui_governance.lexical import source_without_comments
 PARSER = Path(__file__).with_name("web_ast.mjs")
 LOCK = "web/package-lock.json"
 SIDEBAR = "web/src/views/sidebar-placements.ts"
+CHROME = "web/src/views/chat/conversation-chrome-placements.ts"
 TYPESCRIPT = PARSER.resolve().parents[3] / "web/node_modules/typescript/lib/typescript.js"
 EXTENSIONS = (".tsx", ".ts", ".jsx", ".js")
 MAX_DEPTH = 6
+CHAT_PREVIEW = "web/src/views/settings-v2/layout-workbench/preview/scenes/ChatScene.tsx"
 
 
 @dataclass(frozen=True)
@@ -137,8 +139,8 @@ def parser(compiler=TYPESCRIPT, version="", config=None):
     """One trusted TypeScript process for both trees; never execute code from either tree."""
     if config is None:
         catalog = slots.local()
-        config = {**catalog.web, "rowHosts": catalog.row_hosts}
-    config = {**config, "sidebarPlacements": SIDEBAR}
+        config = {**catalog.web, "rowHosts": catalog.row_hosts, "bannerHosts": catalog.banner_hosts}
+    config = {**config, "sidebarPlacements": SIDEBAR, "chromePlacements": CHROME}
     with subprocess.Popen(["node", str(PARSER), str(compiler), version], cwd=PARSER.parent,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8") as process:
@@ -198,11 +200,11 @@ def relevant(before, changed, config):
     host = config["container"]["path"]
     for files in (before, changed):
         for path, data in files.items():
-            if not data or not caller_path(path) or b"ChatView" not in data:
+            if not data or not caller_path(path):
                 continue
             source = source_without_comments(data.decode("utf-8"))
             if re.search(r"\b(?:headerActions|panel|actions)\s*=", source):
-                imports = re.findall(r'''["'](\.[^"'\n]*ChatView(?:\.[jt]sx?)?)["']''', source)
+                imports = re.findall(r'''["'](\.[^"'\n]*)["']''', source)
                 if any(host in candidates(path, specifier) for specifier in imports):
                     return True
     return False
@@ -267,7 +269,7 @@ def snapshot(read, parse, touched=(), config=None, optional=False, *, locate=can
             row = mount.get("surface")
             primitive = mount.get("primitive")
             component = not row and name[0].isupper() and not primitive
-            boundaries = ("Dialog", "Modal", "Form") if mount.get("bucket") == "panel launcher" else ("Dialog", "Modal", "Form", "Page")
+            boundaries = ("Dialog", "Modal", "Form")
             child = None
             if component and not name.endswith(boundaries) and len(seen) < MAX_DEPTH:
                 child = resolve(path, module, mount["local"])
@@ -324,12 +326,14 @@ def snapshot(read, parse, touched=(), config=None, optional=False, *, locate=can
                 visit(*renderer, components[name], owner=name)
     for path in sorted(callers | {host}):
         text = modules[path]
-        if not text or (path != host and "ChatView" not in text):
+        # Resolve each supplied JSX binding in its own tree. Neither the filename
+        # nor the local import alias has to survive a host move.
+        if not text:
             continue
         module = parse(path, text)
         for supplied in module["supplied"]:
             binding = module["imports"].get(supplied["local"])
-            if path == host or (binding and host in locate(path, binding[0])):
+            if (path == host and not binding) or (binding and host in locate(path, binding[0])):
                 visit(path, module, supplied["mounts"], caller=path, via=(host,))
     return entries
 
@@ -360,8 +364,23 @@ def row_placements(read, parse):
     return {name: entry for name, entry in parse(SIDEBAR, sources[SIDEBAR])["registered"].items() if entry in live}
 
 
+def banner_placements(read, parse):
+    """A banner needs a Web registration, a hidden default and a projected switch."""
+    sources = read([CHROME, parity.WEB])
+    if CHROME not in sources or parity.WEB not in sources:
+        return {}
+    region = "core/conversation.chrome"
+    live = set(parity.web_registry(source_without_comments(sources[parity.WEB]), {region}))
+    text = source_without_comments(sources[CHROME])
+    for size in ("regular", "compact"):
+        live.intersection_update((area, entry) for area, entry, default in parity.web_runtime({CHROME: text}, size)
+                                 if default.default_visibility == "hidden")
+    return {switch: (entry["id"], entry["symbol"]) for switch, entry in parse(CHROME, sources[CHROME])["registered"].items()
+            if (region, entry["id"]) in live}
+
+
 def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
-                 locate=candidates, prior_locate=candidates, row_ids=None):
+                 locate=candidates, prior_locate=candidates, row_ids=None, banner_ids=None):
     """Unregistered siblings still count when one slot in the file is registered."""
     def binding(path, module, local, resolve):
         if local not in module["imports"]:
@@ -386,22 +405,51 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                 specifier, _ = module["imports"][local]
                 paths = locate(path, specifier)
                 child = next((p for p in paths if p in summaries), None)
-                if child and child != path:
+                if child and child != path and not owners.internal(child):
                     mounts.setdefault(child, []).append((path, item))
 
     extracted = {child: refs[0] for child, refs in mounts.items()
                  if len(refs) == 1 and summaries[child]["entries"]}
+    frames = {child: ref for child, ref in extracted.items()
+              if child in catalog.banner_hosts and ref[1].get("banner")}
     for path, module in summaries.items():
         existing = Counter()
+        previews = set()
         if previous and path in previous:
             prior = parse(path, previous[path])
             existing.update((item["local"], binding(path, prior, item["local"], prior_locate), item["condition"])
                             for item in prior["entries"] if item["kind"] == "mount")
+            if path == CHAT_PREVIEW and read:
+                regions = {item["preview"][0] for item in module["entries"] if item.get("preview")}
+                registry = read([parity.WEB]).get(parity.WEB) if regions else None
+                if registry:
+                    previews = set(parity.web_registry(source_without_comments(registry), regions))
+                    previews.difference_update(tuple(e["preview"]) for e in prior["entries"] if e.get("preview"))
         filters.update((path, value) for value in module["filters"])
         for item in module["entries"]:
             kind, local, target = item["kind"], item["local"], item["target"]
             if discovery.atomic(target or kind):
                 continue
+            if (banner := item.get("banner")) and not any(ref is item for _, ref in frames.values()):
+                # Keep looking for ordinary controls below. Passive banners also count, even
+                # when the component has no local import or actionable children.
+                owner, mount = frames[path] if path in frames and previous is not None and path not in previous else (path, {})
+                surface = catalog.location(owner, mount.get("banner", banner))
+                imported = item.get("bannerImport")
+                identity, registered = local, False
+                for gate in item["bannerGates"]:
+                    if not banner_ids or gate not in banner_ids:
+                        continue
+                    wire, symbol = banner_ids[gate]
+                    if (item["id"] == "data-ui-placement=" + wire or
+                            imported and imported[1] == symbol and CHROME in locate(path, imported[0])):
+                        identity, registered = wire, True
+                        break
+                condition = item["condition"]
+                if path in frames:
+                    condition = " && ".join(filter(None, [frames[path][1]["condition"], condition]))
+                entries.append(Entry(surface, f"banner {identity}", bool(condition), path, item["line"],
+                                     registered=registered, target=local if registered else "", condition=condition))
             if mark := item.get("mark"):
                 placement = mark["placement"]
                 imported = module["imports"].get(placement)
@@ -413,6 +461,9 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                 surface = catalog.location(path, mark["owner"])
                 condition = item["condition"]
                 label = f"row mark {wire or placement or local}"
+                # Removing a text span's ID leaves plain text and no new mount to compare.
+                if local == "span":
+                    filters[path, f"{label} in {mark['owner']}"] = 1
                 entries.append(Entry(surface, label, bool(condition), path,
                                      item["line"], registered=bool(wire), condition=condition))
                 continue
@@ -422,7 +473,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                 if any(p in extracted and extracted[p][1] is item for p in paths):
                     continue
                 if kind == "mount":
-                    if any(owners.internal(p) for p in paths):
+                    if any(p in owners.pages or owners.internal(p) for p in paths):
                         kind = "external " + local
                     elif any(p in catalog.roles for p in paths):
                         kind = "slot " + local
@@ -449,6 +500,10 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                 if not any(e["owner"] == local and e["kind"] != "mount" for e in module["entries"]):
                     continue
                 kind = "control " + local
+            registered = kind == "opt-in preference"
+            if path == CHAT_PREVIEW and item.get("preview"):
+                kind = "preview choice"
+                registered = tuple(item["preview"]) in previews
             owner, mount = extracted.get(path, (path, {}))
             condition = " && ".join(filter(None, [mount.get("condition"), item["condition"]]))
             position = item["position"] or mount.get("position")
@@ -456,7 +511,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             surface = (catalog.location(path, item["owner"]) or catalog.location(owner, mount.get("owner"))
                        or "Core UI in " + owner)
             entries.append(Entry(surface, label, bool(condition), path, item["line"],
-                                 registered=kind == "opt-in preference", condition=condition, via=(owner,)))
+                                 registered=registered, condition=condition, via=(owner,)))
     return entries, filters
 
 
@@ -513,7 +568,7 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
 
     prior_locate, locate = resolver(False), resolver(True)
     if catalog:
-        config = {**config, "rowHosts": catalog.row_hosts}
+        config = {**config, "rowHosts": catalog.row_hosts, "bannerHosts": catalog.banner_hosts}
     with locked_parser(change, config) as parse:
         failures = []
         if exact:
@@ -532,10 +587,13 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
 
             prior = read(discover)
             rows = catalog.row_hosts.keys() & set(discover)
+            banners = catalog.banner_hosts.keys() & set(discover)
             old, filters = page_entries(prior, parse, owners, catalog, locate=prior_locate,
+                                        banner_ids=banner_placements(read, parse) if banners else None,
                                         row_ids=row_placements(read, parse) if rows else None)
             new, kept = page_entries(merged(discover), parse, owners, catalog, merged, prior,
                                      locate=locate, prior_locate=prior_locate,
+                                     banner_ids=banner_placements(merged, parse) if banners else None,
                                      row_ids=row_placements(merged, parse) if rows else None)
             failures.extend(violations(old, new, moved))
             failures.extend(f"{path}: lost action visibility filter {value[:80]}" for path, value in filters - kept)

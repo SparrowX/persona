@@ -22,7 +22,7 @@ import (
 )
 
 // TestLarkCLIShimProcess is a subprocess entry using the production client, so
-// Python really resolves the generated PATH shim rather than a mock classifier.
+// the legacy shim can still be exercised independently of Assistant startup.
 func TestLarkCLIShimProcess(t *testing.T) {
 	if os.Getenv("PERSONA_TEST_LARK_SHIM") != "1" {
 		return
@@ -56,13 +56,13 @@ func runtimeCLIRig(t *testing.T, mode string, space, remote bool) (*Node, *fakeH
 	n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: real, Profile: "work"}}, n.policy.Snapshot().FetchedAt())
 	n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
 	n.larkRisks = map[string]string{"work\x00docs +update": "write", "work\x00docs list": "read", "work\x00docs get": "read", "work\x00docs search": "read", "work\x00im +messages-send": "write", "work\x00drive files delete": "high-risk-write", "work\x00docs dangerous": "high-risk-write", "work\x00custom unknown": ""}
-	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})}
+	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})})
 	n.noteModes(testThread, mode, "")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.bin = writeExecutable(t, filepath.Join(t.TempDir(), "persona-shim-test"), "#!/bin/sh\nexec "+shellQuote(exe)+" -test.run '^TestLarkCLIShimProcess$' -- \"$@\"\n")
+	writeExecutable(t, filepath.Join(cwd, "lark-cli"), "#!/bin/sh\nexec "+shellQuote(exe)+" -test.run '^TestLarkCLIShimProcess$' -- lark-cli-run -- \"$@\"\n")
 	gp := n.gates()
 	base, err := gp.openSession("lark-cli", testThread, space, remote)
 	if err != nil {
@@ -70,7 +70,6 @@ func runtimeCLIRig(t *testing.T, mode string, space, remote bool) (*Node, *fakeH
 	}
 	t.Cleanup(func() { gp.releaseSession(testThread) })
 	t.Cleanup(gp.close)
-	n.writeLarkCLIWrapper(cwd, n.policyConfig().CLI)
 	return n, hub, cwd, base, calls
 }
 
@@ -210,7 +209,7 @@ func TestLarkCLIRuntimePolicies(t *testing.T) {
 		{name: "list read", mode: proto.ModeDefault, args: []string{"docs", "list"}, run: true},
 		{name: "get read", mode: proto.ModeDefault, args: []string{"docs", "get"}, run: true},
 		{name: "search read", mode: proto.ModeDefault, args: []string{"docs", "search"}, run: true},
-		{name: "profile override", mode: proto.ModeBypass, args: []string{"--profile", "other", "docs", "get"}},
+		{name: "profile override", mode: proto.ModeBypass, args: []string{"--profile", "other", "docs", "get"}, run: true},
 		{name: "bot send", mode: proto.ModeBypass, args: []string{"im", "+messages-send", "--as", "bot"}, run: true},
 		// Last --as wins under pflag rules: --as bot --as user is an owner send and stays on the hard boundary.
 		{name: "last actor user", mode: proto.ModeBypass, args: []string{"im", "+messages-send", "--as", "bot", "--as", "user"}, cards: 1},
@@ -291,22 +290,24 @@ func TestLarkCLIRuntimeLeaseRevocation(t *testing.T) {
 }
 
 func TestLarkCLIRuntimePreparedEnvironment(t *testing.T) {
-	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	n, _, _, _, _ := runtimeCLIRig(t, proto.ModeBypass, false, false)
-	n.gates().releaseSession(testThread)
-	cwd := t.TempDir()
-	env, release := n.assistantLarkEnv(cwd, testThread)
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell")
+	}
+	dir, cwd := t.TempDir(), t.TempDir()
+	bin := writeExecutable(t, filepath.Join(dir, "lark-cli"), "#!/bin/sh\necho \"$LARKSUITE_CLI_PROFILE $*\"\n")
+	n := &Node{dir: t.TempDir(), bin: "personad"}
+	n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: bin, Profile: "work"}}, time.Now())
+	t.Setenv("PATH", t.TempDir())
+	env, release, _ := n.assistantRuntimeEnv(cwd, testThread)
 	defer release()
-	base := envValue(env, "PERSONA_LARK_CLI_GATE")
-	if base == "" || !n.larkCLIRuntimeSession(testThread) {
-		t.Fatal("prepared process has no argv-checking lease")
+	defer n.gates().close()
+	if _, ok := lookupEnv(env, "PERSONA_LARK_CLI_GATE"); ok || n.larkCLIRuntimeSession(testThread) {
+		t.Fatal("unexpected runtime CLI lease")
 	}
-	if err := runRuntimeScript(t, n.assistantBin(cwd), base, "import subprocess\nsubprocess.run(['lark-cli','api','GET','/documents/example'],check=True)\n"); err != nil {
-		t.Fatal(err)
-	}
-	release()
-	if n.larkCLIRuntimeSession(testThread) {
-		t.Fatal("process cleanup did not revoke CLI lease")
+	cmd := exec.Command("/bin/sh", "-ec", "lark-cli docs get; LARKSUITE_CLI_PROFILE=other lark-cli docs get; lark-cli --profile custom docs get")
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "work docs get\nother docs get\nwork --profile custom docs get\n" {
+		t.Fatalf("local CLI calls: %q, %v", out, err)
 	}
 }
 
@@ -315,7 +316,7 @@ func TestLarkCLIRuntimeCodexBypassWithoutCommandCallback(t *testing.T) {
 		t.Fatal("test must cover native Codex approvals disabled")
 	}
 	n, hub, cwd, base, calls := runtimeCLIRig(t, proto.ModeBypass, false, false)
-	n.procs[testThread].agent = "cx_test"
+	n.processes.Session(testThread).agent = "cx_test"
 	// Native Codex approvals are disabled, so the child shim itself is the gate. The reconciled owner-send
 	// red line still raises one phone card and, with the test hub refusing, the send never reaches the CLI.
 	err := runRuntimeScript(t, cwd, base, "import subprocess\nsubprocess.run(['lark-cli','im','+messages-send','--as','user','--text','hello'],check=True)\n")
@@ -335,22 +336,5 @@ func TestLarkCLIRuntimeKeepsIdentifiedStaticDeny(t *testing.T) {
 	decision, _, err := n.larkCheck(context.Background(), testThread, cwd, "lark-cli api GET /documents/example", proto.Interaction{SessionID: testThread, Cwd: cwd})
 	if err != nil || decision != "deny" || len(hub.interactions()) != 0 {
 		t.Fatalf("identified deny lost before deferral: %q %v", decision, err)
-	}
-}
-
-func TestLarkCLIRuntimeFailedWrapperKeepsStaticGate(t *testing.T) {
-	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	n, _, _, _, _ := runtimeCLIRig(t, proto.ModeBypass, false, false)
-	n.gates().releaseSession(testThread)
-	cwd := t.TempDir()
-	// A directory at the wrapper path makes its installation fail without relying
-	// on chmod (the test can run as root). No deferred-check lease may be issued.
-	if err := os.MkdirAll(filepath.Join(n.assistantBin(cwd), "lark-cli"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	env, release := n.assistantLarkEnv(cwd, testThread)
-	defer release()
-	if _, ok := lookupEnv(env, "PERSONA_LARK_CLI_GATE"); ok || n.larkCLIRuntimeSession(testThread) {
-		t.Fatal("failed wrapper disabled static CLI checks")
 	}
 }

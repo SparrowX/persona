@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 // The tools on the knowledge base, which is the assistant's own (kb_*, internal/assistant/knowledge): kb_search,
@@ -45,34 +46,39 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		if meetingtools.IsRoomScope(ctx) {
 			skipPath = meetingtools.SkipKBPath(e, skipPath)
 		}
-		var out string
-		switch {
-		case a.Kind == "":
-			out = e.SearchTieredText(a.Query, messages, limit, skipPath, c.profileSkip(ctx)...)
-		case knowledge.RPCKind(a.Kind):
-			out = e.SearchKindText(a.Query, a.Kind, messages, limit, skipPath, c.profileSkip(ctx)...)
-		default:
+		if a.Kind != "" && !knowledge.RPCKind(a.Kind) {
 			return "", fmt.Errorf("kind %q: one of projects, chats, people, docs, meetings, events, recordings, topics", a.Kind)
 		}
+		out, total, ids, truncated := e.SearchCoverageText(a.Query, a.Kind, messages, limit, skipPath, c.profileSkip(ctx)...)
 		if out == "" {
-			// A neutral, localized line: it can be relayed to the owner, so it never names the store's disk path.
 			l := c.host.Lang(ctx)
 			if strings.TrimSpace(a.Query) == "" {
-				return i18n.T(l, "assistant-kb_tools.search_empty_no_query"), nil
+				out = i18n.T(l, "assistant-kb_tools.search_empty_no_query")
+			} else {
+				out = i18n.T(l, "assistant-kb_tools.search_empty", i18n.Args{"query": a.Query})
 			}
-			return i18n.T(l, "assistant-kb_tools.search_empty", i18n.Args{"query": a.Query}), nil
 		}
+		header, err := json.Marshal(map[string]any{"total_candidates": total, "matched_bodyless": ids, "truncated_by_limit": truncated, "index_ready": kb.SearchIndexed && e.Store.SearchIndexReady(), "sync_warnings": c.warnings(ctx)})
+		if err != nil {
+			return "", fmt.Errorf("encode search coverage: %w", err)
+		}
+		out = string(header) + "\n" + out
 		return out, nil
 	case "kb_list":
 		var a struct {
-			Kind, Tag string
-			Limit     int
+			Kind, Tag         string
+			IncludeProvenance bool     `json:"include_provenance,omitempty"`
+			BodyState         []string `json:"body_state,omitempty"`
+			IncludeUntitled   bool     `json:"include_untitled,omitempty"`
+			Limit             int
 		}
-		_ = json.Unmarshal(args, &a)
+		if err := json.Unmarshal(args, &a); err != nil || !kbwire.ValidBodyFilter(a.BodyState) {
+			return "", fmt.Errorf("invalid kb_list parameters")
+		}
 		if a.Limit <= 0 {
 			a.Limit = 30
 		}
-		items := e.List(a.Kind, a.Tag)
+		items := e.ListForTool(a.Kind, a.Tag, a.IncludeUntitled, a.BodyState, a.IncludeProvenance)
 		if a.Kind == kb.KindDoc && c.host.OutwardReader(ctx) {
 			filtered := items[:0]
 			for _, it := range items {
@@ -85,8 +91,10 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		if meetingtools.IsRoomScope(ctx) {
 			items = meetingtools.FilterRoomKBItems(e, a.Kind, items)
 		}
+		var recordingInfo map[string]string
 		if a.Kind == kb.KindRecording {
-			items = c.recordingLines(ctx, e, items, a.Limit)
+			recordingInfo = make(map[string]string)
+			items = c.recordingLines(ctx, e, items, a.Limit, recordingInfo)
 		}
 		if len(items) > a.Limit {
 			items = items[:a.Limit]
@@ -105,15 +113,11 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		var b strings.Builder
 		lang := c.host.Lang(ctx)
 		for _, x := range items {
-			if (a.Kind == kb.KindTopic || a.Kind == kb.KindPerson) && x.Importance == "" && x.Relevance == 0 {
-				fmt.Fprintf(&b, "- %s · %s %s %s%s", x.ID, x.Name,
-					strings.Join(x.Tags, ","), x.Extra, prefix(" — ", x.OneLine))
-			} else {
-				fmt.Fprintf(&b, "- %s · %s %s %s %s%s", x.ID, x.Name, c.host.ListRank(x.Importance, x.Relevance),
-					strings.Join(x.Tags, ","), x.Extra, prefix(" — ", x.OneLine))
+			var rank string
+			if (a.Kind != kb.KindTopic && a.Kind != kb.KindPerson) || x.Importance != "" || x.Relevance != 0 {
+				rank = c.host.ListRank(x.Importance, x.Relevance)
 			}
-			knowledge.WriteProjectReview(&b, lang, x.ProjectMode, x.Freshness, x.Sources, true)
-			b.WriteByte('\n')
+			writeListRow(&b, lang, x, rank, recordingInfo[x.ID], a.IncludeProvenance)
 		}
 		return b.String(), nil
 	case "kb_get":
@@ -129,7 +133,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			Offset      int    `json:"offset"`
 		}
 		_ = json.Unmarshal(args, &a)
-		outward := c.host.OutwardReader(ctx)
+		outward := c.host.OutwardReader(ctx) || meetingtools.IsRoomScope(ctx)
 		allowEntity := meetingtools.KBEntityAllow(ctx, e, a.Kind, outward, knowledge.DocSensitive)
 		return knowledge.RenderKBGetTool(
 			e, a.Kind, a.ID, a.Section, a.From, a.To, a.RecentChars,
@@ -206,7 +210,11 @@ func (c *Component) recordingsAt(ctx context.Context, e *kb.Engine, kind, id str
 	}
 	var b strings.Builder
 	b.WriteString("\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n")
-	for _, x := range c.recordingLines(ctx, e, at, 10) {
+	format := knowledge.RecordingFormatter(e, c.host.OutwardReader(ctx) || meetingtools.IsRoomScope(ctx))
+	for _, x := range c.recordingLines(ctx, e, at, 10, nil) {
+		if d, err := e.Get(kb.KindRecording, x.ID, 0); err == nil {
+			x.Extra += " " + format(d)
+		}
 		fmt.Fprintf(&b, "- %s · %s %s\n", x.ID, x.Name, x.Extra)
 	}
 	return b.String()
@@ -214,7 +222,7 @@ func (c *Component) recordingsAt(ctx context.Context, e *kb.Engine, kind, id str
 
 // recordingLines is kb_list's first limit recordings newest first (what "the meeting just now" asks for), each saying
 // when it started, for how long, and whether it has minutes.
-func (c *Component) recordingLines(ctx context.Context, e *kb.Engine, items []kb.Entry, limit int) []kb.Entry {
+func (c *Component) recordingLines(ctx context.Context, e *kb.Engine, items []kb.Entry, limit int, info map[string]string) []kb.Entry {
 	loc := c.host.Location(ctx)
 	sort.SliceStable(items, func(i, j int) bool { return items[i].Updated.After(items[j].Updated) })
 	items = items[:min(limit, len(items))]
@@ -240,6 +248,9 @@ func (c *Component) recordingLines(ctx context.Context, e *kb.Engine, items []kb
 		}
 		if r.Trimmed() {
 			extra += " transcript-expired"
+		}
+		if info != nil {
+			info[x.ID] = knowledge.RecordingListInfo(e, r, x.Paused)
 		}
 		items[i].Extra = extra
 	}

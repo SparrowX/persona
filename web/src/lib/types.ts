@@ -569,6 +569,8 @@ export interface Session {
    *  worker, set once that has lasted ten minutes, omitted otherwise). The state is still Working: a hint, not a state. */
   background_stalled_since?: string;
   rev?: number;
+  /** Live clear boundary when the hub/session row carries it; used to fence stale cached history. */
+  clear_floor_seq?: number;
   suggestion?: string;
   /** The suggestion names a command, a path, a link, a secret-looking string or a risky action (#4644): it is filled
    *  in, never sent with one tap. An older hub never sends it. */
@@ -1558,6 +1560,13 @@ export interface FormerMain {
 /** The hub returns null until a choice is saved. Older hubs omit unsupported fields. */
 export type UILabChoice = boolean | null;
 
+/** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
+export interface GitHubAuthStatus {
+  state: "ready" | "missing" | "error";
+  reason?: string;
+  checked_at?: string;
+}
+
 export interface AssistantInfo extends TodoReadMetadata {
   /** Omitted by older hubs; zero is an authoritative empty list. */
   sidebar?: { unarchived_chat_count: number } | null;
@@ -1678,6 +1687,10 @@ export interface AssistantInfo extends TodoReadMetadata {
   rpg_role_icons?: UILabChoice;
   /** Additive receipts for Labs experiments. Older managers omit the field. */
   labs_seen?: string[];
+  /** Active code-delivery closeout rule; absent from older hubs and before the profile loads. */
+  delivery_gate?: string;
+  /** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
+  github_auth_status?: GitHubAuthStatus;
   conversations: Session[];
 }
 

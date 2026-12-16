@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // Methods is a connection's RPC table. Assemble it before serving. The zero value is empty.
@@ -25,11 +26,15 @@ type sessionHandler func(context.Context, Admission, json.RawMessage) (any, erro
 // Admission identifies the call that passed session middleware. Only the session
 // dispatcher supplies it. Its zero value matches no registered method.
 type Admission struct {
+	lease     sessionexec.Admission
 	method    methodName
 	sessionID string
 }
 
+func (a Admission) Check() error { return a.lease.Check() }
+
 // SessionID is the resolved target, including any alias or thread mapping.
+
 func (a Admission) SessionID() string { return a.sessionID }
 
 // Bind registers a handler that needs no session. The handler owns its dependencies.
@@ -157,7 +162,7 @@ var (
 	// sessionMethodPrefixes and sessionMethods are bound to a session: handleMethod runs the shared decode and the
 	// session middleware before consulting the protected table.
 	sessionMethodPrefixes = []string{"session.", "terminal."}
-	sessionMethods        = []methodName{"assistant.send", assistantwire.DeviceAssistantAnswerAgain, "assistant.permissions.reset", "codex.answer"}
+	sessionMethods        = []methodName{"assistant.send", assistantwire.DeviceAssistantAnswerAgain, assistantwire.DeviceAssistantResumeTurn, "assistant.permissions.reset", "codex.answer"}
 
 	// deliveryAliases are rewritten by handleMethod, before the table, to the session method each delivers (session.send,
 	// session.interrupt, codex.answer), with the context marked by who delivered it.

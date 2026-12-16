@@ -789,12 +789,28 @@ test('dual-digest fullContent rejects mismatched identity, source, status, and t
     assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
   }
   {
-    // 1c. Compact (no ID, truncated) + Full (same text, status: CANCELLED).
-    const fx = nativeQueue(t, text)
-    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'] }
-    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, status: 'CANCELLED' }) + '\n')
-    assert.equal(await fx.check([compact]), undefined)
-    assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    // 1c. Compact (no ID, truncated) + Full (same text, cancelled status in short or Cortex enum form).
+    {
+      const fx = nativeQueue(t, text)
+      const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'] }
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, status: 'CANCELLED' }) + '\n')
+      assert.equal(await fx.check([compact]), undefined)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    }
+    for (const status of ['CANCELLED', 'CANCELED', 'CORTEX_STEP_STATUS_CANCELLED', 'CORTEX_STEP_STATUS_CANCELED']) {
+      const fx = nativeQueue(t, text)
+      const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], status }
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, status }) + '\n')
+      assert.equal(await fx.check([compact]), undefined, status)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain', status)
+
+      // Full step with explicit client_msg_id and cancelled status must not pair with a compact record via compatibleFullRecord.
+      const fxFull = nativeQueue(t, text)
+      writeFileSync(join(fxFull.logs, 'transcript.jsonl'), JSON.stringify({ ...fxFull.step, content: compactContent, truncated_fields: ['content'], status }) + '\n')
+      const fullStep = { ...fxFull.step, content: fullExport, status, client_msg_id: fxFull.input.clientMsgId }
+      assert.deepEqual(await fxFull.check([fullStep]), [], status)
+      assert.equal(fxFull.q.clientMsgId(SESSION, fxFull.step.step_index, cleanUserText(compactContent), 1, fxFull.step.created_at), undefined, `${status} must not attach compact digest`)
+    }
   }
   {
     // 1d. Compact (explicit ID, truncated) + Full (no ID, completely different text): confirms compact only, never attaches unrelated full text digest.
@@ -3693,6 +3709,42 @@ test('incompatible queue heads are refused for background work and left to the h
       assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
     })
   }
+})
+
+// #33670: when an incompatible assistant head expires and leaves the queue, PromptSession.next() must immediately
+// re-evaluate the newly promoted head so a compatible follow-up hands off instead of parking without a timer.
+test('compatible follow-up hands off immediately after an incompatible assistant head expires', async (t) => {
+  const fx = await startFixture(t, {}, {
+    promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Hold the native request' })
+  await until('initial prompt written', () => history.prompts().length === 1)
+  history.input('Hold the native request')
+  history.reply('The foreground reply is complete.')
+  await until('foreground releases before the native reply', () => fx.row()?.status === 'done' && history.marker())
+
+  const firstText = 'Incompatible head.'
+  const secondText = 'Compatible follow-up.'
+  const first = fx.n.peer.call('session.send', {
+    session_id: fx.pid, assistant: true, text: firstText, client_msg_id: 'q-incompat', model: 'other-model',
+  })
+  await until('incompatible head queued', () => fx.row()?.queued?.[0] === firstText)
+  const second = fx.n.peer.call('session.send', {
+    session_id: fx.pid, assistant: true, text: secondText, client_msg_id: 'q-compat',
+  })
+
+  await assert.rejects(first, BACKGROUND_BUSY)
+  await until('compatible follow-up hands off onto the open prompt', () => history.prompts().length === 2, 1_500)
+  await second
+  assert.deepEqual(history.prompts(), ['Hold the native request', secondText])
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+
+  history.input(secondText)
+  history.reply('Follow-up finished.')
+  await until('follow-up settles', () => fx.row()?.status === 'done' && !fx.row().queued)
+  history.respond(0)
+  await until('the native request ends', () => fx.runtime.idle(), SLOW)
 })
 
 // A message already answered queued stays queued behind the background work. Send now says why and changes nothing

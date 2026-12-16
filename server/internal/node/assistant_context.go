@@ -10,7 +10,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -63,6 +65,12 @@ var sectionCount = lazyre.New(` \d+ 个$`)
 // calendar: no more meetings today", "Following (3):" and "Following: nothing", "Lark unread chats 3 (…)" and
 // "Lark unread chats 4 (…)" (all in Chinese).
 func sectionKey(line string) string {
+	if head, _, ok := strings.Cut(line, ": "); ok && (head == "- Projects" || head == "- Space activity") {
+		return head
+	}
+	if strings.HasPrefix(line, "- Memory (") {
+		return "- Memory"
+	}
 	if strings.HasPrefix(line, englishTopicsSection+" (") {
 		return englishTopicsSection
 	}
@@ -91,6 +99,9 @@ const (
 // rowIDs identifies rows by their to-do ID, label, knowledge path, rendered topic text, or rendered decision text.
 // TestSnapshotRowIDs exercises the templates that produce the section keys and rows.
 var rowIDs = map[string]func(row string) string{
+	"- 记忆":                         nodekit.MemoryRowID,
+	"- Memory":                     nodekit.MemoryRowID,
+	"- 記憶":                         nodekit.MemoryRowID,
 	"- Agents":                     rowLabel,
 	"- 优先显示的开放任务详情":                rowTodo,
 	"- 这个对话派出或督办的任务":               rowTodo,
@@ -181,40 +192,7 @@ func isLeaderDecisionsSection(key string) bool {
 	return key == chineseLeaderDecisionsSection || key == englishLeaderDecisionsSection || key == japaneseLeaderDecisionsSection
 }
 
-// sectionRows is a section's heading line and its rows: each indented line, with the lines indented deeper under it.
-func sectionRows(text string) (head string, rows []string) {
-	head, rest, _ := strings.Cut(text, "\n")
-	indent := -1
-	for line := range strings.SplitSeq(rest, "\n") {
-		if line == "" {
-			continue
-		}
-		n := len(line) - len(strings.TrimLeft(line, " \t"))
-		if indent < 0 {
-			indent = n
-		}
-		if n > indent && len(rows) > 0 {
-			rows[len(rows)-1] += "\n" + line
-			continue
-		}
-		rows = append(rows, line)
-	}
-	return head, rows
-}
-
-// idsOf are the ids of rows, ok when each has one of its own that a list of ids can hold ("；" separates them).
-func idsOf(rows []string, id func(string) string) (ids []string, ok bool) {
-	taken := make(map[string]bool, len(rows))
-	for _, r := range rows {
-		k := id(r)
-		if k == "" || taken[k] || strings.Contains(k, "；") {
-			return nil, false
-		}
-		taken[k] = true
-		ids = append(ids, k)
-	}
-	return ids, true
-}
+func sectionRows(text string) (string, []string) { return nodekit.SectionRows(text) }
 
 // snapshotRowIDs pairs knowledge items with their group headings and validates the shape of knowledge and topic
 // sections. Omitted sections, empty groups and incomplete or ambiguous lists must be sent whole.
@@ -251,7 +229,7 @@ func snapshotRowIDs(key, text string) (head string, rows, ids []string, ok bool)
 		}
 		rows = grouped
 	}
-	ids, ok = idsOf(rows, id)
+	ids, ok = nodekit.RowIDs(rows, id)
 	if ok && isTopicsSection(key) {
 		trailer := slices.Index(ids, topicTrailerID)
 		ok = len(rows) > 0 && (trailer == -1 || trailer > 0 && trailer == len(rows)-1)
@@ -609,13 +587,14 @@ type contextAnswer struct {
 	// Local request provenance: intentionally empty guest/public input must never trigger a context fetch.
 	requested           bool
 	requestedRecoveryID string
-	RecoveryID          string          `json:"recovery_id,omitempty"`
-	Recovery            string          `json:"recovery,omitempty"`
-	CompactInstructions *string         `json:"compact_instructions,omitempty"` // nil = omitted by an older/recovery hub
-	Text                string          `json:"text"`
-	Revision            int64           `json:"revision,omitempty"` // the hub's order of its snapshots (assistantwire.ContextResult)
-	ViewErrors          string          `json:"view_errors"`
-	Receipts            json.RawMessage `json:"view_error_receipts"`
+	RecoveryID          string                       `json:"recovery_id,omitempty"`
+	Recovery            string                       `json:"recovery,omitempty"`
+	CompactProfile      compaction.CompactionProfile `json:"compact_profile,omitzero"`
+	CompactInstructions *string                      `json:"compact_instructions,omitempty"` // nil = omitted by an older/recovery hub
+	Text                string                       `json:"text"`
+	Revision            int64                        `json:"revision,omitempty"` // the hub's order of its snapshots (assistantwire.ContextResult)
+	ViewErrors          string                       `json:"view_errors"`
+	Receipts            json.RawMessage              `json:"view_error_receipts"`
 }
 
 // assistantContext asks the hub for the live snapshot (prompts.AssistantContext) and the view errors to report. The
@@ -642,6 +621,9 @@ func (n *Node) assistantContextForCwd(id, cwd, query string) contextAnswer {
 	st, _ := n.state.get(id)
 	res := contextAnswer{requested: true, requestedRecoveryID: st.RecoveryPending}
 	params := map[string]any{"session_id": id, "recovery_id": st.RecoveryPending, "prepare_recovery": true}
+	if st.RecoveryPending != "" {
+		params["checkpoint"] = compaction.Load(n.dir, id)
+	}
 	if dir := cmp.Or(strings.TrimSpace(cwd), strings.TrimSpace(st.Cwd)); dir != "" {
 		params["cwd"] = dir
 	}
@@ -660,10 +642,10 @@ func (n *Node) assistantContextForCwd(id, cwd, query string) contextAnswer {
 	}
 	if res.CompactInstructions != nil {
 		n.state.update(id, func(v *sessionState) bool {
-			if v.CompactInstructions == *res.CompactInstructions {
+			if v.CompactProfile == res.CompactProfile && v.CompactInstructions == *res.CompactInstructions {
 				return false
 			}
-			v.CompactInstructions = *res.CompactInstructions
+			v.CompactProfile, v.CompactInstructions = res.CompactProfile, *res.CompactInstructions
 			return true
 		})
 	}

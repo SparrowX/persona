@@ -184,6 +184,15 @@
     },
     {
       "client": "web",
+      "surface": "conversation-banners",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/chat/ChatView.tsx": {"containers": ["page"]},
+        "web/src/views/chat/ConversationFrame.tsx": {"bindings": ["ConversationFrame"]}
+      }
+    },
+    {
+      "client": "web",
       "surface": "conversation-tools",
       "adapter": "react",
       "binding": {
@@ -208,6 +217,7 @@
       "surface": "conversation-row",
       "adapter": "react",
       "binding": {
+        "web/src/views/ConversationRowDecorations.tsx": {"bindings": ["renderConversationRowDecorations"]},
         "web/src/views/SidebarRows.tsx": {"bindings": ["SessionRow", "AgentRow", "PersonaRow"]},
         "web/src/views/assistant/AllChatsPopover.tsx": {"containers": ["AllChatsPopover"]}
       }

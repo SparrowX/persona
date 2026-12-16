@@ -369,10 +369,10 @@ func readOnlyGit(words []shellWord) (string, bool) {
 		option, _, inline := strings.Cut(args[0], "=")
 		switch {
 		case option == "-P", option == "--no-pager", option == "--no-optional-locks", option == "--no-replace-objects",
-			option == "--literal-pathspecs", option == "--no-literal-pathspecs", option == "--no-lazy-fetch":
+			option == "--literal-pathspecs", option == "--no-literal-pathspecs", option == "--no-lazy-fetch", option == "--no-advice":
 			args = args[1:]
-		case option == "--version", option == "--help", option == "-v":
-			return option, len(args) == 1
+		case option == "--version", option == "--help", option == "-v", option == "-h":
+			return option, !inline && len(args) == 1
 		case option == "-C", option == "--git-dir", option == "--work-tree", option == "--namespace":
 			args = args[1:]
 			if !inline && len(args) > 0 {
@@ -418,6 +418,8 @@ func gitSubcommandReadOnly(sub string, args []string) bool {
 		}
 	}
 	switch sub {
+	case "version":
+		return len(args) == 0 || (len(args) == 1 && args[0] == "--build-options")
 	case "status", "log", "diff", "diff-tree", "diff-index", "diff-files", "show", "rev-parse", "ls-files", "blame",
 		"merge-base", "describe", "ls-tree", "grep", "rev-list", "shortlog", "show-ref", "name-rev", "for-each-ref", "cherry",
 		"count-objects", "show-branch", "check-ignore", "check-attr", "var", "annotate":
@@ -761,7 +763,7 @@ func readOnlyGH(words []shellWord) bool {
 		}
 		return shellread.GitHubQuery(args)
 	}
-	if len(args) == 1 && (args[0] == "--version" || args[0] == "--help" || args[0] == "-h") {
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "version" || args[0] == "--help" || args[0] == "-h") {
 		return true
 	}
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
@@ -934,7 +936,7 @@ var rgLongBool = map[string]bool{
 }
 
 // rgArgUnconsumed reports whether args[i] cannot have been consumed as the value of args[i-1].
-func rgArgUnconsumed(args []string, i int, shortBool string) bool {
+func rgArgUnconsumed(args []string, i int, shortBool, shortValue string) bool {
 	if i == 0 {
 		return true
 	}
@@ -945,15 +947,28 @@ func rgArgUnconsumed(args []string, i int, shortBool string) bool {
 	if strings.HasPrefix(prev, "--") {
 		return strings.Contains(prev, "=") || rgLongBool[prev]
 	}
-	return len(prev) > 1 && allShortFlagsIn(prev, shortBool)
+	if len(prev) <= 1 {
+		return false
+	}
+	for j := 1; j < len(prev); j++ {
+		if strings.IndexByte(shortBool, prev[j]) >= 0 {
+			continue
+		}
+		if strings.IndexByte(shortValue, prev[j]) >= 0 {
+			return j+1 < len(prev)
+		}
+		return false
+	}
+	return true
 }
 
 func readOnlyGrepArgs(args []string) bool {
 	const rgShortBool = "nNHIisSFvwxcloqUPua0bp.Lhz"
+	const rgShortValue = "ABCdeEfgjmMrtT"
 	prevConsumed := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		canParse := prevConsumed || rgArgUnconsumed(args, i, rgShortBool)
+		canParse := prevConsumed || rgArgUnconsumed(args, i, rgShortBool, rgShortValue)
 		prevConsumed = false
 		if arg == "--" && canParse {
 			return true

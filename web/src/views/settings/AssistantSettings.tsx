@@ -8,6 +8,8 @@ import { t } from "../../i18n";
 import { BASE } from "../../lib/base";
 import { settingsHref } from "./nav";
 import { integrationHref } from "../../lib/settings-href";
+import { githubAuthSettingsHref } from "../../lib/delivery-verification";
+import { useDeliveryGateAuthStatus } from "../../lib/useDeliveryGateAuthStatus";
 import { SUPERVISE_PURPOSE } from "../../lib/background-supervisor";
 import { api, credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { applyAssistantDictationConfig, type DictationMode } from "../../lib/dictation-config";
@@ -22,7 +24,8 @@ import { ConfigurationManager } from "./ConfigurationManager";
 import { AgentAutoNaming, supportsAgentAutoNaming, type AgentAutoNamingState } from "./AgentAutoNaming";
 import { AutoCompactSettings, type AutoCompactProfile } from "./AutoCompactSettings";
 import { AutoFreshSegmentControl } from "./AutoFreshSegmentControl";
-import type { AutoFreshSegmentSettings, TodosV2AttentionPrefs } from "../../lib/types";
+import type { AutoFreshSegmentSettings, GitHubAuthStatus, TodosV2AttentionPrefs } from "../../lib/types";
+import { DeliveryGateAuthStatus } from "../../ui/DeliveryGateAuthStatus";
 import { aboutMeSaves } from "./about-me-saves";
 import { memoryEntries, type MemoryEntry, type MemoryFile } from "../../lib/memory";
 import { navigate } from "../../lib/router";
@@ -170,6 +173,8 @@ interface AssistantState extends AgentAutoNamingState, AutoCompactProfile, Todos
   stale_todo_owner_after_minutes?: number;
   /** Three-tier PR/Issue delivery closeout gate (#12034): "off", "merged" (default), or "live"; unset from a hub before it. */
   delivery_gate?: string;
+  /** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
+  github_auth_status?: GitHubAuthStatus;
   /** Task orchestration policy: "guided" (default) or "autonomous"; unset from a hub before it. */
   orchestration_policy?: string;
   /** "model_led_retired" when the hub moved the retired model_led tier to guided: tell the owner once. */
@@ -284,7 +289,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
   const [outboundRevision, setOutboundRevision] = useState(0);
   const outboundChanged = useCallback(() => setOutboundRevision(n => n + 1), []);
   const [notesSaves] = useState(() => aboutMeSaves(manager, owner));
-  const scopedApi: typeof api = (path, init) => api(path, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), [MANAGER_HEADER]: manager } });
+  const scopedApi: typeof api = useCallback((path, init) => api(path, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), [MANAGER_HEADER]: manager } }), [manager]);
   const [directionNotes] = useState(() => directionNotesDeps(scopedApi));
   const persona = usePersona();
   const defaultId = useKnownDefault();
@@ -292,6 +297,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
   const machines = useStore((s) => s.machines);
   const readOnlySession = useStore((s) => s.readOnlySession);
   const [info, setInfo] = useState<AssistantState | null>(null);
+  const githubAuthStatus = useDeliveryGateAuthStatus(manager, info, scopedApi);
   const workspaceSettingsInModule = info?.tasks_kernel === true && moduleOn("task-workspace", undefined, manager);
   const taskWorkspaceHref = integrationHref({ kind: "builtin_module", id: "task-workspace" }, manager);
   const [dictationBusy, setDictationBusy] = useState(false);
@@ -432,7 +438,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { delivery_gate: gate } });
       if (r.manager !== manager || r.delivery_gate !== gate) throw new Error(t("settings-assistantsettings.delivery_gate_unconfirmed"));
-      setInfo((i) => i ? { ...i, delivery_gate: r.delivery_gate } : i);
+      setInfo((i) => i ? { ...i, delivery_gate: r.delivery_gate, ...(r.github_auth_status !== undefined ? { github_auth_status: r.github_auth_status } : {}) } : i);
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setDeliveryBusy(false); }
@@ -1374,15 +1380,22 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
                 );
               })}
               {typeof info.delivery_gate === "string" && (
-                <Row label={t("settings-assistantsettings.delivery_gate")} hint={t("settings-assistantsettings.delivery_gate_hint")} wrapHint stackOnNarrow anchor="delivery-gate">
-                  <select aria-label={t("settings-assistantsettings.delivery_gate")} value={info.delivery_gate}
-                    disabled={info.manager !== manager || deliveryBusy}
-                    className={settingsFieldClass}
-                    onChange={(e) => void setDeliveryGate(e.target.value)}>
-                    {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>}
-                    {DELIVERY_GATES.map((gate) => <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>)}
-                  </select>
-                </Row>
+                <>
+                  <Row label={t("settings-assistantsettings.delivery_gate")} hint={t("settings-assistantsettings.delivery_gate_hint")} wrapHint stackOnNarrow anchor="delivery-gate">
+                    <select aria-label={t("settings-assistantsettings.delivery_gate")} value={info.delivery_gate}
+                      disabled={info.manager !== manager || deliveryBusy}
+                      className={settingsFieldClass}
+                      onChange={(e) => void setDeliveryGate(e.target.value)}>
+                      {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>}
+                      {DELIVERY_GATES.map((gate) => <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>)}
+                    </select>
+                  </Row>
+                  <DeliveryGateAuthStatus
+                    deliveryGate={info.delivery_gate}
+                    authStatus={githubAuthStatus}
+                    githubAuthHref={githubAuthSettingsHref(manager !== defaultId ? manager : undefined)}
+                  />
+                </>
               )}
               {typeof info.accept_goal_landing_check === "boolean" && (
                 <Row anchor="accept-goal-landing-check" label={t("settings-assistantsettings.accept_goal_landing_check")} hint={t("settings-assistantsettings.accept_goal_landing_check_hint")} wrapHint>

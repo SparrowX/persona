@@ -7,7 +7,7 @@ const ts = createRequire(import.meta.url)(compiler);
 const functionNode = node => ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node);
 const jsx = node => ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node);
 const opening = node => node.openingElement ?? node;
-const independent = name => /(?:Dialog|Modal|Form|Page)$|^(form|dialog)$/.test(name);
+const independent = name => /(?:Dialog|Modal|Form)$|^(form|dialog)$/.test(name);
 const controls = new Set(["Button", "IconButton", "button", "MenuItem", "DropdownMenu.Item", "DropdownMenuItem"]);
 const branch = node => ts.isBinaryExpression(node) &&
   [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(node.operatorToken.kind);
@@ -149,6 +149,25 @@ function placementBinding(source, binding, regionId) {
   return {};
 }
 
+// Only the actual projection may connect a false cold-start default to a bound banner.
+function bannerSwitches(source, functions) {
+  const ids = placementBinding(source, "conversationChromePlacementBinding", "core/conversation.chrome");
+  const defaults = source.statements.filter(ts.isVariableStatement).flatMap(s => [...s.declarationList.declarations])
+    .find(d => ref(d.name) === "DEFAULT_CONVERSATION_CHROME")?.initializer;
+  const projection = functions.get("projectConversationChrome");
+  if (!defaults || !ts.isObjectLiteralExpression(defaults) || !projection) return {};
+  const cold = props(defaults), switches = {};
+  for (const [result] of scope(projection.body).returns) {
+    if (!result || !ts.isObjectLiteralExpression(result)) continue;
+    for (const [name, value] of Object.entries(props(result))) {
+      if (cold[name]?.kind !== ts.SyntaxKind.FalseKeyword || !ts.isCallExpression(value) || ref(value.expression) !== "shown") continue;
+      const symbol = ref(value.arguments[0]);
+      if (ids[symbol]) switches[name] = { symbol, id: ids[symbol] };
+    }
+  }
+  return switches;
+}
+
 // The operation and its dispatch argument survive copy, icon, and test selector edits.
 function target(node) {
   node = unwrap(node);
@@ -195,15 +214,37 @@ function preferenceSave(toggle, handler) {
   return rest.every(statement => updates.has(compact(statement).replace(/;$/, "")));
 }
 
-function visibility(node) {
+// Only positive conjunctions can be tightened one term at a time. Keep alternatives and negations intact.
+function* conjuncts(expr) {
+  expr = unwrap(expr);
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+    yield* conjuncts(expr.left);
+    yield* conjuncts(expr.right);
+  } else yield expr;
+}
+
+function visibility(node, bannerGates) {
   const conditions = [];
+  function positive(expr, suffix = "") {
+    for (const term of bannerGates ? conjuncts(expr) : [expr]) {
+      conditions.push(compact(term) + suffix);
+      if (bannerGates && ts.isPropertyAccessExpression(term) && ref(term.expression) === "chromePlacements")
+        bannerGates.push(term.name.text);
+    }
+  }
   for (let parent = node.parent; parent && !functionNode(parent); node = parent, parent = parent.parent) {
-    if (branch(parent) && node === parent.right)
-      conditions.push(compact(parent.left) + parent.operatorToken.getText());
-    if (ts.isConditionalExpression(parent) && node !== parent.condition)
-      conditions.push((node === parent.whenFalse ? "!" : "") + compact(parent.condition));
-    if (ts.isIfStatement(parent))
-      conditions.push((node === parent.elseStatement ? "!" : "") + compact(parent.expression));
+    if (branch(parent) && node === parent.right) {
+      if (parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) positive(parent.left, "&&");
+      else conditions.push(compact(parent.left) + parent.operatorToken.getText());
+    }
+    if (ts.isConditionalExpression(parent) && node !== parent.condition) {
+      if (node === parent.whenFalse) conditions.push("!" + compact(parent.condition));
+      else positive(parent.condition);
+    }
+    if (ts.isIfStatement(parent)) {
+      if (node === parent.elseStatement) conditions.push("!" + compact(parent.expression));
+      else positive(parent.expression);
+    }
     if (ts.isBlock(parent)) {
       for (const statement of parent.statements) {
         if (statement === node) break;
@@ -217,10 +258,10 @@ function visibility(node) {
 
 // A row owns its display components, including marks wrapped in plain spans.
 // The popover also owns search and filter controls. Only its options are rows.
-function rowMark(node, rows, condition) {
+function rowMark(node, rows, condition, claimedPlacements) {
   // A layout wrapper does not add a second mark around its child.
   const tagName = ref(opening(node).tagName);
-  if (node.children?.length && tagName !== "svg" && !tagName.endsWith("Badge")) return;
+  if (node.children?.length && tagName !== "span" && tagName !== "svg" && !tagName.endsWith("Badge")) return;
   let placement, option = false, decorative = false;
   for (let p = node; p; p = p.parent) {
     if (functionNode(p) || ts.isVariableDeclaration(p)) {
@@ -228,7 +269,9 @@ function rowMark(node, rows, condition) {
       if (!Object.hasOwn(rows, owner)) continue;
       if (rows[owner] === "containers" && !option) return;
       if (decorative && !condition && !placement) return;
-      return { owner, placement: ref(placement), literal: !!placement && ts.isStringLiteralLike(placement) };
+      if (placement) claimedPlacements.add(placement);
+      return { owner, placement: ref(placement) || (placement ? compact(placement) : ""),
+        literal: !!placement && ts.isStringLiteralLike(placement) };
     }
     if (!jsx(p)) continue;
     const fields = props(p), tag = ref(opening(p).tagName);
@@ -242,22 +285,57 @@ function rowMark(node, rows, condition) {
   }
 }
 
-function discover(source, imports, line, offers, rows) {
+// The page owns the strips above the chat pane, including children supplied to the frame.
+// Do not treat the message stream or the dock as banners.
+function bannerOwner(node, banners) {
+  for (let p = node; p; p = p.parent) {
+    if (jsx(p) && props(p)["data-chat-pane"]) return;
+    if ((ts.isVariableDeclaration(p) || functionNode(p)) && Object.hasOwn(banners, ref(p.name))) return ref(p.name);
+  }
+}
+
+function discover(source, imports, line, offers, rows, banners) {
   const entries = [], filters = [];
+  const claimedPlacements = new Set();
   const lists = /(?:actions?|tools?|buttons?|filters?|options?|tabs?|shortcuts?|menus?|menuItems|commands?|categories|badges?|features?|toolbar|overflow)$/i;
   const component = /(?:Button|Toggle|Switch|Shortcut|MenuItem|Action|Link|Badge|FilterChip|Launcher)$/;
-  function add(node, kind, fields = {}, value = "", local = "", supplier = "") {
+  function add(node, kind, fields = {}, value = "", local = "", supplier = "", banner) {
     const id = key(fields, ["data-ui-placement", "placementId", "id", "key", "value", "command", "role"]);
     const owner = ts.findAncestor(node, p => ts.isFunctionDeclaration(p) || ts.isVariableDeclaration(p));
     const slot = ts.findAncestor(node, p => jsx(p) && /^(?:Menu|Toolbar|header|footer|nav)$/.test(ref(opening(p).tagName)));
     const position = key(fields, ["slot", "placement", "region", "position", "surface"]) ||
       (slot ? ref(opening(slot).tagName) : "");
     const guard = ["visible", "hidden", "when", "show"].find(name => fields[name]);
-    const condition = [visibility(node), guard && guard + "=" + compact(fields[guard])].filter(Boolean).join(" && ");
+    const bannerGates = banner ? [] : undefined;
+    const condition = [visibility(node, bannerGates), guard && guard + "=" + compact(fields[guard])].filter(Boolean).join(" && ");
     const mark = rows && jsx(node) && (kind === "mount" || kind.endsWith("Badge"))
-      ? rowMark(node, rows, condition) : undefined;
-    entries.push({ kind, id: id || value, owner: supplier || ref(owner?.name), position, condition, mark,
+      ? rowMark(node, rows, condition, claimedPlacements) : undefined;
+    entries.push({ kind, id: id || value, owner: supplier || ref(owner?.name), position, condition, mark, banner, bannerGates,
       target: operation(fields), local, line: line(node) });
+    if (kind === "button" && fields["data-ui-placement"]) entries.at(-1).preview = previewChoice(node, fields);
+  }
+  // The workbench renders a selectable sample of the registered entry.
+  // Keep the button in the comparison and distinguish direct selection from execution.
+  function previewChoice(node, fields) {
+    const click = fields.onClick, id = fields["data-ui-placement"];
+    if (!ts.isStringLiteralLike(id) || !click || !ts.isCallExpression(click) ||
+        ref(click.expression) !== "pickItem" || click.arguments.length !== 2 ||
+        !click.arguments.every(ts.isStringLiteralLike) || click.arguments[1].text !== id.text ||
+        ref(fields.type) !== "button" ||
+        opening(node).attributes.properties.some(p => !p.name?.text || (p.name.text.startsWith("on") && p.name.text !== "onClick"))) return;
+    const scene = ts.findAncestor(node, functionNode);
+    if (ref(scene?.name) !== "ChatScene" || imports.createPickItem?.[0] !== "../previewShared" ||
+        imports.createPickItem[1] !== "createPickItem") return;
+    const gate = ts.findAncestor(node, branch);
+    if (gate?.operatorToken.kind !== ts.SyntaxKind.AmpersandAmpersandToken ||
+        !ts.isCallExpression(gate.left) || ref(gate.left.expression) !== "shown") return;
+    const { values } = scope(scene.body);
+    const picker = values.get("pickItem"), entry = values.get(ref(gate.left.arguments[0]));
+    if (!picker || compact(picker) !== "createPickItem(onSelectItem)" || !entry ||
+        !ts.isCallExpression(entry) || ref(entry.expression) !== "entryOf" || ref(entry.arguments[1]) !== id.text) return;
+    const region = unwrap(values.get(ref(entry.arguments[0])));
+    if (region && ts.isCallExpression(region) && ref(region.expression) === "regionsById.get" &&
+        ref(region.arguments[0]) === click.arguments[0].text) return [click.arguments[0].text, id.text];
   }
   function collection(node) {
     for (let p = node.parent; p; p = p.parent) {
@@ -276,8 +354,16 @@ function discover(source, imports, line, offers, rows) {
       const input = name === "input" && /^(checkbox|radio|button|submit)$/.test(ref(fields.type));
       const control = controls.has(name) || component.test(name) || input || name === "a" || name === "option" ||
         fields.onClick || fields.onPress || fields.onSelect || /^(button|switch|link|menuitem)$/.test(ref(fields.role));
-      if (control || /^[A-Z]/.test(local) || rows && (name === "img" || name === "svg"))
-        add(node, control ? name : "mount", fields, "", local);
+      const banner = banners && !control && !/^(React\.)?(Suspense|Fragment)$/.test(name) &&
+        (/^[A-Z]/.test(local) || /^(aside|output)$/.test(name) || /^(alert|status|banner)$/.test(ref(fields.role)) ||
+          node.children?.some(child => ts.isJsxText(child) && child.text.trim() ||
+            ts.isJsxExpression(child) && child.expression && ref(child.expression) !== "children" &&
+              !branch(child.expression) && !jsx(child.expression))) &&
+        bannerOwner(node, banners);
+      if (control || banner || /^[A-Z]/.test(local) || rows && (name === "img" || name === "svg"))
+        add(node, control ? name : "mount", fields, "", local, "", banner);
+      const placement = fields["data-ui-placement"];
+      if (banner && placement && ts.isIdentifier(placement)) entries.at(-1).bannerImport = imports[placement.text];
       for (const prop of ["items", "actions", "more", "toolbar", "overflow"]) {
         const feed = fields[prop];
         if (feed && ref(feed)) add(node, "feed " + prop, {}, ref(feed));
@@ -349,6 +435,12 @@ function discover(source, imports, line, offers, rows) {
         for (const item of node.arguments) add(item, "after ordering", {}, target(item));
     }
     ts.forEachChild(node, visit);
+    // Count a placed text span only if no nested mark claimed its placement.
+    if (rows && jsx(node) && ref(opening(node).tagName) === "span") {
+      const fields = props(node);
+      const placement = fields["data-ui-placement"] ?? fields.placementId;
+      if (placement && !claimedPlacements.has(placement)) add(node, "mount", fields, "", "span");
+    }
   }
   visit(source);
   return { entries, filters };
@@ -421,17 +513,21 @@ function analyze(path, text, config, optional) {
       } else if (jsx(node)) {
         const name = tag(node), fields = props(node);
         const local = ref(opening(node).tagName);
-        if (!slots && (name === "ChatView" || name === "Header") && (imports[local] || host)) {
-          const embedded = fields.embedded;
-          if (name === "ChatView" && embedded && (ts.isJsxAttribute(embedded.parent) || embedded.kind === ts.SyntaxKind.TrueKeyword)) return;
+        const knownHost = name === "ChatView" || name === container.component;
+        const suppliedProps = fields.headerActions || fields.actions || fields.panel;
+        const embedded = fields.embedded;
+        const hidden = (name === "ChatView" || fields.headerActions) && embedded &&
+          (ts.isJsxAttribute(embedded.parent) || embedded.kind === ts.SyntaxKind.TrueKeyword);
+        if (!slots && !hidden && (knownHost ? imports[local] || host : imports[local] && suppliedProps)) {
           const start = entries.length;
           if (!fields.panel || !ts.isObjectLiteralExpression(fields.panel)) {
-            walk(name === "ChatView" ? fields.headerActions : fields.actions);
+            walk(fields.headerActions ?? fields.actions);
           }
           walk(fields.panel, false, "panel");
           if (entries.length > start) supplied.push({ local, mounts: entries.splice(start) });
-          return;
         }
+        // The host guard resolves supplied props by import path. Keep unrelated components as mounts.
+        if (!slots && knownHost && (imports[local] || host)) return;
         if (independent(name) && surface !== "panel launcher") return;
         const interactive = controls.has(name) || /^(a|input|select|textarea)$/.test(name) || !!fields.onClick;
         const children = node.children ?? [];
@@ -515,8 +611,9 @@ function analyze(path, text, config, optional) {
     registered = placementBinding(source, "conversationHeaderPlacementBinding", "core/conversation.header");
   if (path === config.sidebarPlacements)
     registered = placementBinding(source, "sidebarConversationsPlacementBinding", "core/navigation.sidebar-conversations");
+  if (path === config.chromePlacements) registered = bannerSwitches(source, functions);
   return { imports, exports, stars, components, slot, supplied, registered,
-    ...discover(source, imports, line, offers, config.rowHosts?.[path]) };
+    ...discover(source, imports, line, offers, config.rowHosts?.[path], config.bannerHosts?.[path]) };
 }
 
 for await (const line of createInterface({ input: process.stdin })) {

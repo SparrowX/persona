@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/turnresume"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -364,12 +365,10 @@ func (n *Node) assistantCLICommand(shell, launcher, cwd string, itself bool, arg
 	if itself {
 		command = commandInProfile(localClaudeCommand(), envValue(env, "CLAUDE_CONFIG_DIR"), scriptPath)
 	}
-	// Shell startup files can replace PATH after cmd.Env was applied. Restore the
-	// managed CLI directory before Claude starts; SessionStart also persists it
-	// for Bash tool calls after Claude restores its separate shell snapshot.
+	// Restore command gates after shell startup resets PATH. SessionStart does
+	// the same for Bash tool calls after Claude restores its shell snapshot.
 	prefix := ""
-	if bin := envValue(env, "PERSONA_ASSISTANT_BIN"); bin != "" &&
-		envValue(env, "PERSONA_ASSISTANT") == "1" && envValue(env, "PERSONA_LARK_CLI_GATE") != "" {
+	if bin := envValue(env, "PERSONA_ASSISTANT_BIN"); bin != "" && envValue(env, "PERSONA_ASSISTANT") == "1" {
 		prefix = "export PATH=" + scriptPath(bin) + `:"$PATH"; `
 		if runtime.GOOS == "windows" {
 			prefix = "$env:PATH = " + powerShellQuote(bin+string(os.PathListSeparator)) + " + $env:PATH; "
@@ -552,9 +551,17 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		noAskSkills = n.assistantSkillsDir()
 		noAsk = assistantskills.NoAskKey(noAskSkills)
 	}
-	mounts := n.preparedMCPMounts(cwd)
-	mcpFlags, privateMCP := n.claudeAssistantMCPFlags(id, cwd, legacyMCP, round.toolSet, procOrigin == originInbox, mounts, compaction.direct)
-	args = append(args, mcpFlags...)
+	// procOrigin is resolved above (it also feeds compaction.direct).
+	var mounts assistantwire.AssistantMCPMounts
+	privateMCP := false
+	if execution.TurnResumeToolsDisabled {
+		args = append(args, turnresume.ClaudeToolArgs()...)
+	} else {
+		mounts = n.preparedMCPMounts(cwd)
+		var mcpFlags []string
+		mcpFlags, privateMCP = n.claudeAssistantMCPFlags(id, cwd, legacyMCP, round.toolSet, procOrigin == originInbox, mounts, compaction.direct)
+		args = append(args, mcpFlags...)
+	}
 	model := resolvedModel
 	if execution.Model == "" && resume && execution.Fingerprint != "" && !guest {
 		// The model configuration names none: the launcher's default, not the model the session ran on last
@@ -724,11 +731,11 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	if tui {
 		p.mode, p.effort = tuiMode, tuiEffort // its start flags: nothing to set by control request (syncAssistantModes)
 	}
-	p.owner.Store(n)
+	p.owner.Bind(n)
 	liveAssistants.Store(p, struct{}{})
 	if !spare {
 		n.mu.Lock()
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		n.mu.Unlock()
 		if !guest { // so a node started afresh still knows a protected main one (write_boundary_starts.go)
 			n.recordWriteBoundaryStart(id, execution.IsMain, execution.Origin == originInbox, writePolicy)

@@ -39,9 +39,7 @@ import (
 //
 // "Agents' cards to me" sends step 3 to the owner. Supervised to-dos try their own ladder first (routeAsk).
 
-// capabilityDecide is step 1 for a permission or plan card ix: the level of the session that raised it settles it when
-// the hub resolved one (sessionLevel). It returns the answer and true when the level settled the card, so no card is
-// made; false leaves the card to its route.
+// capabilityDecide settles permission and plan requests before routing any unresolved cards.
 func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool, error) {
 	if ix.Kind != proto.IxPermission && ix.Kind != proto.IxPlan {
 		return proto.Resolution{}, false, nil
@@ -58,16 +56,18 @@ func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction) (p
 	if persona && tool == "report_to_supervisor" && !s.reportHasSupervisor(ctx, ix) {
 		return proto.Resolution{}, false, nil
 	}
+	sess, ok := s.nodeSession(s.canonical(ix.MachineID), ix.SessionID)
+	loop, write := dispatchcap.NativeClaims(ix)
+	bound := ok && !persona && sess.Cwd != "" && sess.Cwd == ix.Cwd
 	safe := false
 	if ix.Kind == proto.IxPermission && !persona && tool == "Bash" {
-		// A command from the inbox, or one with no text, is not the level's to settle: whoever answers the card
-		// sees where it came from and what it is.
 		if s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) || bashCommand(ix.ToolInput) == "" {
 			return proto.Resolution{}, false, nil
 		}
-		safe = readonlycmd.Safe(ix.ToolInput, ix.Cwd)
+		safe = !ix.OutwardWrite && ix.GatedCommand == nil && readonlycmd.SafeCard(ix.ToolInput, ix.Cwd, bound && loop)
 	}
-	rule := capabilityadapt.Rule(level, ix.Kind, tool, persona, safe)
+	verified := bound && write && sess.PermissionMode != proto.ModePlan && !s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) && readonlycmd.WorkspaceShape(tool, ix.ToolInput, ix.Cwd)
+	rule := capabilityadapt.VerifiedRule(level, ix.Kind, tool, persona, safe, verified)
 	var r proto.Resolution
 	switch {
 	case rule.Verdict == "allow":
@@ -583,6 +583,7 @@ func (s *Service) relayChainCard(ctx context.Context, ix proto.Interaction, to, 
 	}
 	// A rung on a turn sees it in its next tool call (a2aAttachInTurn), rather than once the turn ends.
 	s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{card: ix.ID, at: msg.At, text: msg.Text, relayed: true})
+	s.signalInTurn(ctx, machine, to)
 	s.drainAfter(machine, to, 0)
 	s.publish(ctx)
 }
@@ -688,13 +689,6 @@ func (s *Service) chainCardDelivered(to, id string, at time.Time) {
 	if p := s.fleet.interactions[id]; (relayMsg{Card: id, At: at, CardRouted: true}).pendingCardWakeAt(p, to, now) {
 		p.route.delivered, p.route.since = true, now
 	}
-}
-
-// cardShownInTurn marks card id, held at rung to since at, as shown there in its turn (a2aAttachInTurn): its hold
-// starts now. False when it was shown there already, was answered or moved on.
-func (s *Service) cardShownInTurn(to, id string, at time.Time) bool {
-	_, _, ok := s.cardShownInTurnWithPrev(to, id, at, false)
-	return ok
 }
 
 func (s *Service) cardShownInTurnWithPrev(to, id string, at time.Time, forWake bool) (prevSince, prevInTurn time.Time, ok bool) {

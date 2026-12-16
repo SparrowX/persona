@@ -195,6 +195,7 @@ type Manager struct {
 	build         update.Build
 	logger        *log.Logger
 	store         Store
+	kbHealth      kbHealthCache
 	sourceSyncNow func() time.Time // test clock for source observations
 	secret        *secretkey.Box
 
@@ -269,6 +270,7 @@ type Manager struct {
 	uiPages          pageSessions
 	uploads          uploads // files on their way to an extension's page (extension_uploads.go)
 	uiDelivery       pageDelivery
+	extTerms         extTerminalManager
 	agents           *agents.Service
 	// orcaBots are the Orca bots found on the computers (orcabots.go, #16891), each an Agents → Bots source.
 	orcaBots orcaBotDiscovery

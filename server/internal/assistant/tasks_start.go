@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
@@ -353,11 +354,8 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		for attempt := 0; attempt < 2; attempt++ {
 			blocked, curRev := standingRevocationBlocksAutoStart(ctx, s, p.Tasks)
 			if blocked {
-				if cur, lerr := s.loadPlan(ctx, id); from == planOpen && automatic.replacement == nil && lerr == nil && cur.State == planOpen && len(cur.Tasks) == len(p.Tasks) {
-					for i := range cur.Tasks {
-						cur.Tasks[i].StandingConfirmedScopes = p.Tasks[i].StandingConfirmedScopes
-					}
-					_, _ = s.movePlanVersion(ctx, cur, planOpen, retryVersion)
+				if from == planOpen {
+					persistOpenPlanStandingConfirmedScopes(ctx, s, id, p.Tasks)
 				}
 				return nil, planInvalid{errStandingRequiresCard}
 			}
@@ -643,14 +641,14 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	var queuedRecheck []workspaceTarget
 	for i := range p.Tasks {
 		if task := p.Tasks[i]; !task.Skipped && task.TodoID != "" && task.Error == "" {
+			held := task.ReuseTodo
+			if held == "" && task.InboxItem != "" {
+				held = task.TodoID
+			}
 			if task.Queue != nil && task.Placement != nil {
 				s.savePlacement(ctx, task.Placement)
 			}
 			if task.Queue != nil && task.Queue.Key == pendingPlacementQueueKey {
-				held := task.ReuseTodo
-				if held == "" && task.InboxItem != "" {
-					held = task.TodoID
-				}
 				s.releaseTakenTodo(held)
 				batchSize := pendingPlacementBatchSize
 				if task.Queue.Placement != nil && task.Queue.Placement.BatchSize > 0 {
@@ -660,18 +658,10 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 				continue
 			}
 			if task.Queue != nil && task.Queue.Key == blockerWaitQueueKey {
-				held := task.ReuseTodo
-				if held == "" && task.InboxItem != "" {
-					held = task.TodoID
-				}
 				s.releaseTakenTodo(held)
 				continue
 			}
 			if task.Queue != nil && task.Queue.Key == workspaceQueueKey && task.Queue.Workspace != nil {
-				held := task.ReuseTodo
-				if held == "" && task.InboxItem != "" {
-					held = task.TodoID
-				}
 				s.releaseTakenTodo(held)
 				queuedRecheck = append(queuedRecheck, workspaceTarget{machine: task.Queue.Workspace.Machine, path: task.Queue.Workspace.Path})
 				continue
@@ -680,13 +670,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 				req := *opts.shareDelegation
 				task.shareDelegation = &req
 			}
-			s.startPlanTaskAsync(p.ID, p.Conversation, i, task, false, func() {
-				held := task.ReuseTodo
-				if held == "" && task.InboxItem != "" {
-					held = task.TodoID
-				}
-				s.releaseTakenTodo(held) // linked or failed: the todo is no longer in the gap
-			})
+			s.startPlanTaskAsync(p.ID, p.Conversation, i, task, false, func() { s.releaseTakenTodo(held) })
 		}
 	}
 	for _, target := range queuedRecheck {
@@ -1489,12 +1473,15 @@ func (s *Service) startPlanTask(planID, conversation string, i int, t PlanTask, 
 // goroutine is scheduled, and the manager must not see that gap as idle. Keep the reservation through cleanup.
 func (s *Service) startPlanTaskAsync(planID, conversation string, i int, t PlanTask, retry bool, after func()) {
 	s.taskStarting.Add(1)
+	if after != nil {
+		after = sync.OnceFunc(after)
+	}
 	go func() {
 		defer s.taskStarting.Add(-1)
 		if after != nil {
 			defer after()
 		}
-		s.runPlanTaskStart(planID, conversation, i, t, retry)
+		s.runPlanTaskStart(planID, conversation, i, t, retry, after)
 	}()
 }
 
@@ -1596,7 +1583,7 @@ func taskStartUnconfirmed(err error) bool {
 	return startResultUnknown(err) || errors.As(err, &lost) || nodeMayHaveTaken(err) || errCode(err) == "identity_conflict"
 }
 
-func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTask, retry bool) {
+func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTask, retry bool, onDone ...func()) {
 	t.planID, t.planIndex = planID, i
 	t.startSince = time.Now().UTC()
 	ctx, cancel := context.WithTimeout(context.Background(), t.planStartTimeout())
@@ -1645,13 +1632,19 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		s.logf("task %s: dispatch round: %v", t.TodoID, err)
 		return
 	}
-	defer s.releaseTaskWorkspace(t.TodoID)
-	defer func() {
+	release := sync.OnceFunc(func() {
 		if t.admissionRelease != nil {
 			t.admissionRelease()
 			t.admissionRelease = nil
 		}
-	}()
+		s.releaseTaskWorkspace(t.TodoID)
+		for _, fn := range onDone {
+			if fn != nil {
+				fn()
+			}
+		}
+	})
+	defer release()
 	if startsWithPersonalAgent(t) {
 		p, err := s.loadRolePipeline(ctx, t.TodoID)
 		if err != nil || p == nil || !s.rolePipelineOn(ctx) {
@@ -1697,7 +1690,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	}
 	var holdErr *standingLaunchHoldError
 	if errors.As(err, &holdErr) {
-		s.createStandingHoldPlan(ctx, planID, conversation, i, t, holdErr)
+		s.createStandingHoldPlan(ctx, planID, conversation, i, t, holdErr, release)
 		return
 	}
 	var blocked *todoStartBlocked
@@ -1753,7 +1746,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		}
 	}
 	if errors.As(err, &holdErr) {
-		s.createStandingHoldPlan(ctx, planID, conversation, i, t, holdErr)
+		s.createStandingHoldPlan(ctx, planID, conversation, i, t, holdErr, release)
 		return
 	}
 	if !t.reconnectReplay && err != nil && autoRetryableStart(err) {
@@ -1768,7 +1761,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		}()
 	}
 	if errors.As(err, &holdErr) {
-		s.createStandingHoldPlan(ctx, planID, conversation, i, t, holdErr)
+		s.createStandingHoldPlan(ctx, planID, conversation, i, t, holdErr, release)
 		return
 	}
 	if waitForReconnect(err) {

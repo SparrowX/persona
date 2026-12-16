@@ -139205,6 +139205,28 @@
         }
       }
     },
+    "Unavailable [Settings Preview]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unavailable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用不可"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不可用"
+          }
+        }
+      }
+    },
     "Unsigned": {
       "localizations": {
         "en": {
@@ -139223,6 +139245,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "未签名"
+          }
+        }
+      }
+    },
+    "Update the Persona server to mix directions into Pinned and Recent chats. Until then, directions stay in their own section and this badge is unavailable. [Direction Badge Settings]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Persona server to mix directions into Pinned and Recent chats. Until then, directions stay in their own section and this badge is unavailable."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ピン留めや最近のチャットに方向をまとめて表示するには、Personaサーバーを更新してください。それまでは方向が専用セクションに表示されるため、このバッジは利用できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新 Persona 服务器后，方向可与置顶和最近对话混排；在此之前方向会保留在独立分组中，此标识暂不可用。"
           }
         }
       }
@@ -139534,6 +139578,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "等前置事项完成"
+          }
+        }
+      }
+    },
+    "Weekend Trip [Direction Badge Preview]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weekend Trip"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "週末の旅行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "周末出行"
           }
         }
       }
@@ -323953,6 +324019,28 @@
         }
       }
     },
+    "Also switch background processing models [Switch All]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Also switch background processing models"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンド処理モデルも切り替える"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时切换后台处理模型"
+          }
+        }
+      }
+    },
     "Also switch the active profile's Agent presets [Switch All]": {
       "localizations": {
         "en": {
@@ -324081,6 +324169,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用"
+          }
+        }
+      }
+    },
+    "Background processing kept unchanged (%lld) [Switch All]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background processing kept unchanged (%lld)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンド処理を既定で維持（%lld）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认保留后台处理（%lld）"
           }
         }
       }
@@ -324415,6 +324525,28 @@
         }
       }
     },
+    "Kept by default [Switch All]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept by default"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "既定で維持"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认保留"
+          }
+        }
+      }
+    },
     "limited [Switch All]": {
       "localizations": {
         "en": {
@@ -324719,6 +324851,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "默认关闭。撤销不会把对话改回原来的模型。"
+          }
+        }
+      }
+    },
+    "Off by default: background processing calls run frequently, and switching them to a sign-in subscription launcher can trigger rate limits or risk controls. [Switch All]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default: background processing calls run frequently, and switching them to a sign-in subscription launcher can trigger rate limits or risk controls."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "既定ではオフです。バックグラウンド処理は呼び出し頻度が高く、ログイン式のサブスクリプションランチャーへ切り替えるとレート制限やリスク制御にかかりやすいためです。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认不切换：后台处理调用频率高，切到登录式订阅启动器容易触发风控或限流。"
           }
         }
       }
