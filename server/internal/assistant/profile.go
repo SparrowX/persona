@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +54,7 @@ const settingsKey = settings.ProfileKey
 type profileSave func(context.Context, settings.ProfileEdit, storedSettings) error
 
 type profileEditOptions struct {
+	selectMain  bool
 	menu        *settings.MenuIntent // menu-only edit, in place of the general callback
 	notify      *bool                // let the HTTP writer combine pin and settings notifications
 	save        profileSave
@@ -119,6 +121,7 @@ type Settings struct {
 	OwnerAliases []string `json:"owner_aliases,omitempty"`
 	// Main is the main conversation (the Persona tab opens it): one long-running conversation, the others are side ones.
 	Main          string `json:"main,omitempty"`
+	MainSelection string `json:"main_selection,omitempty"`  // private generation, including reselection and clear
 	MainMachineID string `json:"main_machine_id,omitempty"` // confirmed routing device of Main
 	// MainRotatedFrom links the automatically archived predecessor of the current (or next) main chat.
 	MainRotatedFrom *SessionRef `json:"main_rotated_from,omitempty"`
@@ -710,6 +713,9 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 		if err := fn(v, write); err != nil {
 			return err
 		}
+		if edit.selectMain || previous.Main != v.Main || previous.MainMachineID != v.MainMachineID {
+			v.MainSelection = rand.Text()
+		}
 		if edit.leaders != nil {
 			if err := edit.leaders(&v.Leaders, write); err != nil {
 				return err
@@ -915,6 +921,10 @@ func (s *Service) prEventsRouteToAgentOn(ctx context.Context) bool {
 	return autonomy.BoolSetting(v.OrchestrationPolicy, "assistant.pr_events_route_to_agent", v.PREventsRouteToAgent)
 }
 
+func (v Settings) sourceDefaults() settings.SavedDefaults {
+	return settings.Saved(v.MachineID, v.Launcher, v.Notes, v.OutboundVoiceGate).WithMain(v.Main, v.MainMachineID, v.Timezone)
+}
+
 // settings are the settings in effect, what the rest of the package reads (the main conversation, the machine, the time
 // zone; isMain and mainTasksQuiet for short): the machine one the hub has (else the hub's default), the launcher the
 // assistant's own (else hub.json's, else claude; Model configuration › Main chat goes over it: launcherNow). A read that fails once
@@ -934,10 +944,7 @@ func (s *Service) effective(ctx context.Context, v Settings) Settings {
 // that list on an unrelated edit (including starting or rotating the main conversation).
 func (s *Service) profileDefaults(ctx context.Context, v Settings) Settings {
 	def := s.hello(ctx).Assistant
-	if v.MachineID == "" || !slices.Contains(def.Machines, v.MachineID) {
-		v.MachineID = def.MachineID
-	}
-	v.Launcher = cmp.Or(v.Launcher, def.Launcher, "claude")
+	v.MachineID, v.Launcher = settings.Placement(v.MachineID, v.Launcher, def)
 	if def.SupervisionBatchMinutes != nil {
 		v.SupervisionBatchMinutes = def.SupervisionBatchMinutes
 	}
@@ -1550,6 +1557,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 	}
 	v.Leaders = s.listedDirectionLeaders(ctx, v.Leaders)
 	v.PinnedDirectionsMigrated = false
+	v.MainSelection = ""
 	sp := ""
 	if len(space) > 0 {
 		sp = space[0]
