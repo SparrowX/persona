@@ -963,6 +963,110 @@ class CoreUIGovernanceTests(CommandCase):
         self.write(web.LOCK, (ROOT / web.LOCK).read_text(encoding="utf-8"))
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_conversation_banners_require_a_hidden_projected_entry(self):
+        frame = "web/src/views/chat/ConversationFrame.tsx"
+        host = 'export function ConversationFrame({chromePlacements}) { return <>%s</> }'
+        page = HEADER + 'const page = <div><Header />%s<div data-chat-pane /></div>;'
+        banner = '<LeaderTimelineBar data-ui-placement="core/conversation.leader-timeline" />'
+        projected = '{chromePlacements.showLeaderTimeline && ' + banner + '}'
+
+        def seed():
+            for path in (web.CHROME, placement.parity.WEB):
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+            self.write(frame, host % "")
+            self.seed_header(page % "")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.write(frame, host % projected)
+        self.commit("Mount a registered opt-in banner")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+        for extra in ("<NewBanner />", "{ready && <Notice />}", '<div role="status">New</div>',
+                      banner, projected.replace("showLeaderTimeline", "showGoalBar"),
+                      projected.replace("leader-timeline", "unregistered"), projected):
+            with self.subTest(extra=extra):
+                self.write(frame, host % (projected + extra))
+                self.write(HEADER_PATH, page % "<UnregisteredBanner />")
+                self.commit("Add a bare or duplicate banner")
+                code, _, error = self.ui()
+                self.assertEqual(code, 1, error)
+                for path in (frame, HEADER_PATH):
+                    self.assertTrue(any(line.startswith(path + ":") and "conversation-banners" in line
+                                        for line in error.splitlines()), error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_banner_id_import_must_match_the_projected_chrome_entry(self):
+        frame = "web/src/views/chat/ConversationFrame.tsx"
+        host = 'export function ConversationFrame({chromePlacements}) { return <>%s</> }'
+        banner = '{chromePlacements.showLeaderTimeline && <LeaderTimelineBar data-ui-placement={timeline} />}'
+        source = 'import { CONVERSATION_LEADER_TIMELINE as timeline } from "./conversation-chrome-placements";'
+
+        def seed():
+            for path in (web.CHROME, placement.parity.WEB):
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+            self.write(frame, host % "")
+            self.seed_header(HEADER)
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        for imports, mount, allowed in (
+            (source, banner, True),
+            (source, banner.replace("showLeaderTimeline", "showLeaderTimeline && !dismissed"), True),
+            (source.replace("LEADER_TIMELINE", "GOAL_BAR"), banner, False),
+            (source.replace("conversation-chrome-placements", "other"), banner, False),
+            (source, banner.replace("{timeline}", '"timeline"'), False),
+            (source, banner.replace("showLeaderTimeline", "showLeaderTimeline || ready"), False),
+            (source, banner + banner, False),
+        ):
+            with self.subTest(imports=imports, mount=mount):
+                self.write(frame, imports + host % mount)
+                self.commit("Check the projected constant and its source")
+                code, _, error = self.ui()
+                self.assertEqual(code, 0 if allowed else 1, error)
+                if not allowed:
+                    self.assertIn("conversation-banners", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_page_banner_keeps_each_local_visibility_condition(self):
+        page = HEADER + 'const page = <div><Header />{%s && <Notice />}<div data-chat-pane /></div>;'
+        gates = ["chromePlacements.showRelationBar", "!embedded", "!notFound", "!dismissed"]
+
+        self.on_main(lambda: self.seed_header(page % " && ".join(gates)))
+        self.git("merge", "-q", "main")
+        for removed in gates[1:]:
+            with self.subTest(removed=removed):
+                self.write(HEADER_PATH, page % " && ".join(g for g in gates if g != removed))
+                self.commit("Drop one local gate while keeping the projection")
+                code, _, error = self.ui()
+                self.assertEqual(code, 1, error)
+                self.assertIn("conversation-banners", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_shipped_conversation_banner_hosts_reject_bare_siblings_but_allow_copy_and_style(self):
+        frame = "web/src/views/chat/ConversationFrame.tsx"
+        anchors = {frame: "{relation}", HEADER_PATH: "{!embedded && banner}"}
+
+        def seed():
+            for path in (*anchors, web.CHROME, placement.parity.WEB):
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(frame, "{children}", '<div className="compact">{children}</div>')
+        self.edit(HEADER_PATH, "@container/session flex", "@container/session gap-1 flex")
+        self.commit("Change only presentation")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+        for path, anchor in anchors.items():
+            self.edit(path, anchor, anchor + "<NewBanner />")
+        self.commit("Add a bare banner in each host")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        for path in anchors:
+            self.assertIn(path + ":", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_conversation_row_marks_in_the_merge_tree(self):
         hosts = {
             "web/src/views/ConversationRowDecorations.tsx": 'function renderConversationRowDecorations() { return <>%s</> }',
