@@ -655,7 +655,9 @@ func TestDistBudget(t *testing.T) {
 	// (`lib/{live-tps,prompt-session,queued-inputs}.js`, #33696) adds 58 B packed (508,121 B -> 508,179 B, exact measured size with Go 1.27.4).
 	// Scanning column-0 multi-line JSON objects in `integrations/antigravity/src/usage.ts` (`lib/usage.js`, #33722)
 	// adds 235 B packed (508,179 B -> 508,414 B, exact measured size with Go 1.27.4).
-	const budget = 508_414
+	// Deduplicating relay once_id values and reporting replayable queue receipts in the runtime SDK and
+	// Antigravity (#33163) adds 410 B packed (508,414 B -> 508,824 B, exact measured size with Go 1.27.1).
+	const budget = 508_824
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
