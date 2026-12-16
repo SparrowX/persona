@@ -45,10 +45,19 @@ export interface TodoUsageList {
 }
 
 /**
+ * An opaque subagent identifier scoped to its parent session. Workflow subagents keep their workflow prefix.
+ */
+export type TodoUsageSubagentID = string & { readonly __brand: "TodoUsageSubagentID" };
+/** A TodoUsageSubagentID from its raw string. */
+export function todoUsageSubagentID(raw: string): TodoUsageSubagentID {
+  return raw as TodoUsageSubagentID;
+}
+
+/**
  * Usage already included in the parent session.
  */
 export interface TodoUsageSubagent {
-  id: string;
+  id: TodoUsageSubagentID;
   usage: TodoUsageTotal;
 }
 

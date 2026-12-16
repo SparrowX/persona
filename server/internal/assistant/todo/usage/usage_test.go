@@ -118,6 +118,32 @@ func TestIndependentUsageAcrossBatchesAndRefreshes(t *testing.T) {
 	}
 }
 
+func TestSubagentIDWireCompatibility(t *testing.T) {
+	// Older managers and clients exchange the ID as a plain string, including workflow prefixes.
+	type legacySubagent struct {
+		ID    string                       `json:"id"`
+		Usage assistantwire.TodoUsageTotal `json:"usage"`
+	}
+	for _, id := range []string{"reader", "workflow-1/reader"} {
+		raw, err := json.Marshal(legacySubagent{ID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sub assistantwire.TodoUsageSubagent
+		if err := json.Unmarshal(raw, &sub); err != nil || sub.ID != assistantwire.TodoUsageSubagentID(id) {
+			t.Fatalf("decode %s: %+v, %v", raw, sub, err)
+		}
+		encoded, err := json.Marshal(sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var old legacySubagent
+		if err := json.Unmarshal(encoded, &old); err != nil || old.ID != id {
+			t.Fatalf("legacy decode %s: %+v, %v", encoded, old, err)
+		}
+	}
+}
+
 func TestPriceTiersAndUnknowns(t *testing.T) {
 	h, c := newManager(t)
 	c.links = func(ctx context.Context, id string, add func(string, string, string)) (bool, error) {
@@ -169,6 +195,9 @@ func TestPriceTiersAndUnknowns(t *testing.T) {
 		t.Fatalf("wrong breakdown: %+v", d)
 	}
 	expect(d.Summary.Usage.Usd, 37.2)
+	if got := d.Sessions[0].Subagents[0].ID; got != "reader" {
+		t.Fatalf("subagent ID = %q, want reader", got)
+	}
 	expect(d.Sessions[0].Subagents[0].Usage.Usd, 37.2)
 	expect(detail("clamp").Summary.Usage.Usd, 40.2)
 	unknown := detail("unknown")

@@ -44,10 +44,17 @@ type TodoUsageList struct {
 	Todos map[string]TodoUsageSummary `json:"todos"`
 }
 
+// TodoUsageSubagentID: an opaque subagent identifier scoped to its parent session. Workflow subagents keep their
+// workflow prefix.
+type TodoUsageSubagentID string
+
+// String returns the ID as it is on the wire.
+func (v TodoUsageSubagentID) String() string { return string(v) }
+
 // TodoUsageSubagent: usage already included in the parent session.
 type TodoUsageSubagent struct {
-	ID    string         `json:"id"`
-	Usage TodoUsageTotal `json:"usage"`
+	ID    TodoUsageSubagentID `json:"id"`
+	Usage TodoUsageTotal      `json:"usage"`
 }
 
 // TodoUsageSession: usage of one linked session and all its subagents. Shared history is attributed to only one

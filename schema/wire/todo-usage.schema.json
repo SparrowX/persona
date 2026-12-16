@@ -56,13 +56,18 @@
         }
       }
     },
+    "TodoUsageSubagentID": {
+      "description": "An opaque subagent identifier scoped to its parent session. Workflow subagents keep their workflow prefix.",
+      "type": "string",
+      "x-id": "TodoUsageSubagentID"
+    },
     "TodoUsageSubagent": {
       "description": "Usage already included in the parent session.",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "usage"],
       "properties": {
-        "id": {"type": "string"},
+        "id": {"$ref": "#/$defs/TodoUsageSubagentID"},
         "usage": {"$ref": "#/$defs/TodoUsageTotal"}
       }
     },

@@ -57,7 +57,7 @@ func (b book) detail(id string, links taskLinks, data map[sessionKey]sample) ass
 			d.Summary.Found++
 		}
 		d.Summary.Stale = d.Summary.Stale || s.Stale
-		subs := make(map[string]int)
+		subs := make(map[assistantwire.TodoUsageSubagentID]int)
 		for _, r := range rows {
 			r.CacheWrite1h = min(r.CacheWrite1h, r.CacheWrite)
 			t := tier{strings.TrimSpace(r.Model), r.Fast}
@@ -68,12 +68,12 @@ func (b book) detail(id string, links taskLinks, data map[sessionKey]sample) ass
 			}
 			add(&d.Summary.Usage, r.TokenUsage, usd, source)
 			add(&s.Usage, r.TokenUsage, usd, source)
-			if r.Subagent != "" {
-				j, ok := subs[r.Subagent]
+			if sub := assistantwire.TodoUsageSubagentID(r.Subagent); sub != "" {
+				j, ok := subs[sub]
 				if !ok {
 					j = len(s.Subagents)
-					subs[r.Subagent] = j
-					s.Subagents = append(s.Subagents, assistantwire.TodoUsageSubagent{ID: r.Subagent})
+					subs[sub] = j
+					s.Subagents = append(s.Subagents, assistantwire.TodoUsageSubagent{ID: sub})
 				}
 				add(&s.Subagents[j].Usage, r.TokenUsage, usd, source)
 			}
