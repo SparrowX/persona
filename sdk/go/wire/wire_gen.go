@@ -7655,6 +7655,9 @@ type ConnectorHistoryPage struct {
 	Newer      string `json:"newer,omitempty"`
 	More       bool   `json:"more,omitempty"`
 	Unreadable bool   `json:"unreadable,omitempty"`
+	// On an unreadable page only, true certifies that no visibility or exclusion policy restricts reuse of cached search
+	// hits for this account and chat. Omit or return false when restricted or uncertain.
+	CachedAnchorsAllowed bool `json:"cached_anchors_allowed,omitempty"`
 	// The range cannot be read in the current history mode; the caller keeps its cursor and does not mark the
 	// conversation done.
 	Deferred bool `json:"deferred,omitempty"`
@@ -8202,6 +8205,9 @@ type ChannelMessage struct {
 	// The extension's attestation that this is the owner's own request. A mention channel must send true; false or
 	// omitted is refused. Optional for an im channel's older messages.
 	Owner *bool `json:"owner,omitempty"`
+	// Opt-in private-DM visitor identity for larkx. The manager verifies it against saved policy; it grants no owner
+	// authority on the ordinary receive path.
+	Guest *ChannelGuestIdentity `json:"guest,omitempty"`
 	// At most 4 are kept.
 	Images []ChannelBlob `json:"images,omitempty"`
 	Files  []ChannelBlob `json:"files,omitempty"`
@@ -8228,6 +8234,16 @@ type ChannelMessage struct {
 	CandidateMachines []string `json:"candidate_machines,omitempty"`
 	// What it had that the channel cannot bring, for people (a voice message, a sticker).
 	Unsupported []string `json:"unsupported,omitempty"`
+}
+
+// ChannelGuestIdentity: an opt-in private-DM visitor identity reported by larkx. The manager verifies it against
+// saved policy; it grants no owner authority on the ordinary receive path.
+type ChannelGuestIdentity struct {
+	Version   int    `json:"version"`
+	SenderID  string `json:"sender_id"`
+	ChatID    string `json:"chat_id"`
+	Trigger   string `json:"trigger"`
+	RequestID string `json:"request_id"`
 }
 
 // ChannelBlob: A picture or a file.
@@ -15725,6 +15741,7 @@ var newDef = map[string]func() any{
 	"ConnectorChangedEvent":               func() any { return new(ConnectorChangedEvent) },
 	"ChannelReceiveParams":                func() any { return new(ChannelReceiveParams) },
 	"ChannelMessage":                      func() any { return new(ChannelMessage) },
+	"ChannelGuestIdentity":                func() any { return new(ChannelGuestIdentity) },
 	"ChannelBlob":                         func() any { return new(ChannelBlob) },
 	"ChannelStatusParams":                 func() any { return new(ChannelStatusParams) },
 	"ChannelAccount":                      func() any { return new(ChannelAccount) },

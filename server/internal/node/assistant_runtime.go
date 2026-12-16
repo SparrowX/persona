@@ -1007,7 +1007,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			n.ttft.disarm(id, sentAt)
 		}
 		if isRPCError(err) {
-			return "", n.localizeSupervisionRefusal(ctx, err)
+			return "", n.localizeSupervisionRefusal(ctx, n.runtimeBackgroundRefusal(ctx, id, err))
 		}
 		return "", fmt.Errorf("%s: %w", h.label(), err)
 	}
@@ -1160,9 +1160,7 @@ func (n *Node) assistantInterruptRuntime(ctx context.Context, id string) error {
 }
 
 // interruptRuntimeTurn asks the current owner to stop just the turn. Only
-// an explicit Stop revokes the conversation's startup authorizations. A
-// person's Stop (interactive) lets the runtime acknowledge the cancel before
-// the turn ends; programmatic callers keep the full settle wait.
+// an explicit Stop revokes the conversation's startup authorizations.
 func (n *Node) interruptRuntimeTurn(ctx context.Context, h *runtimeConn, id string, interactive bool) (bool, error) {
 	cctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
@@ -1170,11 +1168,7 @@ func (n *Node) interruptRuntimeTurn(ctx context.Context, h *runtimeConn, id stri
 	n.invalidateRuntimeReadFlights(id)
 	defer n.invalidateRuntimeReadFlights(id)
 	finishAgy := n.runtimes.agyWorkBegin(h, "session.interrupt", id)
-	params := map[string]any{"session_id": id}
-	if interactive {
-		params["interactive"] = true
-	}
-	err := h.peer.Call(cctx, "session.interrupt", params, &out)
+	err := h.peer.Call(cctx, "session.interrupt", nodekit.InterruptParams(id, interactive), &out)
 	settled := runtimeAnswerFlag(out, "settled")
 	finishAgy(err, settled)
 	return settled, err
@@ -1498,10 +1492,10 @@ const gateOutputNotice = "\n…（输出太长，后面的没有放进来；用 
 // (sleep 300 &) no longer keeps the call waiting past WaitDelay. On Unix the group is also stopped once the script has
 // exited, so what it left running does not outlive the call. Only the first gateOutputCap bytes are kept in memory.
 func runGateScript(ctx context.Context, name, script string, args []string, cwd string, env []string) proto.ToolResult {
-	cmd := exec.CommandContext(ctx, "bash", append([]string{script}, args...)...)
-	cmd.Dir = cwd
-	cmd.Env = append(withoutEnv(os.Environ(), []string{categoriesEnv}), env...)
+	cmd := osproc.BashCommand(ctx, append([]string{script}, args...)...) // Windows: Git Bash, never WSL's bash.exe
+	cmd.Dir, cmd.Env = cwd, append(withoutEnv(os.Environ(), []string{categoriesEnv}), env...)
 	killGroupOnCancel(cmd)
+	osproc.MSYSCmdLine(cmd) // after killGroupOnCancel replaced SysProcAttr: arguments as Git Bash splits them
 	out := &cappedBuffer{max: gateOutputCap}
 	cmd.Stdout, cmd.Stderr = out, out // the same comparable writer: exec calls it from one goroutine at a time
 	if err := cmd.Start(); err != nil {

@@ -142,7 +142,7 @@ func reconnectStartPending(todo Todo, task *PlanTask) bool {
 
 func startAttemptUnconfirmed(err error) bool {
 	return startResultUnknown(err) || errors.Is(err, apierr.ErrOffline) || errors.Is(err, apierr.ErrReconnecting) ||
-		refusedWith(err, devicewire.CodeNodeClosed) || refusedWith(err, devicewire.CodeDeadline) ||
+		refusedWith(err, devicewire.CodeNodeClosed) || refusedWith(err, devicewire.CodeDeadline) && nodeDelivered(err) != "none" ||
 		refusedWith(err, proto.CodeStartOutcomeUnknown) || refusedWith(err, proto.CodeStartIdempotencyExpired) ||
 		refusedWith(err, proto.CodeNodeOutdated)
 }
@@ -227,7 +227,7 @@ func (s *Service) retryReconnectStarts(ctx context.Context, machine string) {
 			continue
 		}
 		for i, pt := range p.Tasks {
-			if !pt.reconnectQueued() || pt.Queue.Claimed || !time.Now().Before(pt.Queue.NextAt) {
+			if pt.StandingHoldPlanID != "" || !pt.reconnectQueued() || pt.Queue.Claimed || !time.Now().Before(pt.Queue.NextAt) {
 				continue
 			}
 			if m, ok := s.reconnectStartMachine(ctx, pt); ok && m.ID == machine && m.Reachable {

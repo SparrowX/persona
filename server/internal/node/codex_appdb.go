@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sqlitecli"
 )
 
 // The Codex App keeps its threads in <CODEX_HOME>/state_<n>.sqlite (table threads). Since it moved their history into
@@ -53,6 +53,9 @@ type codexAppThread struct {
 	Effort string `json:"effort"`
 	// Terminal CLIs have no app-server stream: include the stored items of their running turn too.
 	includeRunning bool
+	// Pre-parsed origin computed once when read from SQLite so 1s list passes avoid repeating json.Unmarshal.
+	parsedOrigin codexOrigin
+	originParsed bool
 }
 
 func (t codexAppThread) updated() time.Time {
@@ -66,6 +69,13 @@ func (t codexAppThread) updated() time.Time {
 // its source is the rollout's session_meta source, a plain string ("vscode", "exec") or a subagent's object
 // (codexSourceObject), and every row read is the App's (readCodexAppThreads). It names no root and no start time.
 func (t codexAppThread) origin() codexOrigin {
+	if t.originParsed {
+		return t.parsedOrigin
+	}
+	return t.computeOrigin()
+}
+
+func (t codexAppThread) computeOrigin() codexOrigin {
 	ts := strings.TrimSpace(t.ThreadSource)
 	source := strings.TrimSpace(t.Source)
 	o := codexOrigin{
@@ -206,63 +216,64 @@ func readCodexArchivedIDs(ctx context.Context, db string) map[string]bool {
 	return out
 }
 
+// cachedCodexArchivedInDBMaps returns the immutable cached archived-id sets for home across both SQLite caches.
+// Callers in a list pass look up the sets once per home instead of locking both global caches per thread.
+func cachedCodexArchivedInDBMaps(home string) [2]map[string]bool {
+	if home == "" {
+		return [2]map[string]bool{}
+	}
+	var real string
+	var realResolved bool
+	lookup := func(byHome map[string]*codexAppDB) map[string]bool {
+		if c := byHome[home]; c != nil {
+			return c.archived
+		}
+		if len(byHome) == 0 {
+			return nil
+		}
+		if !realResolved {
+			real = realPath(home)
+			realResolved = true
+		}
+		var merged map[string]bool
+		for _, c := range byHome {
+			if c == nil || c.realHome != real || len(c.archived) == 0 {
+				continue
+			}
+			if merged == nil {
+				merged = c.archived
+				continue
+			}
+			cp := make(map[string]bool, len(merged)+len(c.archived))
+			for k, v := range merged {
+				cp[k] = v
+			}
+			for k, v := range c.archived {
+				cp[k] = v
+			}
+			merged = cp
+		}
+		return merged
+	}
+	codexAppDBs.Lock()
+	appArch := lookup(codexAppDBs.byHome)
+	codexAppDBs.Unlock()
+	codexPagedDBs.Lock()
+	pagedArch := lookup(codexPagedDBs.byHome)
+	codexPagedDBs.Unlock()
+	return [2]map[string]bool{appArch, pagedArch}
+}
+
 // cachedCodexArchivedInDB reports whether the cached state_*.sqlite snapshot for home marks thread archived.
 func cachedCodexArchivedInDB(home, thread string) bool {
 	if home == "" || thread == "" {
 		return false
 	}
-	check := func(byHome map[string]*codexAppDB) bool {
-		if c := byHome[home]; c != nil {
-			return c.archived[thread]
-		}
-		if len(byHome) == 0 {
-			return false
-		}
-		real := realPath(home)
-		for _, c := range byHome {
-			if c != nil && c.realHome == real && c.archived[thread] {
-				return true
-			}
-		}
-		return false
-	}
-	codexAppDBs.Lock()
-	hit := check(codexAppDBs.byHome)
-	codexAppDBs.Unlock()
-	if hit {
-		return true
-	}
-	codexPagedDBs.Lock()
-	hit = check(codexPagedDBs.byHome)
-	codexPagedDBs.Unlock()
-	return hit
+	maps := cachedCodexArchivedInDBMaps(home)
+	return maps[0][thread] || maps[1][thread]
 }
 
-// codexDBTarget is what sqlite3 -readonly is given to open the App's database at db. The App keeps its databases in WAL
-// mode and removes their -wal and -shm when it closes one (it quit, or the database was idle); a read-only connection
-// cannot open a WAL database whose -shm is gone ("unable to open database file", seen with macOS's sqlite3 3.51), so such
-// a database is opened as immutable — without locks or a -shm — and read as it was last checkpointed: with the App's
-// connection closed, the file holds every change it committed. The path otherwise (the App has it open, or it is not in
-// WAL mode).
-func codexDBTarget(db string) string {
-	if _, err := os.Stat(db + "-shm"); err == nil {
-		return db
-	}
-	f, err := os.Open(db)
-	if err != nil {
-		return db
-	}
-	defer f.Close()
-	var header [20]byte // bytes 18 and 19, the file format's write and read versions, are 2 in WAL mode
-	if _, err := io.ReadFull(f, header[:]); err != nil || header[18] != 2 || header[19] != 2 {
-		return db
-	}
-	p := filepath.ToSlash(db)
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p // C:/… on Windows: file:///C:/…
-	}
-	return (&url.URL{Scheme: "file", Path: p, RawQuery: "immutable=1"}).String()
-}
+func codexDBTarget(db string) string { return sqlitecli.Target(db) }
 
 func fileStamp(path string) string {
 	st, err := os.Stat(path)
@@ -365,6 +376,8 @@ func readCodexThreads(ctx context.Context, db, where string) (map[string]codexAp
 		r.RolloutPath = stripWinExtendedPath(r.RolloutPath)
 		r.Cwd = stripWinExtendedPath(r.Cwd)
 		r.includeRunning = r.Originator == "codex-tui" || strings.TrimSpace(r.Source) == "cli"
+		r.parsedOrigin = r.computeOrigin()
+		r.originParsed = true
 		byID[r.ID] = r
 	}
 	return byID, nil
@@ -449,20 +462,7 @@ func readSQLiteJSON(ctx context.Context, db string, input io.Reader, into any, q
 	if err != nil {
 		return err
 	}
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	args := []string{"-readonly", "-bail", "-json", "-cmd", ".timeout 2000", codexDBTarget(db)}
-	cmd := exec.CommandContext(cctx, sqlite, append(args, query...)...)
-	cmd.Stdin = input
-	hideCodexSQLiteWindow(cmd)
-	out, err := cmd.Output()
-	if err != nil {
-		return err
-	}
-	if len(bytes.TrimSpace(out)) == 0 {
-		return nil
-	}
-	return json.Unmarshal(out, into)
+	return sqlitecli.ReadJSON(ctx, sqlite, db, input, into, query...)
 }
 
 // codexAppThreadOf: src is a chat the Codex App's sidebar lists that has no rollout, and its row in the App's database.

@@ -240,9 +240,9 @@ func TestReadonlyCodexLauncherPreflight(t *testing.T) {
 	facts.Caller = assistantwire.LaunchCallerInput{Ceiling: "full"}
 	in := assistantwire.LaunchResolveInput{Draft: assistantwire.LaunchDraftInput{Machine: "m1", Launcher: "gw-codex", ReadonlyWork: true}, Facts: facts}
 	_, fail := kitoutcome.Unpack(launchadapt.ResolveDraft(launchadapt.DraftFromTaskPlan, in))
-	err := formatLaunchFailure(fail, i18n.En, in.Draft.Launcher, "", &d)
+	err := formatLaunchFailure(fail, i18n.En, in.Draft.Launcher, "", &d, assistantwire.LaunchFailureContext{})
 	var refusal *rpc.Error
-	if !errors.As(err, &refusal) || refusal.Code != "readonly_unsupported" || !strings.HasSuffix(refusal.Message, "launchers: codex") {
+	if !errors.As(err, &refusal) || refusal.Code != "readonly_unsupported" || !strings.HasSuffix(refusal.Message, "launchers: codex") || !strings.Contains(refusal.Message, "options for gw-codex") {
 		t.Fatalf("unexpected preflight refusal: %v", err)
 	}
 	in.Draft.Launcher = ""
@@ -651,4 +651,312 @@ func TestResolveLaunchInitializesRuntimeCatalog(t *testing.T) {
 	if !c.loadChannelModels(t.Context(), &d, "server", "agy", "example", "") || len(d.agyCatalogs[execModelScope{machine: "server", launcher: "agy"}]) != 1 {
 		t.Fatal("missing runtime catalog")
 	}
+}
+
+func TestOrderedRoleReadonlyFallback(t *testing.T) {
+	c, h := newRoleLaunchComponent(t,
+		proto.Launcher{Name: "agy-first", Agent: "agy", Source: "zshrc"},
+		proto.Launcher{Name: "codex-open", Agent: "codex", Source: "zshrc", ReadonlyUnsupported: true},
+		proto.Launcher{Name: "claude-open", Agent: "claude", Source: "zshrc", ReadonlyUnsupported: true},
+	)
+	candidates := []TierCandidate{{Launcher: "agy-first"}, {Launcher: "codex-open"}, {Launcher: "codex"}, {Launcher: "claude"}}
+	for _, tc := range []struct {
+		name  string
+		draft assistantwire.LaunchDraftInput
+		count int
+		want  int
+	}{
+		{"named role", assistantwire.LaunchDraftInput{Preset: "dev", ReadonlyWork: true}, 4, 2},
+		{"default role", assistantwire.LaunchDraftInput{Capability: "readonly"}, 4, 2},
+		{"explicit model", assistantwire.LaunchDraftInput{Preset: "dev", Model: "chosen", Capability: "readonly"}, 4, 2},
+		{"all incompatible", assistantwire.LaunchDraftInput{Preset: "dev", ReadonlyWork: true}, 2, -1},
+		{"single candidate", assistantwire.LaunchDraftInput{Preset: "dev", Capability: "readonly"}, 1, -1},
+		{"pinned alias", assistantwire.LaunchDraftInput{Preset: "dev", Launcher: "codex-open", ReadonlyWork: true}, 4, -1},
+		{"pinned Claude alias", assistantwire.LaunchDraftInput{Launcher: "claude-open", Capability: "readonly"}, 4, -1},
+		{"write allowed", assistantwire.LaunchDraftInput{Preset: "dev", Capability: "workspace"}, 4, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tier := ModelTier{CandidatePolicy: CandidatePolicyOrdered, Candidates: slices.Clone(candidates[:tc.count])}
+			tier.Normalize()
+			putRoleLaunchProfile(t, h, map[string]ModelTier{"dev": tier})
+			tc.draft.Machine = "box"
+			req := LaunchResolveReq{Lang: i18n.En, Draft: tc.draft, TaskDispatch: true, FailClosedReadonly: true, EntryPoint: "task_plan", DraftFn: launchadapt.DraftFromTaskPlan}
+			if tc.draft.Preset == "" {
+				req.EntryPoint, req.DraftFn = "agent_start", launchadapt.DraftFromAgentStart
+			} else if tc.draft.ReadonlyWork {
+				req.FailClosedReadonly = false // Task preflight runs before the dispatch gate.
+			}
+			wire, pick, err := c.ResolveLaunch(t.Context(), req)
+			if tc.want < 0 {
+				var refusal *rpc.Error
+				if !errors.As(err, &refusal) || refusal.Code != "readonly_unsupported" || !strings.Contains(refusal.Message, "role") || strings.Contains(err.Error(), "launchers:") {
+					t.Fatalf("expected role-specific read-only refusal, got %v, %+v", err, wire)
+				}
+				if alias := tc.draft.Launcher; alias != "" && !strings.Contains(refusal.Message, "options for "+alias) {
+					t.Fatalf("alias refusal blamed the runtime: %s", refusal.Message)
+				}
+				return
+			}
+			if err != nil || pick == nil || pick.Candidate != tc.want || wire.LegacyLauncher != candidates[tc.want].Launcher || wire.Preset != "dev" {
+				t.Fatalf("launch = %+v, pick = %+v, err = %v", wire, pick, err)
+			}
+			if tc.want > 0 && !strings.Contains(FormatLaunchNotices(wire, i18n.En), "agy-first, codex-open") {
+				t.Fatalf("missing read-only switch notice: %+v", wire.Notices)
+			}
+			if tc.want > 0 && (wire.Capability != "readonly" || !wire.SwappedLauncher() || pick.Args["effort_routing_note"] != nil || tc.draft.Model != "" && wire.EffectiveModel() != tc.draft.Model) {
+				t.Fatalf("fallback lost the request or reported the wrong reason: %+v, %+v", wire, pick)
+			}
+		})
+	}
+}
+
+func TestResolveLaunchTierReadonlyFallback(t *testing.T) {
+	extra := []proto.Launcher{
+		{Name: "agy", Agent: "agy", Source: "zshrc"},
+		{Name: "pi", Agent: "pi", Source: "zshrc"},
+	}
+
+	t.Run("multi-candidate tier skips readonly-incompatible agy and selects claude without effort note", func(t *testing.T) {
+		for _, taskDispatch := range []bool{false, true} {
+			name := "legacy_profile"
+			if taskDispatch {
+				name = "collaboration_roles"
+			}
+			t.Run(name, func(t *testing.T) {
+				c, h := newRoleLaunchComponent(t, extra...)
+				h.settings.collaborationRoles = taskDispatch
+				tier := ModelTier{
+					CandidatePolicy: CandidatePolicyOrdered,
+					Candidates: []TierCandidate{
+						{Launcher: "agy", Model: "gemini-2.5-flash"},
+						{Launcher: "claude", Model: "claude-sonnet-4-6"},
+					},
+				}
+				tier.Normalize()
+				putRoleLaunchProfile(t, h, map[string]ModelTier{"light": tier})
+
+				wire, pick, err := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+					Draft:              assistantwire.LaunchDraftInput{Machine: "box", Preset: "light", Capability: "readonly"},
+					DraftFn:            launchadapt.DraftFromAgentStart,
+					EntryPoint:         "agent_start",
+					DescribePreset:     true,
+					TaskDispatch:       taskDispatch,
+					FailClosedReadonly: true,
+					Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+				})
+				if err != nil {
+					t.Fatalf("expected fallback to claude, got err: %v", err)
+				}
+				if pick == nil || pick.Candidate != 1 || wire.LegacyLauncher != "claude" || wire.Capability != "readonly" {
+					t.Fatalf("unexpected resolution: wire=%+v pick=%+v", wire, pick)
+				}
+				if note, ok := pick.Args["effort_routing_note"]; ok {
+					t.Fatalf("readonly fallback must not stamp effort_routing_note, got %v", note)
+				}
+			})
+		}
+	})
+
+	t.Run("multi-candidate tier returns readonly_unsupported when all candidates fail readonly", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t, extra...)
+		h.settings.collaborationRoles = false
+		tier := ModelTier{
+			CandidatePolicy: CandidatePolicyOrdered,
+			Candidates: []TierCandidate{
+				{Launcher: "agy"},
+				{Launcher: "pi"},
+			},
+		}
+		tier.Normalize()
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"light": tier})
+
+		_, _, err := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Preset: "light", Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			DescribePreset:     true,
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if !IsReadonlyRefusal(err) {
+			t.Fatalf("expected readonly_unsupported (not err_tier_models), got: %v", err)
+		}
+		var re *rpc.Error
+		if !errors.As(err, &re) || !strings.Contains(string(re.Data), "claude") {
+			t.Fatalf("expected structured readonly rpc.Error with claude alternative, got: %v (data=%s)", err, string(re.Data))
+		}
+	})
+
+	t.Run("multi-candidate tier preserves readonly_unsupported when remaining candidate is absent", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t, extra...)
+		h.settings.collaborationRoles = false
+		tier := ModelTier{
+			CandidatePolicy: CandidatePolicyOrdered,
+			Candidates: []TierCandidate{
+				{Launcher: "agy"},
+				{Launcher: "absent-claude"},
+			},
+		}
+		tier.Normalize()
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"light": tier})
+
+		_, _, err := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Preset: "light", Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			DescribePreset:     true,
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if !IsReadonlyRefusal(err) {
+			t.Fatalf("expected readonly_unsupported when only installed candidate fails readonly, got: %v", err)
+		}
+	})
+
+	t.Run("single-candidate agy tier fails closed with readonly_unsupported", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t, extra...)
+		h.settings.collaborationRoles = false
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"light": {Launcher: "agy"}})
+
+		_, _, err := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Preset: "light", Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			DescribePreset:     true,
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if !IsReadonlyRefusal(err) {
+			t.Fatalf("single-candidate agy tier must fail closed with readonly_unsupported, got: %v", err)
+		}
+	})
+
+	t.Run("explicit launcher agy bypasses multi-candidate readonly fallback and fails closed", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t, extra...)
+		h.settings.collaborationRoles = false
+		tier := ModelTier{
+			CandidatePolicy: CandidatePolicyOrdered,
+			Candidates: []TierCandidate{
+				{Launcher: "agy"},
+				{Launcher: "claude"},
+			},
+		}
+		tier.Normalize()
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"light": tier})
+
+		_, _, err := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Preset: "light", Launcher: "agy", Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			DescribePreset:     true,
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if !IsReadonlyRefusal(err) {
+			t.Fatalf("explicit launcher agy must fail closed with readonly_unsupported, got: %v", err)
+		}
+	})
+
+	t.Run("mixed readonly, effort, and absent candidates preserve prior refusals instead of launcher_not_on_machine", func(t *testing.T) {
+		const gw = "gw-thinking"
+		c, h := newRoleLaunchComponent(t,
+			proto.Launcher{Name: "agy", Agent: "agy", Source: "zshrc"},
+			proto.Launcher{Name: gw, Agent: "claude", Source: "persona"},
+		)
+		if err := h.MemStore().PutSetting(t.Context(), LaunchersManagedKey, []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{
+			Name: gw, Kind: "launcher", Agent: "claude", BaseURL: "https://api.example.com",
+			Model: "example-thinking", Effort: "low",
+			Models: []proto.ProviderModel{{ID: "example-thinking", Efforts: []string{"low"}}},
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		tier := ModelTier{
+			CandidatePolicy: CandidatePolicyOrdered,
+			Candidates: []TierCandidate{
+				{Launcher: "agy"},
+				{Launcher: gw, Model: "example-thinking", Effort: "high"},
+				{Launcher: "absent-codex"},
+			},
+		}
+		tier.Normalize()
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"mixed": tier})
+
+		_, _, err := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Preset: "mixed", Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			DescribePreset:     true,
+			TaskDispatch:       true,
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if !IsReadonlyRefusal(err) || !IsEffortRefusal(err) {
+			t.Fatalf("expected joined readonly + effort refusals instead of absent-launcher error, got: %v", err)
+		}
+		if strings.Contains(err.Error(), "absent-codex") {
+			t.Fatalf("prior installed-candidate refusals were overwritten by absent-codex: %v", err)
+		}
+	})
+}
+
+func TestPreflightInboxAgentEdgeCases(t *testing.T) {
+	t.Run("empty machine and empty settings machineID never call MachineByName with empty string", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t, proto.Launcher{Name: "agy", Agent: "agy", Source: "zshrc"})
+		h.settings.machineID = ""
+		h.settings.collaborationRoles = false
+		h.SetDevices(assistantwire.Device{ID: "box", Name: "Box", Online: true, Reachable: true, SSHHost: ""})
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"light": {Launcher: "agy"}})
+
+		resolved, err := c.PreflightInboxAgent(t.Context(), "", "light", "", true, "", "")
+		if err != nil || resolved != "light" {
+			t.Fatalf("empty targetName must fail open without matching SSHHost==\"\", got (%q, %v)", resolved, err)
+		}
+	})
+
+	t.Run("compatibleReadonlyTiers excludes stale uninstalled shell launchers, readonly-unsupported codex, and companion/invalid tiers", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t,
+			proto.Launcher{Name: "agy", Agent: "agy", Source: "zshrc"},
+			proto.Launcher{Name: "gw-codex", Agent: "codex", Source: "zshrc", ReadonlyUnsupported: true},
+		)
+		h.settings.collaborationRoles = false
+		// Live listing on box only has agy, claude, and readonly-unsupported gw-codex (no stale-claude).
+		live := []proto.Launcher{
+			{Name: "agy", Agent: "agy", Source: "zshrc"},
+			{Name: "claude", Agent: "claude", Source: "zshrc"},
+			{Name: "gw-codex", Agent: "codex", Source: "zshrc", ReadonlyUnsupported: true},
+		}
+		h.HandleCalls(func(_ context.Context, _, method string, _ any) (any, error) {
+			if method == assistantwire.DeviceLaunchersList {
+				return map[string]any{"launchers": live}, nil
+			}
+			return nil, assistantwire.ErrNoDevice
+		})
+		// Seed stale-claude in last-seen zshrc cache so ExecDeclOf still has its channel.
+		c.models.Zshrc = map[string][]proto.Launcher{
+			"box": append(slices.Clone(live), proto.Launcher{Name: "stale-claude", Agent: "claude", Source: "zshrc"}),
+		}
+		compHost := proto.HostAgy
+		putRoleLaunchProfile(t, h, map[string]ModelTier{
+			"light":       {Launcher: "agy"},
+			"deep":        {Launcher: "claude"},
+			"stale":       {Launcher: "stale-claude"},
+			"bad-codex":   {Launcher: "gw-codex"},
+			"companion":   {Launcher: "claude", Host: &compHost},
+			"bad-ro-role": {Launcher: "claude", Readonly: true, PermissionMode: "acceptEdits"},
+		})
+
+		_, err := c.PreflightInboxAgent(t.Context(), "box", "light", "", true, "", "")
+		if err == nil {
+			t.Fatal("expected readonly refusal for light tier")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "deep (claude)") {
+			t.Fatalf("expected compatible deep (claude) tier in refusal, got: %s", msg)
+		}
+		for _, bad := range []string{"stale (stale-claude)", "bad-codex (gw-codex)", "companion (claude)", "bad-ro-role (claude)"} {
+			if strings.Contains(msg, bad) {
+				t.Fatalf("incompatible/uninstalled tier %q must not be recommended: %s", bad, msg)
+			}
+		}
+	})
 }

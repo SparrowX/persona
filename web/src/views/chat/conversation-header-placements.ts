@@ -19,6 +19,7 @@ export const CONVERSATION_FIND = "core/conversation.find" satisfies WebUIPlaceme
 export const CONVERSATION_KNOWLEDGE = "core/conversation.knowledge" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_ASK_ON_SIDE = "core/conversation.ask-on-side" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_RENAME = "core/conversation.rename" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_AUTO_RENAME = "core/conversation.auto-rename" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_EXPORT = "core/conversation.export" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_ARCHIVE = "core/conversation.archive" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_TERMINAL = "core/conversation.terminal" satisfies WebUIPlacementEntryID;
@@ -33,6 +34,7 @@ export const CONVERSATION_COPY_SESSION_ID = "core/conversation.copy-session-id" 
 export const CONVERSATION_DELETE = "core/conversation.delete" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_MOVE_DIRECTION = "core/conversation.move-direction" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_BACKGROUND_ACTIVITY = "core/conversation.background-activity" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_DIRECTION_HANDOFF = "core/conversation.direction-handoff" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_CHAT_WIDTH = "core/conversation.chat-width" satisfies WebUIPlacementEntryID;
 export const chatWidthControl = onDemand(() => import("./ChatWidthToggle"));
 
@@ -49,6 +51,7 @@ export const conversationHeaderPlacementBinding = {
     [CONVERSATION_KNOWLEDGE]: { label: () => t("assistant-assistantchat.knowledge"), icon: "book" },
     [CONVERSATION_ASK_ON_SIDE]: { label: () => t("chat-chatview.ask_on_side"), icon: "sideSessions" },
     [CONVERSATION_RENAME]: { label: () => t("chat-chatview.rename"), icon: "pencil" },
+    [CONVERSATION_AUTO_RENAME]: { label: () => t("chat-chatview.auto_rename"), icon: "sparkles" },
     [CONVERSATION_EXPORT]: { label: () => t("chat-chatview.export"), icon: "download" },
     [CONVERSATION_ARCHIVE]: { label: () => t("conversation-menu.archive"), icon: "archive" },
     [CONVERSATION_TERMINAL]: { label: () => t("lib-terminals.terminal"), icon: "terminal" },
@@ -63,6 +66,7 @@ export const conversationHeaderPlacementBinding = {
     [CONVERSATION_DELETE]: { label: () => t("chat-chatview.delete_chat"), icon: "trash" },
     [CONVERSATION_MOVE_DIRECTION]: { label: () => t("agentmenus.move_to_direction"), icon: "folder" },
     [CONVERSATION_BACKGROUND_ACTIVITY]: { label: () => t("chat-chatview.background_activity"), icon: "list" },
+    [CONVERSATION_DIRECTION_HANDOFF]: { label: () => t("assistant-assistantchat.direction_handoff_ellipsis"), icon: "compose" },
     [CONVERSATION_CHAT_WIDTH]: { label: () => chatWidthControl.now()?.chatWidthLabel() ?? t("common.loading"), icon: "columns" },
   },
 } as const;
@@ -96,6 +100,7 @@ const BUNDLED_HEADER_ORDER: readonly PlacementID[] = [
   CONVERSATION_KNOWLEDGE,
   CONVERSATION_ASK_ON_SIDE,
   CONVERSATION_RENAME,
+  CONVERSATION_AUTO_RENAME,
   CONVERSATION_EXPORT,
   CONVERSATION_ARCHIVE,
   CONVERSATION_TERMINAL,
@@ -110,6 +115,7 @@ const BUNDLED_HEADER_ORDER: readonly PlacementID[] = [
   CONVERSATION_DELETE,
   CONVERSATION_MOVE_DIRECTION,
   CONVERSATION_BACKGROUND_ACTIVITY,
+  CONVERSATION_DIRECTION_HANDOFF,
   CONVERSATION_CHAT_WIDTH,
 ];
 
@@ -124,7 +130,9 @@ export function isHeaderPlacementID(id: string): id is PlacementID {
  */
 function bundledHeaderVisibility(id: PlacementID, formFactor: UIPlacementFormFactor): UIPlacementVisibility {
   switch (id) {
+    case CONVERSATION_DIRECTION_HANDOFF:
     case CONVERSATION_CHAT_WIDTH:
+    case CONVERSATION_AUTO_RENAME:
       return "hidden";
     case CONVERSATION_TASKS:
       return bundledConversationTasks(formFactor);

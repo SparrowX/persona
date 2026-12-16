@@ -311,7 +311,8 @@ func rowDelta(key, old, text string) (delta prompts.TurnSection, ok bool) {
 		}
 	}
 	// These summaries are ranked again on each snapshot. Their rows communicate the relevant paths, statuses, and decisions.
-	if key != knowledgeSection && !isTopicsSection(key) && !isLeaderDecisionsSection(key) && !slices.Equal(append(kept, added...), ids) {
+	changed := delta.Text != "" || len(delta.Rows) != 0 || len(delta.Removed) != 0
+	if changed && key != knowledgeSection && !isTopicsSection(key) && !isLeaderDecisionsSection(key) && !slices.Equal(append(kept, added...), ids) {
 		delta.Order = ids
 	}
 	return delta, true
@@ -394,22 +395,13 @@ func inlineDelta(key, old, text string) (delta prompts.TurnSection, skip, ok boo
 // (for example, when only a digest's ranking changed).
 func changedSection(s snapshotSection, old string) (section prompts.TurnSection, skip bool) {
 	whole := prompts.TurnSection{Text: s.text}
-	if delta, skip, ok := inlineDelta(s.key, old, s.text); ok {
-		if skip {
-			return delta, true
-		}
-		if turnSectionLen(delta) < turnSectionLen(whole) {
-			return delta, false
-		}
-		return whole, false
+	delta, skip, ok := inlineDelta(s.key, old, s.text)
+	if !ok {
+		delta, ok = rowDelta(s.key, old, s.text)
+		skip = delta.Text == "" && len(delta.Rows) == 0 && len(delta.Removed) == 0
 	}
-	if delta, ok := rowDelta(s.key, old, s.text); ok {
-		if delta.Text == "" && len(delta.Rows) == 0 && len(delta.Removed) == 0 && len(delta.Order) == 0 {
-			return delta, true
-		}
-		if turnSectionLen(delta) < turnSectionLen(whole) {
-			return delta, false
-		}
+	if ok && (skip || turnSectionLen(delta) < turnSectionLen(whole)) {
+		return delta, skip
 	}
 	return whole, false
 }
@@ -451,6 +443,9 @@ func contextDeltaMode(seen map[string]string, full bool, snapshot string) (strin
 		case old != s.text:
 			if section, skip := changedSection(s, old); !skip {
 				c.Sections = append(c.Sections, section)
+			} else if rowIDs[s.key] != nil {
+				// A silent rerank leaves the reader in the previous order. Compare the next real edit against that order.
+				s.text = old
 			}
 		case s.key == timeSection:
 			c.Sections = append(c.Sections, prompts.TurnSection{Text: s.text})
@@ -616,7 +611,7 @@ type contextAnswer struct {
 	requestedRecoveryID string
 	RecoveryID          string          `json:"recovery_id,omitempty"`
 	Recovery            string          `json:"recovery,omitempty"`
-	CompactInstructions string          `json:"compact_instructions,omitempty"`
+	CompactInstructions *string         `json:"compact_instructions,omitempty"` // nil = omitted by an older/recovery hub
 	Text                string          `json:"text"`
 	Revision            int64           `json:"revision,omitempty"` // the hub's order of its snapshots (assistantwire.ContextResult)
 	ViewErrors          string          `json:"view_errors"`
@@ -663,12 +658,12 @@ func (n *Node) assistantContextForCwd(id, cwd, query string) contextAnswer {
 		n.logger.Printf("assistant context: %v", err)
 		return contextAnswer{requested: true, requestedRecoveryID: st.RecoveryPending}
 	}
-	if res.CompactInstructions != "" {
+	if res.CompactInstructions != nil {
 		n.state.update(id, func(v *sessionState) bool {
-			if v.CompactInstructions == res.CompactInstructions {
+			if v.CompactInstructions == *res.CompactInstructions {
 				return false
 			}
-			v.CompactInstructions = res.CompactInstructions
+			v.CompactInstructions = *res.CompactInstructions
 			return true
 		})
 	}

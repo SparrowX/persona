@@ -19,8 +19,7 @@
 # These packages predate the rules; their counts only fall; do not copy their shapes. Copy server/internal/domainkit,
 # server/internal/agentref and its adapter, and the compliant twins in
 # server/internal/archguard/testdata/domainrules/planted (assistant/fleetcount and its adapter), or start with
-# python3 scripts/gen/new_domain_slice.py. chatsearch depends on impure packages (prompts, transcript, lazyre, compat, proto, the
-# SDK's wire and golang.org/x/text): its imports stay frozen here until it is converted.
+# python3 scripts/gen/new_domain_slice.py.
 cmd/persona-link app-named-primitive 1
 internal/agents app-exported-record 23
 internal/agentsend app-named-primitive 1
@@ -36,7 +35,7 @@ internal/assistant app-exported-record InboxFeedback #4512
 internal/assistant app-exported-record InboxProgress #4512
 internal/assistant app-exported-record TaskFollow #15068
 internal/assistant app-lifecycle-write 29
-internal/assistant app-named-primitive 22
+internal/assistant app-named-primitive 20
 internal/assistant/agentnaming app-exported-record 1
 internal/assistant/agentwait app-exported-record 1
 internal/assistant/archiverecovery app-exported-record 3
@@ -68,6 +67,8 @@ internal/assistant/repository app-exported-record 10
 internal/assistant/repositorystore app-exported-record 2
 internal/assistant/saved app-exported-record 8
 internal/assistant/saved app-named-primitive 1
+internal/assistant/sceneuse app-exported-record 1
+internal/assistant/sceneuse app-named-primitive 2
 internal/assistant/schedule app-exported-record 22
 internal/assistant/schedule app-named-primitive 1
 internal/assistant/sessionreview app-exported-record 1
@@ -77,23 +78,12 @@ internal/assistant/todo/mergetrain app-exported-record 3
 internal/assistant/todo/mergetrain app-named-primitive 1
 internal/assistant/todo/projection app-exported-record 12
 internal/assistant/todo/projection app-named-primitive 1
-internal/assistant/todo/timeline core-any 2
 internal/assistant/todo/timeline core-collection 3
-internal/assistant/todo/timeline core-constructor 2
+internal/assistant/todo/timeline core-constructor 1
 internal/assistant/todo/timeline core-exported-const 1
-internal/assistant/todo/timeline core-exported-field 108
-internal/assistant/todo/timeline core-field-name 1
 internal/assistant/todo/timeline core-interface-param 2
-internal/assistant/todo/timeline core-outcome-return 1
-internal/assistant/todo/timeline core-pointer-receiver 30
-internal/assistant/todo/timeline core-primitive-field 86
-internal/assistant/todo/timeline core-primitive-signature 2
-internal/assistant/todo/timeline core-receiver-write 2
-internal/assistant/todo/timeline core-tag 21
-internal/assistant/todo/timeline core-test-package 1
-internal/assistant/todo/timeline core-type-param 1
-internal/assistant/todo/timeline core-zero-doc 16
-internal/assistant/todo/timeline out-literal 6
+internal/assistant/todo/timeline core-primitive-field 7
+internal/assistant/todo/timeline core-primitive-signature 1
 internal/assistant/topics app-exported-record 7
 internal/assistant/undelivered app-exported-record 1
 internal/assistant/urgentcall app-exported-record 3
@@ -108,12 +98,9 @@ internal/builtinext app-exported-record 2
 internal/bus app-exported-record 3
 internal/channel app-exported-record 25
 internal/channel app-named-primitive 10
-internal/chatsearch core-collection 4
-internal/chatsearch core-constructor 5
-internal/chatsearch core-package-var 14
-internal/chatsearch core-primitive-field 1
-internal/chatsearch core-primitive-signature 11
-internal/chatsearch core-test-package 1
+internal/chatsearch core-collection 3
+internal/chatsearch core-constructor 4
+internal/chatsearch core-primitive-signature 10
 internal/claudeplugin app-exported-record 4
 internal/claudeplugin app-named-primitive 1
 internal/cliport app-exported-record 1
@@ -124,18 +111,13 @@ internal/connector app-exported-record 10
 internal/connector app-named-primitive 1
 internal/connector/proc app-exported-record 2
 internal/connector/serve app-exported-record 44
-internal/conversationlog core-accessor 4
-internal/conversationlog core-collection 3
+internal/conversationlog core-accessor 1
+internal/conversationlog core-collection 2
 internal/conversationlog core-constructor 3
-internal/conversationlog core-exported-const 3
-internal/conversationlog core-exported-field 20
-internal/conversationlog core-package-var 1
-internal/conversationlog core-primitive-field 19
-internal/conversationlog core-primitive-signature 17
-internal/conversationlog core-tag 2
-internal/conversationlog core-test-package 2
-internal/conversationlog core-zero-doc 3
-internal/conversationlog out-literal 15
+internal/conversationlog core-exported-const 1
+internal/conversationlog core-exported-field 2
+internal/conversationlog core-primitive-field 2
+internal/conversationlog core-primitive-signature 15
 internal/db app-lifecycle-write 2
 internal/db app-named-primitive 3
 internal/devices app-exported-record 22

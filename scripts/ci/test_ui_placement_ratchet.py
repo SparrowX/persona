@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changed_ratchets
 import ui_placement_parity as parity
 import ui_placement_ratchet as ratchet
-from ui_governance import policy, registry, slots
+from ui_governance import discovery, policy, registry, slots
 
 ROOT = Path(__file__).resolve().parents[2]
 HOST = "web/src/views/ConversationActions.tsx"
@@ -85,15 +85,25 @@ class GuardTests(unittest.TestCase):
         path, = [path for path, text in catalog_sources(self.root).items() if before in text]
         self.replace(path, before, after)
 
-    @unittest.skipUnless((ROOT / "web/node_modules/typescript/lib/typescript.js").exists(), "requires trusted TypeScript")
     def test_page_controls_are_incremental_only(self):
-        self.write("web/package-lock.json", (ROOT / "web/package-lock.json").read_text())
+        self.write("web/package-lock.json", (ROOT / "web/package-lock.json").read_text(encoding="utf-8"))
         self.git("init", "-qb", "main")
         base = self.commit("Register the current placements")
         self.write(HOST, "export const view = <><button /><IconButton /></>;")
         self.assertEqual(self.run_guard("--base", base)[0], 0)
         head = self.commit("Add page-local controls")
         self.assertIn("IconButton", str(changed_ratchets.check(self.root, base, head)[0]))
+
+    def test_copy_style_and_module_page_edits_leave_core_placements_unchanged(self):
+        for path in ("web/package-lock.json", discovery.CLASSIFICATION):
+            self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+        self.write(HOST, '<button className="plain" onClick={openCall}>Call</button>')
+        self.git("init", "-qb", "main")
+        base = self.commit("Show a call button")
+        self.write(HOST, '<button className="accent" onClick={openCall}>Start call</button>')
+        self.write("web/src/modules/voice/Audio.tsx", '<button onClick={selectDevice}>Microphone</button>')
+        head = self.commit("Restyle the same action and add a module-local control")
+        self.assertEqual(changed_ratchets.check(self.root, base, head)[0], [])
 
     def test_fixture_only_change_checks_the_candidate_not_the_checkout(self):
         self.git("init", "-qb", "main")
@@ -117,6 +127,7 @@ class GuardTests(unittest.TestCase):
             (lambda data: data["web"]["entry_choices"][-2]["visibilities"].insert(1, "more"), "unsupported Web visibility"),
             (lambda data: data["cases"].pop(), "four distinct"),
             (lambda data: data["cases"][0]["after"].clear(), "non-minimal"),
+            (lambda data: data["cases"][0]["inComposer"].remove("module/voice/dictation"), "incomplete Web plan"),
             (lambda data: data["mixed"]["after"].pop(), "status reorder"),
             (lambda data: data["mixed"]["steps"][0].update(legacy="hidden"), "V1 fallback"),
             (lambda data: data["sidebar"]["expected"]["sidebar_omitted"].clear(), "sidebar mask"),
@@ -157,6 +168,43 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(status, 1, output)
         self.assertIn(f"{parity.BEHAVIOR}: mobile scopes", output)
         self.assertIn("ios: no server binding for core/composer.actions: core/composer.model", output)
+
+    def test_voice_call_promotion_fails_even_with_matching_go_projections(self):
+        self.git("init", "-qb", "main")
+        base = self.commit("Keep voice calls hidden by default")
+        chat = CATALOG + "recommendation_chat.go"
+        for value in ("more", "pinned"):
+            with self.subTest(value=value):
+                for path, old, new in (
+                    (chat, '"module/voice/call", hidden', f'"module/voice/call", {value}'),
+                    (registry.PROJECTIONS, "module/voice/call=hidden", f"module/voice/call={value}"),
+                ):
+                    self.write(path, (ROOT / path).read_text(encoding="utf-8").replace(old, new))
+                head = self.commit(f"Promote voice calls to {value}")
+                failures, _, _ = changed_ratchets.check(self.root, base, head)
+                self.assertNotIn("scoped Core defaults", "\n".join(failures))
+                for host, region in (("web", "trailing-actions"), ("ios", "actions")):
+                    for size in parity.SIZES:
+                        key = parity.Key(f"core/composer.{region}", "module/voice/call", host, size)
+                        self.assertIn(f"{key} increases exposure: hidden -> {value}", failures)
+                        # A shipped position for older hubs does not change the registered default.
+                        self.assertIn(f"{key} recommends {value} but the client defaults to hidden", failures)
+
+    def test_both_gates_require_dictation_on_all_four_clients(self):
+        self.git("init", "-qb", "main")
+        base = self.commit("Register dictation")
+        for path in (parity.WEB, parity.APPLE_ACTIONS, parity.ANDROID_ACTIONS, parity.HARMONY_CHAT):
+            self.replace(path, "module/voice/dictation", "module/voice/typo")
+        head = self.commit("Misspell dictation registrations")
+        status, output = self.run_guard()
+        self.assertEqual(status, 1, output)
+        failures, _, _ = changed_ratchets.check(self.root, base, head)
+        for host in ("web", "ios", "android", "harmony"):
+            for size in parity.SIZES:
+                diagnostic = (f"{host}: missing registration for core/composer.actions: "
+                              f"module/voice/dictation ({host}:{size})")
+                self.assertIn(diagnostic, output)
+                self.assertIn(diagnostic, failures)
 
     def test_both_gates_reject_missing_extra_and_misspelled_registrations(self):
         self.git("init", "-qb", "main")
@@ -199,6 +247,53 @@ class GuardTests(unittest.TestCase):
         self.assertIn("macos:regular core/conversation.header: core/conversation.tasks is newly supported", "\n".join(failures))
         self.assertIn("harmony: no server binding for core/conversation.header: core/conversation.files", "\n".join(failures))
         self.assertIn("macos: missing registration for core/conversation.header: core/conversation.tasks", "\n".join(failures))
+
+    def test_mac_secondary_defaults(self):
+        sources = {path: (self.root / path).read_text(encoding="utf-8") for path in ratchet.parity_paths(self.root)}
+        legacy = "isHostedOnMac ? .pinned : defaultVisibility"
+        per_action = "isHostedOnMac ? macDefaultVisibility : defaultVisibility"
+        swift = sources[parity.APPLE_SECONDARY]
+        override = "var macDefaultVisibility: UIPlacementVisibility { .pinned }"
+
+        def problems(source):
+            return ratchet.parity_failures({**sources, parity.APPLE_SECONDARY: source})
+
+        self.assertEqual(problems(swift), [])
+        old = swift.replace(per_action, legacy)
+        drift = problems(old.replace(legacy, "isHostedOnMac ? .hidden : defaultVisibility"))
+        self.assertIn("macos:regular core/agents.directory-actions: core/agents.directory-search "
+                      "recommends pinned but the client defaults to hidden", drift)
+        with self.assertRaisesRegex(parity.PlacementError, "isHostedOnMac"):
+            problems(old.replace(legacy, "defaultVisibility"))
+
+        # Supply the incoming Apple and catalog declarations until they land together.
+        if legacy in swift:
+            agents = "var isHostedOnMac: Bool { self == .search || self == .filters }"
+            swift = swift.replace(legacy, per_action).replace(agents, agents + "\n    public " + override)
+            fallback = "var macDefaultVisibility: UIPlacementVisibility { defaultVisibility }"
+            swift = swift.replace("var id:", fallback + "\n    var id:", 1)
+            swift = swift.replace("case inboxList =", 'case sidebar = "core/navigation.sidebar-conversations"\n'
+                                                     '    case inboxList =')
+            swift = swift.replace("case .inboxList:", "case .sidebar: SidebarPlacement.allCases\n        case .inboxList:")
+            swift += '''
+                enum SidebarPlacement: String, SecondaryPlacementAction {
+                    case badge = "core/navigation.conversation-row-direction-badge"
+                    var defaultVisibility: UIPlacementVisibility { .hidden }
+                    var isHostedOnMac: Bool { true }
+                }'''
+            catalog = CATALOG + "recommendation_navigation.go"
+            sources[catalog] = sources[catalog].replace(
+                'web("core/navigation.conversation-row-direction-badge", hidden)',
+                'hostedPlacement("core/navigation.conversation-row-direction-badge", hidden, "web", "ios", "macos")')
+        self.assertEqual(problems(swift), [])
+        for declaration, before, after, entry in (
+            (override, "pinned", "hidden", "agents.directory-search"),
+            ("var defaultVisibility: UIPlacementVisibility { .hidden }", "hidden", "pinned", "conversation-row-direction-badge"),
+        ):
+            with self.subTest(entry=entry):
+                drift = problems(swift.replace(declaration, declaration.replace(before, after), 1))
+                message = f"{entry} recommends {before} but the client defaults to {after}"
+                self.assertTrue(any("macos:regular" in p and message in p for p in drift), drift)
 
     def test_native_secondary_registry_and_web_runtime_bindings_are_checked(self):
         self.replace(parity.APPLE_SECONDARY, 'self == .search || self == .filters', 'self == .search')
@@ -373,26 +468,40 @@ class GuardTests(unittest.TestCase):
 
 
 class InventoryTests(unittest.TestCase):
-    def test_migration_preserves_roles_and_all_existing_adapters(self):
-        original = json.loads((ROOT / slots.PATH).read_text())
-        rows = [dict(client=client, surface="shell", adapter=client, binding=bindings)
-                for client, bindings in original.items()]
-        path = "apple/PersonaWatch/Actions.swift"
-        rows.append(dict(client="watchos", surface="quick", adapter="swift",
-                         binding={path: {"containers": ["Bar"], "builders": ["items"], "bindings": ["Draw"]}}))
-        catalog = slots.Catalog(json.dumps({"slots": rows}))
-        self.assertFalse(slots.local().losses(catalog))
-        self.assertEqual(catalog.web, original["web"])
-        self.assertEqual(catalog.roles[path]["bindings"], {"Draw"})
-        rows[-1]["binding"][path] = {"builders": ["Bar", "items", "Draw"]}
-        self.assertIn("bindings / Draw", str(catalog.losses(slots.Catalog(json.dumps({"slots": rows})))))
+    def test_rejects_client_maps_even_alongside_valid_slots(self):
+        live = json.loads((ROOT / slots.PATH).read_bytes())
+        client = {"watchos": {"menu.swift": {"builders": ["menuItems"]}}}
+        for data in (client, {**live, **client}, {"slots": []}):
+            with self.subTest(keys=list(data)), self.assertRaises(ValueError):
+                slots.Catalog(json.dumps(data))
+
+    def test_moving_a_binding_to_another_surface_or_adapter_loses_the_original_slot(self):
+        row = dict(client="watchos", surface="quick", adapter="swift",
+                   binding={"menu.swift": {"builders": ["menuItems"]}})
+        base = slots.Catalog(json.dumps({"slots": [row]}))
+        for change in ({"surface": "toolbar"}, {"adapter": "other"}):
+            with self.subTest(change=change):
+                candidate = slots.Catalog(json.dumps({"slots": [{**row, **change}]}))
+                self.assertIn("watchos / quick / swift / menu.swift / builders / menuItems", str(base.losses(candidate)))
+
+    def test_slot_roles_survive_client_specific_adapters(self):
+        data = json.loads((ROOT / slots.PATH).read_text(encoding="utf-8"))
+        self.assertEqual(set(data), {"slots"})
+        catalog = slots.local()
+        self.assertIsNotNone(catalog.web)
+        for client in ("apple", "android", "harmony"):
+            self.assertIn(client, catalog.placements)
+        row = next(row for row in data["slots"] if row["client"] == "watchos")
+        roles = row["binding"]["apple/PersonaWatch/PersonaWatchApp.swift"]
+        roles["builders"] = roles.pop("bindings")
+        self.assertIn("bindings / WatchSyncButton", str(catalog.losses(slots.Catalog(json.dumps(data)))))
         with self.assertRaises(ValueError):
             slots.Catalog('{"slots":[{"client":"watchos","surface":"quick","binding":{}}]}')
 
     def test_unknown_client_never_reads_harmony_declarations(self):
         from unittest.mock import patch
         from ui_governance import parity as impl
-        files = {path: (ROOT / path).read_text() for path in ratchet.parity_paths(ROOT)}
+        files = {path: (ROOT / path).read_text(encoding="utf-8") for path in ratchet.parity_paths(ROOT)}
         files.update(catalog_sources(ROOT))
         path = CATALOG + "recommendation_chat.go"
         files[path] = files[path].replace('"harmony"', '"watchos"')
@@ -415,16 +524,18 @@ class InventoryTests(unittest.TestCase):
             scope, region, *entries = line.split()
             for item in entries:
                 entry, visibility = item.split("=")
-                if region.startswith("core/") and entry.startswith("core/"):
+                if region.startswith("core/"):
                     expected[parity.Key(region, entry, *scope.split(":"))] = visibility
         actual = parity.server_projection(catalog_sources(ROOT))
         self.assertEqual({key: value.default_visibility for key, value in actual.items() if value.supported}, expected)
-        self.assertEqual({key[2:] for key in expected}, set(parity.SCOPES))
-        triples = {(key.host, key.region, key.entry_id) for key in expected}
-        self.assertIn(("web", "core/conversation.header", "core/conversation.chat-width"), triples)
-        self.assertEqual(len({region for _, region, _ in triples}), 39)
-        self.assertEqual(len({(region, entry) for _, region, entry in triples}), 348)
-        self.assertEqual(len(triples), 652)
+        scopes = set(parity.SCOPES)
+        self.assertEqual({key[2:] for key in expected}, scopes)
+        for region in ("core/conversation.header", "core/inbox.list-toolbar", "core/agents.directory-actions"):
+            self.assertEqual({key[2:] for key in expected if key.region == region}, scopes, region)
+        self.assertIn(parity.Key("core/conversation.header", "core/conversation.chat-width", "web", "regular"), expected)
+        for size in ("compact", "regular"):
+            handoff = parity.Key("core/conversation.header", "core/conversation.direction-handoff", "web", size)
+            self.assertEqual(actual[handoff], parity.Default(True, "hidden"))
 
     def test_collaboration_is_opt_in_on_android_and_keeps_the_web_toolbar(self):
         defaults = parity.server_projection(catalog_sources(ROOT))
@@ -435,6 +546,25 @@ class InventoryTests(unittest.TestCase):
                 for host, visibility in (("android", "hidden"), ("web", "pinned")):
                     key = parity.Key("core/messages.workspace-toolbar", f"core/messages.{action}", host, size)
                     self.assertEqual(defaults[key], parity.Default(True, visibility), key)
+
+    def test_new_module_shortcuts_must_start_hidden_only_in_core_regions(self):
+        source = '''
+            func publicRecommendation() assistantwire.UIPlacementRecommendation {
+                return recommendation([]assistantwire.UIPlacementBucket{
+                    {Scope: "web:regular", RegionID: "core/composer.actions", Entries: []assistantwire.UIPlacementEntry{
+                        hostedPlacement("module/voice/example", pinned, "web"),
+                    }},
+                })
+            }'''
+
+        def additions(catalog):
+            return policy.failures({}, parity.server_projection({CATALOG + "recommendation.go": catalog}))
+
+        self.assertEqual(additions(source.replace("core/composer.actions", "module/voice/actions")), [])
+        self.assertEqual(additions(source.replace("pinned", "hidden")), [])
+        for value in ("more", "pinned"):
+            problem, = additions(source.replace("pinned", value))
+            self.assertIn(f"module/voice/example is newly supported: default must be hidden, not {value}", problem)
 
     def test_policy_uses_the_effective_scope_not_the_global_declaration(self):
         def project(global_default, compact_default, hosts='"web"'):

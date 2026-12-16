@@ -28,7 +28,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/tonecards"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -411,13 +412,13 @@ type memHistoryStore struct {
 	*fleetMem
 	mu      sync.Mutex
 	history map[searchKey]*db.ConversationHistory
-	items   map[searchKey]map[string]conversationlog.Item
+	items   map[searchKey]map[string]logwire.Item
 }
 
 func newMemHistoryStore() *memHistoryStore {
 	return &memHistoryStore{
 		fleetMem: newFleetMem(), history: map[searchKey]*db.ConversationHistory{},
-		items: map[searchKey]map[string]conversationlog.Item{},
+		items: map[searchKey]map[string]logwire.Item{},
 	}
 }
 
@@ -429,7 +430,7 @@ func (m *memHistoryStore) ConversationHistory(_ context.Context, machine, sid st
 		return nil, nil
 	}
 	cp := *h
-	cp.Coverage = append([]conversationlog.Range(nil), h.Coverage...)
+	cp.Coverage = append([]logwire.Range(nil), h.Coverage...)
 	if h.TailSeq != nil {
 		v := *h.TailSeq
 		cp.TailSeq = &v
@@ -448,16 +449,16 @@ func (m *memHistoryStore) PutConversationPage(_ context.Context, p db.Conversati
 		}
 		h = &db.ConversationHistory{MachineID: p.MachineID, SessionID: p.SessionID, History: p.History}
 		m.history[k] = h
-		m.items[k] = map[string]conversationlog.Item{}
+		m.items[k] = map[string]logwire.Item{}
 	}
 	h.Revision = p.Revision
-	h.Coverage = conversationlog.MergeRanges(h.Coverage, conversationlog.Range{From: p.FromSeq, Through: p.ThroughSeq})
+	h.Coverage = logread.MergeRanges(h.Coverage, logwire.Range{From: p.FromSeq, Through: p.ThroughSeq})
 	if p.Tail {
 		v := p.ThroughSeq
 		h.TailSeq = &v
 	}
 	for _, it := range p.Items {
-		row, err := conversationlog.Bound(it)
+		row, err := logread.Bound(it)
 		if err != nil {
 			return err
 		}
@@ -466,7 +467,7 @@ func (m *memHistoryStore) PutConversationPage(_ context.Context, p db.Conversati
 	return nil
 }
 
-func (m *memHistoryStore) ConversationItems(_ context.Context, machine, sid, history string, from, through, limit int, newest bool) ([]conversationlog.Item, error) {
+func (m *memHistoryStore) ConversationItems(_ context.Context, machine, sid, history string, from, through, limit int, newest bool) ([]logwire.Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := searchKey{machine, sid}
@@ -474,7 +475,7 @@ func (m *memHistoryStore) ConversationItems(_ context.Context, machine, sid, his
 	if h == nil || h.History != history {
 		return nil, nil
 	}
-	out := make([]conversationlog.Item, 0, len(m.items[k]))
+	out := make([]logwire.Item, 0, len(m.items[k]))
 	for _, row := range m.items[k] {
 		if row.Item.Seq > from && row.Item.Seq <= through {
 			out = append(out, row)
@@ -491,7 +492,7 @@ func (m *memHistoryStore) ConversationItems(_ context.Context, machine, sid, his
 	return out, nil
 }
 
-func (m *memHistoryStore) ConversationItemsContaining(_ context.Context, machine, sid, history string, after, through int, needle []byte, limit int) ([]conversationlog.Item, error) {
+func (m *memHistoryStore) ConversationItemsContaining(_ context.Context, machine, sid, history string, after, through int, needle []byte, limit int) ([]logwire.Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := searchKey{machine, sid}
@@ -502,7 +503,7 @@ func (m *memHistoryStore) ConversationItemsContaining(_ context.Context, machine
 	if len(needle) == 0 || through <= after || limit <= 0 {
 		return nil, nil
 	}
-	var out []conversationlog.Item
+	var out []logwire.Item
 	for _, row := range m.items[k] {
 		if row.Item.Seq <= after || row.Item.Seq > through {
 			continue
@@ -527,7 +528,7 @@ func (m *memHistoryStore) ConversationItemsContaining(_ context.Context, machine
 	return out, nil
 }
 
-func (m *memHistoryStore) ConversationItem(_ context.Context, machine, sid, history, itemID string) (*conversationlog.Item, error) {
+func (m *memHistoryStore) ConversationItem(_ context.Context, machine, sid, history, itemID string) (*logwire.Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := searchKey{machine, sid}
@@ -646,13 +647,7 @@ func askConversations(t *testing.T, s *Service, method, params string, out any) 
 	return json.Unmarshal(b, out)
 }
 
-func convCode(err error) string {
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		return re.Code
-	}
-	return ""
-}
+func convCode(err error) string { return codeOf(err) }
 
 // conversationSwitchTestSettle waits until no sweep goroutine is advancing a conversation, so a test can change
 // logicalSwitchPrepareLimit without racing one.
@@ -734,7 +729,7 @@ func (m *memConvSwitchTerminalStore) AdoptConversationAliases(_ context.Context,
 	}
 	m.convs[[2]string{machine, session}] = &db.LogicalConversation{
 		MachineID: machine, SessionID: session, Epoch: 1,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			reloadSegment(segID, 1, session, engine, "sub", "active"),
 		},
 	}
@@ -994,31 +989,8 @@ var (
 	_ logicalSegmentInputStore = (*memConvSwitchTerminalStore)(nil)
 )
 
-type conversationSwitchTestExecution struct {
-	Machine        string `json:"machine"`
-	Launcher       string `json:"launcher"`
-	Model          string `json:"model"`
-	Effort         string `json:"effort"`
-	PermissionMode string `json:"permission_mode"`
-}
-
-type conversationSwitchTestItem struct {
-	Machine        string                          `json:"machine"`
-	ConversationID string                          `json:"conversation_id"`
-	ExpectedEpoch  int64                           `json:"expected_epoch"`
-	Before         conversationSwitchTestExecution `json:"before"`
-	Target         conversationSwitchTestExecution `json:"target"`
-	OperationID    string                          `json:"operation_id"`
-	Outcome        string                          `json:"outcome"`
-	Reason         string                          `json:"reason"`
-}
-
-type conversationSwitchTestReport struct {
-	BatchID   string                       `json:"batch_id"`
-	Preview   bool                         `json:"preview"`
-	RestoreOf string                       `json:"restore_of"`
-	Items     []conversationSwitchTestItem `json:"items"`
-}
+type conversationSwitchTestItem = convswitch.ConversationSwitchItem
+type conversationSwitchTestReport = convswitch.ConversationSwitchReport
 
 type conversationSwitchTestRig struct {
 	s *Service
@@ -2775,28 +2747,6 @@ func titleInputForTest(user, reply, hint string) prompts.SessionTitleInput {
 func elapse(d time.Duration) {
 	<-time.After(d)
 	synctest.Wait()
-}
-
-// The switch book's names (internal/assistant/convswitch) as the root's direction-machine test still spells them,
-// which keeps that test's file as it is.
-
-// conversationsSwitchArgs is a batch switch's arguments (convswitch.ConversationsSwitchArgs).
-type conversationsSwitchArgs convswitch.ConversationsSwitchArgs
-
-// validate trims a's fields and checks them (convswitch.ValidateArgs).
-func (a *conversationsSwitchArgs) validate(status bool) error {
-	return convswitch.ValidateArgs((*convswitch.ConversationsSwitchArgs)(a), status)
-}
-
-// conversationSwitchReport is a batch's report (convswitch.ConversationSwitchReport).
-type conversationSwitchReport = convswitch.ConversationSwitchReport
-
-// conversationSwitchReady is an item that can switch now (convswitch.Ready).
-const conversationSwitchReady = convswitch.Ready
-
-// conversationSwitchSummary is what the owner confirms for items (convswitch.SwitchSummary).
-func conversationSwitchSummary(items []convswitch.ConversationSwitchItem, a conversationsSwitchArgs) string {
-	return convswitch.SwitchSummary(items, convswitch.ConversationsSwitchArgs(a))
 }
 
 // toneTestHost is a tone cards Host and store over one fixed set, for the tone card tests: only what resolving a place

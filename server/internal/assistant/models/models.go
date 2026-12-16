@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -154,13 +155,13 @@ var ModelCategoryIDs = []string{"assistant", "agent.new", "kb", "inbox.triage", 
 // in the order of Agents' uses, then the background supervisor's (#5806), then the In-meeting conversation's and
 // Meeting minutes' (#7980), then Main chat and Code review (review.code), last so the rows the apps drew before each
 // was listed keep their order; category-default assignment and model profiles must not write them.
-var ModelConfigIDs = append(slices.Clone(ModelCategoryIDs), PurposeAgent, PurposeLarkAgent, PurposeSupervise, kb.PurposeMeetingRoom, kb.PurposeMeetingMinutes, PurposeMain, PurposeReviewCode, PurposeReviewPlan)
+var ModelConfigIDs = append(slices.Clone(ModelCategoryIDs), PurposeAgent, PurposeLarkAgent, PurposeLarkxGuest, PurposeSupervise, kb.PurposeMeetingRoom, kb.PurposeMeetingMinutes, PurposeMain, PurposeReviewCode, PurposeReviewPlan)
 
 // AgentsOverride: a use of Agents the user may set apart (the AI twin, #4232). Lark /agent keeps its own record and
 // storage namespace but follows the conversation defaults, so it is not an Agents override.
 func AgentsOverride(id string) bool { return id == PurposeAgent }
 
-const PurposeMain = "assistant.main"
+const PurposeMain = dispatchcap.PurposeMain
 
 // LockModels takes the model configuration's lock (models.mu): the settings tool's model entries, the entity graph and
 // the schedule's model edits hold it while they read and write the configuration with the models' Locked methods.
@@ -204,7 +205,7 @@ func (view SettingsView) WithAutomaticLimitFallbacks(enabled bool) SettingsView 
 
 // The purposes the rest of the assistant runs its models under, declared with the list that names them.
 const (
-	PurposeAgent = "inbox.agent" // the inbox's model 3: the AI twin's own conversation (a launcher)
+	PurposeAgent = dispatchcap.PurposeAgent // the inbox's model 3: the AI twin's own conversation (a launcher)
 	// PurposeTranslate translates mail and short texts (translation, internal/assistant/inboxtranslate).
 	PurposeTranslate = "translate"
 	// PurposeCaptureSort is the model use that sorts and tags a capture: Sorting's model until it is given its own.
@@ -213,10 +214,14 @@ const (
 	PurposeInfoTag = "info.tag"
 	// PurposeLarkAgent is the model purpose the Feishu plugin's /agent conversations run under.
 	PurposeLarkAgent = "lark.agent"
+	// PurposeLarkxGuest is the model purpose the allowlisted private-chat guest research sessions run under.
+	// It inherits the conversation defaults but can be set apart so visitor research uses a bounded,
+	// cost-appropriate model without changing the owner's main chat.
+	PurposeLarkxGuest = "larkx.guest"
 	// PurposeSuggestNext is the small model that proposes a next message for a watched chat (suggest_next.go).
 	PurposeSuggestNext = "suggest.next"
 	// PurposeSupervise is the model purpose the background supervisor runs under; it inherits the main chat's.
-	PurposeSupervise = "assistant.supervise"
+	PurposeSupervise = dispatchcap.PurposeSupervise
 	// PurposeTimelineImportance judges a chat timeline's highlights (assistant/views/timeline_importance.go).
 	PurposeTimelineImportance = "timeline.importance"
 	// PurposeReviewCode is the opt-in model purpose for independent code reviews.
@@ -253,6 +258,9 @@ var ModelPurposes = []ModelPurpose{
 	// It follows the conversation defaults, not interactive Agents: the unified channel pipeline already ran these
 	// on assistant before the purpose was connected (#25834).
 	inheritedModelPurpose(ModelPurpose{ID: PurposeLarkAgent, Group: "group_agents", Kind: "launcher"}, "assistant"),
+	// Allowlisted private-DM visitor research guests run the same isolated Claude Code launcher but may be bound to
+	// their own model/effort; empty binding follows Conversation defaults like lark.agent.
+	inheritedModelPurpose(ModelPurpose{ID: PurposeLarkxGuest, Group: "group_agents", Kind: "launcher"}, "assistant"),
 	sharedModelPurpose(ModelPurpose{ID: "inbox.judge", Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	sharedModelPurpose(ModelPurpose{ID: "agent.triage", Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	// Tagging what a conversation says with information categories (info_tag.go, #13246): short calls with no tools,

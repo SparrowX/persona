@@ -174,7 +174,8 @@ It clears when a start with that launcher on that computer works (any of the sta
 local sign-in, nothing broken, so it is never `failing`, never repaired and never alerted. It is **unavailable** only while
 an explicit sign-in check found it signed out within the last hour (`LauncherHealth.SignedOut`, `HealthSignedOutTrust`):
 the node's zero-model sign-in pre-check (`claude auth status --json`, Codex's login status, Antigravity's token file; a
-check's `not_logged_in` flag) or a start the node refused by code (`claude_not_logged_in`, `codex_not_logged_in`). The
+check's `not_logged_in` flag; Codex's login status only for an OpenAI model provider, since it knows nothing of a custom
+provider's `env_key` or `auth` command, #32720) or a start the node refused by code (`claude_not_logged_in`, `codex_not_logged_in`). The
 check's time is kept with the records (`signed_out` in the stored book), never on the wire. A `not_logged_in` read off
 an error's words alone (a turn's or a start's "Not logged in · Please run /login", an older node's check) hides nothing
 and keeps no work off the channel until such a check confirms it, and a check that cannot tell (a timeout, a CLI too old
@@ -351,15 +352,16 @@ kind this manager does not know and an older node's sample (no problems) never r
 start's own directory and refuses `session.start` with `machine_unhealthy`. The line has no setting: switching the gate
 off removes it with the others.
 
-The free-disk line is optional: `min_free_disk_bytes`, for every computer and in `machines.<id>`, with no default. The
+The free-disk line is optional: `min_free_disk_bytes`, for every computer and in `machines.<id>`, with no default (unset or `0` disables the check globally, and `0` in `machines.<id>` opts that computer out of a global line; negative values are rejected, and time windows still require positive values). The
 health line above only acts when a disk is all but full (512 MiB), which is too late for work that writes tens of
-gigabytes. With the line set, a computer is refused while any writable disk in its latest sample (`disks`: the ones
+gigabytes. With a positive effective line, a computer is refused while any writable disk in its latest sample (`disks`: the ones
 holding Persona's data, the latest starts' directories, the home and temporary directories and Linux's root) has less
 free space than the line; the reason names the disk with the least ("Only 12.0 GiB free on the disk at /data, below its
-limit of 50.0 GiB"). It is a resource refusal like memory, swap and load: a flexible task moves to another computer, a
+limit of 50.0 GiB"). If the line is enabled and the sample carries no valid writable disk entry in `disks` (without falling back to `disk_used`/`disk_total`), the computer is also refused fail-closed ("No valid writable disk reading was reported; at least 50.0 GiB free is required."). It is a resource refusal like memory, swap and load: a flexible task moves to another computer, a
 pinned one waits in the queue and is retried. It is the measured free space, not a reservation, so starts in flight do
-not lower it. Without the line nothing changes; an older node's sample (no `disks`) skips the line rather than reading
-as no space, and a read-only disk is never listed.
+not lower it. Without the line (or on a computer explicitly opted out with `0`), nothing changes, and read-only disks are never listed.
+
+Dedicated-machine capability isolation is also optional (`machines.<id>.dedicated_capabilities`, empty by default; up to 16 trimmed, lowercased, deduplicated tags of at most 64 characters each, rejecting blank entries). A computer with non-empty `dedicated_capabilities` is skipped by automatic placement (including hub fallback), external scheduler assignments (`force_machine` does not bypass this kernel hard constraint), admission reroutes and fixed-refusal recommendations, health detours (including `agent_start`), machine/dispatch recommendations, and channel auto-selection unless the task requests at least one matching capability (case-insensitive intersection unlock) or explicitly targets that computer (directly via `machine` or by listing it in `placement_constraints.candidate_machines`). When no eligible computer remains, tasks stay queued with localized per-computer reasons. Shared computers with empty `dedicated_capabilities` keep their existing behavior.
 
 Automatic placement ranking also accounts for reported free disk headroom alongside available memory and active
 workload (deprioritizing computers with tight or low free disk space behind healthy-disk hosts and breaking memory ties

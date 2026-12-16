@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_layout_conversation_list">Conversation list</string>
+    <string name="settings_layout_direction_badge">Direction icon</string>
     <string name="settings_layout_page_inbox">Inbox</string>
     <string name="settings_layout_area_inbox_list">Inbox list</string>
     <string name="settings_layout_area_inbox_detail">Inbox item</string>
@@ -109,4 +111,12 @@
     <string name="settings_layout_action_page_data">Manage page data</string>
     <string name="settings_layout_action_page_delete">Delete page permanently</string>
     <string name="settings_layout_action_stop_background">Stop background tasks and send</string>
+    <string name="settings_layout_action_chat_agent_share_title">Share conversation</string>
+    <string name="settings_layout_action_chat_menu_fork">Branch to new chat</string>
+    <string name="settings_layout_action_files_open_terminal_here">Open terminal here</string>
+    <string name="settings_layout_action_files_download_folder_zip">Download folder as ZIP</string>
+    <string name="settings_layout_action_files_compress">Compress</string>
+    <string name="settings_layout_action_files_share">Share</string>
+    <string name="settings_layout_action_chat_link_lark_app">Open in Lark</string>
+    <string name="settings_layout_action_chat_link_share">Share</string>
 </resources>

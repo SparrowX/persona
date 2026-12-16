@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
+	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -313,8 +314,9 @@ type Settings struct {
 	// WorkspaceCheckpointRewind enables the Labs trial of atomic workspace and conversation rewind from a turn's
 	// hidden-Git-ref checkpoint (default off).
 	WorkspaceCheckpointRewind *bool `json:"workspace_checkpoint_rewind,omitempty"`
-	// CollaborationRoleCatalog holds the owner's configured collaboration roles (Settings › Models). Empty: the
-	// generic @codeinsight / @dev / @fast / @review defaults.
+	// CollaborationRoleCatalog is the retired parallel role catalog (#32131). The live roles of /model-roles are
+	// the one source now (docs/assistant/collaboration-roles.md); this field stays only so an N-1 settings
+	// document decodes and is written back without error or data loss. Nothing reads it as a role source.
 	CollaborationRoleCatalog []assistantwire.CollaborationRoleConfig `json:"collaboration_role_catalog,omitempty"`
 	VisualAnswersDensity     string                                  `json:"visual_answers_density,omitempty"`
 	IntelligentUIV1          *bool                                   `json:"intelligent_ui_v1,omitempty"`
@@ -478,6 +480,7 @@ type Settings struct {
 	// subscription's 5-hour window lasts longer in interactive use; driving the interactive program from Persona may also
 	// be read as a different kind of use than it is, so it is the owner's opt-in.
 	ClaudeInteractive *bool `json:"claude_interactive,omitempty"`
+	TUISubmitConfirm  *bool `json:"tui_submit_confirm,omitempty"` // nil = dual-evidence submit confirmation on
 	// FollowDefaultsAcrossAgents: a conversation that follows the defaults is handed off to their launcher when they run
 	// another kind of agent (follow_handoff.go). nil is off (the default): it keeps its own agent.
 	FollowDefaultsAcrossAgents *bool `json:"follow_defaults_across_agents,omitempty"`
@@ -549,6 +552,7 @@ type Settings struct {
 	// ParkWatchAutoApprove admits every non-forbidden command watch without an approval card while true. Nil is off.
 	// It never changes forbidden-command refusal and never writes the exact-command approval ledger.
 	ParkWatchAutoApprove *bool `json:"park_watch_auto_approve,omitempty"`
+	watchstall.Settings        // watch-stall keys stay flat in the profile JSON
 	// BackgroundSupervisorKeepsContext: the background supervisor is one long conversation again from its next round,
 	// keeping each later round in context, as before #7315 (rounds already run from the first turn stay on their own
 	// branches). nil is off (the default): each round starts from its first turn with only that round's facts and tools
@@ -992,10 +996,6 @@ func ownerApprovalPhrase(v Settings, text string) bool {
 	return err == nil && settings.OwnerApprovalPhrase(phrases, text)
 }
 
-func ownerApprovalPhrasesForView(v Settings) []string {
-	return settings.OwnerApprovalPhrasesForView(v.OwnerApprovalPhrases, defaultOwnerApprovalPhrases)
-}
-
 func (s *Service) interjectBackground(ctx context.Context) bool {
 	v := s.settings(ctx).InterjectBackground
 	return v != nil && *v
@@ -1334,6 +1334,7 @@ type assistantView struct {
 	PermissionDefaults         permissionDefaults `json:"permission_defaults"`
 	Cwd                        string             `json:"cwd"`
 	Conversations              []proto.Session    `json:"conversations"`
+	MainSessionID              string             `json:"main_session_id,omitempty"`
 	NotesEffective             string             `json:"notes_effective"`  // what the assistant is told about the user
 	MainTasksQuiet             bool               `json:"main_tasks_quiet"` // in effect (the setting's own is left out while unset)
 	SupervisedTasksQuietUnread bool               `json:"supervised_tasks_quiet_unread"`
@@ -1397,38 +1398,37 @@ type assistantView struct {
 	FoldRoutineRelayReplies bool `json:"fold_routine_relay_replies"`
 	MainBackgroundHoldsTurn bool `json:"main_background_holds_turn"`
 	// RecentTaskChats is in effect, like DoneNeedsDelivery.
-	RecentTaskChats               bool                                    `json:"recent_task_chats"`
-	WorkGuide                     bool                                    `json:"work_guide"`
-	PromptRuntimeSlim             bool                                    `json:"prompt_runtime_slim"`
-	AgentNotesDispatch            bool                                    `json:"agent_notes_dispatch"`
-	AgentNotesDispatchBytes       int                                     `json:"agent_notes_dispatch_bytes"`
-	AgentBackgroundSearch         bool                                    `json:"agent_background_search"`
-	ConversationTopicsContext     bool                                    `json:"conversation_topics_context"`
-	ConversationTopicsAuto        bool                                    `json:"conversation_topics_auto"`
-	TasksKernel                   bool                                    `json:"tasks_kernel"` // Deprecated: Keep for clients that still check assistant.tasks-kernel.
-	SettingsV2                    bool                                    `json:"settings_v2"`  // Deprecated: Old profile flag only (assistant.settings-v2-boolean).
-	TodosV2                       bool                                    `json:"todos_v2"`     // Deprecated: Old profile flag only (assistant.todos-v2-boolean).
-	TodosV2AutoSeen               string                                  `json:"todos_v2_auto_seen"`
-	TodosV2PendingReviewSLAHours  int                                     `json:"todos_v2_pending_review_sla_hours"`
-	TodosV2CanWaitSLAHours        int                                     `json:"todos_v2_can_wait_sla_hours"`
-	TodosV2FoldChildren           bool                                    `json:"todos_v2_fold_children"`
-	TodosV2QuietHours             string                                  `json:"todos_v2_quiet_hours"`
-	TodosV2DigestWindowMinutes    int                                     `json:"todos_v2_digest_window_minutes"`
-	IntegrationsV2                bool                                    `json:"integrations_v2"` // Deprecated: Old profile flag only (assistant.integrations-v2-boolean).
-	AgentsHighlights              bool                                    `json:"agents_highlights"`
-	TimelineHighlights            bool                                    `json:"timeline_highlights"`
-	ReadableWorkRows              bool                                    `json:"readable_work_rows"`
-	CollaborationRoles            bool                                    `json:"collaboration_roles"`
-	WorkspaceCheckpointRewind     bool                                    `json:"workspace_checkpoint_rewind"`
-	CollaborationRoleCatalog      []assistantwire.CollaborationRoleConfig `json:"collaboration_role_catalog,omitempty"`
-	VisualAnswersDensity          string                                  `json:"visual_answers_density"`
-	IntelligentUIV1               bool                                    `json:"intelligent_ui_v1"`
-	VisualAnswersLane2B           bool                                    `json:"visual_answers_lane2b"`
-	WorktreeBuildCache            bool                                    `json:"worktree_build_cache"`
-	HealthStrengthAtlas           *bool                                   `json:"health_strength_atlas,omitempty"`
-	SidebarDerivedNav             bool                                    `json:"sidebar_derived_nav"`
-	LabsSeen                      []string                                `json:"labs_seen"`
-	AutoApproveReversibleSettings bool                                    `json:"auto_approve_reversible_settings"`
+	RecentTaskChats               bool     `json:"recent_task_chats"`
+	WorkGuide                     bool     `json:"work_guide"`
+	PromptRuntimeSlim             bool     `json:"prompt_runtime_slim"`
+	AgentNotesDispatch            bool     `json:"agent_notes_dispatch"`
+	AgentNotesDispatchBytes       int      `json:"agent_notes_dispatch_bytes"`
+	AgentBackgroundSearch         bool     `json:"agent_background_search"`
+	ConversationTopicsContext     bool     `json:"conversation_topics_context"`
+	ConversationTopicsAuto        bool     `json:"conversation_topics_auto"`
+	TasksKernel                   bool     `json:"tasks_kernel"` // Deprecated: Keep for clients that still check assistant.tasks-kernel.
+	SettingsV2                    bool     `json:"settings_v2"`  // Deprecated: Old profile flag only (assistant.settings-v2-boolean).
+	TodosV2                       bool     `json:"todos_v2"`     // Deprecated: Old profile flag only (assistant.todos-v2-boolean).
+	TodosV2AutoSeen               string   `json:"todos_v2_auto_seen"`
+	TodosV2PendingReviewSLAHours  int      `json:"todos_v2_pending_review_sla_hours"`
+	TodosV2CanWaitSLAHours        int      `json:"todos_v2_can_wait_sla_hours"`
+	TodosV2FoldChildren           bool     `json:"todos_v2_fold_children"`
+	TodosV2QuietHours             string   `json:"todos_v2_quiet_hours"`
+	TodosV2DigestWindowMinutes    int      `json:"todos_v2_digest_window_minutes"`
+	IntegrationsV2                bool     `json:"integrations_v2"` // Deprecated: Old profile flag only (assistant.integrations-v2-boolean).
+	AgentsHighlights              bool     `json:"agents_highlights"`
+	TimelineHighlights            bool     `json:"timeline_highlights"`
+	ReadableWorkRows              bool     `json:"readable_work_rows"`
+	CollaborationRoles            bool     `json:"collaboration_roles"`
+	WorkspaceCheckpointRewind     bool     `json:"workspace_checkpoint_rewind"`
+	VisualAnswersDensity          string   `json:"visual_answers_density"`
+	IntelligentUIV1               bool     `json:"intelligent_ui_v1"`
+	VisualAnswersLane2B           bool     `json:"visual_answers_lane2b"`
+	WorktreeBuildCache            bool     `json:"worktree_build_cache"`
+	HealthStrengthAtlas           *bool    `json:"health_strength_atlas,omitempty"`
+	SidebarDerivedNav             bool     `json:"sidebar_derived_nav"`
+	LabsSeen                      []string `json:"labs_seen"`
+	AutoApproveReversibleSettings bool     `json:"auto_approve_reversible_settings"`
 	// MemoryExtensionStandingBytes is in effect: 4096, 8192, 16384 or 32768.
 	MemoryExtensionStandingBytes int `json:"memory_extension_standing_bytes"`
 	// MemoryEntityNonMain is in effect (the saved switch; default false): entity-mentioned memory also reaches the
@@ -1513,6 +1513,7 @@ type assistantView struct {
 	QuestionTimeoutMinutes int `json:"question_timeout_minutes"`
 	// ParkWatchAutoApprove is in effect (false by default), so older clients can show the switch.
 	ParkWatchAutoApprove bool `json:"park_watch_auto_approve"`
+	watchstall.View           // effective values flattened into the view JSON
 	// UrgentRelay and RelayQueueAlertMinutes are in effect (false / 0 when off).
 	UrgentRelay            bool `json:"urgent_relay"`
 	RelayQueueAlertMinutes int  `json:"relay_queue_alert_minutes"`
@@ -1631,7 +1632,6 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		ReadableWorkRows:                settings.BoolOn(v.ReadableWorkRows),
 		CollaborationRoles:              v.collaborationRolesOn(),
 		WorkspaceCheckpointRewind:       v.workspaceCheckpointRewindOn(),
-		CollaborationRoleCatalog:        append([]assistantwire.CollaborationRoleConfig{}, v.CollaborationRoleCatalog...),
 		VisualAnswersDensity:            settings.VisualAnswersDensityMode(v.VisualAnswersDensity),
 		IntelligentUIV1:                 settings.BoolOn(v.IntelligentUIV1),
 		VisualAnswersLane2B:             settings.BoolOn(v.VisualAnswersLane2B),
@@ -1653,7 +1653,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		FollowDefaultsAcrossAgents:     v.FollowDefaultsAcrossAgents != nil && *v.FollowDefaultsAcrossAgents,
 		OwnerReplyApproval:             ownerReplyApprovalOn(v),
 		PersistentOwnerActionCards:     persistentOwnerActionCardsOn(v),
-		OwnerApprovalPhrases:           ownerApprovalPhrasesForView(v),
+		OwnerApprovalPhrases:           settings.OwnerApprovalPhrasesForView(v.OwnerApprovalPhrases, defaultOwnerApprovalPhrases),
 		AgentTasks:                     v.AgentTasks != nil && *v.AgentTasks,
 		TaskLessons:                    v.TaskLessons != nil && *v.TaskLessons,
 		WaitUntil:                      v.WaitUntil != nil && *v.WaitUntil,
@@ -1682,6 +1682,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		StaleTodoOwnerAfterMinutes:     int(staleThresholds.Owner / time.Minute),
 		QuestionTimeoutMinutes:         questionTimeoutMinutesOf(v),
 		ParkWatchAutoApprove:           parkWatchAutoApproveOn(v),
+		View:                           watchstall.Projection(v.Settings),
 		UrgentRelay:                    v.UrgentRelay,
 		RelayQueueAlertMinutes:         relayQueueAlertMinutesOf(v),
 		AutoSupervisionMessages:        autoSupervisionOf(v),
@@ -1833,6 +1834,9 @@ func (s *Service) profileRoutes() {
 		}
 		out, topicsAvailable, topicsErr := s.viewWithSettingsAndTopics(ctx, s.effective(ctx, cfg), archived == "1" || archived == "true", !isExt, space)
 		out.ConversationPinCapabilities = caps
+		if !isExt && fullRole(r) && space == SpaceHealth && out.HealthMainChat == assistantwire.LabOn {
+			out.Conversations, out.MainSessionID = s.healthTell().ProjectMainChat(ctx, out.Conversations, s.Session)
+		}
 		membership.Apply(out.Conversations, out.Manager, s.sameMachine)
 		if topicsFilter != "" {
 			if !topicsAvailable || topicsErr != nil {

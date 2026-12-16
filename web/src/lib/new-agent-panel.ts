@@ -18,6 +18,7 @@ import type { ModelBinding } from "./model-config";
 import { cleanSetup, contextSize, type PanelConfig, type PanelModel, type PanelPreset, type PanelProvider, type PanelState } from "./model-panel";
 import { providerIdNote, providerTitle } from "./provider-names";
 import { modelQuotaReason } from "./quota";
+import { usesAgyAccount } from "./agy-account-group";
 import { effortTitle, modeTitle } from "./session-actions";
 import { isCurrentModel } from "./model-switch";
 import { currentModelRow, defaultRunsName, modelLabel, type ModelList, type PillSetup } from "./session-models";
@@ -187,7 +188,15 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
   // with why, after the ones that start here: the panel says it rather than leaving it missing
   for (const u of unavailable) {
     if (providers.some((p) => p.id === u.name)) continue;
-    providers.push({ id: u.name, name: providerTitle(u), engine: agentId(u.agent || "claude"), models: null, unavailable: u.reason, ...(u.kind === "api" ? { direct: true } : {}) });
+    const direct = u.kind === "api";
+    providers.push({
+      id: u.name,
+      name: providerTitle(u),
+      engine: direct ? "api" : agentId(providerAgent(u.agent || "claude", u.name)),
+      models: null,
+      unavailable: u.reason,
+      ...(direct ? { direct: true } : {}),
+    });
   }
 
   // the row lit: the model picked, else the launcher's Default row (which says what it runs)
@@ -274,6 +283,7 @@ export function newAgentPill(o: { launchers: Launcher[]; runs: string; list: Mod
  *  its default): following the model settings always can; a launcher picked by hand only where that computer has it and
  *  can start it. */
 export function choiceCarries(choice: ModelChoice, launchers: Launcher[]): boolean {
+  if (usesAgyAccount(choice)) return false;
   if (!choice.launcher) return true;
   const l = launchers.find((x) => x.name === choice.launcher);
   return Boolean(l) && !launcherBlock(l);

@@ -38,6 +38,7 @@ import { ConversationPreview } from "../settings/AppearanceVisualPreviews";
 import { CompactRowHints, Group, Row, Switch } from "../settings/SettingsParts";
 import { SidebarNavVisibilityGroup } from "../settings/SidebarNavVisibility";
 import { SidebarPagesGroup } from "../settings/SidebarPages";
+import { PreferenceScopeControls } from "../settings/PreferenceScopeControls";
 import { UsageSettingsRow } from "../settings/UsageSettingsRow";
 import { WebShellPicker } from "../settings/WebShellPicker";
 import { AppearanceCustomizationSection } from "./AppearanceCustomization";
@@ -54,7 +55,7 @@ export function AppearancePage({ onOpenInterfaceLayout }: { onOpenInterfaceLayou
   return (
     <>
       <Group title={t("settings.appearance")} anchor="appearance">
-        <div className="flex gap-2 p-3" data-settings-row="theme">
+        <div className="flex flex-wrap gap-2 p-3" data-settings-row="theme">
           {themes.map((th) => (
             <button
               key={th.k}
@@ -134,6 +135,8 @@ export function AppearancePage({ onOpenInterfaceLayout }: { onOpenInterfaceLayou
       <Group title={t("ui-look.turn_loading")} anchor="turn-loading">
         <TurnLoadingStyleRows />
       </Group>
+
+      <PreferenceScopeControls />
 
       <AppearanceCustomizationSection />
     </>

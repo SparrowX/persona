@@ -9,11 +9,11 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/usagezst"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
 	"github.com/nwverse/persona/server/internal/transcript"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // File caches complete records for one transcript path. Concurrent readers see
@@ -78,7 +78,7 @@ func (entry *File) Read(ctx context.Context, path string, parser func() tokenuse
 		limited = usagezst.LimitReader(reader, st.Size())
 		reader = limited
 	}
-	consumed, err := nodekit.ScanLines(reader, func(line []byte, _, _ int64) bool {
+	consumed, err := usagemeterlocal.ScanLinesWithError(reader, func(line []byte, _, _ int64) bool {
 		if ctx.Err() != nil {
 			return false
 		}

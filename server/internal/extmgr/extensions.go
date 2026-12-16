@@ -31,6 +31,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
 	"github.com/nwverse/persona/server/internal/extmgr/mailhost"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/githubwire"
@@ -686,9 +687,7 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	ps.reg = reg
 	ps.mu.Unlock()
 	// Adopt the host and proxy before either program can ask for a credential.
-	if p := reg.SnapshotExact(githubwire.ID); p != nil && h.trustedGitHub(p.Record, p.Full) {
-		h.migrateGitHubConfig(ctx, githubwire.ID)
-	}
+	h.migrateGitHubConfig(ctx)
 	reg.OnChange = ps.changed
 	go ps.refreshLeaseReadiness(ctx)        // the plugins' lease round answers from memory from the start (#18578)
 	ps.loadSandboxes(ctx)                   // before any of them starts (extension_sandbox.go)
@@ -745,6 +744,15 @@ func (ps *extensions) changed(c extension.Change) {
 		ps.h.scheduleRegistryChanged(ps.runtimeContext(nil), c)
 	}
 	if ps.h != nil {
+		ps.h.guestDM.CancelWorkspace(c.ID)
+		if c.Old != nil && c.Old.Record.ID != c.ID {
+			ps.h.guestDM.CancelWorkspace(c.Old.Record.ID)
+		}
+		if c.ID == guestdm.Channel || c.ID == guestdm.WorkspaceProviderID ||
+			(c.Old != nil && (c.Old.Record.ID == guestdm.Channel || c.Old.Record.ID == guestdm.WorkspaceProviderID)) {
+			// Off the registry change path: the assistant rechecks revisions and stops native guest processes.
+			go ps.h.notifyLarkxWorkspaceRevoked()
+		}
 		prune := c.Old != nil && c.Old.Full != nil && len(c.Old.Full.WebBundleItems()) != 0
 		if c.Kind == "enabled" && !prune {
 			next := ps.reg.Snapshot(c.ID)
@@ -1758,6 +1766,10 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			ps.memoryChanged(hp, p, params)
 			return
 		}
+		if event == "jobs.changed" && ps.h != nil {
+			ps.h.jobProbes.changed(id, params)
+			return
+		}
 		if rest, ok := strings.CutPrefix(event, serve.Namespace+"."); ok {
 			if c := byID[contributionOf(params)]; c != nil {
 				c.Event(rest, params)
@@ -2131,12 +2143,8 @@ func (h *Manager) syncGitHubConnector() bool {
 		return false
 	}
 	reg.HoldModule(githubwire.ID, off)
-	if !off {
-		// A config write invokes the registry's runtime callback synchronously.
-		p := reg.SnapshotExact(githubwire.ID)
-		if p != nil && h.trustedGitHub(p.Record, p.Full) && h.migrateGitHubConfig(h.ctx, githubwire.ID) {
-			return true
-		}
+	if !off && h.migrateGitHubConfig(h.ctx) {
+		return true // SaveConfig already invoked the runtime callback.
 	}
 	h.extensions.apply(h.ctx, githubwire.ID)
 	return true

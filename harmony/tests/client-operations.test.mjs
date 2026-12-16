@@ -19,7 +19,7 @@ registerHooks({
     if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation' || context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility') return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
     if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins'].includes(specifier)) {
+      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return {url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true};
       }
@@ -3556,4 +3556,74 @@ test('ClientModel.updateHubAddresses and selectProfile support LAN http:// alter
     delete globalThis.clientPairingAddress;
     delete globalThis.clientTestRequest;
   }
+});
+
+test('background refresh preserves selected main conversation group and 5-element key, and openMain sets group on new main chat (#25821)', async () => {
+  const { model } = fixture();
+  model.connected = true;
+  model.profile.id = 'hub-main-25821';
+  model.profile.manager = 'personal';
+  model.features = [];
+
+  const mainRow = ResourceRow.from({ id: 'conv-main', title: 'Persona', machine_id: 'mac-1', session_id: 'conv-main', state: 'working' }, 'conversation');
+  mainRow.group = model.profile.id;
+  mainRow.manager = model.profile.manager;
+  model.selected = mainRow;
+  const initialKey = model.selected.key();
+  assert.deepEqual(JSON.parse(initialKey), ['hub-main-25821', 'conversation', 'personal', 'mac-1', 'conv-main']);
+
+  let snapshotCalls = 0;
+  model.repository.sessions = async () => [];
+  model.repository.machines = async () => [];
+  model.repository.call = async (path) => {
+    if (path === '/api/v1/assistant') {
+      snapshotCalls++;
+      return {
+        main: 'conv-main',
+        machine_id: 'mac-1',
+        conversations: [
+          { id: 'conv-main', title: 'Persona', machine_id: 'mac-1', state: 'working' },
+          { id: 'conv-side', title: 'Side chat', machine_id: 'mac-1', state: 'idle' }
+        ]
+      };
+    }
+    return {};
+  };
+
+  await model.refresh();
+  assert.equal(snapshotCalls, 1);
+  assert.equal(model.conversations.length, 2);
+  for (const row of model.conversations) {
+    assert.equal(row.group, 'hub-main-25821', `conversation ${row.id} must carry profile.id as group`);
+  }
+  assert.equal(model.selected.group, 'hub-main-25821');
+  assert.equal(model.selected.key(), initialKey, 'background refresh must preserve the 5-element selected.key()');
+
+  // openMain() creating a brand-new main chat must also stamp row.group = profile.id.
+  const fresh = fixture().model;
+  fresh.connected = true;
+  fresh.profile.id = 'hub-new-25821';
+  fresh.profile.manager = 'personal';
+  fresh.features = [];
+  let created = false;
+  fresh.repository.sessions = async () => [];
+  fresh.repository.machines = async () => [];
+  fresh.repository.newConversation = async () => {
+    created = true;
+    const row = ResourceRow.from({ id: 'conv-fresh', machine_id: 'mac-2', session_id: 'conv-fresh' }, 'conversation');
+    row.manager = 'personal';
+    return row;
+  };
+  fresh.repository.call = async (path) => {
+    if (path === '/api/v1/assistant') {
+      return created
+        ? { main: 'conv-fresh', machine_id: 'mac-2', conversations: [{ id: 'conv-fresh', machine_id: 'mac-2', state: 'idle' }] }
+        : { main: '', machine_id: 'mac-2', conversations: [] };
+    }
+    return {};
+  };
+  fresh.select = async (row) => { fresh.selected = row; };
+  const opened = await fresh.openMain();
+  assert.equal(opened.group, 'hub-new-25821');
+  assert.deepEqual(JSON.parse(opened.key()), ['hub-new-25821', 'conversation', 'personal', 'mac-2', 'conv-fresh']);
 });

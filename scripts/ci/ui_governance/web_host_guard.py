@@ -177,15 +177,13 @@ def header_ids(text):
 
 def relevant(before, changed, config):
     """Route existing roots and their local dependencies by path; discover new JSX callers in edited blobs."""
-    host, bindings = config["container"]["path"], config["bindings"]
-    paths = {host, bindings["placements"], *bindings["children"], *bindings["renderers"],
-             *config["container"]["shellHeaders"], *config["builders"]["arrays"], *config["builders"]["callers"]}
-    if paths.intersection(changed):
+    if slots.web_paths(config).intersection(changed):
         return True
     if parity.WEB in changed:
         original, merged = before.get(parity.WEB), changed[parity.WEB]
         if not original or not merged or header_ids(original.decode()) != header_ids(merged.decode()):
             return True
+    host = config["container"]["path"]
     for files in (before, changed):
         for path, data in files.items():
             if not data or not caller_path(path) or b"ChatView" not in data:
@@ -403,9 +401,12 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None):
                 kind = "control " + local
             owner, mount = extracted.get(path, (path, {}))
             condition = " && ".join(filter(None, [mount.get("condition"), item["condition"]]))
-            label = " ".join(filter(None, (kind, item["id"], target, item["position"])))
-            surface = catalog.location(path, item["owner"]) or "Core UI in " + owner
-            entries.append(Entry(surface, label, bool(condition), path, item["line"], condition=condition))
+            position = item["position"] or mount.get("position")
+            label = " ".join(filter(None, (kind, item["id"], target, position)))
+            surface = (catalog.location(path, item["owner"]) or catalog.location(owner, mount.get("owner"))
+                       or "Core UI in " + owner)
+            entries.append(Entry(surface, label, bool(condition), path, item["line"],
+                                 registered=kind == "opt-in preference", condition=condition))
     return entries, filters
 
 

@@ -777,7 +777,8 @@ final class AppModel {
             saveSnapshot()
             #if os(iOS)
             if oldValue?.main != assistantConfig?.main || oldValue?.leaders != assistantConfig?.leaders
-                || oldValue?.pinnedConversations != assistantConfig?.pinnedConversations {
+                || oldValue?.pinnedConversations != assistantConfig?.pinnedConversations
+                || oldValue?.conversationPinsOrthogonal != assistantConfig?.conversationPinsOrthogonal {
                 HomeWidgetWriter.shared.schedule()
             }
             #endif
@@ -2214,6 +2215,7 @@ final class AppModel {
                 st.leaders = current.leaders
                 st.pinnedConversations = current.pinnedConversations
                 st.conversationPinsSupported = current.conversationPinsSupported
+                st.conversationPinsOrthogonal = current.conversationPinsOrthogonal
             }
             // Unchanged settings tell no reader (and write no snapshot): the tree's pushes used to read them again.
             if st != assistantConfig { assistantConfig = st }
@@ -2329,13 +2331,20 @@ final class AppModel {
     /// Whether the currently shown hub and manager support ordinary conversation pins (#31269).
     var conversationPinsSupported: Bool { assistantConfig?.conversationPinsSupported == true }
 
-    /// The hub's last acknowledged ordinary pinned conversations for the shown manager, excluding main,
-    /// background supervisor, and active directions.
+    /// Whether the currently shown hub and manager support orthogonal pins and directions (#32533):
+    /// conversation-backed direction leads share the Pinned list with ordinary chats and can be pinned or unpinned
+    /// without affecting direction supervision.
+    var conversationPinsOrthogonal: Bool {
+        assistantConfig?.conversationPinsSupported == true && assistantConfig?.conversationPinsOrthogonal == true
+    }
+
+    /// The hub's last acknowledged pinned conversations for the shown manager, excluding main and background supervisor
+    /// (and, on legacy non-orthogonal hubs, active directions).
     var savedPinnedConversations: [APIClient.AssistantState.ConversationPin] {
         guard conversationPinsSupported else { return [] }
         let main = assistantConfig?.main
         let background = assistantConfig?.backgroundSupervisor
-        let leaders = Set(savedAssistantLeaders)
+        let leaders = conversationPinsOrthogonal ? Set<String>() : Set(savedAssistantLeaders)
         var seen = Set<String>()
         return (assistantConfig?.pinnedConversations ?? []).filter { pin in
             let id = pin.conversationId
@@ -2343,11 +2352,12 @@ final class AppModel {
         }
     }
 
-    /// The shown manager's ordinary pinned conversations in newest-pinned-first order, with per-manager pending
-    /// optimistic mutations applied and role-mutually-exclusive with main, background supervisor, and directions.
+    /// The shown manager's pinned conversations in newest-pinned-first order, with per-manager pending optimistic
+    /// mutations applied. Main and background supervisor remain excluded; active directions are allowed when
+    /// `conversationPinsOrthogonal == true` and excluded on legacy hubs (#31269, #32533).
     var pinnedConversations: [APIClient.AssistantState.ConversationPin] {
         guard conversationPinsSupported else { return [] }
-        var excluded = Set(assistantLeaders)
+        var excluded = conversationPinsOrthogonal ? Set<String>() : Set(assistantLeaders)
         if let main = assistantConfig?.main, !main.isEmpty { excluded.insert(main) }
         if let background = assistantConfig?.backgroundSupervisor, !background.isEmpty { excluded.insert(background) }
         return conversationPinsPending.effectivePins(savedPinnedConversations, in: conversationOrderScope, excluding: excluded)
@@ -2363,16 +2373,24 @@ final class AppModel {
         !id.isEmpty && conversationPinsPending.isPending(id, in: conversationOrderScope)
     }
 
-    /// Pins an ordinary conversation for navigation without granting direction supervision (#31269).
+    private func resolvedPinMachineID(for id: String, override machineID: String? = nil) -> String {
+        if let machineID, !machineID.isEmpty { return machineID }
+        if let rowMachine = assistantConfig?.conversations.first(where: { $0.sessionID == id })?.machineID,
+           !rowMachine.isEmpty {
+            return rowMachine
+        }
+        return assistantConfig?.machineID ?? ""
+    }
+
+    /// Pins a conversation for navigation (#31269, #32533). When `conversationPinsOrthogonal == true`, active
+    /// conversation-backed direction leads can be pinned identically to ordinary chats without altering supervision.
     /// Applies optimistic state scoped to the selected manager and rolls back on failure.
     func pinConversation(_ id: String, machineID: String? = nil) async {
         guard let api, conversationPinsSupported, !id.isEmpty,
-              id != assistantConfig?.main, !isBackgroundSupervisor(id), !assistantLeaders.contains(id) else { return }
+              id != assistantConfig?.main, !isBackgroundSupervisor(id),
+              conversationPinsOrthogonal || !assistantLeaders.contains(id) else { return }
         let scope = conversationOrderScope
-        let resolvedMachine = machineID?.isEmpty == false ? machineID!
-            : (assistantConfig?.conversations.first { $0.sessionID == id }?.machineID.isEmpty == false
-                ? assistantConfig?.conversations.first { $0.sessionID == id }?.machineID ?? ""
-                : assistantConfig?.machineID ?? "")
+        let resolvedMachine = resolvedPinMachineID(for: id, override: machineID)
         let pin = APIClient.AssistantState.ConversationPin(conversationId: id, machineId: resolvedMachine)
         let token = conversationPinsPending.begin(.pin(pin), id: id, in: scope)
         Haptics.tap()
@@ -2459,21 +2477,56 @@ final class AppModel {
         return apiError.status == 409 || apiError.status == 410 || apiError.status == 404
     }
 
-    /// Makes conversation `id` a direction on the hub, or ends it (#4331): the hub's new list is read back, and an
-    /// error is shown as it is.
+    /// Makes conversation `id` a direction on the hub, or ends it (#4331, #32533): the hub's new list is read back,
+    /// and an error is shown as it is. In orthogonal mode, promoting a non-pinned chat defaults to pinning it
+    /// optimistically while ending a direction preserves its current pin state.
     func setDirectionLead(_ id: String, _ lead: Bool) async {
         guard let api else { return }
         let scope = conversationOrderScope
+        let orthogonal = conversationPinsOrthogonal
+        let shouldDefaultPin = lead && orthogonal && !id.isEmpty
+            && id != assistantConfig?.main && !isBackgroundSupervisor(id) && !isConversationPinned(id)
+        let optimisticPin = shouldDefaultPin
+            ? APIClient.AssistantState.ConversationPin(conversationId: id, machineId: resolvedPinMachineID(for: id))
+            : nil
+        let pinToken = optimisticPin.map { conversationPinsPending.begin(.pin($0), id: id, in: scope) }
         LeaderOrderArrange.shared.clearPending(in: scope)
         Haptics.tap()
         do {
             if lead { try await api.makeDirection(id) } else { try await api.endDirection(id) }
-            if lead { conversationPinsPending.clear(id: id, in: scope) }
-            assistantRoleSnapshotSequence &+= 1
-            await refreshAssistant()
-            toast = Toast(lead ? String(localized: "Direction Set [Conversation Pins]")
-                               : String(localized: "Direction Ended [Conversation Pins]"), style: .success)
-        } catch { show(error) }
+            if showsPage(of: api), var cfg = assistantConfig {
+                if lead {
+                    var leaders = cfg.leaders ?? []
+                    if !leaders.contains(id) { leaders.append(id) }
+                    cfg.leaders = leaders
+                    if let optimisticPin,
+                       !cfg.pinnedConversations.contains(where: { $0.conversationId == id }) {
+                        cfg.pinnedConversations.insert(optimisticPin, at: 0)
+                    }
+                } else {
+                    cfg.leaders?.removeAll { $0 == id }
+                }
+                assistantRoleSnapshotSequence &+= 1
+                assistantConfig = cfg
+            } else {
+                assistantRoleSnapshotSequence &+= 1
+            }
+            if let pinToken {
+                conversationPinsPending.finish(id: id, token: pinToken, in: scope)
+            } else if lead && !orthogonal {
+                conversationPinsPending.clear(id: id, in: scope)
+            }
+            if showsPage(of: api) {
+                await refreshAssistant()
+                toast = Toast(lead ? String(localized: "Direction Set [Conversation Pins]")
+                                   : String(localized: "Direction Ended [Conversation Pins]"), style: .success)
+            }
+        } catch {
+            if let pinToken {
+                conversationPinsPending.finish(id: id, token: pinToken, in: scope)
+            }
+            show(error)
+        }
     }
 
     func setSidebarConversationTreeEnabled(_ enabled: Bool) {
@@ -2523,7 +2576,7 @@ final class AppModel {
         if roleSnapshotBeforeTree == assistantRoleSnapshotSequence,
            ids != savedAssistantLeaders, var cfg = assistantConfig {
             let pinnedIDs = Set(cfg.pinnedConversations.map(\.conversationId))
-            if ids.contains(where: { pinnedIDs.contains($0) }) {
+            if !cfg.conversationPinsOrthogonal && ids.contains(where: { pinnedIDs.contains($0) }) {
                 if followLeaders { await refreshAssistant() }
                 return
             }
@@ -2598,18 +2651,7 @@ final class AppModel {
         do {
             if let main = assistantMain { // an ended one is resumed by the hub
                 assistantCurrent = main
-                let retryKey = DirectSendRetryKey(key: main, text: text, imageFingerprints: [])
-                let id = directSendID(for: retryKey)
-                let socket = socket(main.group)
-                do {
-                    try await OpRetry.untilDelivered(keepTrying: { socket?.takesWrites == true }) {
-                        try await api.send(main, text: text, clientMsgID: id.uuidString, opID: id)
-                    }
-                    directSendRetries.sent(retryKey)
-                } catch {
-                    if Self.directSendDidNotDeliver(error) { directSendRetries.sent(retryKey) }
-                    throw error
-                }
+                try await sendDirect(api, main, text: text)
             } else {
                 // Settings not read yet: whether it has a main conversation is unknown, and a plain one replaces none.
                 let makesMain = assistantConfig != nil
@@ -2748,8 +2790,7 @@ final class AppModel {
         }
     }
 
-    /// Settings › Assistant › Follow-up Messages (#3278, #23266): whether a message sent while Persona is still replying
-    /// interrupts immediately (`true`) or queues until the reply finishes (`false`, default). Shown at once, put back if
+    /// Follow-ups in Assistant and Agents queue by default. Show a change immediately and roll it back if
     /// the hub refuses or does not confirm the write.
     func setInterjectBackground(_ on: Bool) async {
         guard let api, var shown = assistantConfig, shown.interjectBackground != nil, shown.interjectBackground != on else { return }
@@ -2999,16 +3040,14 @@ final class AppModel {
     }
 
     func interactions(for key: SessionKey) -> [Interaction] {
-        pendingInteractions.filter { ix in
-            if ix.sessionKey == key { return true }
-            // A folded child's card is shown on the parent (same-machine or cross-machine via `folded_under_machine_id`),
-            // and only when that parent row is in hand. A row of a side session's chat (`folded_side`, #7944) is shown
-            // in that side's chat too.
-            let matchesParent = ix.requestHomeKey == key
-            let matchesSide = ix.group == key.group && ix.machineID == key.machineID && ix.foldedSide == key.sessionID
-            guard matchesParent || matchesSide else { return false }
-            return session(key) != nil
-        }
+        pendingInteractions.filter { showsInteraction($0, in: key) }
+    }
+
+    private func showsInteraction(_ ix: Interaction, in key: SessionKey) -> Bool {
+        if ix.sessionKey == key { return true }
+        // Folded cards can also appear on their parent or in their side session.
+        let matchesSide = ix.group == key.group && ix.machineID == key.machineID && ix.foldedSide == key.sessionID
+        return (ix.requestHomeKey == key || matchesSide) && session(key) != nil
     }
 
     /// Folded children of an open session. One cell per parent, filled when the lists land: a view reads that cell,
@@ -5173,14 +5212,12 @@ final class AppModel {
             _ = data
             #endif
         case .uiPlacementsChanged(let event):
-            #if os(iOS)
             // This belongs to the connection's public owner, independently of the shown assistant.
             link(group)?.uiPlacements.invalidate(event)
+            #if os(iOS)
             if isHub, event.owner.managerId.rawValue == promptPlacementManager {
                 SavedPromptStore.shared.placements.invalidate(event)
             }
-            #else
-            _ = event
             #endif
         case .healthStrength:
             if isHub { healthIntakeRevision += 1 }
@@ -5778,15 +5815,28 @@ final class AppModel {
     /// A send the computer refused because its input box holds a draft (SendSafety.swift).
     var sendRefusal: SendRefusal?
 
+    /// Snapshot fields required by the runtime's queue edit guard: Codex always binds `expected_queue`, and any session
+    /// with `queued_unconfirmed` entries binds both `expected_queue` and `expected_unconfirmed` (#31848, #32222).
+    nonisolated static func queueEditGuard(for session: Session, ownQueue: [String]) -> (expectedQueue: [String]?, expectedUnconfirmed: [Int]?) {
+        let unconfirmed = session.unconfirmedQueuedIndexes
+        let expectedUnconfirmed = unconfirmed.isEmpty ? nil : unconfirmed
+        let expectedQueue = (session.isCodex || expectedUnconfirmed != nil) ? ownQueue : nil
+        return (expectedQueue, expectedUnconfirmed)
+    }
+
     /// Edit or delete one queued message: everything is pulled back out of claude and the others re-queued. One taken
     /// back to edit goes into the composer as it was written (#3022), not as the text Claude's queue keeps of it.
     func editQueued(_ key: SessionKey, index: Int, delete: Bool) async {
         guard allowSend(key), let api = api(key.group), let session = session(key), let queue = session.queued,
               queue.indices.contains(index), index < session.ownQueuedCount else { return }
+        let ownQueue = Array(queue.prefix(session.ownQueuedCount))
+        let guardSnapshot = Self.queueEditGuard(for: session, ownQueue: ownQueue)
         do {
             let response = try await api.editQueue(
-                key, keep: queue.indices.filter { $0 < session.ownQueuedCount && $0 != index },
-                expectedQueue: session.isCodex ? Array(queue.prefix(session.ownQueuedCount)) : nil
+                key,
+                keep: queue.indices.filter { $0 < session.ownQueuedCount && $0 != index },
+                expectedQueue: guardSnapshot.expectedQueue,
+                expectedUnconfirmed: guardSnapshot.expectedUnconfirmed
             )
             let pulled = response.queue
             let taken = pulled.indices.contains(index) ? pulled[index] : nil
@@ -5880,10 +5930,17 @@ final class AppModel {
 
     /// Moves a queued message one place up or down (#6088): the queue is pulled back and re-queued in the new order.
     func moveQueued(_ key: SessionKey, index: Int, by step: Int) async {
-        guard allowSend(key), let api = api(key.group), let session = session(key),
+        guard allowSend(key), let api = api(key.group), let session = session(key), let queue = session.queued,
               let keep = QueueOrder.moved(count: session.ownQueuedCount, index: index, by: step) else { return }
+        let ownQueue = Array(queue.prefix(session.ownQueuedCount))
+        let guardSnapshot = Self.queueEditGuard(for: session, ownQueue: ownQueue)
         do {
-            _ = try await api.editQueue(key, keep: keep)
+            _ = try await api.editQueue(
+                key,
+                keep: keep,
+                expectedQueue: guardSnapshot.expectedQueue,
+                expectedUnconfirmed: guardSnapshot.expectedUnconfirmed
+            )
             Haptics.tap()
         } catch {
             show(error)
@@ -5952,8 +6009,10 @@ final class AppModel {
     }
 
     /// Gives the agent its queued messages now instead of at its next tool boundary (#6088).
+    /// Skips dispatching when every own queued entry is delivery-unconfirmed (#32222) so Send Now never triggers
+    /// `"Result unconfirmed"`; mixed queues dispatch to the runtime which skips unconfirmed entries.
     func sendQueuedNow(_ key: SessionKey) async {
-        guard allowSend(key), let api = api(key.group), (session(key)?.ownQueuedCount ?? 0) > 0 else { return }
+        guard allowSend(key), let api = api(key.group), session(key)?.hasSendableQueued == true else { return }
         do {
             try await api.sendQueuedNow(key)
             Haptics.success()
@@ -5967,6 +6026,33 @@ final class AppModel {
     var assistantLaunchers: [SessionKey: String] = [:]
     /// The model picked for the next message here, with assistantLaunchers (nil: the launcher's default).
     var assistantModels: [SessionKey: String] = [:]
+
+    /// An older hub omits this setting. Never borrow a different hub's or manager's preference.
+    func followUpPreference(for row: Session) -> Bool? {
+        let settings = row.group == (hub?.group ?? "") ? assistantConfig : heldAssistant(row.group)
+        guard !row.assistant || row.manager == nil || row.manager == settings?.manager else { return nil }
+        return settings?.interjectBackground
+    }
+
+    /// Check live guards before the first dispatch. The hub binds even an omitted steer to the operation ID.
+    func followUpSteer(_ key: SessionKey, text: String, choice: Bool? = nil) -> Bool? {
+        guard let row = latest(key), row.canSend, text != "/clear", text != "/compact",
+              let preference = followUpPreference(for: row) else { return nil }
+        if row.state == .needsYou || row.status == .blocked || row.pendingInteractions > 0 ||
+            row.pendingSwitch != nil || row.switching == true || row.bypassPending ||
+            row.compaction?.state == .running || compactionRequests[key] != nil || liveCompactionCells[key]?.value != nil ||
+            row.undelivered?.contains(where: \.isBackgroundBlocked) == true ||
+            interactions.values.contains(where: { showsInteraction($0, in: key) }) {
+            return false
+        }
+        guard row.state == .working, !row.backgroundWaiting, !row.backgroundWorking, row.ownQueuedCount == 0 else { return nil }
+        if row.assistant {
+            if row.guest == true || row.origin == "inbox" { return nil }
+            if let launcher = assistantLaunchers[key], launcher != row.launcher { return nil }
+            if let model = assistantModels[key], model != row.model && model != row.requestedModel { return nil }
+        }
+        return choice ?? preference
+    }
 
     /// Check at dispatch time too: capabilities can change while a menu or outbox bubble is on screen.
     func allowSend(_ key: SessionKey, forMessage: Bool = false) -> Bool {
@@ -5997,8 +6083,9 @@ final class AppModel {
         }
         var msg = PendingMessage(text: text, images: images)
         msg.via = via
-        // The composer says "queued" while the agent works: such a message is drawn in the queue strip (#1461).
-        if session(key)?.status.isActive == true { msg.queuedMode = true }
+        if via == nil { msg.steer = followUpSteer(key, text: text) }
+        // A steer stays in the transcript. Preserve the old queue prediction when the hub omits the setting.
+        if msg.steer == false || (msg.steer == nil && session(key)?.status.isActive == true) { msg.queuedMode = true }
         let store = chat(key)
         msg.requiredEffort = effortRequests[key] ?? latest(key)?.pendingEffort
             ?? store.pending.first(where: {
@@ -6143,17 +6230,40 @@ final class AppModel {
             }
         }
     }
-    private struct DirectSendRetryKey: Hashable {
-        var key: SessionKey
-        var text: String
-        var imageFingerprints: [String]
+    private enum DirectSendRetryKey: Hashable {
+        case message(SessionKey, String, [String])
+        case explicit(UUID)
     }
-    /// Failed direct sends (`askPersona`, `send`) whose delivery is uncertain keep their id on retry so the hub
-    /// deduplicates delivery; cleared once delivered or definitively refused without typing.
-    @ObservationIgnored private var directSendRetries = RetryIDs<DirectSendRetryKey>()
 
-    private func directSendID(for key: DirectSendRetryKey) -> UUID {
-        UUID(uuidString: directSendRetries.id(for: key)) ?? UUID()
+    private struct DirectSend {
+        let id: UUID
+        let delivery: FollowUpDelivery
+    }
+
+    /// Keep the operation through a lost reply, including when the caller supplied the ID.
+    @ObservationIgnored private var directSendRetries: [DirectSendRetryKey: DirectSend] = [:]
+
+    private func sendDirect(_ api: APIClient, _ key: SessionKey, text: String, images: [ImagePayload] = [],
+                            launcher: String? = nil, model: String? = nil, clientMsgID: UUID? = nil) async throws {
+        let retryKey = clientMsgID.map(DirectSendRetryKey.explicit) ?? .message(key, text, images.map {
+            DeviceCredentialTrade.fingerprint($0.mime + ":" + $0.data)
+        })
+        let op = directSendRetries[retryKey] ?? DirectSend(
+            id: clientMsgID ?? UUID(),
+            delivery: FollowUpDelivery(steer: followUpSteer(key, text: text), launcher: launcher, model: model)
+        )
+        directSendRetries[retryKey] = op
+        let socket = socket(key.group)
+        do {
+            try await OpRetry.untilDelivered(keepTrying: { socket?.takesWrites == true }) {
+                try await api.send(key, text: text, images: images, launcher: op.delivery.launcher, model: op.delivery.model,
+                                   clientMsgID: op.id.uuidString, opID: op.id, steer: op.delivery.steer)
+            }
+        } catch {
+            if Self.directSendDidNotDeliver(error) { directSendRetries[retryKey] = nil }
+            throw error
+        }
+        directSendRetries[retryKey] = nil
     }
 
     private nonisolated static func directSendDidNotDeliver(_ error: Error) -> Bool {
@@ -6169,19 +6279,12 @@ final class AppModel {
     func send(_ key: SessionKey, text: String, images: [ImagePayload] = [], haptic: Bool = true, clientMsgID: UUID? = nil) async -> Bool {
         guard allowSend(key), let api = api(key.group) else { return false }
         readiness.failure = nil // the refusal card goes with the next try
-        let retryKey = DirectSendRetryKey(key: key, text: text, imageFingerprints: images.map { DeviceCredentialTrade.fingerprint($0.mime + ":" + $0.data) })
-        let id = clientMsgID ?? directSendID(for: retryKey)
-        let socket = socket(key.group)
         do {
-            try await OpRetry.untilDelivered(keepTrying: { socket?.takesWrites == true }) {
-                try await api.send(key, text: text, images: images, launcher: assistantLaunchers[key], model: assistantModels[key],
-                                   clientMsgID: id.uuidString, opID: id)
-            }
-            if clientMsgID == nil { directSendRetries.sent(retryKey) }
+            try await sendDirect(api, key, text: text, images: images, launcher: assistantLaunchers[key],
+                                 model: assistantModels[key], clientMsgID: clientMsgID)
             if haptic { Haptics.tap() }
             return true
         } catch {
-            if clientMsgID == nil, Self.directSendDidNotDeliver(error) { directSendRetries.sent(retryKey) }
             show(error)
             return false
         }
@@ -7190,10 +7293,10 @@ final class AppModel {
             try values.encode(machines, forKey: .machines)
             try values.encode(sessions.map { NativeSessionEnvelope(session: $0) }, forKey: .sessions)
             try values.encode(interactions, forKey: .interactions)
-            try values.encodeIfPresent(assistant, forKey: .assistant)
+            try values.encodeIfPresent(assistant?.strippingReadOnlyPinCapabilities(), forKey: .assistant)
             try values.encodeIfPresent(managers, forKey: .managers)
             try values.encodeIfPresent(defaultManager, forKey: .defaultManager)
-            try values.encodeIfPresent(picked, forKey: .picked)
+            try values.encodeIfPresent(picked?.strippingReadOnlyPinCapabilities(), forKey: .picked)
             try values.encodeIfPresent(pickedManager, forKey: .pickedManager)
         }
     }
@@ -7232,14 +7335,16 @@ final class AppModel {
             allMachines += snap.machines.map { var m = $0; m.group = g; return m }
             allSessions += snap.sessions.map { var s = $0; s.group = g; return s }
             allInteractions += snap.interactions.map { var i = $0; i.group = g; return i }
-            if let a = snap.assistant { assistantByGroup[g] = a }
+            if let a = snap.assistant { assistantByGroup[g] = a.strippingReadOnlyPinCapabilities() }
             // The roster and the current assistant's settings as they were: the pages start on the assistant picked
             // before, not on the default until the hub's roster is read again.
             if let managers = snap.managers, managerRosters[g] == nil {
                 managerRosters[g] = ManagerRoster(managers: managers, defaultID: snap.defaultManager)
                 rostersKept.insert(g)
             }
-            if let a = snap.picked, let m = snap.pickedManager { assistantByManager[Self.managerKey(g, m)] = a }
+            if let a = snap.picked, let m = snap.pickedManager {
+                assistantByManager[Self.managerKey(g, m)] = a.strippingReadOnlyPinCapabilities()
+            }
         }
         machines = allMachines
         sessionsByMachine = Dictionary(grouping: allSessions.filter { $0.deleted != true }, by: \.machineRef)

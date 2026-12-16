@@ -66,6 +66,7 @@ fun AgentsPane(
     val machines = remember(state.machines) { state.machines.associateBy { it.id } }
     val target = if (state.selectedMachineFilterId == null) state.machines.firstOrNull { it.online } else machines[state.selectedMachineFilterId]
     val live = state.workspaceMode as? WorkspaceMode.Live
+    val livePresentation = live?.connectionState?.spatialPresentation()
     var choosingLauncher by remember(live?.hubId, target?.id, live?.connectionState) { mutableStateOf(false) }
 
     Column(
@@ -82,7 +83,7 @@ fun AgentsPane(
                     .adaptiveGlassSurface(fill = palette.controlFill, rim = palette.rimLight, radius = SpatialTokens.PillRadius)
                     .padding(3.dp),
             ) {
-                AgentQuickFilter.entries.forEach { filter ->
+                SpatialEntries.agentFilters.forEach { filter ->
                     val title = when (filter) {
                         AgentQuickFilter.All -> R.string.spacepro_filter_all
                         AgentQuickFilter.NeedsYou -> R.string.spacepro_filter_needs_you
@@ -121,15 +122,49 @@ fun AgentsPane(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
                 ) {
+                    val disconnected = live != null && live.connectionState != ConnectionState.Online
                     val message = when {
-                        live != null && live.connectionState == ConnectionState.Connecting -> R.string.spacepro_connecting_badge
-                        live != null && live.connectionState != ConnectionState.Online -> R.string.spacepro_sessions_offline
+                        disconnected && livePresentation != null -> livePresentation.statusRes
                         state.agentFilter != AgentQuickFilter.All -> R.string.spacepro_no_agents
                         else -> R.string.spacepro_no_sessions_yet
                     }
                     SessionMark(R.drawable.ic_lucide_messages_square)
-                    Text(stringResource(message), style = spatialSubtitleStyle(), color = PicoTheme.colorScheme.labelPrimary)
-                    if (live != null && live.connectionState != ConnectionState.Online) {
+                    if (disconnected && livePresentation != null && livePresentation.isCompatibilityBlocked) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StatusDot(
+                                color = livePresentation.tone.dotColor(palette, PicoTheme.colorScheme),
+                                size = 9.dp,
+                            )
+                            Text(
+                                text = stringResource(message),
+                                style = spatialSubtitleStyle(),
+                                color = palette.cautionText,
+                            )
+                        }
+                        livePresentation.guidanceRes?.let { guidanceRes ->
+                            Box(
+                                modifier = Modifier
+                                    .readingSurface(fill = palette.cautionContainer, radius = SpatialTokens.ControlRadius)
+                                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(guidanceRes),
+                                    style = spatialBodyStyle(),
+                                    color = PicoTheme.colorScheme.labelPrimary,
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = stringResource(message),
+                            style = spatialSubtitleStyle(),
+                            color = PicoTheme.colorScheme.labelPrimary,
+                        )
+                    }
+                    if (disconnected) {
                         Button(onClick = onOpenConnectionSettings, modifier = Modifier.spatialHitTarget()) {
                             Text(stringResource(R.string.spacepro_settings_connection), maxLines = 1)
                         }
@@ -141,6 +176,11 @@ fun AgentsPane(
                 }
             }
         } else {
+            if (livePresentation?.isCompatibilityBlocked == true) {
+                SpatialConnectionWarningBanner(
+                    presentation = livePresentation,
+                )
+            }
             val waiting = sessions.count { it.foldedState == AgentState.NeedsYou }
             val split = state.agentFilter == AgentQuickFilter.All && waiting in 1 until sessions.size
             LazyColumn(
@@ -164,7 +204,7 @@ fun AgentsPane(
                         machine = machine,
                         onOpen = { onInspectSession(session.key) },
                         onPopOut = { onPopOutSession(session.key) },
-                        onOpenRemoteScreen = machine?.takeIf { it.online }?.let { m -> { onOpenRemoteScreen(m) } },
+                        onOpenRemoteScreen = machine?.takeIf { it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },
                     )
                 }
             }
@@ -224,7 +264,7 @@ private fun AgentSessionRow(
                 maxLines = 1,
             )
         }
-        SpatialSecondaryIconButton(
+        if (AgentToolbar.Row.popOut) SpatialSecondaryIconButton(
             onClick = onPopOut,
             modifier = Modifier.spatialCompactHitTarget(),
         ) {

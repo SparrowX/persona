@@ -46,7 +46,7 @@ credentials with it.
   other side reports about itself, check it against every rule that keys on what the owner decided.
 - A pending entry is a computer of its own until confirmed. The manager holds the whole rule (`waits`): it does not
   group the entry on its uid, and it leaves the uid off the entry's card, because the hub lists one card a uid
-  (`dedupeMachinesByUID`). Fixing the grouping alone still hid the card. The rule stays where the grouping is decided,
+  (`machinecards.DedupeByUID`). Fixing the grouping alone still hid the card. The rule stays where the grouping is decided,
   so an older hub shows the card too and the hub's root package does not grow.
 - Assert such a state after the uids are known. Right after a first connection the entries are separate anyway, so a
   test that only waits for "two machines" passes without the fix; start merged, mark one pending, and wait for the
@@ -3587,7 +3587,9 @@ wrapped network errors, which carry addresses, stream query parameters and certi
   setting holds with one guarded write that must fail with SQLSTATE 25006 (psql prints the SQLSTATE only with
   `VERBOSITY=verbose`; matching the message text would also accept unrelated failures).
 - Killing a `docker run` client on a timeout leaves its container running. Name every container, and remove it by name
-  (`docker rm --force`) after the client exits or is killed; then check with `docker container inspect` that it is gone.
+  (`docker rm --force`) after the client exits or is killed. A failed inspect can also mean the daemon is unreachable.
+  Confirm removal with a successful empty listing filtered by name, including stopped containers. Report a failed
+  lookup as unverified and keep the client on the final cleanup list (#33277).
 - `backup verify` passing says nothing about tasks, approvals or outboxes: the drill's `--checks verify-only` passes a
   restore whose approval was resolved afterwards, which the read-only acceptance fails.
 

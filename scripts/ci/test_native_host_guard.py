@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ui_governance import native_host_guard as guard, parity, slots
+from ui_governance import discovery, native_host_guard as guard, parity, slots
 
 
 CATALOG = slots.local()
@@ -19,6 +19,7 @@ TASKS = 'android/feature/agents/src/main/kotlin/persona/feature/agents/taskskern
 ETS = 'harmony/entry/src/main/ets/'
 INDEX = ETS + 'pages/Index.ets'
 SHORTCUTS = ETS + 'components/ConversationHeaderShortcuts.ets'
+LOOM = 'apple/Mac/Sources/PersonaMacLoom/Screens/'
 
 
 def read(path):
@@ -55,12 +56,126 @@ class NativeHosts(unittest.TestCase):
         self.assertEqual(guard.compare(sources, dict(sources)), [])
         self.assertLess(time.perf_counter() - started, 2)
 
+    def test_swift_tool_views_with_extended_regex(self):
+        path = guard.VIEWS + 'Chat/ToolViews.swift'
+        sources = {path: read(path)}
+        self.assertEqual(guard.compare(sources, sources), [])
+
+    def test_all_apple_swift_files_parse(self):
+        sources = sorted((ROOT / 'apple').rglob('*.swift'))
+        self.assertIn(ROOT / 'apple/Shared/ChatStore.swift', sources)
+        for path in sources:
+            with self.subTest(path=path.relative_to(ROOT)):
+                guard.Source(path.read_text(encoding='utf-8'), 'swift')
+
+    def test_swift_bare_regex_and_division(self):
+        regex = r'/<a href="([^"]*)">\(x<\/a>/'
+        for prefix in ('', 'return ', 'let m = /* pattern */ ', 'case ', 'value ?? '):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(guard.Source(prefix + regex, 'swift').words[-1], regex)
+        for expr in ('a/b/c', '12 / 3 / 2', 'values[0]/n/2', 'f()/n/2', 'a /* comment */ /b/c',
+                     'values.reduce(1, /) / 2', 'return /x\n/y', '/ x /'):
+            with self.subTest(expr=expr):
+                self.assertEqual(guard.Source(expr, 'swift').words.count('/'), 2)
+
+    def test_swift_directives_and_raw_quotes(self):
+        for directive in ('#if DEBUG', '#selector(open)', '#available(iOS 17, *)'):
+            self.assertEqual(guard.Source(directive, 'swift').words, guard.TOKEN.findall(directive))
+        self.assertEqual(guard.Source('#""""# + #"x"#', 'swift').words, ['#""""#', '+', '#"x"#'])
+
+    def test_swift_pinned_argument_is_not_a_placement_member(self):
+        before = 'actions(placement: placement, pinned: true)'
+        after = 'actions(placement: placement, memoScope: scope, pinned: true)'
+        self.assertEqual(guard.compare({CHAT: before}, {CHAT: after}), [])
+        self.blocked(CHAT, 'show(placement.pinned)', 'show(all)', 'pinned')
+
+    def test_all_production_loom_screens(self):
+        screens = sorted((ROOT / LOOM).glob('*.loom'))
+        self.assertIn(ROOT / LOOM / 'settings.loom', screens)
+        for screen in screens:
+            path = screen.relative_to(ROOT).as_posix()
+            with self.subTest(path=path):
+                if path.endswith('.test.loom'):
+                    self.assertFalse(discovery.production(path))
+                    continue
+                self.assertTrue(discovery.production(path))
+                original = read(path)
+                edit = '// Button("unreachable") {}\n' + original.replace('spacing: 8', 'spacing: 12')
+                edit += '\ncomponent Caption() { HStack { Text("Menu { Toggle() }") } }'
+                self.assertEqual(guard.compare({path: original}, {path: edit}), [])
+                self.blocked(path, original, original + '\nButton(l10n("Tools.Export")) { emit("export") }', 'export')
+
+    def test_loom_bindings_nested_menus_and_atomic_operations(self):
+        path = LOOM + 'settings.loom'
+        for control in ('Menu(title: label) { Text(label) }', 'Toggle(isOn: $sync)', 'Switch(value: active)',
+                        'SwitchRow(title: title, on: settings.sync, name: "sync")', 'Row(title: title).onTap { emit("open") }',
+                        'NavItem(route: "tools", title: title, symbol: icon)'):
+            self.blocked(path, '', control, control.split('(')[0] if not control.startswith('Row') else 'onTap')
+        menu = 'Menu(label) { MenuItem(title) { emit("share") } }'
+        self.blocked(path, menu, menu.replace('share', 'export'), 'export')
+        self.blocked(path, read(path), read(path).replace('name: "launchAtLogin"', 'name: "sync"'), 'sync')
+        button = 'Button(l10n("Common.Open")) { app.openWeb("/settings") }.color(.accent)'
+        self.blocked(path, button, button.replace('/settings', '/tools'), '/tools')
+        reformatted = 'HStack { Button("New title") { app.openWeb("/settings") }.padding(8) }'
+        atomic = 'Button("Send") { emit("send") } Button(title) { app.copy(value) }'
+        self.assertEqual(guard.compare({path: button}, {path: reformatted + atomic}), [])
+
     def test_all_native_slot_declarations_are_live(self):
         for path, scopes in CATALOG.builders.items():
             with self.subTest(path=path):
                 source = guard.Source(read(path), Path(path).suffix[1:])
                 found = {scope for _, _, scope in guard.regions(path, source, scopes)}
                 self.assertLessEqual(scopes, found)
+
+    def test_declared_native_hosts_supply_actions_without_page_discovery(self):
+        sources = {path: read(path) for path in CATALOG.builders}
+        exact = guard.snapshot(sources, CATALOG, guard.Source, set())
+        covered = {path for path, scope, *_ in exact if scope != 'display'}
+        self.assertEqual(set(sources) - covered, set())
+
+    def test_production_bindings_without_page_discovery(self):
+        assistant = 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'
+        cases = [
+            (assistant, 'if (showDirectionMark) {', 'JIcon(extra, null)\nif (showDirectionMark) {', 'ConversationRow'),
+            (assistant, 'isLeader && showDirectionBadges', 'isLeader', 'showDirectionBadges'),
+            (ETS + 'components/AssistantChatMarks.ets', 'this.showDirectionBadges && this.isDirection',
+             'this.isDirection', 'showDirectionBadges'),
+            (ETS + 'components/SidebarDirectionEntry.ets', 'SymbolGlyph(this.showsDirectionBadge',
+             'SymbolGlyph(extra)\nSymbolGlyph(this.showsDirectionBadge', 'SidebarConversationLabel'),
+            (ETS + 'components/SidebarDirectionEntry.ets', 'this.showsDirectionBadge ?', 'true ?', 'showsDirectionBadge'),
+            (INDEX, 'showDirectionBadges: this.showDirectionBadges', 'showDirectionBadges: true', 'showDirectionBadges'),
+            (SCREEN, 'onFiles = chrome.onFiles', 'onFiles = null', 'ChatPageTopBar'),
+            (TASKS + 'CoreTasksPanes.kt', 'onClick = onToggle', 'onClick = open', 'TasksSessionPaneToggle'),
+            (ETS + 'components/ShellHoverDeck.ets', "'fold.hover.prev'", "'fold.hover.jump'", 'hoverDeckPill'),
+            ('apple/PersonaWatch/PersonaWatchApp.swift', 'WatchSyncButton().watchCard()',
+             'WatchSyncButton().watchCard(); Button(action: jump) { Text(title) }', 'watchos/'),
+            ('apple/Vision/App/VisionShell.swift', 'Button(action: openNext)', 'Button(action: showAll)', 'visionos/'),
+            ('apple/PersonaWidgets/PersonaControls.swift', 'OpenPersonaAgentsIntent()', 'OpenFilesIntent()', 'apple-widgets/'),
+            ('apple/PersonaLink/App/Sources/PersonaLink/MenuView.swift', 'model.reconnect()', 'model.inspect()', 'persona-link/'),
+            ('android/app/src/main/java/persona/android/assist/AssistOverlaySheet.kt',
+             'onClick = onSelectMainConversation', 'onClick = jump', 'AssistConversationStrip'),
+            ('android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialQuickSwitcher.kt',
+             'role = Role.Button, onClick = onClick', 'role = Role.Button, onClick = share', 'android-spacepro/'),
+            ('android/platform/shortcuts/src/main/kotlin/persona/platform/shortcuts/ShortcutPublisher.kt',
+             'shortcut(context, ASK,', 'shortcut(context, SEARCH,', 'publishFixed'),
+            (ETS + 'core/HomeShortcuts.ts', "shortcutId: 'quick_search', visible: false",
+             "shortcutId: 'quick_search', visible: true", 'harmonyos/'),
+        ]
+        for path, old, new, expected in cases:
+            with self.subTest(path=path):
+                source = read(path)
+                self.assertIn(old, source)
+                failures = guard.compare({path: source}, {path: source.replace(old, new, 1)}, discover=set())
+                self.assertIn(expected, '\n'.join(failures))
+
+    def test_registered_row_icons_ignore_artwork_but_count_an_extra_mount(self):
+        path = ETS + 'components/AssistantChatMarks.ets'
+        before = read(path)
+        icon = "SymbolGlyph($r('sys.symbol.compass'))"
+        self.assertIn(icon, before)
+        after = before.replace(icon, 'SymbolGlyph(otherSymbol)')
+        self.assertEqual(guard.compare({path: before}, {path: after}, discover=set()), [])
+        self.mutate(path, icon, '\nSymbolGlyph(otherSymbol)', 'AssistantChatTitle')
 
     def test_outer_chat_and_assistant_top_bars_and_page_content(self):
         for path in (SCREEN, 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'):
@@ -91,6 +206,30 @@ class NativeHosts(unittest.TestCase):
         self.mutate('apple/Persona/Views/Chats/AgentActionMenu.swift', 'add(.pin, .session)', '\n add(.example)', 'example')
         self.mutate('apple/Persona/Views/Assistant/AssistantTopBar.swift', 'var drawerRow: some View {',
                     ' ShellCircleButton(symbol: icon, label: title, id: "new", action: run)', 'new')
+
+    def test_status_menu_binds_each_item_to_its_selector_and_receiver(self):
+        path = 'apple/Mac/Sources/PersonaMac/StatusMenu.swift'
+        source = read(path)
+        for old, new in [
+            ('target: NSApp', 'target: controller.application'),
+            ('target ?? self', 'target ?? controller'),
+            ('controller.perform(.newChat)', 'controller.perform(.openFiles)'),
+            ('#selector(openSession(_:))', 'Selector("exportSession:")'),
+        ]:
+            self.assertIn(old, source)
+            self.blocked(path, source, source.replace(old, new, 1), path)
+        for first, second in [('showCompatibilityGuide', 'checkCompatibilityAgain'), ('newChat', 'openSettings')]:
+            a, b = '#selector(' + first + ')', '#selector(' + second + ')'
+            swapped = source.replace(a, 'TEMP').replace(b, a, 1).replace('TEMP', b)
+            self.blocked(path, source, swapped, second)
+        before = 'func update() { let row = NSMenuItem(title: title, action: Selector("open:"), keyEquivalent: "")\n' \
+                 'row.target = controller.window\nrow.action = actions.open\nmenu.addItem(row) }'
+        for old, new in [('open:', 'share:'), ('controller.window', 'controller.tools'), ('actions.open', 'actions.share')]:
+            self.blocked(path, before, before.replace(old, new), new)
+        dynamic = 'func update() { let command = NSSelectorFromString("open:")\nadd(title, command) }'
+        self.blocked(path, dynamic, dynamic.replace('open:', 'share:'), 'share:')
+        after = source.replace('Action.NewChat', 'Action.StartChat').replace('key: "q"', 'key: "Q"')
+        self.assertEqual(guard.compare({path: source}, {path: after}), [])
 
     def test_toolbar_wrappers_menu_and_placement_are_distinct(self):
         self.blocked(CHAT, '', 'ToolbarItem(placement: .primaryAction) { Shortcut() }', 'ToolbarItem')
@@ -264,17 +403,54 @@ class NativeHosts(unittest.TestCase):
     def test_lexical_noise_and_nested_delimiters(self):
         for path, wrap, noise in [
             (CHAT, toolbar, '/* a /* } */ Button {} */ let name = #"ToolbarItem { Button() }"#'),
+            (CHAT, toolbar, 'let title = #"""\n#/ Button() }\n"""#'),
+            (CHAT, toolbar, """let regex = #/['"`({]Button()/#"""),
+            (CHAT, toolbar, 'let name = #""""#'),
+            (CHAT, toolbar, r'let regex = line.wholeMatch(of: /["`}]Button()\(x\/y/)'),
+            (CHAT, toolbar, r'let name = "\(line.contains(/["}]/))"'),
+            (CHAT, toolbar, 'let regex = ##/prefix/#Button()[}]/##'),
+            (CHAT, toolbar, 'let regex = #/\nButton()\n[")]\n/#'),
             (SCREEN, app_bar, 'val title = """ }\nIconButton(onClick = {}) { } """ // }\n'),
             (INDEX, collection, "let title = `} \n Button().onClick(f)`; /* sheets.push({ action: f }) */"),
+            (INDEX, collection, r"""const p = /['"`({]Button()\/[^/]*\/\*|$/g; /* glob foo/* Button() */"""),
+            (INDEX, collection, r'''const q = `x ${/["`}]Button()/.test(y) ? a / b : /^[a-z]:\//i.test(z)}`;'''),
             (CHAT, toolbar, r'let title = "\(localized("Button { action() }") )"'),
             (SCREEN, app_bar, 'val title = "${localized("IconButton(onClick = run)")}"'),
             (INDEX, collection, 'const copy = `text ${format(`Button().onClick(run)`)}`;'),
         ]:
-            with self.subTest(path=path):
+            with self.subTest(path=path, noise=noise):
                 self.assertEqual(guard.compare({path: wrap('')}, {path: wrap(noise)}), [])
                 self.blocked(path, wrap(''), wrap(noise + '\nButton() {}'), 'Button')
         with self.assertRaisesRegex(ValueError, 'ChatScreen'):
             guard.compare({}, {SCREEN: 'TopAppBar(actions = { IconButton() }) {'})
+        with self.assertRaisesRegex(ValueError, 'unterminated regex'):
+            guard.Source('let regex = ##/missing/#', 'swift')
+
+    def test_harmony_sources_parse_with_js_regex_literals_and_non_nested_comments(self):
+        # Division stays division while regex literals in expression positions skip quotes, backticks,
+        # escaped slashes, character-class slashes, and /* sequences cleanly.
+        division = guard.Source('const ratio = total / count + (a + b) / c;', 'ets')
+        self.assertEqual(division.words.count('/'), 2)
+        for sample in (
+            r'''const tok = /(?:[\w./]+|'[^']*'|"[^"\\$`]*")+/gy;''',
+            r"const path = !v.startsWith('//') && (/^[a-z]:\//i.test(v) || !/^[^/]+:/.test(v));",
+            r"/* matches glob foo/* cleanly */ const cleaned = raw.replace(/^\.\//, '');",
+            r"if (ok) { run(); } /[\"'`]/.test(text);",
+        ):
+            with self.subTest(sample=sample):
+                guard.Source(sample, 'ets')
+        root = ROOT / 'harmony' / 'entry' / 'src' / 'main' / 'ets'
+        failures = []
+        count = 0
+        for path in sorted(root.rglob('*')):
+            if path.suffix in ('.ts', '.ets'):
+                count += 1
+                try:
+                    guard.Source(path.read_text(encoding='utf-8'), path.suffix.lstrip('.'))
+                except ValueError as error:
+                    failures.append(f'{path.relative_to(ROOT)}: {error}')
+        self.assertGreater(count, 0)
+        self.assertEqual(failures, [])
 
     def test_conditional_content_controls_31079_and_31324(self):
         form = ETS + 'components/InteractionDecisionForm.ets'
@@ -297,14 +473,94 @@ class NativeHosts(unittest.TestCase):
             (guard.VIEWS + 'Chat/MessageMenu.swift', 'if shows(.quote)', 'if true'),
             (guard.VIEWS + 'Chat/MessageMenu.swift', 'compactMap { byID[$0] }', 'compactMap { byID[$0] } + all'),
             ('apple/Mac/Sources/PersonaMac/StatusMenu.swift', '#selector(showCompatibilityGuide)', '#selector(showWindow)'),
-            (ETS + 'components/Conversation.ets', "id === 'read-aloud') return true",
-             "id === 'read-aloud' || id === 'core/message.translate') return true"),
             (SHORTCUTS, "visibility !== 'hidden'", 'true'),
         ]:
             with self.subTest(path=path, old=old):
                 source = read(path)
                 self.assertIn(old, source)
                 self.blocked(path, source, source.replace(old, new, 1), path)
+
+    def test_message_menu_can_retire_direct_passes_but_must_keep_eligibility(self):
+        path = ETS + 'components/Conversation.ets'
+        gate = "if (id === 'core/message.translate' ? !this.showMenuTranslation(message) : !this.messageMore(id)) return false;"
+        bypass = "if (id === 'ask-side' || id === 'send-to-main' || id === 'read-aloud') return true;"
+        filtered = read(path).replace(bypass, '')
+        self.assertIn(gate, filtered)
+        before = filtered.replace(gate, bypass + gate)
+        for branch in ('', "if (id === 'read-aloud') { return true; }"):
+            self.assertEqual(guard.compare({path: before}, {path: before.replace(bypass, branch)}), [])
+        self.blocked(path, before, before.replace(bypass, bypass.replace("'ask-side'", "'extra'")), 'extra')
+        self.blocked(path, filtered, before, 'direct pass')
+        self.blocked(path, filtered, filtered.replace(gate, ''), 'filter')
+        self.blocked(path, filtered, filtered.replace('!this.messageMore(id)', 'false'), 'filter')
+        self.blocked(path, filtered, filtered.replace("this.messagePlacements.visibility.get(id) === 'more'", 'true'),
+                     'messageMore')
+        self.blocked(path, filtered, filtered.replace('this.messageMenuIds(message, entry === undefined)', 'ids'),
+                     'messageMenuIds')
+
+    def test_secondary_menu_keeps_existing_null_actions_and_accepts_atomic_operations(self):
+        path = TASKS + 'CoreTaskDetailScreen.kt'
+        source = read(path)
+        anchor = 'val actions = placement.menu(buildList {'
+        self.assertIn(anchor, source)
+        for action in ('JAction(label, onClick = onRetry)', 'JAction(title, icon) { onCopy() }',
+                       'JAction(label, onClick = ::cancel)', 'JAction(label, onClick = { sheet.dismiss() })'):
+            after = source.replace(anchor, anchor + ' add(null to ' + action + ')')
+            self.assertEqual(guard.compare({path: source}, {path: after}), [])
+        for action in ('JAction(title, icon) { openTerminal() }', 'JAction(label, onClick = onExport)',
+                       'JAction(title, onClick = { export() })', 'JAction(label, onClick = onCopyReport)'):
+            self.mutate(path, anchor, ' add(null to ' + action + ')', 'null to JAction')
+        before = 'add(null to JAction(label, icon) { openTerminal() })'
+        self.blocked(path, before, before.replace('openTerminal', 'openFiles'), 'openFiles')
+        after = 'add(null to JAction(other, onClick = ::openTerminal))'
+        self.assertEqual(guard.compare({path: before}, {path: after}), [])
+        before = 'add(null to JAction(title, onClick = { onDismissCardMenu(); onDeleteColumn(col) }))'
+        self.blocked(path, before, before.replace('onDeleteColumn', 'onExportColumn'), 'onExportColumn')
+        for action in ('openTerminal', 'onCopy'):
+            before = 'add(SecondaryAction.LinkOpen to JAction(title) { ' + action + '() })'
+            self.blocked(path, before, before.replace('SecondaryAction.LinkOpen', 'null'), 'null to JAction')
+
+    def test_android_post_order_menu_appends(self):
+        path = TASKS + 'CoreTaskDetailScreen.kt'
+        for expr in ('placement.menu(buildList { add(item) })', 'directory.menu(entries)',
+                     'placement.order(listOf(TaskQuiet)).filter(placement::pinned).map { actions[it] }'):
+            for appended in (' + listOf(extra)', '.plus(extra)'):
+                self.blocked(path, expr, expr + appended, 'after ordering')
+            assigned = 'val actions = ' + expr + '\nreturn actions'
+            self.blocked(path, assigned, assigned + ' + extras', 'after ordering')
+        self.assertEqual(guard.compare({}, {path: 'val text = title + suffix\nval options = rows + extra'}), [])
+        independent = 'fun menu() { val rows = placement.menu(items) } fun labels() { return rows + extra }'
+        self.assertEqual(guard.compare({path: independent}, {path: independent.replace('extra', 'suffix')}), [])
+
+    def test_composer_choices_and_visible_tools(self):
+        path = ETS + 'components/ConversationComposerTools.ets'
+        source = read(path)
+        choice = "new ComposerChoice(session, 'knowledge', tr('knowledge'), Symbols.document)"
+        self.assertIn(choice, source)
+        self.assertEqual(guard.compare({path: source}, {path: source.replace(choice, choice.replace(
+            "tr('knowledge'), Symbols.document", "tr('new_title'), Symbols.apps"))}), [])
+        self.blocked(path, source, source.replace(choice, choice + ", new ComposerChoice(session, 'extra', title)"),
+                     'extra')
+        self.mutate(path, 'return choices;', 'choices.push(existing); ', 'choices', before=True)
+        self.mutate(path, 'const choices: ComposerChoice[] = [];', "groups.set('extra', local); ", 'extra', before=True)
+        self.mutate(path, "case 'core/composer.open-attachments': return true;",
+                    "case 'extra': return true;", 'extra')
+        self.blocked(path, source, source.replace('default: return false;', 'default: return true;'), 'default')
+        self.blocked(path, source, source.replace('this.ordered.filter', 'this.ordered.map'), 'filter')
+        self.blocked(path, source, source.replace('switch (id)', 'if (true) return true; switch (id)'), 'direct pass')
+        self.blocked(path, source, source.replace('ForEach(this.visibleTools,', 'ForEach(this.ordered,'), 'visibleTools')
+        for check in ("inMore(layout, 'core/composer.model')", "choice.placed(layout)"):
+            self.blocked(path, f'if ({check}) choices.push(choice)', 'if (true) choices.push(choice)', check.split('(')[0])
+
+    def test_composer_can_filter_all_candidates_instead_of_individual_groups(self):
+        path = ETS + 'components/ConversationComposerTools.ets'
+        old = "if (inMore(layout, 'core/composer.model')) groups.set('core/composer.model', [choice]);"
+        new = '''for (const choice of candidates) {
+          if (!choice.placed(layout)) continue;
+          groups.set(choice.placementID, [choice]);
+        }'''
+        self.assertEqual(guard.compare({path: old}, {path: new}), [])
+        self.blocked(path, new, new.replace('!choice.placed(layout)', 'false'), 'choice.placed')
 
     def test_body_controls_and_essential_paths(self):
         for operation in ('onConfirm', 'cancel', 'dismiss', 'onRetry', 'onCopy', 'sendMessage', 'onApprove', 'pairDevice'):

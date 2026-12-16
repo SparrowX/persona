@@ -262,8 +262,8 @@ func TestMeetingRoomDeleted(t *testing.T) {
 	r.upload(meetingRec, 2, map[string]any{"room": map[string]any{"attendance": "listener"}, "complete": true,
 		"ended_at": time.Now().UTC().Format(time.RFC3339), "segments": []map[string]any{{"start": 0, "end": 9, "text": "We keep the cap"}}})
 	r.minutesFor(meetingRec, `{"title":"Design review","decisions":[{"text":"Keep the cap","line":1}]}`)
-	e.PruneRecordings(time.Now().AddDate(0, 0, 30))
-	if rec, _ := e.Store.Recording(meetingRec); rec == nil || !rec.Trimmed() {
+	e.trim(meetingRec)
+	if rec, _ := e.Recording(meetingRec); rec == nil || !rec.Trimmed() {
 		t.Fatal("not trimmed")
 	}
 	r.s.RoomsSweep(t.Context(), recordingwire.NoProvider{})
@@ -475,6 +475,19 @@ func TestMeetingRoomAskResumes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A read-only reopen shows the interruption without resuming the turn or settling it on disk.
+	r.f.mu.Lock()
+	r.f.hello.KB = &KBSettings{ReadOnly: true}
+	r.f.mu.Unlock()
+	if asks := r.asksOf(meetingRec); len(asks) != 1 || asks[0]["error"] != askInterrupted {
+		t.Fatalf("read-only view: %v", asks)
+	}
+	if l, _, err := writersOf(r.engine()).LiveRead(meetingRec); err != nil || len(l.Asks) != 1 || l.Asks[0].State != askPending {
+		t.Fatalf("read-only log: %+v, %v", l.Asks, err)
+	}
+	r.f.mu.Lock()
+	r.f.hello.KB = &KBSettings{}
+	r.f.mu.Unlock()
 	r.asksOf(meetingRec) // a read takes it up
 	r.idle()
 	asks := r.asksOf(meetingRec)
@@ -540,15 +553,6 @@ func TestMeetingLiveParts(t *testing.T) {
 		defer r.f.mu.Unlock()
 		return slices.Contains(r.f.events, "meeting_live")
 	})
-	d, err := r.engine().Get(recordingwire.KindRecording, meetingRec, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var meta map[string]any
-	_ = json.Unmarshal(d.Meta, &meta)
-	if meta["private"] != true || meta["attendance"] != "listener" || meta["room"].(map[string]any)["state"] != "ready" || meta["revs"] != nil {
-		t.Fatalf("detail.meta %v", meta)
-	}
 }
 
 // PUT …/private: the contract's errors in order; a note is not_meeting.

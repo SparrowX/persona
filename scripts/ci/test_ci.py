@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -19,6 +20,8 @@ import run
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
 import host_bash  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'test'))  # scripts/test/, for fake_exe
+import fake_exe  # noqa: E402
 
 # scripts/test/go_trimpath.sh --test's addition for the steps that only build and run test binaries (#26136).
 DWARF_OFF = "-gcflags=github.com/nwverse/persona/server/internal/assistant=-dwarf=false -ldflags=-w"
@@ -53,6 +56,28 @@ class TrustedSourceRootTests(unittest.TestCase):
                                     cwd=implementation, env=environment, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("implementation-target=implementation", result.stdout)
+
+    def test_source_root_takes_the_hosts_absolute_spellings_and_refuses_relative_ones(self):
+        # #33079: Windows' Python CI code sets and accepts C:\... and C:/... (Path.is_absolute()), so common.sh enters
+        # them through cygpath. Off Windows a drive spelling is relative and refused as before, like any relative root.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "target"
+            (root / "implementation/scripts/ci").mkdir(parents=True)
+            target.mkdir()
+            (root / "implementation/scripts/ci/common.sh").write_bytes(Path(__file__).with_name("common.sh").read_bytes())
+            probe = root / "implementation/scripts/ci/probe.sh"
+            probe.write_text('source "$(dirname "$0")/common.sh"\nprintf \'cwd=%s\\n\' "${PWD##*/}"\n')
+            drive = [str(target), target.as_posix()] if host_bash.WINDOWS else ["C:" + target.as_posix(), "c:\\target"]
+            for source_root, accepted in [*((spelling, host_bash.WINDOWS) for spelling in drive),
+                                          ("target", False), ("./target", False), ("C:target", False)]:
+                result = subprocess.run([host_bash.bash(), str(probe)], cwd=root, capture_output=True, text=True, timeout=30,
+                                        env=dict(os.environ, PERSONA_CI_SOURCE_ROOT=source_root))
+                if accepted:
+                    self.assertEqual((result.returncode, result.stdout), (0, "cwd=target\n"), (source_root, result.stderr))
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (2, ""), source_root)
+                    self.assertIn("PERSONA_CI_SOURCE_ROOT must be absolute", result.stderr, source_root)
 
 
 class PathTests(unittest.TestCase):
@@ -261,8 +286,10 @@ class PullRequestBaseTests(unittest.TestCase):
             shutil.copyfile(root / name, target)
         base = self.commit("server/main.go", "package main", "the base adds the guards and server code")
         runner = self.output_file.parent
+        # RUNNER_TEMP is spelled as on the workflow's POSIX runner: the step's `tar -x -C "$RUNNER_TEMP"` unquotes its
+        # argument, so a native Windows path's backslashes (\t, \NNN, ...) would become escapes (#33077).
         env = dict(os.environ, GITHUB_WORKSPACE=str(self.repo), GITHUB_EVENT_PATH=str(self.event_file),
-                   GITHUB_ENV=str(runner / "env"), GITHUB_OUTPUT=str(self.output_file), RUNNER_TEMP=str(runner))
+                   GITHUB_ENV=str(runner / "env"), GITHUB_OUTPUT=str(self.output_file), RUNNER_TEMP=runner.as_posix())
         for path, expected, core in (
             ("docs/guide.md", [], False),
             ("server/internal/db/migrations/CLAUDE.md", ["archguard=true", "migrations=true", "guides=true"], True),
@@ -277,11 +304,94 @@ class PullRequestBaseTests(unittest.TestCase):
             env["PR_HEAD"] = head
             subprocess.run([host_bash.bash(), "-c", select], cwd=self.repo, env=env, check=True, capture_output=True)
             self.assertEqual(["base=" + base, *expected], self.output_file.read_text().splitlines())
-            for labels, body, valid in (([], None, False), ([{"name": "core-change"}], "TBD", False),
-                                        ([{"name": "core-change"}], "## Why this must change the core\nShared rules", True)):
+            for labels, body, has_meta in (([], None, False), ([{"name": "core-change"}], "TBD", False),
+                                           ([{"name": "core-change"}], "## Why this must change the core\nShared rules", True)):
                 self.event_file.write_text(json.dumps({"pull_request": {"labels": labels, "body": body}}))
-                result = subprocess.run([host_bash.bash(), "-e", "-c", metadata], cwd=self.repo, env=env, capture_output=True)
-                self.assertEqual(result.returncode, 0 if valid or not core else 1, (path, result.stderr))
+                result = subprocess.run([host_bash.bash(), "-e", "-c", metadata], cwd=self.repo, env=env,
+                                        capture_output=True, text=True, encoding="utf-8")
+                # Advisory only (#17195 / #33297): the workflow delegates to core-change-check.py's evaluate()
+                # and never fails on missing core-change label or rationale.
+                self.assertEqual(result.returncode, 0, (path, result.stdout, result.stderr))
+                if not core:
+                    self.assertIn("no tier-core path changed", result.stdout)
+                    self.assertNotIn("::notice::", result.stdout)
+                elif has_meta:
+                    self.assertIn("::notice::core-change-check: core change with label and reason.", result.stdout)
+                    self.assertIn(path, result.stdout)
+                else:
+                    self.assertIn("::notice::core-change-check: this PR changes Persona Core", result.stdout)
+                    self.assertIn("does not need a label to merge", result.stdout)
+                    self.assertIn(path, result.stdout)
+
+        # Single source of truth (#33297): if the base core-change-check.py evaluate() returns ok=False,
+        # the workflow step honors that policy decision and exits 1 with ::error::.
+        blocker = runner / "scripts/hooks/core-change-check.py"
+        blocker.write_text(
+            "from pathlib import Path\n"
+            "def read_files(p): return [n for n in Path(p).read_bytes().decode('utf-8').split('\\0') if n]\n"
+            "def evaluate(files, labels, body): return False, 'core-change-check: blocked by policy\\n  ' + ','.join(files)\n",
+            encoding="utf-8",
+        )
+        self.event_file.write_text(json.dumps({"pull_request": {"labels": [], "body": None}}))
+        blocked = subprocess.run([host_bash.bash(), "-e", "-c", metadata], cwd=self.repo, env=env,
+                                 capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(blocked.returncode, 1, (blocked.stdout, blocked.stderr))
+        self.assertIn("::error::core-change-check: blocked by policy", blocked.stdout)
+        self.assertIn("core-change-check: blocked by policy", blocked.stderr)
+
+    def test_android_release_compile_runs_only_for_android_changes_and_otherwise_fails_closed(self):
+        # #27133: the selection step of .github/workflows/android-release-compile.yml, run on synthetic merges.
+        root = Path(__file__).resolve().parents[2]
+        workflow = yaml.load((root / ".github/workflows/android-release-compile.yml").read_text(), Loader=yaml.BaseLoader)
+        select = next(step["run"] for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "paths")
+        runner = self.output_file.parent
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")}
+        env.update(GITHUB_OUTPUT=str(self.output_file), RUNNER_TEMP=str(runner), EVENT_NAME="pull_request")
+
+        def selected(event="pull_request"):
+            self.output_file.write_text("")
+            result = subprocess.run([host_bash.bash(), "-c", select], cwd=self.repo, env=dict(env, EVENT_NAME=event),
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return self.output_file.read_text().splitlines()
+
+        # setUp's merge: the PR changed a doc while main gained a Web change; neither is an Android input.
+        self.assertEqual(selected(), ["android=false"])
+        self.assertEqual(selected("workflow_dispatch"), ["android=true"])
+        # A file the lane sources runs before Gradle in every lane, so a break in it alone must not skip the compile.
+        lane = (root / "scripts/ci/android.sh").read_text(encoding="utf-8")
+        sourced = re.findall(r'^\s*(?:source|\.)\s+"\$ROOT/([^"]+)"', lane, re.M)
+        self.assertIn("scripts/ci/common.sh", sourced)
+        for path, expected in (
+            ("android/feature/assistant/src/main/kotlin/Settings.kt", "true"),
+            ("android/gradle.properties", "true"),
+            ("scripts/ci/android.sh", "true"),
+            *((path, "true") for path in sourced),
+            (".github/workflows/android-release-compile.yml", "true"),
+            # The Rust side of the core builds native libraries only; the Kotlin binding lives under android/.
+            ("native/app-core/crates/persona-core/src/lib.rs", "false"),
+            ("scripts/ci/android-shards.py", "false"),
+            ("web/src/App.tsx", "false"),
+        ):
+            with self.subTest(path=path):
+                self.git("checkout", "-q", "--detach", self.tip)
+                head = self.commit(path, "changed\n", "the PR's change")
+                self.git("checkout", "-q", "--detach", self.tip)
+                self.git("merge", "-q", "--no-ff", "-m", "synthetic merge", head)
+                self.assertEqual(selected(), ["android=" + expected])
+        # Moving a file out of android/ still changes an Android input.
+        self.git("checkout", "-q", "--detach", self.tip)
+        self.commit("android/app/Moved.kt", "moved\n", "an Android file")
+        base = self.git("rev-parse", "HEAD")
+        self.git("mv", "android/app/Moved.kt", "Moved.kt")
+        self.git("commit", "-q", "-m", "move it out")
+        head = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", base)
+        self.git("merge", "-q", "--no-ff", "-m", "synthetic merge", head)
+        self.assertEqual(selected(), ["android=true"])
+        # Not the two-parent synthetic merge: nothing was compared, so the compile runs.
+        self.git("checkout", "-q", "--detach", self.head)
+        self.assertEqual(selected(), ["android=true"])
 
     def test_event_base_sha_is_only_a_fallback(self):
         parents = (self.tip, self.head)
@@ -324,6 +434,8 @@ class ManualWorkflowTests(unittest.TestCase):
                 'scripts/ci/dist_budget_check.sh',
                 '.github/workflows/budget-check.yml',
             ]}},
+            # #27133: every PR, so the check can be required; PRs without Android changes skip the compile job.
+            'android-release-compile.yml': {'pull_request': ''},
         }
         for workflow in workflows:
             with self.subTest(workflow=workflow.name):
@@ -451,6 +563,39 @@ class ManualWorkflowTests(unittest.TestCase):
         self.assertIn('--base "$base" --head HEAD', check['run'])
         self.assertNotRegex(check['run'], r'\b(?:PR_BASE|fetch|npm|npx|node)\b')
 
+    def test_android_release_compile_is_a_requireable_read_only_compile(self):
+        # #27133: the release APK's Kotlin compile on PRs, without what the release build needs beyond it.
+        path = Path(__file__).resolve().parents[2] / '.github/workflows/android-release-compile.yml'
+        text = path.read_text()
+        workflow = yaml.load(text, Loader=yaml.BaseLoader)
+        self.assertEqual(workflow['on'], {'pull_request': '', 'workflow_dispatch': ''})
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        self.assertEqual(workflow['concurrency']['cancel-in-progress'], 'true')
+        self.assertIn('github.event.pull_request.number', workflow['concurrency']['group'])
+        jobs = workflow['jobs']
+        self.assertEqual(set(jobs), {'changes', 'compile'})
+        changes, compile_job = jobs['changes'], jobs['compile']
+        self.assertNotIn('if', changes)
+        self.assertEqual(changes['outputs'], {'android': '${{ steps.paths.outputs.android }}'})
+        checkout = changes['steps'][0]['with']
+        self.assertEqual((checkout['ref'], checkout['fetch-depth'], checkout['filter'], checkout['persist-credentials']),
+                         ('${{ github.sha }}', '2', 'blob:none', 'false'))
+        # The required check: a stable name, skipped (which GitHub counts as passed) only on an explicit "false".
+        self.assertEqual(compile_job['name'], 'Android release Kotlin compile')
+        self.assertEqual(compile_job['needs'], 'changes')
+        self.assertEqual(compile_job['if'], "!cancelled() && needs.changes.outputs.android != 'false'")
+        steps = compile_job['steps']
+        self.assertEqual(steps[0]['uses'], 'actions/checkout@v4')
+        self.assertEqual(steps[0]['with'], {'persist-credentials': 'false'})
+        self.assertEqual([step['run'] for step in steps if 'run' in step],
+                         ["sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'",
+                          'scripts/ci/android.sh --lane compile-release'])
+        gradle = next(step for step in steps if step.get('uses') == 'gradle/actions/setup-gradle@v4')
+        self.assertEqual(gradle['with'], {'cache-read-only': 'true'})
+        # No signing material, protected environment, NDK, Rust or caches written from a PR.
+        for absent in ('secrets.', 'environment:', 'ndk;', 'rustup', 'cache/save', 'continue-on-error'):
+            self.assertNotIn(absent, text)
+
     def test_fast_guards_use_read_only_merge_checkouts_and_scope_go(self):
         path = Path(__file__).resolve().parents[2] / '.github/workflows/pr-fast-guards.yml'
         workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
@@ -539,6 +684,18 @@ class ManualWorkflowTests(unittest.TestCase):
         release = yaml.load((root / '.github/workflows/release.yml').read_text(), Loader=yaml.BaseLoader)
         upload = next(step for step in release['jobs']['darwin-cli-sign']['steps']
                       if step.get('name') == 'Upload signed Darwin downloads')
+        # The step hashes with shasum, so its PATH keeps the directory the host's shasum is in (#33078): /usr/bin on
+        # macOS and Linux, /usr/bin/core_perl in Git for Windows. Only a login shell puts that one on PATH
+        # (/etc/profile.d), and shutil.which can't match a file without a PATHEXT extension, so Git Bash is asked, with
+        # an empty HOME so that none of the user's profile files run.
+        if host_bash.WINDOWS:
+            with tempfile.TemporaryDirectory() as home:
+                shasum = subprocess.run([host_bash.bash(), '-lc', 'command -v shasum'], env=dict(os.environ, HOME=home),
+                                        capture_output=True, text=True, timeout=20).stdout.strip()
+        else:
+            shasum = shutil.which('shasum')
+        self.assertTrue(shasum, 'the step hashes with shasum, which this computer does not have')
+        host_path = os.path.dirname(shasum) + ':/usr/bin:/bin'
 
         def exercise(existing):
             with tempfile.TemporaryDirectory() as directory:
@@ -552,9 +709,9 @@ class ManualWorkflowTests(unittest.TestCase):
                 remote.write_text(json.dumps(existing))
                 fake_bin = fixture / 'bin'
                 fake_bin.mkdir()
-                gh = fake_bin / 'gh'
-                # Absolute interpreter path: the step's PATH may omit python3.
-                gh.write_text('#!' + sys.executable + '''
+                # In this Python (fake_exe.PYTHON names it whole): the step's PATH may omit python3. fake_exe makes it a
+                # program Windows starts too (#32687).
+                fake_exe.write(fake_bin / 'gh', fake_exe.PYTHON + '''\
 import hashlib, json, os, re, sys
 from pathlib import Path
 root = Path(os.environ["FIXTURE"])
@@ -580,9 +737,8 @@ if args[:2] == ["release", "upload"]:
     raise SystemExit(0)
 raise SystemExit(2)
 ''')
-                gh.chmod(0o755)
                 result = subprocess.run([host_bash.bash(), '-c', upload['run']], cwd=fixture,
-                                        env={'PATH': str(fake_bin) + ':/usr/bin:/bin', 'FIXTURE': str(fixture),
+                                        env={'PATH': str(fake_bin) + ':' + host_path, 'FIXTURE': str(fixture),
                                              'GH_REPO': 'example/project', 'RELEASE_TAG': 'v1.2.3', 'GH_TOKEN': 'fixture'},
                                         capture_output=True, text=True, timeout=20)
                 attempts = (fixture / 'uploads.log').read_text().splitlines() if (fixture / 'uploads.log').exists() else []
@@ -1063,10 +1219,16 @@ class RunnerTests(unittest.TestCase):
     def test_posix_termination_uses_process_group_and_grace(self):
         process = mock.Mock(pid=321)
         process.wait.return_value = 0
-        with mock.patch.object(run, "WINDOWS", False), mock.patch.object(run.os, "killpg") as killpg:
+        with mock.patch.object(run, "WINDOWS", False), mock.patch.object(run.os, "killpg", create=True) as killpg:
             run.terminate(process)
         killpg.assert_called_once_with(321, run.signal.SIGTERM)
         self.assertEqual(process.wait.call_args, mock.call(timeout=5))
+
+    def test_posix_termination_test_works_when_os_lacks_killpg(self):
+        fake_os = types.SimpleNamespace()
+        with mock.patch.object(run, "os", fake_os):
+            self.test_posix_termination_uses_process_group_and_grace()
+        self.assertFalse(hasattr(fake_os, "killpg"))
 
 
 if __name__ == "__main__":

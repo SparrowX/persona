@@ -45,6 +45,23 @@ extension commands use their host's existing registration and enablement mechani
 project a placement, require explicit enablement before exposing a new optional entry. Do not add a
 parallel preferences store, protocol or client state machine.
 
+### Apple system hosts
+
+People who have already chosen a watch face, widget, shortcut or notification action should be able
+to keep using it after an upgrade. Check both what the system offers and what a saved tap does.
+A system registration can make an action discoverable even before anyone pins it.
+
+| Host and source under `apple/` | What controls exposure |
+| --- | --- |
+| Watch home and face (`PersonaWatch/`, `PersonaWatchWidgets/`) | Keep Recordings and Stop reachable. The phone's recording allowance controls Start. A face offering only Recordings opens the page, even if the allowance changes after rendering. All-day recording still requires consent. |
+| Spatial windows (`Vision/App/`) | The paired visionOS shell shows Needs You only for a positive waiting count. A separate chat window requires a chosen or restored session. Keep debug window opening out of release builds. |
+| Widgets and controls (`PersonaWidgets/`, `PersonaVisionWidgets/`, `Shared/ExtensionSystemWidget.swift`) | Keep saved kinds and explicit WidgetKit registrations. Limit new choices to contributions supporting a family on that platform. Resolve saved IDs independently. Vision offers read-only widgets and no phone controls. |
+| Live Activities (`LiveActivity/`, `PersonaWidgets/FleetLiveActivity.swift`) | Keep the existing activity preference. The lock screen offers decisions only with details enabled and a fresh request. A stored request ID alone is insufficient. |
+| Persona Link (`PersonaLink/App/`, Core) | Keep connection status, pairing and recovery available. A link can prefill the window. Pairing still needs confirmation. Background update checks require a configured updater and do not request a pairing window. |
+| Share and calls (`PersonaShare/`, `PersonaCallIntents/`) | The share sheet accepts supported content and requires Send. The Siri call extension requires `app.siri_calls`. It is separate from the existing Call App Shortcut. |
+| App icon, Siri and notifications (`Persona/App/`, `Persona/Intents/`) | Publish Quick Actions explicitly, honoring recording and Inbox choices. Check the extracted App Shortcuts list. Preserve permission and plan decisions, authentication and tap-through for questions. |
+| CarPlay and glasses (`project.yml`, `meta-wearables.yml`) | CarPlay voice requires its signed capability. Meta Wearables requires the build option, registration and camera permission for capture. Neither option is on in a fresh build. |
+
 ## Incremental enforcement
 
 The [PR workflow](../../.github/workflows/ui-governance.yml) runs the first merge parent's trusted
@@ -65,8 +82,8 @@ for older sidebar, Overview and manifest defaults can only decrease.
    TypeScript syntax trees and native tokens describe local structure. Reviewers follow indirect dispatch
    and runtime conditions that static analysis cannot prove.
 
-The checker accepts the existing client map and a four-dimensional format. A top-level `slots` array
-contains records such as this illustrative supplier.
+The catalog has one top-level key, `slots`. Each record in this nonempty array must specify the client,
+surface, adapter and binding. This example registers a watchOS supplier.
 
 ```json
 {
@@ -86,9 +103,9 @@ contains records such as this illustrative supplier.
 ```
 
 Keep the client, surface, adapter, path and role together. Use the existing Web graph as the binding
-for the conversation header, including its named arrays, callers and renderers. The trusted reader must
-land before a catalog migration. Migrate declarations in a later change and clean up retired inputs
-separately. Never ship governance metadata in the Web bundle or change the
+for the conversation header, including its named arrays, callers and renderers. The
+[Web registry test](../../web/src/lib/ui-placements-registry.test.ts) compares declared host paths and
+entry IDs directly with their bindings. Never ship governance metadata in the Web bundle or change the
 [wire schema](../../schema/wire/ui-placements.schema.json) to carry it.
 
 ## Maintaining a change

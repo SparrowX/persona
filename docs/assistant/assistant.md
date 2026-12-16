@@ -707,7 +707,8 @@ it as its source. Every such change records the stored value for undo and checks
 when the change names it, still match before saving.
 Workspace checkpoint rewind, the Web sandbox for visual answers, and changes to this permission require explicit owner approval.
 Settings that grant authority (`assistant.rulebooks`, whose writers then
-write rules without a card, standing authorizations), credentials, outward identity and the irreversible ones keep their
+write rules without a card, standing authorizations, and supervisor settings `assistant.leaders`,
+`assistant.leader_acceptance_prompt` and direction notes), credentials, outward identity and the irreversible ones keep their
 card; the context lines make it one informed tap rather than a question back. The hub's own settings (`app.tool
 persona_settings`) ignore the two inputs and keep their own cards.
 
@@ -833,6 +834,11 @@ merges such a message into the turn with `turn/steer` ("Codex" below); a Claude 
 - **Waiting for a decision** takes precedence. A follow-up stays on the normal queue path while a question,
   approval, switch or compaction is pending. **Send now** on an already queued item (`session.queue.send_now`)
   remains a separate action.
+- **Background work holding Antigravity's request** (#32474): when agy's turn is over but a background command keeps
+  its request open, a message with other options cannot join it. The refusal says `reason: background_tasks` and the
+  node lists the tasks. A Persona message is then kept by the hub and offers **Stop background tasks and send**; a
+  queued one's Send now asks first, and `stop_background: true` ends the held request and sends the queue's head as a
+  new turn.
 - **A round the owner did not start is always preempted** (#4926, `assistant/owner_preempt.go`). The default in one sentence:
   Persona answers you first when you write into a round you did not start. On a round of the background supervisor
   ([unified-entry.md](unified-entry.md) "Each round starts clean"), your message first waits for the round's turn to end, up to
@@ -907,7 +913,10 @@ anthropics/claude-code#97074). Anthropic documents no such weighting, so this is
   long"), and an assistant's start, with its system prompt and tool rules, is often longer. It answers the start-up screens a terminal
   start answers (`claudeready.go`: the folder's trust, first-run screens, the Bypass Permissions confirmation of a start that asked
   for bypass, a guide), then speaks the stream-json `claude -p` speaks: a message is pasted (bracketed) and submitted once the
-  input box takes it; the transcript becomes `system/init` as a turn starts, a `stream_event` per assistant message (usage, model,
+  input box takes it; `tui_submit_confirm` (on by default) then waits about three seconds and requires both the box to clear and
+  the transcript to take the prompt, re-sending Enter only (never re-pasting) up to three times when the draft is still ours;
+  exhaustion or a signal disagreement marks the message undelivered instead of leaving the turn spinning, and `false` restores
+  the legacy box-only check. The transcript becomes `system/init` as a turn starts, a `stream_event` per assistant message (usage, model,
   its text), `compact_boundary`, and `result` at `turn_duration` or an interruption; running background work is read off the mode
   line (`background_tasks_changed`). A turn the screen shows over without a line ending it (a local command such as `/compact`)
   ends after 15 quiet seconds. An `interrupt` control request is Esc and `background_tasks` is Ctrl+B, as in a terminal; the apps' Stop
@@ -1740,6 +1749,50 @@ up), and whether it stays active until turned off (`one_shot: false`, the defaul
 Everyday app UIs list, pause, resume, and delete watches through the plain-language `/api/v1/assistant/watches` routes
 and reload live on `assistant_watches` events (`server/internal/assistant/externalsources/external_watches_routes.go`,
 [Everyday watch rules API](../protocol/protocol.md#everyday-watch-rules-api-21594)).
+
+**Automatic reply on a watch match.** A watch on a Lark source can carry `ack_text`: one fixed sentence of 1 to 200
+characters on a single line, without control characters or `<at` mention markup. Each time the rule matches, the hub
+sends exactly that text, with no model run, as the owner into the Lark chat or topic of the matched Inbox item, through
+the Inbox reply call (`inbox.reply`) (`server/internal/assistant/externalsources/watch_ack.go`). Nothing is filled into
+the text, and the rule has no target field: the reply always goes to the chat or topic the message came from.
+
+- Creating or resuming a rule with `ack_text` always shows the owner a confirmation card with the text and the limits
+  below, as an outward action. `user_requested`, fleet autonomy and autonomous mode cannot skip that card, and neither
+  the assistant nor an extension token can approve it for the owner. A rule cannot be edited, and pause, resume and
+  delete refuse `ack_text`: to change the text, delete the rule and create it again, which shows a new card.
+- The checks, the reservation and the ledger record below take a few local database reads and writes; the send itself
+  runs in the background, so a slow or failed reply never delays or blocks the rule's notification or wake. When the
+  hub stops, a send still in progress is cancelled and its outcome is saved as `failed_or_unknown`.
+- Each chat or topic gets at most one automatic reply per hour, across all rules: when two rules match the same
+  message, only one replies. The cooldown belongs to the chat or topic, not to the rule, so deleting a rule and
+  creating it again does not reset it. The built-in Lark connector keeps one Inbox item per chat, so for its items the
+  whole chat shares one cooldown. A rule also sends at most 10 replies per hour. The hub reserves each reply in
+  Postgres (`assistant_external_watch_acks`, one row per chat or topic, with expired rows removed in small batches as
+  replies are reserved) before it sends, and a failed send is not retried.
+- Only a message that reached the hub less than 15 minutes ago gets a reply. A match that is delivered again later,
+  after a failed notification or wake, is caught by the one-hour reservation within the hour and by this age limit
+  after it, so one message never gets two replies; and after the hub was down, older messages waiting in the queue get
+  none.
+- No reply is sent when the event is not from Lark, has no Inbox item, or has no sender (a system message); when the
+  Inbox item has no source, or is done or merged; when it is a bot handoff, or a one-to-one chat with a bot or app;
+  when the owner or Persona already replied to the newest message or to the message that matched (the owner's reply
+  the Lark connector reported, the group state recording a reply, or Persona's own sent reply); when its connector cannot reply to it; or when the
+  item comes from lark-cli, whose replies need a chosen sender identity. Items of the built-in Lark connector (a `lark`
+  block, no generic `connector` block) reply into `chat:<feed>` (`chat:<account>:<feed>` for another account), the
+  thread a reply from the Inbox uses; other connectors' items reply into their `connector.thread`.
+- Each reply carries its own `client_id`, derived from the rule and the event, so the Lark gateway does not drop a
+  later automatic reply in the same chat as a repeat of the same text.
+- Before sending, the hub records the reply in the sent-as-user ledger (`let_through` kind `watch_auto_reply`) and
+  does not send if that record cannot be written. The ledger row names the rule (`origin` holds only `watch_id`), not
+  a conversation, so an automatic reply never makes any conversation start following the chat. After the send it saves the outcome (`sent`, `already_delivered` or
+  `failed_or_unknown`). Every skip and failure is logged with the rule and Inbox item ids, and none of them stops the
+  rule's notification or wake.
+- The Lark connector's events do not say whether a message in a group came from a bot, so a bot's message in a
+  watched group can still trigger the reply.
+- Because the reply goes out as the owner, the Lark connector treats the chat as answered by the owner and files its
+  Inbox item as replied.
+- A profile export leaves `ack_text` out on purpose: an import creates rules without a confirmation card, so imported
+  rules never reply on their own. To restore an automatic reply, create the rule again and confirm its card.
 
 **Skip one occurrence (#12075).** In Web Scheduled tasks, open the actions for an active daily, interval or
 cron task and choose **Skip next run**. The row shows the scheduled time you selected. **Cancel skip**
@@ -3054,6 +3107,8 @@ A proxy reply the bot writes for a group is one of these too: the hub starts it 
 
 A teammate's question that group access lets through is a third kind the hub starts itself (`bot_group`, `docs/extensions/bots.md` "Group access for teammates"). It is one conversation per chat and thread, registered before the node starts it, and it lists `bot_group_reply` plus the connector tools the owner named (`guest_tools`), nothing else: no snapshot, no memory, no skills, and no knowledge-base tools. The question is another person's words and is not stored with the owner's.
 
+A larkx private-DM visitor admitted by the extension manager is a fourth kind (`larkx_dm`, #27451), one conversation per sender and direct chat. Its only tool is `larkx_guest_reply`, which binds the current request id and reviews the draft before `channels.send`; no connector read tool, knowledge-base search, conversation read or write tool is listed. The manager's saved configuration selects exact project/topic `summary.md` files and memory filenames, and may carry main-chat summaries the owner explicitly published. It never supplies a main-conversation id or permission to retrieve a transcript. Missing selected sources are not replaced by a wider search. Shadow mode records that no answer was delivered; `all_confirm` and a sensitive `auto` draft use an owner decision with no default, and review-model failure follows the configured confirm/block policy.
+
 A conversation an extension opens to answer **someone else** for the user (for example a Lark extension's opt-in auto replies to @-mentions). Someone else's message goes into it and its answer goes out as the user, so it must have none of the assistant's powers.
 An ordinary extension conversation is an assistant conversation (the assistant directory, its CLAUDE.md and memory, every `mcp__persona` tool allowed up front, `agent_start` / `agent_send` asking the phone only in the health space), where only the prompt stands between the message and those tools; hence this kind.
 
@@ -3219,7 +3274,7 @@ Assistant MCP tools (`assistant/conversations.go`, descriptions `prompts/mcp/ass
 
 The assistant's `owner_messages` tool (#22324) is a component of its own, `server/internal/assistant/ownerwords/source` (the rule in its `source.go`), registered through the assistant's kernel by `server/internal/assistant/owner_agent_words.go` (a tool slot, `seam.Kernel.Tool`, so the Service keeps no field for it; its host is the Service's `platform.Base` and four methods only the assistant answers). It answers "what did the owner actually say, and where?" without anyone reading transcripts or the hub's database by hand. It reads a **fixed** window (`since` / `until`, dates or times, at most 31 days; never a relative one, which slides between two runs) from the Persona conversations and every reachable computer's Agent sessions, through each node's ordinary `sessions.list` / `session.items`, plus one search of the transcripts on each computer's disk for senders (below); nothing over ssh. Each row has its time, machine, session (with its link), the words, a `source` and the `why` behind it.
 
-- **One rule for the owner's words.** Whether a line is the owner's at all is the chat search index's rule (`chatsearch.IndexText`, #22046), the one the weekly review's `OwnerWords` reads; both leave out commands and Persona's words for the model the same way (`source.NotOwnerWords`). What the index leaves out is sorted by why: `relay` (another conversation's delivery, the relay envelope whichever tool sent it, #22266) or `system` (notices, scheduled runs, supervision, extension events, lines the transcript does not count as a typed turn).
+- **One rule for the owner's words.** Whether a line is the owner's at all is the chat search index's rule (`searchtext.IndexText`, #22046), the one the weekly review's `OwnerWords` reads; both leave out commands and Persona's words for the model the same way (`source.NotOwnerWords`). What the index leaves out is sorted by why: `relay` (another conversation's delivery, the relay envelope whichever tool sent it, #22266) or `system` (notices, scheduled runs, supervision, extension events, lines the transcript does not count as a typed turn).
 - **What Persona typed into a terminal itself.** The manager sends some of its own messages to an Agent with no id and no message-source block. In a terminal a long one is kept as a paste, which the transcript reader unwraps, so the line looks typed. Two kinds are known by their exact templates (`personaTyped`, #24235). The owner's card answer that the manager worded for a task's Agent (`assistant-reports.*_to_agent` in any language, read back by `i18n.CatalogMatcher`) is `relay`. A task leader's supervision message (`agents/worker_supervise`, `prompts.IsWorkerSupervise`) is `system`. A line that only quotes one stays the owner's, and so does any line in a Persona conversation.
 - **What proves the sender**, strongest first: the owner-input record of an app send (`owner_app`, #22076; in a Persona conversation every kept line is the app's); another session's tool call that carried the same words in the 30 minutes **before** the line arrived (`agent`: herdr / tmux / `agent_send`; only before, as an Agent often copies the owner's words into a report afterwards; a line is compared by its first, middle and last 24 characters without whitespace, a shorter one whole and only within two minutes), or the caller's `agent_prefix`; Persona's send route without the owner's record (`persona_send`, #22055); nothing at all, on a computer whose disk was searched (`owner_typed`: typed at the computer, or an app send from before the records began).
 - **Senders the node lists no more.** A line nothing read proves goes to the computer it arrived on (`sessions.senders`, its row in `docs/protocol/protocol.md` "hub ↔ node RPC"): that node looks through every transcript on its disk, of sessions it no longer lists too (a lane closed days ago), and answers with the sender's session, tool, target pane and delay, never words. It reads only when asked, at background priority, parses only lines that can send or write a file, reads a file for the first time from the window's place in it, and keeps what it read in `~/.persona/cache/senders.json`, so a later query (and one after a restart) reads only what was appended. A computer whose node is older or did not finish is `unverified` for its lines without a sender, never the owner's.
@@ -3409,7 +3464,7 @@ a real start and writes nothing — a draft policy in the body is only validated
 
 Deleted chats (#6172) are excluded from titles, message hits and index progress. Overlapping manager instances use fresh database deletion checks; tombstones are merged one entry at a time, and the settings-row transaction lock orders index commits before atomic deletion and cleanup. A previously cached empty map cannot restore an entry or overwrite another deletion. Deletion removes their search rows and cursor before acknowledging success; a retry finishes interrupted cleanup. Index writes cannot recreate a tombstoned chat, and restart cleanup does not wait for the normal missing-chat grace period or for a nonempty inventory. Saved task briefs and knowledge remain separate. A search already serialized when deletion wins at the hub returns `409 search_changed` with `retryable: true`; retry the same query. Unchanged multi-chat replies remain unchanged.
 
-The apps find an assistant chat by what was said in it through `GET /api/v1/assistant/search` (`docs/protocol/protocol.md` ("Assistant chat search (#6282)"), the design in `docs/design/proposals/assistant-search.md`). The manager answers it from an index in its own database (`internal/assistant/searchindex/search_index.go`, `search_routes.go`, and the text rules in `chatsearch/text.go`; tables `assistant_search_items` and `assistant_search_cursors`, migration `0511_assistant_search.sql`).
+The apps find an assistant chat by what was said in it through `GET /api/v1/assistant/search` (`docs/protocol/protocol.md` ("Assistant chat search (#6282)"), the design in `docs/design/proposals/assistant-search.md`). The manager answers it from an index in its own database (`internal/assistant/searchindex/search_index.go`, `search_routes.go`, and the query rules in `chatsearch/query.go` and text extraction in `chatsearch/searchtext/index.go`; tables `assistant_search_items` and `assistant_search_cursors`, migration `0511_assistant_search.sql`).
 
 - **What it keeps**: the user's own words and the assistant's replies of the chats "All chats" lists (archived ones too, never the health space), as the chat shows them: the shared rule of `spec/fixtures/chat-search` (its `index`). No thoughts, tools, system events, quoted contexts, hidden tags or messages Persona injected for the model; a card is its fallback text. A reply is kept without Markdown's markup (`searchPlain`, #7072): emphasis, code backticks, link and image syntax, heading, quote and list markers, task boxes, table pipes, rules and code fence lines go, their words stay, so a snippet never shows a marker and words the markup split are found together; the user's words stay as typed. Bold that holds code, spans two lines or has no partner loses its `**` too, and markup around code pairs across it; a `**` that reads as an expression (`2 ** 3`, `a**b`) stays (#7195). Migration 0513 emptied the index built before, as `assistant search-reindex` does; 0514 instead rewinds only the chats whose indexed replies may still hold markup, to just before the first such reply, so they are read again from there while the rest stays found.
 - **Keeping up**: the `searchindex` component's `Loop` (started with the service) sweeps when the computers' session lists change (`setSessions` wakes it) or every 30 s. A chat whose `rev` moved is read after its cursor (`session.items` with `after_seq`, unfolded, about 500 items a page); a working chat at most every 5 s. Chats never read are read newest first with a pause between pages, and the cursors let a restart go on from there; until then searches say `partial`. A new `history` token (the transcript replaced or rewritten) drops the chat's rows and reads it again from 0. A read that fails (the computer offline) waits a minute. A chat missing from the list for a day leaves the index (never while the list is empty: the computer may be offline).

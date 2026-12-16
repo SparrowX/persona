@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"math"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agyplan"
+	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -120,6 +123,7 @@ func agyOtherTranscriptPath(path string) string {
 type agySessionMeta struct {
 	agyTranscriptUsage
 	background   agyBackgroundTasks
+	subagents    []proto.Subagent
 	completeRead bool
 }
 
@@ -258,9 +262,11 @@ func (u *agyTranscriptUsage) observePlanner(step agyStep) (proto.TokenUsage, boo
 // keeps the first message the user typed (plus leading workspace context / subagent metadata for Desktop rows).
 func extractAgyUsage(steps []agyStep) agyTranscriptUsage {
 	var u agyTranscriptUsage
+	var pairing agyplan.StepPairing
 	explicitCompact := false
 	for _, step := range steps {
 		u.observeContextStep(step)
+		pairing.ObserveType(step.Type)
 		switch step.Type {
 		case "USER_INPUT":
 			if step.Source == "" || step.Source == "USER_EXPLICIT" {
@@ -294,8 +300,21 @@ func extractAgyUsage(steps []agyStep) agyTranscriptUsage {
 			explicitCompact = false
 		case "PLANNER_RESPONSE":
 			u.observePlanner(step)
+			if len(step.ToolCalls) > 0 {
+				at, _ := time.Parse(time.RFC3339Nano, step.CreatedAt)
+				pairing.StartPlanner(step.seq, step.Index, len(step.ToolCalls))
+				for k, call := range step.ToolCalls {
+					if call != nil {
+						pairing.Record(k, "c", call.Name, call.Args, at)
+					}
+				}
+			}
+		case "GENERIC":
+			at, _ := time.Parse(time.RFC3339Nano, step.CreatedAt)
+			pairing.Resolve(step.seq, step.Index, "", step.Error, step.Status, firstNonEmpty(step.Error, agyToolOutput(step.Content)), at)
 		}
 	}
+	u.plan = pairing.Plan()
 	return u
 }
 
@@ -629,6 +648,23 @@ func (n *Node) forgetMissingAgyMeta(key string, cached *agyMetaEntry, err error)
 	}
 }
 
+func (n *Node) agyVerifiedSnapshot(snapKey, rel string) *agyParsed {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.agySnapshots == nil {
+		return nil
+	}
+	if snap, _ := n.agySnapshots.peek(snapKey); snap != nil && snap.files != nil {
+		if p := snap.primary; snap.files.source == rel && p != nil && !p.unverifiedAppend {
+			return p
+		}
+		if p := snap.full; rel == agyFullTranscriptPath && p != nil && !p.unverifiedAppend {
+			return p
+		}
+	}
+	return nil
+}
+
 func (n *Node) readAgyTranscriptMeta(dir, conversation string, now time.Time, rel, key string, cached *agyMetaEntry, files agyMetaFiles) (agySessionMeta, bool) {
 	root, err := agyBrain(dir, conversation)
 	if err != nil {
@@ -656,18 +692,29 @@ func (n *Node) readAgyTranscriptMeta(dir, conversation string, now time.Time, re
 		return cached.meta, true
 	}
 
-	raw, err := root.ReadFile(rel)
-	if err != nil {
-		return agySessionMeta{}, false
+	var steps []agyStep
+	var completeRead bool
+	if parsed := n.agyVerifiedSnapshot(filepath.Join(dir, conversation), rel); parsed != nil && agyExportReusable(info, now) && sameAgyExport(info, parsed.file) {
+		steps, completeRead = parsed.fold.steps, parsed.length > 0 && int64(parsed.length) == info.Size()
+	} else {
+		raw, err := root.ReadFile(rel)
+		if err != nil {
+			return agySessionMeta{}, false
+		}
+		end := bytes.LastIndexByte(raw, '\n') + 1
+		completeRead = end > 0 && end == len(raw) && int64(end) == info.Size()
+		if parsed != nil && parsed.length == end && sha256.Sum256(raw[:end]) == parsed.digestSum {
+			steps = parsed.fold.steps
+		} else {
+			steps = parseAgyStepsMeta(raw[:end], conversation)
+		}
 	}
-	end := bytes.LastIndexByte(raw, '\n') + 1
-	completeRead := end > 0 && end == len(raw) && int64(end) == info.Size()
-	steps, _ := parseAgySteps(raw[:end], conversation)
 	usage := extractAgyUsage(steps)
 	usage.turn = summarizeAgyTurn(steps)
 	usage.modTime = info.ModTime().UTC()
 	usage.size = info.Size()
-	meta := agySessionMeta{agyTranscriptUsage: usage, background: agyBackgroundAt(steps, conversation, dir, root, now), completeRead: completeRead}
+	subs := agysubagent.Extract(conversation, agySubagentSteps(steps), agysubagent.ExternalReader(root), now).Subagents()
+	meta := agySessionMeta{agyTranscriptUsage: usage, background: agyBackgroundAt(steps, conversation, dir, root, now), subagents: subs, completeRead: completeRead}
 	meta.ownStrings()
 	n.storeAgyMeta(key, &agyMetaEntry{file: info, path: rel, meta: meta, dirs: dirs})
 	return meta, true
@@ -716,6 +763,9 @@ func (n *Node) mergeAgyTranscriptIn(s *proto.Session, conversation string, pass 
 		}
 		if s.Rev == 0 && u.size > 0 {
 			s.Rev = u.size
+		}
+		if s.Plan == nil && u.plan != nil {
+			s.Plan = u.plan.Clone()
 		}
 		n.setAgyTranscriptContext(s, u.agyTranscriptUsage)
 		return

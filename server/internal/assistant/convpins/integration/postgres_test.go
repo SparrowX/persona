@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistant"
-	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools/pooltest"
@@ -22,7 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -243,8 +242,8 @@ func TestPostgresApprovalRevalidatesIdentity(t *testing.T) {
 			defer cancel()
 			done := make(chan proto.ToolResult, 1)
 			go func() {
-				// Trusted reversible edits apply immediately. An external-data turn requires the owner card.
-				done <- service.Tool(autonomy.WithExternalDataTurnContext(ctx), assistant.ToolCall{Name: "persona_settings", MachineID: "mac", SessionID: g.Main, Arguments: json.RawMessage(`{"action":"set","key":"assistant.leaders","value":["` + g.Other + `"]}`)})
+				// Supervisor setting changes (assistant.leaders) require the owner card even on an untainted guided turn.
+				done <- service.Tool(ctx, assistant.ToolCall{Name: "persona_settings", MachineID: "mac", SessionID: g.Main, Arguments: json.RawMessage(`{"action":"set","key":"assistant.leaders","value":["` + g.Other + `"]}`)})
 			}()
 			var card proto.Interaction
 			select {
@@ -370,17 +369,17 @@ func (devices aliases) Canonical(id string) string {
 func TestPostgresExplicitKeepSurvivesSegmentChangeAndExtraLimit(t *testing.T) {
 	backend, _, _ := postgres(t)
 	store := &logicalStore{Store: backend}
-	segment := func(machine, id, session, state string, ordinal int) conversationlog.Segment {
-		var row conversationlog.Segment
+	segment := func(machine, id, session, state string, ordinal int) logwire.Segment {
+		var row logwire.Segment
 		row.MachineID, row.ID, row.SessionID, row.State, row.Ordinal = machine, id, session, state, ordinal
 		return row
 	}
-	store.rows = append(store.rows, db.LogicalConversation{MachineID: "old-mac", SessionID: g.Other, Segments: []conversationlog.Segment{
+	store.rows = append(store.rows, db.LogicalConversation{MachineID: "old-mac", SessionID: g.Other, Segments: []logwire.Segment{
 		segment("old-mac", "first", g.Other, "retired", 1), segment("old-mac", "next", "active-segment", "active", 2),
 	}})
 	for index := range logicalrow.MaxExtraLogicalKeep + 10 {
 		id := fmt.Sprintf("extra-%03d", index)
-		store.rows = append(store.rows, db.LogicalConversation{MachineID: "mac", SessionID: id, UpdatedAt: time.Unix(int64(index+1), 0), Segments: []conversationlog.Segment{segment("mac", id, id, "active", 1)}})
+		store.rows = append(store.rows, db.LogicalConversation{MachineID: "mac", SessionID: id, UpdatedAt: time.Unix(int64(index+1), 0), Segments: []logwire.Segment{segment("mac", id, id, "active", 1)}})
 	}
 	seed(t, store, assistant.Settings{PinnedConversations: []w.ConversationPin{{MachineID: "mac", ConversationID: g.Other}}})
 	host := &node{Node: g.Inventory("mac", g.Main, second, "active-segment")}

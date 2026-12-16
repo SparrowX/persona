@@ -281,7 +281,7 @@ type admissionMachineFacts struct {
 	// pools are the worker pools the computer's runtimes reported (#23413); an older node or runtime reports none,
 	// which skips the runtime-pool line
 	pools     []proto.RuntimePool
-	disks     []proto.DiskSpace // writable disks from the latest sample; empty skips min_free_disk_bytes
+	disks     []proto.DiskSpace // writable disks from the latest sample; missing/empty refuses when min_free_disk_bytes > 0
 	diskFree  *int64            // least-free writable disk or system disk free bytes; nil when unreported
 	diskTotal *int64
 	diskMount string
@@ -618,6 +618,11 @@ func (s *Service) admissionRefused(ctx context.Context, task *PlanTask, directio
 				}
 				return s.admissionRerouteCompatible(ctx, *task, from, alt, launcher)
 			}
+		} else {
+			admCfg := s.admissionSettings(ctx)
+			suitable = func(alt Device) bool {
+				return len(admissionline.DedicatedCapabilitiesFor(admCfg, alt.ID, s.canonical)) == 0
+			}
 		}
 		if alt, ok := s.recommendMachine(ctx, machineID, suitable); ok {
 			recommended = alt.ID
@@ -938,8 +943,8 @@ func (s *Service) setAdmission(ctx context.Context, v json.RawMessage) (*ownChan
 	}
 	return &ownChange{
 		preview: &settingChangePreview{
-			before: redactJSONForPreview(before),
-			after:  redactJSONForPreview(after),
+			before: settings.RedactJSONForPreview(before),
+			after:  settings.RedactJSONForPreview(after),
 		},
 		proposalDigest: settingProposalDigest(admissionSettingsKey, "set", string(before), string(after)),
 		cardText:       cardText,
@@ -1020,15 +1025,7 @@ func (s *Service) admissionView(ctx context.Context, cfg AdmissionSettings) assi
 	out := assistantwire.AdmissionView{
 		Revision: cfg.Revision,
 		Settings: cfg,
-		Defaults: assistantwire.AdmissionDefaults{
-			MinMemoryBytes:       admissionline.DefaultMinMemoryBytes,
-			HubMinMemoryBytes:    admissionline.DefaultHubMinMemoryBytes,
-			DarwinMinMemoryBytes: admissionline.DefaultDarwinMinMemoryBytes,
-			MaxClaudeProcs:       admissionline.DefaultMaxClaudeProcs,
-			HubMaxClaudeProcs:    admissionline.DefaultHubMaxClaudeProcs,
-			LoadPerCore:          admissionline.DefaultLoadPerCore,
-			MaxSwapPercent:       admissionline.DefaultMaxSwapPercent,
-		},
+		Defaults: admissionline.DefaultAdmissionDefaults(),
 		Machines: []assistantwire.AdmissionMachineView{},
 	}
 	now, loc := s.placementNow(), s.location(ctx)
@@ -1042,7 +1039,8 @@ func (s *Service) admissionView(ctx context.Context, cfg AdmissionSettings) assi
 				MinMemoryBytes: lim.MinMemory(), MaxClaudeProcs: lim.MaxProcs(), LoadPerCore: lim.LoadPerCore(),
 				MaxSwapPercent: lim.MaxSwap(), MinFreeDiskBytes: lim.MinFreeDisk(),
 			},
-			ActiveWindow: eff.Window(), Timezone: eff.Timezone(), TimezoneSource: eff.TimezoneSource(),
+			DedicatedCapabilities: admissionline.DedicatedCapabilitiesFor(cfg, d.ID, s.canonical),
+			ActiveWindow:          eff.Window(), Timezone: eff.Timezone(), TimezoneSource: eff.TimezoneSource(),
 		})
 	}
 	return out

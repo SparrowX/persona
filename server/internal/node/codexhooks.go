@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeclient"
@@ -33,7 +34,7 @@ var codexHookHomes codexHomeIndex
 
 func codexHookBinary(path string) bool {
 	name := strings.TrimSuffix(strings.ToLower(crossBaseName(path)), ".exe")
-	return name == "persona-node" || name == "personad"
+	return name == "persona-node" || name == "personad" || name == compat.NodeUpgrade || name == compat.DaemonBinary
 }
 
 func codexHookCommandLine(dir, bin string) string {
@@ -233,6 +234,9 @@ func (n *Node) handleCodexHook(req sockRequest) bool {
 		return false
 	}
 	origin := readCodexOrigin(path)
+	if origin.guardian || origin.exec {
+		return false
+	}
 	subagent := report.AgentID != "" || event == codexHookSubagentStart || event == codexHookSubagentStop || origin.sub
 	id := n.registerCanonicalCodex(home, thread, path)
 	if id == "" {
@@ -249,7 +253,7 @@ func (n *Node) handleCodexHook(req sockRequest) bool {
 	if subagent && (thread != report.SessionID || origin.sub || prior.subagent) && !report.At.Before(prior.At) {
 		// Codex can put the parent in session_id and the child in agent_id. Record the child without a pane.
 		n.codexHooks[id] = codexHookState{codexHookReport: report, subagent: true}
-	} else if !subagent && !origin.exec && !report.At.Before(prior.At) {
+	} else if !subagent && !report.At.Before(prior.At) {
 		next := codexHookState{codexHookReport: report, pane: req.Pane, status: prior.status}
 		if next.Cwd == "" {
 			next.Cwd = prior.Cwd

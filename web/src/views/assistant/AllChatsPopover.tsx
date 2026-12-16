@@ -5,7 +5,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { useCloseOnBack } from "../../lib/back-close";
-import { autoOrigin, matchesOrigin, PRIMARY_ORIGIN_FILTERS, primaryOriginLabel, type OriginFilter } from "../../lib/conversation-origins";
+import { autoOrigin, matchesOrigin, PRIMARY_ORIGIN_FILTERS, primaryOriginLabel, type OriginFilter, type TaskChatFallback } from "../../lib/conversation-origins";
+import { useTaskChatFallback } from "../../lib/task-chat-origins";
 import { conversationPinsOrthogonal, resolveSidebarPinnedConversations } from "../../lib/assistant-conversation-pins";
 import { conversationTitle, groupByDay } from "../../lib/conversations";
 import { sidebarLeaders } from "../sidebar-persona-order";
@@ -14,11 +15,14 @@ import { executionMachineId, isSwitchedMachine, machineWithHub } from "../../lib
 import { href, navigate, type Route } from "../../lib/router";
 import { composing } from "../../lib/send-history";
 import { useStore } from "../../lib/store";
+import { useSidebarRowDisplay } from "../../lib/sidebar-display";
 import type { Session } from "../../lib/types";
 import { cx, IconButton, useExit } from "../../ui/atoms";
 import { OriginMark } from "../../ui/ChannelMark";
 import { Icon } from "../../ui/icons";
 import { Chip } from "../inbox/InboxParts";
+import { NAV_CONVERSATION_ROW_DIRECTION_BADGE } from "../sidebar-placements";
+import { useSidebarConversationsPlacement } from "../SidebarRows";
 import { useEscapeClose } from "../../ui/overlay";
 import { SEARCH_FOCUS } from "../../ui/SearchField";
 import { StatusMark } from "../../ui/StatusMark";
@@ -26,19 +30,22 @@ import { usePopoverPointerLeave } from "./usePopoverPointerLeave";
 
 const WIDTH = 340;
 const GAP = 6;
+const NO_CHATS: Session[] = [];
 /** It grows out from beside the row it opens from, as a menu grows from its button (pop-in, styles.css), on a curve
  *  that does not overshoot; it goes back the same way, a little quicker. */
 const ENTER = "pop-in 180ms var(--ease-out-strong) both";
 const OUT_MS = 140;
 const OUT: Keyframe[] = [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-2px) scale(0.96)" }];
 
-export function AllChatsPopover({ open, onClose, anchor, chats, background, activeKey, routeOf, originFilters = false, closeOnPointerLeave = false, openedByKeyboard = false, initialPointerOutside = false }: {
+export function AllChatsPopover({ open, onClose, anchor, chats, background, taskChats, activeKey, routeOf, originFilters = false, closeOnPointerLeave = false, openedByKeyboard = false, initialPointerOutside = false }: {
   open: boolean;
   onClose: () => void;
   /** The sidebar row it opens from: the panel sits right of the sidebar, level with it. */
   anchor: HTMLElement | null;
   chats: Session[];
   background?: string;
+  /** Older-hub scheduled-task fallback when `Session.origin` is absent (#25038). */
+  taskChats?: TaskChatFallback;
   /** The sidebar's open row (`j:<session id>` for a chat), drawn lit. */
   activeKey: string;
   routeOf: (s: Session) => Route;
@@ -55,6 +62,9 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
   const machines = useStore((st) => st.machines);
   const assistant = useStore((st) => st.assistant);
   const assistantMachine = assistant?.machine_id;
+  const effectiveBackground = background ?? assistant?.background_supervisor;
+  const fallbackTaskChats = useTaskChatFallback(open && !taskChats ? chats : NO_CHATS, assistant?.main, effectiveBackground);
+  const resolvedTaskChats = taskChats ?? fallbackTaskChats;
   const [query, setQuery] = useState("");
   const [composingSearch, setComposingSearch] = useState(false);
   const [filter, setFilter] = useState<OriginFilter>("all");
@@ -62,6 +72,7 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
   const [at, setAt] = useState(0);
   const [place, setPlace] = useState<{ left: number; top: number; maxHeight: number; origin: string } | null>(null);
   const orthogonal = conversationPinsOrthogonal(assistant);
+  const rowDisplay = useSidebarRowDisplay(useSidebarConversationsPlacement().rowDisplay);
   const leaderIds = useMemo(() => sidebarLeaders(assistant), [assistant]);
   const leaderSet = useMemo(() => new Set(leaderIds), [leaderIds]);
   const hasDirections = useMemo(() => chats.some((s) => leaderSet.has(s.session_id)), [chats, leaderSet]);
@@ -79,7 +90,7 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
   // Filter first, then separate Pinned (and legacy Directions) ahead of date groups.
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const shown = chats.filter((s) => (!originFilters || matchesOrigin(s, filter, background))
+    const shown = chats.filter((s) => (!originFilters || matchesOrigin(s, filter, effectiveBackground, resolvedTaskChats))
       && (!orthogonal || !directionsOnly || leaderSet.has(s.session_id))
       && (!q || `${conversationTitle(s)}\n${s.last_text ?? ""}`.toLowerCase().includes(q)));
     const byId = new Map(shown.map((s) => [s.session_id, s]));
@@ -106,7 +117,7 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
     if (pinned.length) out.push({ title: t("sidebar.pinned_section"), items: pinned });
     out.push(...days);
     return out;
-  }, [chats, query, originFilters, filter, background, assistant, orthogonal, directionsOnly, leaderIds, leaderSet]);
+  }, [chats, query, originFilters, filter, effectiveBackground, resolvedTaskChats, assistant, orthogonal, directionsOnly, leaderIds, leaderSet]);
   const flat = useMemo(() => groups.flatMap((g) => g.items), [groups]);
 
   useLayoutEffect(() => {
@@ -242,7 +253,7 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
               // the same marks the sidebar row beside it carries (#25035): its state, and what opened it. The row stays
               // one line, so a scheduled task's clock mark and the time say what the phone's second line says.
               const st = activityOf(s);
-              const origin = autoOrigin(s);
+              const origin = autoOrigin(s, effectiveBackground, resolvedTaskChats);
               return (
                 <a
                   key={s.session_id}
@@ -264,14 +275,15 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
                     <StatusMark state={st === "working" || st === "unread" || st === "needs_you" ? st : "idle"} />
                   </span>
                   <span className={cx("min-w-0 flex-1 truncate", st === "needs_you" || st === "unread" ? "font-medium" : undefined)}>{conversationTitle(s)}</span>
-                  {orthogonal && leaderSet.has(s.session_id) && (
+                  {rowDisplay.directionBadge && orthogonal && leaderSet.has(s.session_id) && (
                     <span
                       data-direction-indicator=""
+                      data-ui-placement={NAV_CONVERSATION_ROW_DIRECTION_BADGE}
                       title={t("sidebar.direction_badge")}
                       aria-label={t("sidebar.direction_badge")}
                       className="inline-flex shrink-0 items-center text-ink-3"
                     >
-                      <Icon name="target" size={12} stroke={1.9} />
+                      <Icon name="target" size={11} stroke={1.9} />
                     </span>
                   )}
                   {origin && <OriginMark origin={origin} size={16} session={s} />}

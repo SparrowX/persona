@@ -1,15 +1,19 @@
 package sessionsearch
 
 import (
+	"context"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/chatsearch"
+	"github.com/klauspost/compress/zstd"
+	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
 )
 
 // PrefilterLineHolds may only say a line cannot hold every word; it must never rule out a line whose real,
-// Markdown-aware match (chatsearch.IndexText + chatsearch.Fold/Holds) would find every word. These two cases are
+// Markdown-aware match (searchtext.IndexText + searchtext.Matches) would find every word. These two cases are
 // the ones docs/plans/plan-session-search.md names by name: "foo**bar**" for the query "foobar" (the reduction
 // strips the emphasis markers) and "[foo](u)bar" for "foobar" (a link target's "](" spares the whole line from the
 // reduction, since stripping its punctuation could as easily eat a real letter as a markup character).
@@ -25,7 +29,7 @@ func TestPrefilterLineHoldsNamedCases(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			words := chatsearch.Words(c.query)
+			words := searchtext.Words(c.query)
 			if !PrefilterLineHolds(c.line, words) {
 				t.Errorf("PrefilterLineHolds(%q, %q) = false, want true (must never rule out a real match)", c.line, c.query)
 			}
@@ -36,13 +40,13 @@ func TestPrefilterLineHoldsNamedCases(t *testing.T) {
 // A line that plainly cannot hold the query (no letters in common at all) is ruled out, so the prefilter actually
 // saves work; otherwise it would be a no-op and sessions.search's scan would parse every candidate regardless.
 func TestPrefilterLineHoldsRulesOutAClearMiss(t *testing.T) {
-	words := chatsearch.Words("zzzznotpresent")
+	words := searchtext.Words("zzzznotpresent")
 	if PrefilterLineHolds(`{"type":"user","message":{"content":"hello world, nothing like that here"}}`, words) {
 		t.Fatal("PrefilterLineHolds ruled nothing out for a line with no letters in common with the query")
 	}
 }
 
-// Case, full/half width and Chinese text all fold the same way as the real match (chatsearch.Fold: NFKC + lower).
+// Case, full/half width and Chinese text all fold the same way as the real match (searchtext.Fold: NFKC + lower).
 func TestPrefilterLineHoldsFoldsLikeTheRealMatch(t *testing.T) {
 	cases := []struct {
 		name, line, query string
@@ -53,7 +57,7 @@ func TestPrefilterLineHoldsFoldsLikeTheRealMatch(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			words := chatsearch.Words(c.query)
+			words := searchtext.Words(c.query)
 			if !PrefilterLineHolds(c.line, words) {
 				t.Errorf("PrefilterLineHolds(%q, %q) = false, want true", c.line, c.query)
 			}
@@ -65,7 +69,7 @@ func TestPrefilterLineHoldsFoldsLikeTheRealMatch(t *testing.T) {
 // reduction, so a match split across an escaped newline or an escaped quote is not missed.
 func TestPrefilterLineHoldsUnescapesJSON(t *testing.T) {
 	raw := `{"text":"line one\nthe RELAY_RETRY_BUDGET fix\nline three"}`
-	words := chatsearch.Words("RELAY_RETRY_BUDGET")
+	words := searchtext.Words("RELAY_RETRY_BUDGET")
 	if !PrefilterLineHolds(raw, words) {
 		t.Fatalf("PrefilterLineHolds did not see the word across a JSON-escaped newline/\\u escape: %q", raw)
 	}
@@ -80,12 +84,8 @@ func TestPrefilterLineHoldsEmptyWords(t *testing.T) {
 
 // Property test: over many generated lines mixing the Markdown/HTML/JSON-escape constructs the plan calls out
 // (emphasis, code spans, links, images, reference links, fullwidth letters, JSON escapes) and a literal query drawn
-// from the same line, PrefilterLineHolds must never rule the line out when the real index
-// (chatsearch.IndexText-equivalent fold+substring, via chatsearch.Fold/Holds on the line taken as plain text) would
-// still find the word somewhere in it. This does not reproduce searchPlain's full Markdown stripping (that is
-// chatsearch's own contract, tested there); it checks PrefilterLineHolds's own promise: it only rules out what
-// plainly cannot match after the same fold+letters-only reduction, and it never does so across the markup
-// carve-out constructs.
+// from the same line, PrefilterLineHolds must never rule out a line containing that literal word.
+// The searchtext tests cover Markdown stripping separately.
 func TestPrefilterLineHoldsPropertyNeverFalseNegative(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	templates := []string{
@@ -107,9 +107,47 @@ func TestPrefilterLineHoldsPropertyNeverFalseNegative(t *testing.T) {
 		w := words[rng.Intn(len(words))]
 		tmpl := templates[rng.Intn(len(templates))]
 		line := strings.Replace(tmpl, "%s", w, 1)
-		q := chatsearch.Words(w)
+		q := searchtext.Words(w)
 		if !PrefilterLineHolds(line, q) {
 			t.Fatalf("PrefilterLineHolds ruled out a line that contains its own query literally: line=%q query=%q", line, w)
 		}
+	}
+}
+
+func TestFileMayMatchPlainZstAndCancel(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "chat.jsonl")
+	content := "{\"text\":\"nothing relevant here\"}\n{\"text\":\"fix RELAY_RETRY_BUDGET now\"}\n"
+	if err := os.WriteFile(plain, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zstPath := filepath.Join(dir, "chat.jsonl.zst")
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zstPath, enc.EncodeAll([]byte(content), nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enc.Close()
+
+	hit := NewPrefilter(searchtext.Words("relay_retry_budget"))
+	miss := NewPrefilter(searchtext.Words("zzzzabsenttoken"))
+	ctx := context.Background()
+	for _, p := range []string{plain, zstPath} {
+		if !FileMayMatch(ctx, p, hit) {
+			t.Fatalf("FileMayMatch(%s, hit) = false, want true", p)
+		}
+		if FileMayMatch(ctx, p, miss) {
+			t.Fatalf("FileMayMatch(%s, miss) = true, want false", p)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if FileMayMatch(canceled, plain, hit) {
+		t.Fatal("FileMayMatch with cancelled context should return false")
+	}
+	if !FileMayMatch(ctx, filepath.Join(dir, "missing.jsonl"), miss) {
+		t.Fatal("FileMayMatch on unreadable file must return true so caller reports the read error")
 	}
 }

@@ -662,3 +662,59 @@ func TestAgyHookOverTheSocket(t *testing.T) {
 		delete(env, "ANTIGRAVITY_LS_ADDRESS") // later hooks preserve SessionStart's endpoint
 	}
 }
+
+func TestAgyHookSubagentPreservesParentReport(t *testing.T) {
+	const parentID, subA, subB = hookConvA, "aaaaaaaa-6666-4444-8555-666666666661", "aaaaaaaa-6666-4444-8555-666666666662"
+	n := agyNode(t, map[string][]host.Agent{host.Herdr: {agyRow("w1:p1", parentID)}})
+	root := n.agyDataRoot()
+	agyTestFile(t, root, parentID, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Main"}`+"\n")
+	agyTestFile(t, root, subA, `{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"[Message] sender=`+parentID+`"}`+"\n")
+	send := func(rep nodeclient.AgyReport) agyHookReport {
+		in, _ := json.Marshal(rep)
+		if r := n.agyHookKind(sockRequest{Pane: "w1:p1", Input: in}); r["ok"] != true {
+			t.Fatalf("hook %s refused: %+v", rep.Event, r)
+		}
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return n.agyReports["w1:p1"]
+	}
+	clearReport := func() { n.mu.Lock(); delete(n.agyReports, "w1:p1"); n.mu.Unlock() }
+	send(nodeclient.AgyReport{Event: "PreInvocation", Conversation: parentID, PromptDigest: "d-main", InvocationSteps: 12, LoopbackAddr: "127.0.0.1:43210", PID: 1001})
+	for _, ev := range []string{"PreInvocation", "PostToolUse", "Stop"} {
+		got := send(nodeclient.AgyReport{Event: ev, Conversation: subA, PromptDigest: "d-sub", Settled: true, LoopbackAddr: "127.0.0.1:54321", PID: 2002})
+		if got.conversation != parentID || got.event != "PreInvocation" || got.promptDigest != "d-main" || got.invocationSteps != 12 || got.settled || got.pid != 1001 {
+			t.Fatalf("subagent %s clobbered parent report: %+v", ev, got)
+		}
+	}
+	clearReport()
+	if seeded := send(nodeclient.AgyReport{Event: "Stop", Conversation: subA, PromptDigest: "d-sub", Settled: true}); seeded.conversation != parentID || seeded.event != "PostToolUse" || seeded.settled || seeded.promptDigest != "" {
+		t.Fatalf("cold subagent seed = %+v", seeded)
+	}
+	clearReport()
+	n.hookReport("w1:p1", "PreInvocation", subB)
+	agyTestFile(t, root, subB, `{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"[Message] sender=`+parentID+`"}`+"\n")
+	if upgraded := send(nodeclient.AgyReport{Event: "PostToolUse", Conversation: subB}); upgraded.conversation != parentID || upgraded.settled {
+		t.Fatalf("launch-race subB did not upgrade: %+v", upgraded)
+	}
+}
+
+func TestAgyScanRootsScansWhenHerdrAndHookDiffer(t *testing.T) {
+	n := agyNode(t, map[string][]host.Agent{host.Herdr: {agyRow("w1:p1", hookConvA)}})
+	n.hookReport("w1:p1", "PreInvocation", hookConvB)
+	altRoot := filepath.Join(t.TempDir(), "alt-root", ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(filepath.Join(altRoot, "brain", hookConvB), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	origPaneRoots, scans := agyPaneRoots, 0
+	agyPaneRoots = func(_ *Node, _ context.Context, pane string) []string {
+		if pane != "w1:p1" {
+			return nil
+		}
+		scans++
+		return []string{altRoot}
+	}
+	t.Cleanup(func() { agyPaneRoots = origPaneRoots })
+	if !n.agyScanRoots() || scans != 1 || n.agyRootKnownFor(hookConvB) != altRoot {
+		t.Fatalf("agyScanRoots failed: scans=%d root=%q want=%q", scans, n.agyRootKnownFor(hookConvB), altRoot)
+	}
+}

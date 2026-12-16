@@ -8,11 +8,11 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/usagezst"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sysmon"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // Token usage of every agent on this machine, for the Dynamic Island's TPM / today's tokens / requests (docs/apple/live-activity.md).
@@ -32,8 +32,8 @@ import (
 const (
 	usageWindow  = 26 * time.Hour // "today" in any time zone, and the hour before
 	usageEvery   = 10 * time.Second
-	usageMaxRead = 64 << 20             // per file and scan; a backlog continues on the next scan
-	usageMaxLine = nodekit.UsageMaxLine // longer lines (pictures) are skipped: usage lines are small
+	usageMaxRead = 64 << 20                // per file and scan; a backlog continues on the next scan
+	usageMaxLine = usagemeterlocal.MaxLine // longer lines (pictures) are skipped: usage lines are small
 )
 
 var usageOpen = os.Open // replaceable in tests to assert zero re-opens
@@ -47,7 +47,7 @@ type usageKey struct {
 }
 
 type usageFile struct {
-	session string // its session or thread id (usageAdapter.session)
+	session string // its session or thread id (UsageSource.Session)
 	dir     string // where that session started, as a bucket names it (usage_dirs.go); "" when not kept
 	off     int64
 	parser  tokenuse.Parser
@@ -95,7 +95,7 @@ func newUsageMeter() *usageMeter {
 type usagePath struct {
 	path string
 	st   os.FileInfo
-	ad   usageAdapter
+	ad   usagemeterlocal.UsageSource
 }
 
 // usageFiles lists the files that may hold usage of the window, every adapter's (usageAdapters): Claude Code's
@@ -104,7 +104,7 @@ type usagePath struct {
 func (n *Node) usageFiles(cutoff time.Time) []usagePath {
 	var out []usagePath
 	for _, ad := range n.usageAdapters() {
-		for _, p := range ad.paths(n, cutoff) {
+		for _, p := range ad.Paths(cutoff) {
 			if st, err := os.Stat(p); err == nil && st.ModTime().After(cutoff) && n.scopedTranscriptAllows(p) {
 				out = append(out, usagePath{p, st, ad})
 			}
@@ -178,7 +178,7 @@ func (n *Node) meterUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 
 // newUsageFile is the meter's state of a file it reads for the first time, read from off.
 func newUsageFile(f usagePath, off int64) *usageFile {
-	return &usageFile{session: f.ad.session(f.path), off: off, parser: f.ad.parser()}
+	return &usageFile{session: f.ad.Session(f.path), off: off, parser: f.ad.Parser()}
 }
 
 // scan reads what f gained since the last scan (a file seen for the first time: from about the cutoff), up to the
@@ -194,7 +194,7 @@ func (m *usageMeter) scan(f usagePath, cutoff time.Time) {
 		m.files[f.path] = uf
 	}
 	if f.st.Size() < uf.off { // rewritten: read again, its session's start directory kept
-		*uf = usageFile{dir: uf.dir, session: uf.session, parser: f.ad.parser()}
+		*uf = usageFile{dir: uf.dir, session: uf.session, parser: f.ad.Parser()}
 	}
 	if f.st.Size() == uf.off {
 		return
@@ -222,7 +222,7 @@ func (m *usageMeter) scanZst(f usagePath, cutoff time.Time) {
 		uf = m.newFile(f, 0)
 		m.files[f.path] = uf
 	} else {
-		*uf = usageFile{dir: uf.dir, session: uf.session, parser: f.ad.parser()}
+		*uf = usageFile{dir: uf.dir, session: uf.session, parser: f.ad.Parser()}
 	}
 	if off, ok := usagezst.StreamLive(f.path, f.st.Size(), usageOpen, eachLine, func(line []byte) {
 		if r, ok := uf.parser.Line(line); ok {
@@ -361,23 +361,23 @@ func firstTime(b []byte) time.Time { return usagezst.FirstTime(b) }
 // fail and the usage notification report a load of 0.
 func loadAverage() float64 { return sysmon.LoadAverage() }
 
-// The meter and transcript readers share nodekit's pooled line scans with per-session snapshots.
+// The live meter and per-session snapshots use the same bounded transcript scanner.
 func eachLine(r io.Reader, fn func([]byte)) int64 {
-	return nodekit.EachLine(r, fn)
+	return eachLineAt(r, func(line []byte, _, _ int64) bool { fn(line); return true })
 }
 
 func eachLineAt(r io.Reader, fn func([]byte, int64, int64) bool) int64 {
-	return nodekit.EachLineAt(r, fn)
+	return usagemeterlocal.ScanLines(r, fn)
 }
 
 func withLineAt(r io.ReaderAt, off, size int64, fn func([]byte)) {
-	nodekit.WithLineAt(r, off, size, fn)
+	usagemeterlocal.WithLineAt(r, off, size, fn)
 }
 
 func eachLineBack(r io.ReaderAt, lo, hi int64, maxLine int, fn func([]byte) bool) int64 {
-	return nodekit.EachLineBack(r, lo, hi, maxLine, fn)
+	return usagemeterlocal.EachLineBack(r, lo, hi, maxLine, fn)
 }
 
 func eachLineBackAt(r io.ReaderAt, lo, hi int64, maxLine int, fn func([]byte, int64) bool) int64 {
-	return nodekit.EachLineBackAt(r, lo, hi, maxLine, fn)
+	return usagemeterlocal.EachLineBackAt(r, lo, hi, maxLine, fn)
 }

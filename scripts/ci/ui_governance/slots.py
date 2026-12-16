@@ -35,22 +35,25 @@ def native_source(path):
     return path.endswith((".swift", ".kt", ".ets")) or path.startswith("harmony/") and path.endswith(".ts")
 
 
+def web_paths(web):
+    """Source paths in the Web header graph, including its callers and children."""
+    if web is None:
+        return set()
+    container, builders, bindings = web["container"], web["builders"], web["bindings"]
+    return {container["path"], *container["shellHeaders"], *builders["arrays"], *builders["callers"],
+            bindings["placements"], *bindings["children"], *bindings["renderers"]}
+
+
 def rows(data):
-    """The legacy client map has no surface or adapter constraint."""
-    if not isinstance(data, dict) or not data:
-        raise ValueError(f"{PATH}: expected a client map or slots")
-    for client, binding in data.items():
-        if client != "slots":
-            yield client, "", "", binding
-            continue
-        if not isinstance(binding, list) or not binding:
-            raise ValueError(f"{PATH}: expected slot records")
-        for row in binding:
-            keys = ("client", "surface", "adapter")
-            if (not isinstance(row, dict) or set(row) != {*keys, "binding"} or
-                    any(not isinstance(row[k], str) or not row[k].strip() for k in keys)):
-                raise ValueError(f"{PATH}: expected client, surface, adapter and binding")
-            yield row["client"], row["surface"], row["adapter"], row["binding"]
+    if (not isinstance(data, dict) or set(data) != {"slots"} or
+            not isinstance(data["slots"], list) or not data["slots"]):
+        raise ValueError(f"{PATH}: expected a single nonempty slots array")
+    keys = ("client", "surface", "adapter")
+    for row in data["slots"]:
+        if (not isinstance(row, dict) or set(row) != {*keys, "binding"} or
+                any(not isinstance(row[k], str) or not row[k].strip() for k in keys)):
+            raise ValueError(f"{PATH}: expected client, surface, adapter and binding")
+        yield row["client"], row["surface"], row["adapter"], row["binding"]
 
 
 class Catalog:
@@ -62,7 +65,7 @@ class Catalog:
         self.locations = {}
         data = json.loads(text, object_pairs_hook=unique)
         for client, surface, adapter, binding in rows(data):
-            if not client or not isinstance(binding, dict) or not binding:
+            if not isinstance(binding, dict) or not binding:
                 raise ValueError(f"{PATH}: invalid binding for {client}")
             prefix = client, surface, adapter
             # Keep the existing Web graph intact, including caller props and array names.
@@ -92,7 +95,7 @@ class Catalog:
 
     def location(self, path, symbol):
         """Distinguish two suppliers with the same name in different declared roles."""
-        return ", ".join("/".join(filter(None, (*prefix, symbol)))
+        return ", ".join("/".join((*prefix, symbol))
                          for prefix in sorted(self.locations.get((path, symbol), ())))
 
     def consumers(self, client):
@@ -109,10 +112,13 @@ class Catalog:
     def native_paths(self):
         return self.builders.keys() | set(self.placements.values())
 
+    @property
+    def source_paths(self):
+        return set(self.roles) | set(self.placements.values()) | web_paths(self.web)
+
     def losses(self, candidate):
-        legacy = {(client, "", "", *source) for client, _, _, *source in candidate.entries}
-        return [f"{PATH}: removed managed slot {' / '.join(filter(None, entry))}"
-                for entry in sorted(self.entries - candidate.entries - legacy)]
+        return [f"{PATH}: removed managed slot {' / '.join(entry)}"
+                for entry in sorted(self.entries - candidate.entries)]
 
 
 def local():

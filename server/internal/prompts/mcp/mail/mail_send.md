@@ -1,33 +1,15 @@
-Send email after phone approval with a clear subject and body. For replies, set in_reply_to to the original Message-ID and append it to the original References chain. {{template "shared/visible_write_entities" .}}{{template "shared/mcp_language" .}}
+Send after phone approval (clear subject, text, optional html). Replies: in_reply_to=Message-ID, append to space-separated references. attachments: same-account mail_read parts; confirm files and all recipients separately; never retry uncertain sends. Use verified names/links and plain words over raw IDs/enums (unnamed: role+ID once; never invent names). Keep exact IDs for logs, search or on request.{{template "shared/mcp_language" .}}
 
 ```json
 {
   "type": "object",
   "properties": {
-    "account_id": {
-      "type": "string"
-    },
-    "to": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/address"
-      }
-    },
-    "cc": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/address"
-      }
-    },
-    "bcc": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/address"
-      }
-    },
+    "account_id": {"type": "string"},
+    "to": {"$ref": "#/$defs/list"},
+    "cc": {"$ref": "#/$defs/list"},
+    "bcc": {"$ref": "#/$defs/list"},
     "attachments": {
       "type": "array",
-      "description": "Files from mail_read on the sending account. Confirm the files and recipients separately. Never retry an uncertain send.",
       "items": {
         "type": "object",
         "properties": {
@@ -41,39 +23,24 @@ Send email after phone approval with a clear subject and body. For replies, set 
         "additionalProperties": false
       }
     },
-    "subject": {
-      "type": "string"
-    },
-    "text": {
-      "type": "string",
-      "description": "Plain-text body"
-    },
-    "html": {
-      "type": "string",
-      "description": "Optional HTML body"
-    },
-    "in_reply_to": {
-      "type": "string",
-      "description": "Message-ID being replied to"
-    },
-    "references": {
-      "type": "string",
-      "description": "Space-separated Message-IDs from the original thread"
-    }
+    "subject": {"type": "string"},
+    "text": {"type": "string"},
+    "html": {"type": "string"},
+    "in_reply_to": {"type": "string"},
+    "references": {"type": "string"}
   },
   "required": ["account_id", "to", "subject", "text"],
   "$defs": {
-    "address": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string"
+    "list": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "email": {"type": "string"}
         },
-        "email": {
-          "type": "string"
-        }
-      },
-      "required": ["email"]
+        "required": ["email"]
+      }
     }
   },
   "additionalProperties": false

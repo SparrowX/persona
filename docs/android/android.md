@@ -750,6 +750,16 @@ supports layout edits. More uses the existing message or composer menu. A hidden
 there are still tools to open. The message's delivery status keeps its retry and undoable removal actions. Typing, Send,
 Stop, paste, approvals and navigation belong to the host. Saved Prompts still fill only the draft.
 
+People using the Agent menu, file browser, file preview or link preview can hide or reorder existing
+tools in Appearance. The browser and preview have independent Share choices. The preview choice also
+covers a long press on Download. Tools that shipped before their layout bindings keep their original
+menu positions until a layout is accepted. New optional tools start hidden. Moving a tool preserves
+each visible peer when Android first accepts its binding.
+
+Space Pro keeps its native sidebar, switcher and Agent windows. `SpatialEntries` lists the workbenches,
+filters and prompt shortcuts, and `AgentToolbar` limits tools to their windows. A new destination or
+Hub capability alone cannot add a button. Pairing, stopping work and answering requests remain available.
+
 The authenticated socket announces `ui_placements_v1` and the public layout owner for that pairing. Edits address
 `android:compact` or `android:regular`. The first edit confirms missing bindings and writes the choice in the same PATCH.
 A conflict reads the current layout once so the user can review it before trying again. A Hub without the route, a
@@ -1090,10 +1100,10 @@ other files still need the LF checkout described in [the Windows lessons](../les
 
 Every Android module's JVM tests also compile and register the shared Robolectric shadows in
 `android/build-logic/robolectric-shadows` (the library and application conventions add them). They make framework code
-that the tests run on the host's file system behave as on a device where Windows differs: the framework's `AtomicFile`,
-for one, cannot replace its file through `File.renameTo` on Windows (#32501). On Linux and macOS they call the
-framework's own code. The other Windows test pitfalls are in [the Android lessons](../lessons/android.md) ("Robolectric
-tests on a Windows host").
+that the tests run on the host's file system behave as on a device where Windows differs: the framework's `AtomicFile`
+cannot replace its file through `File.renameTo` on Windows (#32501), and androidx `FileProvider` finds no root for a
+path written with `\` (#32440, #33144). On Linux and macOS they run the original code unchanged. The other Windows
+test pitfalls are in [the Android lessons](../lessons/android.md) ("Robolectric tests on a Windows host").
 
 ## Build commit
 

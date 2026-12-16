@@ -81,7 +81,7 @@ func TestLarkPathChecksAndCredentialProtection(t *testing.T) {
 		{"ls dot-segment dot-config-lark-cli", `ls ~/.config/./lark-cli`},
 		{"ls mixed slashes and dot-segment dot-config-lark-cli", `ls ~/.config//./lark-cli 2>&1`},
 		{"cat double-slash dot-config-lark-cli file", `cat ~/.config//lark-cli/config.json`},
-		{"ls parent-segment dot-config-lark-cli", `ls ~/.config/foo/../lark-cli`},
+		{"ls parent-segment dot-config-lark-cli", `ls ~/.config/foo/../lark-cli`}, {"cat parent-segment dot-config-lark-cli file", `cat ~/.config/foo/../lark-cli/config.json`}, {"bracket parent-segment dot-config-lark-cli", `[ -d ~/.config/foo/../lark-cli ]`}, {"stat var parent-segment dot-config-lark-cli", `D=~/.config/foo/..; stat "$D/lark-cli"`},
 		{"bracket double-slash dot-config-lark-cli", `[ -d ~/.config//lark-cli ]`},
 		// Trailing-slash variable joined with /lark-cli or lark-cli.
 		{"ls trailing-slash dot-config var with slash lark-cli", `D=~/.config/; ls "$D/lark-cli"`},
@@ -285,7 +285,7 @@ func TestLarkCommandLookupFlags(t *testing.T) {
 		{"command -- -v lark-cli stays non-lookup", `command -- -v lark-cli`, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := classifyLark(tc.command, gates, t.TempDir(), testGatewayRisk)
+			v := classifyLark(tc.command, gates, t.TempDir(), fakeRisk)
 			if v.unknown != tc.wantUnknown || len(v.calls) != tc.wantCalls {
 				t.Fatalf("classifyLark(%q): unknown=%v calls=%d (nonCall=%v), want unknown=%v calls=%d",
 					tc.command, v.unknown, len(v.calls), v.nonCallMentionsGateOrCLI, tc.wantUnknown, tc.wantCalls)
