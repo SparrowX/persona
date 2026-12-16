@@ -13,15 +13,15 @@ func WithOnceID(ctx context.Context, id OnceID) context.Context {
 	if id == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, onceIDKey{}, string(id))
+	return context.WithValue(ctx, onceIDKey{}, id)
 }
 
 // OnceIDFrom returns the relay once_id carried on ctx, or "" when absent.
-func OnceIDFrom(ctx context.Context) string {
+func OnceIDFrom(ctx context.Context) OnceID {
 	if ctx == nil {
 		return ""
 	}
-	id, _ := ctx.Value(onceIDKey{}).(string)
+	id, _ := ctx.Value(onceIDKey{}).(OnceID)
 	return id
 }
 
@@ -33,7 +33,7 @@ func ApplyRuntimeSendIDs(ctx context.Context, params map[string]any, clientMsgID
 		params["client_msg_id"] = clientMsgID
 	}
 	if onceID := OnceIDFrom(ctx); onceID != "" {
-		params["once_id"] = onceID
+		params["once_id"] = string(onceID)
 	}
 }
 

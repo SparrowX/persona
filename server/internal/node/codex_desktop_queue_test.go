@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
@@ -75,16 +76,15 @@ func TestSendCodexDesktopWhileWorkingDeliversOnceAfterTheTurn(t *testing.T) {
 	home, bus := startFakeCodexBus(t, "thread-busy")
 	path, write := appRollout(t, turnStarted)
 	n := &Node{dir: t.TempDir()}
-	ctx, queued := sessionexec.WithQueueReceipt(t.Context())
 	src := codexSource{home: home, thread: "thread-busy", path: path}
-	if err := n.sendCodexDesktop(ctx, src, "finish the import", nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := n.assistantSendResult("", *queued); got["queued"] != true || got["queued_durable"] != nil {
-		t.Fatalf("legacy bus hold must be volatile: %v", got)
+	for range 2 {
+		ctx, queued := sessionexec.WithQueueReceipt(nodekit.WithOnceID(t.Context(), "relay-held"))
+		err := n.sendCodexDesktop(ctx, src, "finish the import", nil)
+		if got := n.assistantSendResult("", *queued); err != nil || got["queued"] != true || got["queued_durable"] != nil {
+			t.Fatalf("legacy bus hold must be volatile: %v, %v", got, err)
+		}
 	}
 	noTurn(t, bus, 200*time.Millisecond) // nothing steered into the running turn
-
 	write(turnComplete)
 	if got := oneTurn(t, bus); got != "finish the import" {
 		t.Fatalf("turn text = %q", got)

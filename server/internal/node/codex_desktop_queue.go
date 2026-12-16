@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionexec"
@@ -40,6 +42,7 @@ var (
 const codexDesktopDeliveryUnknownKey = "apierr-apierr.computer_delivery_unknown_here"
 
 type codexDesktopMessage struct {
+	onceID   nodekit.OnceID
 	text     string
 	paths    []string // the pictures, saved on this computer
 	clientID string   // stable clientUserMessageId carried across held/native-queue fallback
@@ -117,6 +120,12 @@ func (n *Node) sendOrHoldCodexDesktop(ctx context.Context, src codexSource, m co
 	}
 	working, mark := n.codexDesktopTurnState(ctx, src)
 	if len(t.held) > 0 || working || t.recentlyStarted(mark) {
+		// A busy turn can outlive the node receipt cache. Only suppress a retry while its copy is held.
+		m.onceID = nodekit.OnceIDFrom(ctx)
+		if m.onceID != "" && slices.ContainsFunc(t.held, func(held codexDesktopMessage) bool { return held.onceID == m.onceID }) {
+			markSendQueued(ctx)
+			return nil
+		}
 		m.lang = i18n.From(ctx)
 		t.held = append(t.held, m)
 		if !t.waiting {
