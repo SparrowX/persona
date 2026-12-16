@@ -659,9 +659,16 @@ func TestDistBudget(t *testing.T) {
 	// worker replacement path recycles it once busy work is clear (#33248): acp.js stale marker/hook plus the
 	// runtime.js staleReason branch add 166 B packed on top of the latest main tree
 	// (508,414 B -> 508,580 B, exact measured size).
+	// Keeping listedIncStates and live.listedExportCache O(delta) with compact bgSteps folding and
+	// settledTurns reclamation, routing background transcript scans at low priority with foreground queueCheck
+	// promotion, removing sync >16 MiB reads from reaper/poll timers while carrying rollingTails across turn
+	// starts, and scoping summary-db invalidation and dormant listDays lookups
+	// (`integrations/antigravity/src/{summary-db,work-progress,queued-inputs,turn-lifecycle}.ts`,
+	// `integrations/antigravity/lib/{runtime,summary-db,work-progress,queued-inputs,turn-lifecycle}.js`) adds
+	// 8,088 B packed over origin/main (508,580 B -> 516,668 B, exact measured size).
 	// Deduplicating relays by once_id and reporting replayable queue receipts in the runtime SDK and
-	// Antigravity (#33163) adds 409 B packed (508,580 B -> 508,989 B, exact measured size).
-	const budget = 508_989
+	// Antigravity (#33163) adds 388 B packed (516,668 B -> 517,056 B, exact measured size).
+	const budget = 517_056
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
