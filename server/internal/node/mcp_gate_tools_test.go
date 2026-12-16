@@ -17,6 +17,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // hookSock serves n's hook socket and returns a call that sends one request and decodes the node's one-line answer.
@@ -316,6 +317,9 @@ func newMCPGateProxyRig(t *testing.T, pathPrefix string, rules ...proto.LarkRule
 	hub.mu.Lock()
 	baseAnswer := hub.answer
 	hub.answer = func(method string, params json.RawMessage) (any, error, bool) {
+		if method == "assistant.gate.delivery_confirmed" {
+			return string(params) == `"card"`, nil, true
+		}
 		if method == proto.MethodLarkSent {
 			var s proto.LarkSent
 			if err := json.Unmarshal(params, &s); err != nil {
@@ -450,11 +454,7 @@ func (r *mcpGateProxyRig) ranCount() int {
 	if err != nil {
 		return 0
 	}
-	trimmed := strings.TrimSpace(string(b))
-	if trimmed == "" {
-		return 0
-	}
-	return len(strings.Split(trimmed, "\n"))
+	return len(strings.Fields(string(b))) // Each invocation appends one RAN line.
 }
 
 func (r *mcpGateProxyRig) sentCount() int {
@@ -757,11 +757,7 @@ func TestMCPGateToolFailClosedEditDenyNotesAndDetachedStates(t *testing.T) {
 		Body:   map[string]any{"text": "blocked"},
 		Action: "deny",
 	}
-	forbidDelete := proto.LarkRule{
-		Method: http.MethodDelete,
-		Path:   "/forbidden",
-		Action: "deny",
-	}
+	forbidDelete := proto.LarkRule{Method: http.MethodDelete, Path: "/forbidden", Action: "deny"}
 	r := newMCPGateProxyRig(t, "/api/v1", denyRule, forbidDelete)
 
 	t.Run("applyLarkProxyEdit failure fails closed without running script or leaking grants", func(t *testing.T) {
@@ -1097,4 +1093,40 @@ func newStatusServer(t *testing.T, status int, body string) *fakeAPI {
 		_, _ = w.Write([]byte(body))
 	})
 	return srv
+}
+
+func TestExactActionBatchViaGateProxy(t *testing.T) {
+	const forbidden = "/conversations/blocked/messages"
+	r := newMCPGateProxyRig(t, "/agent/v1", proto.LarkRule{Method: "POST", Path: forbidden, Action: "deny"})
+	r.n.mu.Lock()
+	r.n.machineID = "machine"
+	r.n.mu.Unlock()
+	r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Title = "Lark" })
+	r.setResolve(func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: boolp(false)} })
+	b := proto.ActionBatch{MachineID: "machine", SessionID: wireids.SessionID(r.sid), InteractionID: "card", ExpiresAt: time.Now().Add(time.Minute)}
+	for _, path := range []string{"/conversations/A/messages", "/conversations/B/messages"} {
+		b.Items = append(b.Items, proto.ExternalAction{Connector: "lark", Command: "ex", Method: "POST", Path: path, Account: "1", Body: `{"text":"hello"}`})
+	}
+	if _, err := r.n.inspectActionBatch(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.n.approveActionBatch(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range b.Items {
+		if res := r.callMCP(a.Method, a.Path, a.Body); res["is_error"] == true || len(r.askedCards()) != 0 {
+			t.Fatalf("unexpected confirmation: %v", res)
+		}
+		waitFor(t, "batch send", func() bool { return r.sentCount() == i+1 })
+		if got := r.lastSent().LetThrough; got.InteractionID != "card" || got.BatchItem != i+1 {
+			t.Fatal(got)
+		}
+	}
+	if res := r.callMCP("POST", b.Items[0].Path, b.Items[0].Body); res["is_error"] != true || len(r.askedCards()) != 1 || r.ranCount() != 2 {
+		t.Fatalf("replay: %v", res)
+	}
+	b.InteractionID, b.Items[0].Path = "denied", forbidden
+	if _, err := r.n.inspectActionBatch(t.Context(), b); err == nil {
+		t.Fatal("rule denial accepted for approval")
+	}
 }
