@@ -94,6 +94,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	assistant(advanced, high, "choice:rules_and_model", "outbound_privacy")
 	assistant(advanced, high, "choice:bot", "outbound_identity")
 	assistant(advanced, high, "choice:off", "outbound_voice_gate")
+	assistant(advanced, high, "choice:off", "outbound_compose_mode")
 	add(account, advanced, medium, "policy:compiled_non_opt_in_modules", "modules")
 	assistant(advanced, high, "empty:list", "standing_authorizations", "factbooks", "machine_fallbacks")
 	assistant(basic, medium, "empty:text", "notes", "todos_v2_quiet_hours")
@@ -164,6 +165,13 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	assistant(advanced, medium, "int:48", "todos_v2_can_wait_sla_hours")
 	assistant(basic, medium, "int:0", "todos_v2_digest_window_minutes")
 	assistant(advanced, medium, "int:4096", "memory_extension_standing_bytes")
+	add(account, basic, medium, off, settings.UrgentCallOncallEnabledKey)
+	add(account, basic, high, off, settings.UrgentCallOncallP0BreakQuietKey)
+	add(account, basic, low, "int:3", settings.UrgentCallOncallPushWindowKey)
+	add(account, basic, medium, "choice:p1", settings.UrgentCallOncallMinSeverityKey)
+	add(account, basic, high, "empty:list", settings.UrgentCallOncallTrustedSendersKey)
+	add(account, advanced, medium, "empty:list", settings.UrgentCallOncallTrustedChatsKey)
+	add(account, basic, medium, "empty:list", settings.UrgentCallAutoTighteningsKey)
 
 	slices.SortFunc(entries, func(a, b assistantwire.SettingMetadata) int { return cmp.Compare(a.Key, b.Key) })
 	return assistantwire.SettingsMetadataCatalog{
