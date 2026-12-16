@@ -577,7 +577,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 					n.closeUnattestedRuntimeSession(ctx, h, attestedID)
 				}
 			}
-			return "", n.localizeSupervisionRefusal(ctx, err)
+			return "", n.localizeSupervisionRefusal(ctx, nodekit.NormalizeAgyAuthError(isAgy, err, cmp.Or(launcher, agyAgent)))
 		}
 		if origin == originInbox && !isGuest {
 			attestedID, attested := n.runtimes.attestedSessionOf(pendingOrigin)
@@ -996,7 +996,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			return "", errors.New("antigravity inbox session failed origin re-attestation")
 		}
 	}
-	if err != nil {
+	if err = nodekit.NormalizeAgyAuthError(isAgy, err, cmp.Or(launcher, agyAgent)); err != nil {
 		n.logRuntimeSendErr(h, "session.send", id, err)
 		if origin == originInbox && !startedNew && originChanged && resumePendingOrigin != nil {
 			if attestedID, attested := n.runtimes.abortOriginStartIfUnattested(resumePendingOrigin); attested && attestedID == id {

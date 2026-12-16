@@ -15,12 +15,18 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const maxBackgroundListed = 3
+
+var (
+	authRequiredTextRe = lazyre.New(`(?i)\bauth(?:entication)?[ _-]required\b`)
+	safeLauncherRe     = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9@._-]{0,63}$`)
+)
 
 // StopOps connects HandleStopAndSend to the assistant service's undelivered book and node RPC transport.
 type StopOps interface {
@@ -223,6 +229,66 @@ func GoneMessage(lang i18n.Lang, err error) string {
 		return i18n.T(lang, "assistant-undelivered.unreadable")
 	}
 	return i18n.T(lang, "assistant-undelivered.gone")
+}
+
+// IsAuthRequiredCode reports whether code is an actionable launcher sign-in refusal (#33481).
+func IsAuthRequiredCode(code string) bool {
+	return code == proto.CodeAgyNotLoggedIn || code == "auth_required"
+}
+
+// IsAuthRequiredText reports whether text carries a protocol-level authentication-required refusal.
+func IsAuthRequiredText(text string) bool {
+	return authRequiredTextRe.MatchString(text)
+}
+
+// IsAuthRequiredErr reports whether err is a pre-execution authentication refusal from a launcher (such as
+// Antigravity's agy_not_logged_in, auth_required, or an uncoded "Authentication required" from an older node/companion).
+func IsAuthRequiredErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	code := ErrCode(err)
+	if IsAuthRequiredCode(code) {
+		return true
+	}
+	return (code == "" || code == "internal") && IsAuthRequiredText(err.Error())
+}
+
+// SafeLauncher returns the first plain launcher identifier from candidates, rejecting paths or whitespace so
+// user-facing error lines never leak filesystem paths or secrets.
+func SafeLauncher(candidates ...string) string {
+	for _, c := range candidates {
+		trimmed := strings.TrimSpace(c)
+		if trimmed != "" && safeLauncherRe.MatchString(trimmed) {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// ErrLauncher extracts a safe launcher identifier from err's RPC Data.launcher field or the given fallbacks.
+func ErrLauncher(err error, fallbacks ...string) string {
+	var re *rpc.Error
+	if errors.As(err, &re) && len(re.Data) > 0 {
+		var data struct {
+			Launcher string `json:"launcher"`
+		}
+		if json.Unmarshal(re.Data, &data) == nil {
+			if safe := SafeLauncher(data.Launcher); safe != "" {
+				return safe
+			}
+		}
+	}
+	return SafeLauncher(fallbacks...)
+}
+
+// AuthRequiredReason returns the localized sign-in failure line shown on a kept message bubble, naming launcher
+// when known without exposing paths or credentials.
+func AuthRequiredReason(lang i18n.Lang, launcher string) string {
+	if safe := SafeLauncher(launcher); safe != "" {
+		return i18n.T(lang, "assistant-undelivered.auth_required_launcher", i18n.Args{"launcher": safe})
+	}
+	return i18n.T(lang, "assistant-undelivered.auth_required")
 }
 
 // StopUnsupported reports whether err indicates an older node lacking assistant.stop_background_tasks.

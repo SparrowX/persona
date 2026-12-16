@@ -124,7 +124,7 @@ type HealthResult struct {
 // SignInChecked reports whether r is an explicit sign-in check's "signed out": the node's sign-in pre-check (a check's
 // not_logged_in flag) or a start the node refused for it by code, not a failure whose words merely say so.
 func (r HealthResult) SignInChecked() bool {
-	return !r.Ok && (r.NotLoggedIn || r.code == proto.CodeClaudeNotLoggedIn || r.code == proto.CodeCodexNotLoggedIn)
+	return !r.Ok && (r.NotLoggedIn || r.code == proto.CodeClaudeNotLoggedIn || r.code == proto.CodeCodexNotLoggedIn || r.code == proto.CodeAgyNotLoggedIn)
 }
 
 // Where a result comes from (LauncherHealth.Source).

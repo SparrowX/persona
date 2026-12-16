@@ -1467,7 +1467,7 @@ func isNativeNotLoggedIn(cleanErr, kind, code string, explicit bool) bool {
 	if explicit || kind == ErrKindNotLoggedIn {
 		return true
 	}
-	if code == proto.CodeCodexNotLoggedIn || code == proto.CodeClaudeNotLoggedIn || code == proto.TurnErrorNotLoggedIn {
+	if code == proto.CodeCodexNotLoggedIn || code == proto.CodeClaudeNotLoggedIn || code == proto.CodeAgyNotLoggedIn || code == proto.TurnErrorNotLoggedIn {
 		return true
 	}
 	if cliKind, _ := proto.CLIErrorKind(cleanErr); cliKind == proto.CLIErrorSignedOut {
@@ -1484,6 +1484,7 @@ func isNativeNotLoggedIn(cleanErr, kind, code string, explicit bool) bool {
 var codedLauncherErrorKinds = map[string]string{
 	proto.CodeCodexNotLoggedIn:  ErrKindAuth, // Codex opened on its sign-in screen (node/codex_start.go)
 	proto.CodeClaudeNotLoggedIn: ErrKindAuth, // Claude's pre-start auth probe authoritatively reported signed out (node/claude_start_signin.go)
+	proto.CodeAgyNotLoggedIn:    ErrKindAuth, // Antigravity refused start or session/resume before execution as signed out (#33481)
 	// The bounded agy work-agent wait expired after the tab and command were dispatched and the agent never
 	// registered (#24107): the agy launcher/runtime failed on this computer (e.g. its embedded runtime package is
 	// missing), a launcher-specific timeout rather than a pre-run request refusal.

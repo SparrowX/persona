@@ -633,7 +633,11 @@ func TestDistBudget(t *testing.T) {
 	// Listing pinned assistant conversations on top of the agy companion's 14-day / 80-session window instead of
 	// inside it, so they cannot leave ordinary coding sessions no place (`integrations/antigravity/lib/runtime.js`,
 	// #33405), adds 28 B packed (501,602 B -> 501,630 B, exact measured size).
-	const budget = 501_630
+	// Mapping pre-execution Antigravity authentication refusals (`session/resume` / `session/new` `-32000`
+	// `Authentication required` and failed OAuth refresh) to sanitized `agy_not_logged_in` with
+	// `{delivered:"none", retryable:false}` (`integrations/antigravity/lib/runtime.js`, #33481) adds 108 B packed
+	// (501,630 B -> 501,738 B, exact measured size with go1.26.2).
+	const budget = 501_738
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
