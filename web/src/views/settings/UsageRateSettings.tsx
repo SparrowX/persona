@@ -5,6 +5,7 @@ import { credentialOwner } from "../../lib/api";
 import type { TodoUsagePrices, TodoUsagePriceTable, TodoUsageRate } from "../../lib/todo-usage-wire";
 import { Button, Spinner } from "../../ui/atoms";
 import { SearchableSelect } from "../../ui/SearchableSelect";
+import { UsageRetry } from "../tasks/UsageRetry";
 import { settingsFieldClass } from "./SettingsParts";
 
 // The manager owns the table. A host can suggest model names but never supplies a task ID or mutates a task.
@@ -39,9 +40,7 @@ export function UsageRateSettings({ owner, manager, models }: UsageManager & { m
 
   if (!table) {
     if (!failed) return <Spinner />;
-    return (
-      <Button icon="retry" className="pointer-coarse:min-h-11" size="sm" onClick={retry}>{t("tasks-core.retry")}</Button>
-    );
+    return <UsageRetry onRetry={retry} />;
   }
 
   return <RateForm table={table} models={models} onSave={save} />;

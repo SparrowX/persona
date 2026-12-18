@@ -48,22 +48,21 @@ func (h *Hub) todoViewFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	managers := h.listManagers(ctx)
-	var features []string
-	for _, feature := range []string{featureTodoView, featureTodoPlaces, assistantwire.CapabilityTodoUsage} {
-		if h.managersHave(managers, feature) {
-			features = append(features, feature)
-		}
+	features := []string{}
+	if h.managersHave(managers, featureTodoView) {
+		features = append(features, featureTodoView)
+	}
+	if h.managersHave(managers, featureTodoPlaces) {
+		features = append(features, featureTodoPlaces)
+	}
+	if h.managersHave(managers, assistantwire.CapabilityTodoUsage) {
+		features = append(features, assistantwire.CapabilityTodoUsage)
 	}
 	return features
 }
 
 func (h *Hub) managersHave(managers []string, capability string) bool {
-	for _, id := range managers {
-		if h.archiveManagerHas(id, capability) != http.StatusOK {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(managers, func(id string) bool { return h.archiveManagerHas(id, capability) != http.StatusOK })
 }
 
 func (h *Hub) allManagersFeature(capability string) []string {

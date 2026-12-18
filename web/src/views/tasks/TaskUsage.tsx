@@ -5,8 +5,9 @@ import type { TodoUsageSummary, TodoUsageTotal } from "../../lib/todo-usage-wire
 import { formatTokens } from "../../lib/tokens";
 import { formatCost } from "../../lib/turn-cost";
 import { lazyPage } from "../../lib/lazy-page";
-import { Button, Spinner } from "../../ui/atoms";
+import { Spinner } from "../../ui/atoms";
 import { DisclosureSection } from "../../ui/DisclosureSection";
+import { UsageRetry } from "./UsageRetry";
 
 const UsageRateSettings = lazyPage(
   () => import("../settings/UsageRateSettings").then((m) => m.UsageRateSettings),
@@ -86,7 +87,7 @@ export function TaskUsage({ canWrite, ...target }: UsageTarget & { canWrite: boo
     return failed ? (
       <div className="flex flex-wrap items-center gap-2 text-submeta text-ink-2">
         {t("task-usage.unavailable")}
-        <Button size="sm" className="pointer-coarse:min-h-11" icon="retry" onClick={result.retry}>{t("tasks-core.retry")}</Button>
+        <UsageRetry onRetry={result.retry} />
       </div>
     ) : null;
   }
