@@ -541,7 +541,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			if t.ReuseTodo == "" && saved != nil && len(saved.Stages) > 0 {
 				stage := saved.Stages[0]
 				if stage.PersonalAgent == nil {
-					s.prepareRolePlanStart(ctx, t, stage, stage.Prompt)
+					s.prepareRolePlanStart(ctx, t, stage, rolepipeline.StageMessage(saved, 0, string(s.lang(ctx)), t.Title, t.Prompt))
 				}
 			}
 		}
@@ -1650,25 +1650,31 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		}
 	})
 	defer release()
-	if startsWithPersonalAgent(t) {
+	restoreStage := t.Queue != nil && !t.roleInitial && t.ReuseTodo == "" && t.RolePipeline != nil && t.RolePipeline.Enabled && s.rolePipelineOn(ctx)
+	if startsWithPersonalAgent(t) || restoreStage {
 		p, err := s.loadRolePipeline(ctx, t.TodoID)
-		if err != nil || p == nil || !s.rolePipelineOn(ctx) {
+		todo, ok := s.todoNow(t.TodoID)
+		if err != nil || p == nil || !ok || !s.rolePipelineOn(ctx) {
 			return
 		}
 		if rolepipeline.PersonalStage(p) {
-			if todo, ok := s.todoNow(t.TodoID); ok {
-				s.dispatchRoleStage(ctx, todo, p)
+			s.dispatchRoleStage(ctx, todo, p)
+			return
+		}
+		_, bound := rolepipeline.StageSessionFor(p, p.Current)
+		if p.Delivery != nil || restoreStage && bound || p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework {
+			if restoreStage && s.replaceTaskQueue(ctx, t, nil, queueCAS) && p.State == assistantwire.RolePipelineCancelled {
+				if _, err := s.failTodoIf(ctx, t.TodoID, i18n.T(s.lang(ctx), "assistant-tasks.request_new_plan"), unstartedTodo, t.run); err != nil {
+					s.logf("task %s: settle cancelled role start: %v", t.TodoID, err)
+				}
 			}
 			return
 		}
-		if p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework {
-			return
+		if restoreStage && !startsWithPersonalAgent(t) {
+			t.roleInitial, t.rolePrompt = true, rolepipeline.StageMessage(p, p.Current, string(s.lang(ctx)), t.Title, t.Prompt)
+		} else {
+			s.prepareRolePlanStart(ctx, &t, p.Stages[p.Current], s.roleStageMessage(ctx, todo, p, p.Current))
 		}
-		todo, ok := s.todoNow(t.TodoID)
-		if !ok {
-			return
-		}
-		s.prepareRolePlanStart(ctx, &t, p.Stages[p.Current], s.roleStageMessage(ctx, todo, p, p.Current))
 	}
 	placed, placedWhy, placedPermission := t.Machine, t.Why, t.Permission
 	if t.Role == roleLeader { // legacy one-shot tool discovery may wait for this link (task_leader.go)

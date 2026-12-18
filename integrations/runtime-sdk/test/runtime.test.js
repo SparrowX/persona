@@ -615,6 +615,38 @@ test('a capped watch catch-up says there is more after its last batch', async (t
   assert.ok(batches.slice(0, -1).every((b) => b.more_after === undefined), 'only the capped batch needs client recovery')
 })
 
+test('watch catch-up separates internal batch continuation from client more_after and forwards commit watermark', async (t) => {
+  const n = await startFakeNode(t)
+  const rt = createRuntime(minimal({
+    items: async (params) => {
+      if (params.after_seq === 1) {
+        return {
+          items: [{ id: 'i2#0', seq: 2, role: 'assistant', kind: 'text', text: 'two' }],
+          history: 'h', from_seq: 1, to_seq: 2, more_after: true, committed_to_seq: 2,
+        }
+      }
+      return {
+        items: [{ id: 'i3#0', seq: 3, role: 'assistant', kind: 'text', text: 'three' }],
+        history: 'h', from_seq: 2, to_seq: 3, more_after: false, committed_to_seq: 3,
+      }
+    },
+  }), { runtime: 'toy', socketPath: n.path, retryMs: 20, refreshMs: 0 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  await n.peer.call('session.watch', { session_id: 's1', since_seq: 1 })
+  await until('two catch-up batches', () => n.all('session.items').length === 2)
+  const [first, second] = n.all('session.items')
+  // Internal continuation is truthfully reported on every page that has a next page.
+  assert.equal(first.batch_more, true, 'the hub cache must know another catch-up page follows')
+  assert.equal(first.more_after, undefined, 'intermediate pages must not ask clients to page again')
+  assert.equal(first.committed_to_seq, 2, 'the commit watermark must reach the hub')
+  // The terminal page proves the end: no continuation hint and no client recovery flag.
+  assert.equal(second.batch_more, undefined)
+  assert.equal(second.more_after, undefined)
+  assert.equal(second.committed_to_seq, 3)
+})
+
 test('content committed while a watch catches up is held, then sent once without repeats', async (t) => {
   const n = await startFakeNode(t)
   let release
@@ -2507,4 +2539,34 @@ test('hostPids, caps.verify_session, and caps.resolve_call flow across hello, up
   n.peer.close(new Error('drop for reconnect'))
   await until('reconnected with updated host_pids in hello', () => n.hellos > prevHellos)
   assert.deepEqual(n.hello.host_pids, [4300])
+})
+
+test('enforceReadonly advertises caps.enforce_readonly and captures readonlySandbox from hello', async (t) => {
+  const sb = ['/usr/bin/sandbox-exec', '-p', '(version 1)']
+  const n = await startFakeNode(t, {
+    features: ['prefer_running', 'enforce_readonly'],
+    readonlySandbox: sb,
+  })
+  const starts = []
+  const rt = createRuntime(minimal({
+    start: async (p) => { starts.push(p); return { session: { session_id: 's-ro', status: 'idle' } } },
+  }), {
+    runtime: 'agy',
+    socketPath: n.path,
+    enforceReadonly: true,
+    retryMs: 20,
+    refreshMs: 0,
+  })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  await until('runtime ready', () => rt.ready)
+
+  assert.equal(n.hello.caps.enforce_readonly, true)
+  assert.deepEqual(rt.readonlySandbox, sb)
+  assert.equal(rt.nodeHas('enforce_readonly'), true)
+
+  const res = await n.peer.call('session.start', { cwd: '/tmp', enforce_readonly: true })
+  assert.equal(res.session.session_id, 's-ro')
+  assert.equal(starts[0].enforce_readonly, true)
 })
