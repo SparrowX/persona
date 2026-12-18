@@ -949,8 +949,10 @@ test('workerSessionBusy populates workerBgCache when diskProjection is null and 
   mkdirSync(agyDir, { recursive: true })
   writeFileSync(record, '')
 
-  let fakeNow = Date.now()
-  t.mock.method(Date, 'now', () => fakeNow)
+  // The shared wait helper also uses Date.now for its deadlines.
+  const now = Date.now
+  let offset = 0
+  t.mock.method(Date, 'now', () => now() + offset)
 
   const node = await startFakeNode(t)
   const runtime = createAgyRuntime({
@@ -961,6 +963,7 @@ test('workerSessionBusy populates workerBgCache when diskProjection is null and 
     home,
     socketPath: node.path,
     refreshMs: 0,
+    exportPollMs: 60_000, // An export poll can independently read the transcript and warm the cache.
     coldStartGateMs: 0,
     sharedAcpIdleMs: 600_000,
     log: () => {},
@@ -974,8 +977,8 @@ test('workerSessionBusy populates workerBgCache when diskProjection is null and 
   const rawId = toAgyId(sid)
   const brainDir = join(agyDir, 'brain', rawId)
   const file = createHugeTranscript(agyDir, rawId, 4198, 'w')
-  const timerStartIso = new Date(fakeNow).toISOString()
-  // Append a one-shot 10s schedule timer (deadline + 60s grace = fakeNow + 70_000).
+  const timerStartIso = new Date(Date.now()).toISOString()
+  // Append a one-shot 10s schedule timer (deadline + 60s grace = start + 70_000).
   appendFileSync(file,
     line(makeStep(4198, '', {
       type: 'PLANNER_RESPONSE',
@@ -990,7 +993,7 @@ test('workerSessionBusy populates workerBgCache when diskProjection is null and 
       content: `Created At: ${timerStartIso}\nTool is running as a background task with task id: ${rawId}/task-1\nTask Description: Timer: 10s`,
     }),
   )
-  const past = new Date(fakeNow - 10_000)
+  const past = new Date(Date.now() - 10_000)
   utimesSync(file, past, past)
   assert.ok(statSync(file).size > HUGE_TRANSCRIPT_READ_BYTES)
   writeSummaryDB(agyDir, [{ rawId, stepCount: 4200, title: 'Null Proj Timer', cwd: home, modified: timerStartIso }])
@@ -998,6 +1001,11 @@ test('workerSessionBusy populates workerBgCache when diskProjection is null and 
   // Complete a quick turn without exporting to disk so unexportedTurns is active -> diskProjection(rawId, pid) === null!
   await node.peer.call('session.send', { session_id: sid, text: 'quick unexported turn' })
   await until('quick turn settled', () => runtime.idle(), 10_000)
+
+  // Let the session list publish the turn before measuring worker-only reads.
+  await until('turn listed with background timer', () =>
+    node.last('runtime.sessions')?.sessions.some((row) =>
+      row.session_id === sid && row.last_text === 'ok' && row.background?.length === 1), 10_000)
 
   // Evict transcriptCache so workerSessionBusy sees an uncached >16 MiB file with diskProjection === null.
   releaseColdTranscriptCaches(brainDir, 0)
@@ -1022,7 +1030,7 @@ test('workerSessionBusy populates workerBgCache when diskProjection is null and 
 
   // Advance clock past timer deadline + grace (70s) without sleeping; workerBgCache must recompute
   // from compact bgSteps with 0 disk reads and retire the stale worker cleanly.
-  fakeNow += 80_000
+  offset += 80_000
   meter.reset()
   await until('worker retired after timer expiry without disk re-reads', async () => {
     await node.peer.call('runtime.binary_update', { path: process.execPath })
@@ -1262,4 +1270,114 @@ test('slimBgSystem preserves boundary-straddling endNotice and late <SYSTEM_MESS
   assert.equal(hasCachedTranscript(file), false, 'Parts 1-3 must stay purely on listedIncStates without full reload')
   assert.equal(rows.find((r) => r.session_id === `agy-${rawId}`)?.agy_pane_background, undefined,
     'late <SYSTEM_MESSAGE> server restart notice must stop all remaining tasks')
+})
+
+test('foldBgSteps normalizes default_api: tool names, preserves CORTEX_STEP_TYPE_SYSTEM_MESSAGE, and ignores failed PLANNER_RESPONSE', { timeout: 30_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-bg-fold-cortex-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const agyDir = join(home, 'agy')
+  const rawId = '50505050-5050-4050-8050-000000000002'
+
+  const brainDir = join(agyDir, 'brain', rawId)
+  const logs = join(brainDir, '.system_generated', 'logs')
+  mkdirSync(logs, { recursive: true })
+  const file = join(logs, 'transcript_full.jsonl')
+  const t0 = new Date().toISOString()
+  writeBulkLines(file, 4, (i) =>
+    i % 2 === 0
+      ? line(makeStep(i, `<USER_REQUEST>\nStart ${i}\n</USER_REQUEST>`, { type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: t0 }))
+      : line(makeStep(i, `Reply ${i}`, { created_at: t0 })),
+  )
+  const past = new Date(Date.now() - 10_000)
+  utimesSync(file, past, past)
+  writeSummaryDB(agyDir, [{ rawId, stepCount: 4, title: 'Fold Cortex', cwd: home, modified: t0 }])
+
+  const meter = installIoMeter(t, agyDir)
+  const node = await startFakeNode(t)
+  const runtime = createAgyRuntime({
+    agyBin: join(home, 'missing-agy'),
+    agyDir,
+    home,
+    socketPath: node.path,
+    refreshMs: 0,
+    log: () => {},
+  })
+  t.after(() => runtime.stop())
+  runtime.start()
+  await node.ready
+
+  await until('initial listedIncState seeded', () =>
+    node.last('runtime.sessions')?.sessions?.some((r) => r.session_id === `agy-${rawId}`) &&
+    runtime._debugStats().listedIncCount === 1,
+  10_000)
+  releaseColdTranscriptCaches(brainDir, 0)
+  assert.equal(hasCachedTranscript(file), false)
+
+  let renameSeq = 0
+  const triggerList = async (check) => {
+    const before = node.all('runtime.sessions').length
+    await node.peer.call('session.rename', { session_id: `agy-${rawId}`, title: `Fold Cortex #${++renameSeq}` })
+    return until('sessions refreshed', () => {
+      const msgs = node.all('runtime.sessions')
+      if (msgs.length <= before) return null
+      const rows = msgs.at(-1).sessions
+      return check(rows) ? rows : null
+    }, 10_000)
+  }
+
+  meter.reset()
+  const t1 = new Date(Date.now() + 100).toISOString()
+  const t2 = new Date(Date.now() + 200).toISOString()
+  appendFileSync(file,
+    line(makeStep(4, '', {
+      type: 'PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', created_at: t1,
+      tool_calls: [
+        { name: 'default_api:run_command', args: { CommandLine: 'echo folded' } },
+        { name: 'default_api:schedule', args: { DurationSeconds: 3600, TimerCondition: 'any' } },
+        { name: 'default_api:run_workflow', args: {} },
+      ],
+    })) +
+    line({ step_index: 5, type: 'GENERIC', status: 'CORTEX_STEP_STATUS_RUNNING', created_at: t1, content: `Created At: ${t1}\nTool is running as a background task with task id: ${rawId}/task-1` }) +
+    line({ step_index: 6, type: 'GENERIC', status: 'CORTEX_STEP_STATUS_RUNNING', created_at: t1, content: `Created At: ${t1}\nTool is running as a background task with task id: ${rawId}/task-2\nTask Description: Timer: 1h` }) +
+    line({ step_index: 7, type: 'GENERIC', status: 'CORTEX_STEP_STATUS_RUNNING', created_at: t1, content: `Created At: ${t1}\nTool is running as a background task with task id: ${rawId}/task-3` }) +
+    // Failed planners with manage_task(kill) must be ignored by foldBgSteps instead of stripped of status/error and emitted live.
+    line(makeStep(8, '', {
+      type: 'PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_ERROR', created_at: t2,
+      tool_calls: [{ name: 'default_api:manage_task', args: { Action: 'kill', TaskId: 'task-1' } }],
+    })) +
+    line(makeStep(9, '', {
+      type: 'PLANNER_RESPONSE', status: 'DONE', error: 'quota exceeded', created_at: t2,
+      tool_calls: [{ name: 'default_api:manage_task', args: { Action: 'kill', TaskId: 'task-1' } }],
+    })) +
+    // Prefixed manage_task(status) completes task-3 through the folded path.
+    line(makeStep(10, '', {
+      type: 'PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', created_at: t2,
+      tool_calls: [{ name: 'default_api:manage_task', args: { Action: 'status', TaskId: 'task-3' } }],
+    })) +
+    line({ step_index: 11, type: 'GENERIC', status: 'CORTEX_STEP_STATUS_DONE', created_at: t2, content: `Created At: ${t2}\nCompleted At: ${t2}\nTask: ${rawId}/task-3\nStatus: CORTEX_STEP_STATUS_DONE\n` }),
+  )
+  writeSummaryDB(agyDir, [{ rawId, stepCount: 12, title: 'Fold Cortex', cwd: home, modified: t2 }])
+
+  let rows = await triggerList((rs) => rs.find((r) => r.session_id === `agy-${rawId}`)?.title === `Fold Cortex #${renameSeq}`)
+  let row = rows.find((r) => r.session_id === `agy-${rawId}`)
+  let bg = row?.agy_pane_background ?? []
+  assert.equal(meter.stats.readFiles, 0, 'must stay on incremental foldBgSteps path')
+  assert.equal(bg.length, 2, `want task-1 and task-2 running (task-3 completed, failed kills ignored), got ${JSON.stringify(bg)}`)
+  assert.equal(bg.find((b) => b.id === `${rawId}/task-1`)?.command, 'echo folded', 'default_api:run_command must retain command through foldBgSteps')
+  assert.equal(bg.find((b) => b.id === `${rawId}/task-2`)?.kind, 'monitor', 'default_api:schedule must keep kind=monitor through foldBgSteps')
+  assert.equal(row?.background_ended?.find((b) => b.id === `${rawId}/task-3`)?.kind, 'workflow', 'default_api:run_workflow must keep kind=workflow through foldBgSteps')
+
+  // CORTEX_STEP_TYPE_SYSTEM_MESSAGE must reconcile task-1 completion and server restart through foldBgSteps.
+  const t3 = new Date(Date.now() + 300).toISOString()
+  appendFileSync(file,
+    line({ step_index: 12, type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', created_at: t3, content: `<SYSTEM_MESSAGE>\n[Message] timestamp=${t3} sender=${rawId}/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task id "${rawId}/task-1" finished with result: ok\n</SYSTEM_MESSAGE>` }) +
+    line({ step_index: 13, type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', created_at: t3, content: `<SYSTEM_MESSAGE>\n[Message] timestamp=${t3} sender=system priority=MESSAGE_PRIORITY_HIGH content=All your background tasks have been stopped due to server restart.\n</SYSTEM_MESSAGE>` }),
+  )
+  writeSummaryDB(agyDir, [{ rawId, stepCount: 14, title: 'Fold Cortex', cwd: home, modified: t3 }])
+
+  rows = await triggerList((rs) => rs.find((r) => r.session_id === `agy-${rawId}`)?.title === `Fold Cortex #${renameSeq}`)
+  row = rows.find((r) => r.session_id === `agy-${rawId}`)
+  assert.equal(meter.stats.readFiles, 0)
+  assert.equal(hasCachedTranscript(file), false)
+  assert.equal(row?.agy_pane_background, undefined, 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE notices must finish remaining tasks through foldBgSteps')
 })

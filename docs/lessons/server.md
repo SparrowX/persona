@@ -1,5 +1,42 @@
 # Lessons: hub / node and networking
 
+## Only an atomic complete session snapshot may prune state marks (#34506)
+
+A session list published right after a node reconnect, during warm/reload grace, while a ready runtime has not yet pushed
+its first list, or while a Codex home is unreadable is a partial view, not proof that unlisted sessions disappeared.
+Coupling "publish marks for listed rows" with "prune every unlisted mark" in `fleetstate.Book.Fill` turned transient
+reconnect partial lists into repeated bulk mark deletions and recreations.
+
+- Read the session list and its completeness verdict under the same machine lock (`Devices.SessionsSnapshot`): checking
+  completeness in a second call after reading the list opens a TOCTOU window where a newer complete list lets an older
+  partial snapshot prune live marks.
+- Store a session list's own completeness separately from `initialListDone` and combine them on read: if a complete
+  `sessions.changed` arrives before the initial `sessions.list` reply and fences that reply by revision, coupling the
+  two on write leaves the machine stuck incomplete until another change arrives.
+- On the node, capture unlisted ready runtimes and the registry's initial-list generation under the same lock as
+  `appendSessions`, then recheck both after assembly so a runtime that either was unlisted during the copy or connected
+  and delivered its first list afterward cannot mark a partial snapshot complete; keep incomplete lists off the
+  `sessions.patch` base, and log state transitions so chronically unavailable sources remain visible.
+
+## Compare an applied Inbox delta with a fresh read (#34634)
+
+A tiny reply can still involve sorting the entire list, hashing each row and encoding the result twice at the Hub. Measure the first page, catch-up, idle refresh and edits separately. Check both bytes and CPU. Test a task change without an Inbox write, an item aging out without a write, and an edit between the first page and catch-up. Compare the resulting rows with a fresh list, including removals and manager identity. A fast empty reply can otherwise hide a missed update.
+
+## Exercise upgrades with rows older than their checks (#33772)
+
+A PostgreSQL check added with `NOT VALID` can reject an update to an unrelated column on an older row.
+Exercise the full migration chain with a mixture of current and historical values, then verify the stored rows,
+new writes and cursor positions. An ordinary later migration cannot run past a failed earlier step.
+Keep the recovery inside the original transaction and confirm that a second, independent failure rolls it back.
+Check the cursor again after subsequent migrations and one incremental write. A newer backfill can reset a stored
+hash when its last row is outside the roles eligible for indexing.
+
+## Include an offline conversation in the next rebuild (#34490)
+
+Exercise the first staged swap after a migration. Copying a valid historical row into a new table is a new write
+and can fail a newer constraint. Compare uncovered live rows and cursors directly, including any historical rows
+hidden by the search API. A covered empty conversation still needs to replace its previous index.
+
 ## An empty first handshake still decides source delivery (2026-12-16, #33387)
 
 Waiting for a non-empty feature list lets the manager announce session list patches after a probe. Applying that
@@ -245,6 +282,16 @@ under the same lock used to read the replay tail (`docs/operations/node-update.m
 A resident assistant can report its first failure between disconnect and adoption. Publish the recovery table
 before handing off the processes, even when the table is empty. Allocating it on the first failure can leave
 the next connection holding an empty copy and lose the only recovery record (#33387).
+
+The same handover window needs the owner rechecked under the keeper lock. A result handler can read the old
+owner, then block on `keeper.mu` while adoption binds the new owner and snapshots `pending == nil`; releasing
+and writing the failure afterwards parks it in a table no adoption will resume. Re-read the owner after taking
+the lock and forward to the new owner, unlocking before the cross-node call so the `n.mu -> keeper.mu ->
+registry.mu` order never inverts. When a kept process is discarded — `forget` before adoption or the
+`installAdoptedLocked` false branch — delete only the recovery row whose `proc` (or exact chain pointer) is
+that process. Leaving the row makes the next generation falsely report the session `recovering` and reject
+model restore/rewind until a later send cancels it; matching by identity, not session id, preserves a newer
+process's replacement chain (#33387 W5-5b).
 
 ## `IN (SELECT … LIMIT n)` over a range is quadratic once the statistics miss the rows (2026-12-01, #19453)
 
@@ -1175,6 +1222,8 @@ A missing client header does not identify a platform: infer only bounded UA/head
 markers plus enrollment evidence, keep the inference basis, and separate diagnostic
 clients sharing a phone credential. Native-default App labels are not proof that a
 widget extension did not use the same UA. Never log raw UAs to solve attribution.
+Keep the traffic report's platform filter in sync with the Hub's `trafficPlatform`. Omitting `harmony` folded
+HarmonyOS requests into the unknown count both across clients and for a single device (#34043).
 
 Foreground suppression must cover the push-to-start branch as well as updates,
 without consuming the start episode before the phone goes to the background.
@@ -3704,6 +3753,10 @@ documenting an order.
 
 ## Compile production and test callers after shared helper changes
 
+After a package move, run `go vet ./...` from the server too (#34363). Assigning a package variable to a new one
+copies a mutex. Keep that lock with its users and remove unused exports. A type alias still names the original
+package's struct, so give its fields names in test literals.
+
 A helper refactor can leave a missing tuple return, a test caller without a new context argument, or a runtime reader naming the old helper. Compile both production and test packages after merging; retain the existing read-only database helper and exercise its failure paths rather than adding a parallel implementation.
 
 ## A custom `DialTLSContext` owns its handshake deadline (2026-11-19, #11028)
@@ -3999,3 +4052,11 @@ computer.
 Looking up a device token used to schedule a `last_seen` write. A handler-level rejection could therefore change a
 row even on a GET. Keep lookup read-only and touch the credential only after admission. For sockets, exercise a
 valid resume cursor with an event waiting: an empty log cannot tell a rejected handshake from an accidental replay.
+
+## Keep the initial Inbox subset and catch-up distinct (#34622)
+
+A cursor for a partial response must hash only the rows the client received. A cursor for the entire underlying collection
+silently loses every omitted row on an unchanged follow-up. Reconstruct the full list in a test with an edit and an arrival
+between the two requests. Keep the preview in its own localization slot so it cannot evict all the reusable forms for the
+larger response. While reconciling terminal events, use lookup buckets only to narrow candidates. Recheck current rows
+under the same lock and include changes made earlier in that batch.

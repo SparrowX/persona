@@ -35,8 +35,47 @@ struct ConversationEntryPlacementTests {
             #expect(!SidebarConversationPlacement.directionBadge.shows(in: sidebar))
             #expect((reader.projection(in: MessageFooterPlacement.region.id) != nil) == (scope != .mac))
             #expect((reader.projection(in: ComposerActionPlacement.region.id) != nil) == (scope != .mac))
+            #expect((reader.projection(in: AgyAccountsPlacement.region.id) != nil) == (scope != .mac))
             #expect((reader.projection(in: PhoneTabPlacement.region.id) != nil) == (scope == .iPhone))
         }
+    }
+
+    @Test func agyManageShortcutDefaultsHiddenOnlyThroughTheDeviceProjection() async throws {
+        struct Snapshot: Encodable {
+            let layout: UIPlacementLayout
+            let recommendation: UIPlacementRecommendation
+        }
+        let placement = AgyAccountsPlacement.manageAccounts
+        let region = AgyAccountsPlacement.region.id
+        let owner = UIPlacementOwnerRef(kind: .hubPublic, hubScope: "example", managerId: .init("layout"))
+        let hello = UIPlacementHello(features: [UIPlacementHello.feature], owner: owner)
+        let hidden = UIPlacementBucket(scope: .init("global"), regionId: region, entries: [
+            .init(id: placement.id, binding: .init(hosts: ["ios"]), visibility: .hidden),
+        ])
+        let reader = HubLink.placementReader(for: .iPhone)
+        func shown() -> Bool {
+            placement.shows(in: reader.currentProjection(in: region))
+        }
+
+        #expect(shown())
+        let accepted = try JSONEncoder().encode(Snapshot(
+            layout: .init(owner: owner, revision: .init("1"), baseline: [hidden], overrides: []),
+            recommendation: .init(digest: "test", baseline: [hidden])
+        ))
+        await reader.hello(hello) { accepted }?.value
+        #expect(!shown())
+
+        let legacy = try JSONEncoder().encode(Snapshot(
+            layout: .init(owner: owner, revision: .init("2"), baseline: [], overrides: []),
+            recommendation: .init(digest: "test", baseline: [])
+        ))
+        await reader.hello(hello) { legacy }?.value
+        #expect(shown())
+        reader.hello(.init(features: [], owner: nil)) {
+            Issue.record("Legacy hubs do not read placements")
+            return Data()
+        }
+        #expect(shown())
     }
 
     @Test func directionBadgeFollowsOnlyTheSelectedDeviceAndClearsOnLegacyHello() async throws {
@@ -253,5 +292,75 @@ struct ConversationEntryPlacementTests {
         let hidden = projection(Action.region, hidden: [Action.rewindConversation.id, Action.rewindCode.id])
         let actions = MessageActionBar.actions(for: bar, menu: menu, placement: hidden)
         #expect(actions.map(\.placement) == [.copy, .selectText, .quote, .shareImage, .edit])
+    }
+
+    @Test func hidingAllOptionalShellPlacementsKeepsSendStopDecisionsAndRecoveryReachable() {
+        let allHeaderHidden = projection(ConversationHeaderPlacement.region, hidden: ConversationHeaderPlacement.allCases.map(\.id))
+        let allMessagesHidden = projection(MessageFooterPlacement.region, hidden: MessageFooterPlacement.allCases.map(\.id))
+        let allComposerHidden = projection(ComposerActionPlacement.region, hidden: ComposerActionPlacement.allCases.map(\.id))
+        let allSidebarHidden = projection(
+            UIPlacementRegion(id: SidebarConversationPlacement.region.id, entries: Set(SidebarConversationPlacement.allCases.map(\.id))),
+            hidden: SidebarConversationPlacement.allCases.map(\.id)
+        )
+        let allTabsHidden = projection(PhoneTabPlacement.region, hidden: [PhoneTabPlacement.messages])
+
+        let placements = AppleShellPlacements(
+            scope: .iPhone,
+            header: allHeaderHidden,
+            messages: allMessagesHidden,
+            composer: allComposerHidden,
+            sidebar: allSidebarHidden,
+            phoneTabs: allTabsHidden
+        )
+
+        // Every optional placement is hidden.
+        #expect(!placements.showsNewChatShortcut)
+        #expect(!placements.showsKnowledgeInMenu)
+        #expect(!placements.showsShareInMenu)
+        #expect(!placements.showsOverviewInTitle)
+        #expect(!placements.showsDirectionBadge)
+        #expect(!placements.showsComposerAction(.voiceCall))
+        #expect(!placements.showsComposerAction(.camera))
+        #expect(!placements.showsComposerAction(.attachLocal))
+        #expect(placements.composerVisibility(.model) == .hidden)
+        #expect(placements.composerVisibility(.dictation) == .hidden)
+        #expect(placements.composerVisibility(.expand) == .hidden)
+
+        // Message actions vanish when all message placements are hidden, while failed-message recovery stays intact.
+        let menu = MessageMenu()
+        let failed = PendingMessage(id: UUID(), text: "Retry me", images: [], state: .failed)
+        let deleteRecovery = MessageBarDelete.of(failed) {}
+        #expect(deleteRecovery != nil)
+        let bar = MessageBarInfo(id: failed.id.uuidString, text: failed.text, isUser: true, pending: true, delete: deleteRecovery)
+        #expect(MessageActionBar.actions(for: bar, menu: menu, placement: allMessagesHidden).isEmpty)
+        #expect(!MessageActionBar.selects(id: bar.id, menu: menu, pending: true, placement: allMessagesHidden))
+
+        // Composer presentation and essential Send / Stop / Decision Host / Recovery invariants never read optional placements.
+        #expect(ComposerPresentation(onPhone: true, dictating: false, focused: true, hasDraft: true, hasAttachments: false) == .card)
+        let assistantEssential = ConversationEssentialControls(
+            canSend: false,
+            isRunning: true,
+            canInterrupt: true,
+            hasPendingDecisions: true,
+            viewingHistory: false,
+            isAssistant: true,
+            needsRecovery: true
+        )
+        #expect(assistantEssential.showsStop)
+        #expect(assistantEssential.decisionHost == .assistant)
+        #expect(assistantEssential.showsRecovery)
+
+        let agentEssential = ConversationEssentialControls(
+            canSend: true,
+            isRunning: true,
+            canInterrupt: true,
+            hasPendingDecisions: true,
+            viewingHistory: false,
+            isAssistant: false,
+            needsRecovery: true
+        )
+        #expect(agentEssential.canSend)
+        #expect(agentEssential.decisionHost == .agent)
+        #expect(agentEssential.showsRecovery)
     }
 }

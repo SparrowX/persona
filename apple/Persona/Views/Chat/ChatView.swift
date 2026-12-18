@@ -3983,7 +3983,13 @@ struct ChatView: View {
     }
 
     /// The assistant's pager holds the conversation's own cards (#12831): the stack under the entries is only an Agent's.
-    private var cardsDocked: Bool { style == .assistant && viewing == nil }
+    private var cardsDocked: Bool {
+        ConversationEssentialControls.decisionHost(
+            hasPendingDecisions: true,
+            viewingHistory: viewing != nil,
+            isAssistant: style == .assistant
+        ) == .assistant
+    }
 
     /// The agent's pending cards, and in DEBUG the sample ones the screenshot switches add (`-showSampleQuestion YES`…).
     private var pendingCards: [PendingCards.Card] {
@@ -5737,7 +5743,10 @@ struct ChatView: View {
     }
 
     #if os(iOS)
-    private var conversationPlacements: UIPlacementProjection? { model.link(key.group)?.uiPlacementProjection }
+    private var headerShellPlacements: AppleShellPlacements {
+        model.link(key.group)?.headerShellPlacements ?? AppleShellPlacements(scope: HubLink.placementScope)
+    }
+    private var conversationPlacements: UIPlacementProjection? { headerShellPlacements.header }
     private var workspaceLayout: SecondaryLayout<FileWorkspacePlacement> { SecondaryLayout(model.link(key.group)) }
 
     @ViewBuilder private func workspaceShortcuts() -> some View {
@@ -5765,7 +5774,7 @@ struct ChatView: View {
     }
 
     private func headerVisibility(_ action: ConversationHeaderPlacement) -> UIPlacementVisibility? {
-        conversationPlacements?.visibility(of: action.id)
+        headerShellPlacements.headerVisibility(action)
     }
 
     /// The title keeps its native position and Share lives in the More menu. One additional pin fits beside them.
@@ -7049,7 +7058,7 @@ struct ChatView: View {
             guard let menu else { return }
             var draft = Self.forwardDraft(bar, key: key, model: model, menu: menu)
             draft.selects = true
-            let placement = model.link(key.group)?.uiPlacementProjection(in: MessageFooterPlacement.region.id)
+            let placement = model.link(key.group)?.messageShellPlacements.messages
             if placement?.deviceVisibility(of: MessageFooterPlacement.shareImage.id) != nil { draft.share = nil }
             menu.forwarding = draft
         }
@@ -7733,7 +7742,7 @@ struct Composer: View, Equatable {
     /// the list does, never while typing.
     #if os(iOS)
     private var composerPlacement: UIPlacementProjection? {
-        model.link(key.group)?.uiPlacementProjection(in: ComposerActionPlacement.region.id)
+        model.link(key.group)?.composerShellPlacements.composer
     }
     #endif
     private var savedPrompts: SavedPromptStore { .shared }
@@ -8531,6 +8540,7 @@ struct Composer: View, Equatable {
                 // The shell's composer (docs/apple/ios.md「New shell」), whatever the style: the assistant's and an agent's (#1091).
                 ShellComposerBar(placeholder: showQueueHint ? String(localized: "Add a note (queued)")
                                      : (suggestion ?? (shellChat ? String(localized: "Ask \(model.assistantShownName)") : placeholder ?? String(localized: "Message Claude"))),
+                                 showsFieldHoldPrompt: !showQueueHint && suggestion == nil && (shellChat || placeholder == nil),
                                  text: textBinding, selection: $selection,
                                  focused: {
                                      #if os(iOS)
@@ -9209,7 +9219,7 @@ struct LoopDraftNote: View {
     }
 }
 
-/// A row of the list typing "/" opens over the composer, as the web's (`AGENT_COMMANDS` in web/src/views/chat/Composer.tsx):
+/// A row of the list typing "/" opens over the composer, as the web's (`AGENT_COMMANDS` in web/src/views/shell/chat/Composer.tsx):
 /// the word, what it does and, for a quick message, the words it puts in the box. The BeautifulUI prompt bar has its own.
 struct SlashMenuRow: Identifiable, Equatable {
     var word: String

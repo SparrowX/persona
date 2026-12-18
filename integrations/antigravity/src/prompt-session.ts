@@ -182,7 +182,7 @@ export class PromptSession {
 import { setTimeout as delay } from "node:timers/promises";
 import { contextWrapped, findContextBlocks, findLeadingContextBlocks, hasContextKind } from "../../runtime-sdk/lib/compat.js";
 import { inspectImage } from "./media-guard.js";
-import { cleanUserText, isCompactCommand } from "./map.js";
+import { cleanUserText, completedReply, isCompactCommand } from "./map.js";
 import { explicitInput, lastRelevantStep } from "./turn-lifecycle.js";
 import type { TurnStep } from "./turn-lifecycle.js";
 
@@ -306,6 +306,33 @@ export function comparablePromptText(text: unknown) {
   return comparableInput(stripCompactionRecovery(cleanUserText(text)));
 }
 
+// Keep only the evidence needed after the prompt returns. A pending export must
+// not retain the live turn, its tools or the previous transcript.
+export function capturePendingInput(turn: RetryTurn & { exportBaseInputs: number; exportBranch: string }, prior: {
+  expiresAt: number;
+  replyText: string;
+}) {
+  if (!turn.priorPending.length || turn.inputCount <= turn.exportBaseInputs + 1) return;
+  const text = comparablePromptText(turn.userText);
+  const startedAt = Date.parse(turn.startedIso);
+  const inputs = turn.priorPending.filter(explicitInput);
+  const priorReplies = new Set(turn.priorPending.filter(completedReply).map(step => step.content.trim()));
+  priorReplies.add(prior.replyText.trim());
+  return {
+    expectedOrdinal: turn.inputCount,
+    branch: turn.exportBranch,
+    exportBaseInputs: turn.exportBaseInputs,
+    exportedBaseMax: turn.exportedBaseMax,
+    repeated: inputs.some(step => comparablePromptText(step.content) === text),
+    priorLastInputMs: Date.parse(inputs.at(-1)?.created_at ?? ""),
+    priorExpiresAt: prior.expiresAt,
+    priorReplies,
+    matches(step: TurnStep, ms: number) {
+      return (Number.isFinite(ms) ? atOrAfter(ms, startedAt) : !!text) && comparablePromptText(step.content) === text;
+    },
+  };
+}
+
 function emptyPrompt(turn: RetryTurn, result: PromptResult | undefined, steps: readonly TurnStep[]) {
   return !isCompactCommand(turn.userText) && result?.stopReason === "end_turn" &&
     turn.liveSteps[0]?.type === "USER_INPUT" && !promptWork(turn, steps) && !steps.some(step =>
@@ -314,9 +341,10 @@ function emptyPrompt(turn: RetryTurn, result: PromptResult | undefined, steps: r
 }
 
 export function createPromptRetries(options: {
-  exported: (id: string) => readonly TurnStep[];
+  exported: (id: string, turn: RetryTurn) => readonly TurnStep[];
   signInRequired: RegExp;
   delayMs: number;
+  onRetries?: (id: string, markers: readonly RetryMarker[]) => void;
 }) {
   const promptRetries = new Map<string, RetryMarker[]>();
 
@@ -360,7 +388,7 @@ export function createPromptRetries(options: {
 
   function promptSteps(id: string, turn: RetryTurn) {
     let inputs = 0;
-    return options.exported(id).filter(step => {
+    return options.exported(id, turn).filter(step => {
       if (explicitInput(step)) inputs++;
       return step.step_index! > turn.exportedBaseMax &&
         (turn.priorPending.length ? inputs === turn.inputCount : inputs <= turn.inputCount);
@@ -399,7 +427,9 @@ export function createPromptRetries(options: {
     if (authRetry ? promptWork(turn, settled) : !emptyPrompt(turn, result, settled)) return;
     const marker = { base: turn.exportedBaseMax, inputCount: turn.inputCount, text: comparablePromptText(turn.userText),
       startedAt: Date.parse(turn.startedIso), retriedAt: Date.now(), endedAt: Infinity };
-    promptRetries.set(id, [...promptRetries.get(id) ?? [], marker]);
+    const markers = [...promptRetries.get(id) ?? [], marker];
+    promptRetries.set(id, markers);
+    options.onRetries?.(id, markers);
     turn.streamingText = turn.pendingThought = "";
     turn.activeThoughtStep = null;
     try {
@@ -409,6 +439,7 @@ export function createPromptRetries(options: {
         : outcome;
     } finally {
       marker.endedAt = Date.now();
+      options.onRetries?.(id, promptRetries.get(id) ?? []);
     }
   }
 

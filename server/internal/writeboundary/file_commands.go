@@ -49,12 +49,6 @@ func fileCommandOptions(command string) (short, valuedShort string, long, valued
 	}
 }
 
-// fileOperandsWithShortArgs additionally accepts valued short options in valuedShort
-// (either attached, e.g. -k2,2n / -t: / -L2, or consuming the next argument).
-func fileOperandsWithShortArgs(args []shellWord, short, valuedShort string, long []string) ([]shellWord, bool) {
-	return fileOperandsWithArgs(args, short, valuedShort, long, nil)
-}
-
 // fileOperandsWithArgs additionally accepts valued long options in valuedLong
 // (either inline, e.g. --key=2,2, or consuming the next argument).
 func fileOperandsWithArgs(args []shellWord, short, valuedShort string, long, valuedLong []string) ([]shellWord, bool) {
@@ -502,7 +496,8 @@ func (c *shellCheck) sed(args []shellWord, state *shellState) {
 			case arg.text == "--":
 				options = false
 				continue
-			case arg.text == "--quiet" || arg.text == "--silent" || arg.text == "--regexp-extended" || arg.text == "--unbuffered":
+			case arg.text == "--quiet" || arg.text == "--silent" || arg.text == "--regexp-extended" || arg.text == "--unbuffered" ||
+				arg.text == "--null-data" || arg.text == "--posix" || arg.text == "--sandbox":
 				continue
 			case arg.text == "-e" || arg.text == "--expression":
 				i++
@@ -529,7 +524,7 @@ func (c *shellCheck) sed(args []shellWord, state *shellState) {
 				flags := arg.text[1:]
 				for j := 0; j < len(flags); j++ {
 					switch flags[j] {
-					case 'n', 'E', 'r', 'u':
+					case 'n', 'E', 'r', 'u', 'z':
 					case 'i':
 						inPlace = true
 						if j+1 < len(flags) {

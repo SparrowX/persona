@@ -174,6 +174,12 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 	if privacySpaceOutbound() {
 		return denyGate("privacy_space_outbound_protected")
 	}
+	if len(prepared) == 1 && prepared[0].OwnerOnly {
+		return denyGate("owner_approval_required")
+	}
+	if reason := denyOutboundSender(ix); reason != "" {
+		return denyGate(reason)
+	}
 	switch strings.ToLower(canonicalInnerTool(ix.ToolName)) {
 	case "":
 		return denyGate("missing_tool_name")
@@ -245,6 +251,9 @@ func EvaluateHubCard(caller TrustDecision, ix proto.Interaction, hasAuthLink boo
 	}
 	if privacySpaceOutbound() {
 		return denyGate("privacy_space_outbound_protected")
+	}
+	if reason := denyOutboundSender(ix); reason != "" {
+		return denyGate(reason)
 	}
 	inner := strings.ToLower(canonicalInnerTool(ix.ToolName))
 	if inner == "" {
@@ -341,6 +350,9 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 		}
 		action := strings.ToLower(strings.TrimSpace(it.Action))
 		if action != "get" && action != "list" {
+			if _, ok := settings.DirectionPromptID(strings.ToLower(key)); ok {
+				return "", "direction_prompt_owner_approval_required"
+			}
 			switch settings.BatchConflictGroup(strings.ToLower(key)) {
 			case settings.DeliveryGateKey:
 				return "", "delivery_gate_owner_approval_required"
@@ -455,6 +467,14 @@ func EvaluateAgentCard(
 	}
 	if privacyConfirmOutbound() {
 		return denyGate("privacy_space_outbound_protected")
+	}
+	if !isPreExecutionPersonaMessageSendPrompt(ix) {
+		if reason := denyOutboundSender(ix); reason != "" {
+			return denyGate(reason)
+		}
+	}
+	if isGatedCommandUserMessageSend(ix) {
+		return denyGate("outbound_user_identity_owner_approval_required")
 	}
 	if ix.Kind == proto.IxPlan {
 		return allowGate(assistantwire.AutonomousActionAgentPlan, "plan:"+ix.SessionID, "autonomous_agent_plan")

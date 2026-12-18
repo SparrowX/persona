@@ -217,10 +217,12 @@ type healthBook struct {
 	rev               uint64                                        // the latest LauncherHealth.rev given
 	Repairs           map[string]*machineRepair                     `json:"-"` // by broken machine
 	online            map[string]bool                               // reachable at the last look
+	reconnectPending  map[string]bool                               // reconnected since last round (< HealthTick restarts)
 	checking          map[string]bool                               // machines being checked now
 	wake              chan struct{}                                 // new recovery deadlines to consider before the next round
-	// The app's starts answered at once (launcher_health_starts.go): those seen starting, by machine and session, and
-	// the failed ones already counted, when (kept with the records: healthStore.Counted).
+
+	startReports map[assistantwire.AgentStartResultID]time.Time // recent negotiated replies, by dispatch
+	// Background starts by machine and session. Only counted failures persist in healthStore.Counted.
 	Starting  map[[2]string]startWatch  `json:"-"`
 	Counted   map[[2]string]time.Time   `json:"-"`
 	Recheck   map[string]*HealthRecheck `json:"-"` // on-demand probes in flight, by healthKey
@@ -983,6 +985,7 @@ func (c *Component) pruneRemovedMachinesLocked(ctx context.Context, inv healthDe
 		delete(b.RecheckAt, key)
 		delete(b.RecheckAt, HealthKey(r.Machine, r.Launcher))
 		delete(b.online, r.Machine)
+		delete(b.reconnectPending, r.Machine)
 		removed++
 	}
 	for machine := range b.Repairs {
@@ -1395,27 +1398,17 @@ func (c *Component) launcherHealthWithSessionLimits(ctx context.Context, machine
 
 // ---- classifying ----
 
-// launcherErrorKind projects a cause onto the existing health record format.
+// launcherErrorKind projects a cause onto the existing health record format. The projection lives in startfailure
+// as KindString so the neutral turnerr leaf shares the exact vocabulary; the ErrKind* constants are its values.
 func launcherErrorKind(f startfailure.Fact) string {
-	switch {
-	case f.Is(startfailure.KindTerminalMissing()):
-		return ErrKindNotInTerminal
-	case f.Is(startfailure.KindAgyStartTimeout()), f.Is(startfailure.KindTimeout()):
-		return ErrKindTimeout
-	case f.Is(startfailure.KindSignedOut()), f.Is(startfailure.KindAuth()):
-		return ErrKindAuth
-	case f.Is(startfailure.KindOnboarding()):
-		return ErrKindOnboarding
-	case f.Is(startfailure.KindUsageLimit()):
-		return ErrKindUsageLimit
-	case f.Is(startfailure.KindUpstreamUnavailable()):
-		return ErrKindUpstream
-	case f.Is(startfailure.KindModelRoute()):
-		return ErrKindModelRoute
-	case f.Is(startfailure.KindCLIOutdated()):
-		return ErrKindCLIOutdated
-	}
-	return ErrKindOther
+	return startfailure.KindString(f)
+}
+
+func isIncompatibleRuntimeError(text string) bool {
+	low := strings.ToLower(text)
+	return strings.Contains(low, "is not compatible with this persona") ||
+		(strings.Contains(low, "no longer serves") && strings.Contains(low, "on its language server")) ||
+		strings.Contains(low, "agy_incompatible")
 }
 
 // ClassifyLauncherError retains the launcher-only vocabulary for checks,

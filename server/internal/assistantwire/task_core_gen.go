@@ -6,6 +6,8 @@ package assistantwire
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // TaskCoreWireUnknownEnum is called with a closed enum's name and the raw value each time one with x-unknown "count"
@@ -124,6 +126,45 @@ type CoreTaskIdle struct {
 	Since time.Time `json:"since,omitzero"`
 }
 
+// CoreTaskPriority: the task's priority level. The todos.priority column stores only the empty string (the normal
+// default), high or low (constraint todos_priority_known); the write parser also accepts the explicit alias normal
+// and folds it to the empty string. The projection maps the empty stored value to the zero value so the field is
+// omitted, and maps a literal historical normal to this member. Values outside the closed set are not forged into a
+// known priority; a decoder keeps the raw string and counts it as unknown.
+// A value this side does not know keeps its raw string and is not Valid.
+type CoreTaskPriority string
+
+const (
+	CoreTaskPriorityHigh   CoreTaskPriority = "high"
+	CoreTaskPriorityNormal CoreTaskPriority = "normal"
+	CoreTaskPriorityLow    CoreTaskPriority = "low"
+)
+
+// CoreTaskPriorities are the values of CoreTaskPriority, in order.
+var CoreTaskPriorities = []CoreTaskPriority{CoreTaskPriorityHigh, CoreTaskPriorityNormal, CoreTaskPriorityLow}
+
+// Valid reports whether v is one of CoreTaskPriorities.
+func (v CoreTaskPriority) Valid() bool {
+	switch v {
+	case CoreTaskPriorityHigh, CoreTaskPriorityNormal, CoreTaskPriorityLow:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *CoreTaskPriority) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = CoreTaskPriority(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("CoreTaskPriority", raw)
+	}
+	return nil
+}
+
 type TaskSummary struct {
 	ID        TaskID        `json:"id"`
 	Manager   TaskManagerID `json:"manager"`
@@ -137,6 +178,29 @@ type TaskSummary struct {
 	Idle *CoreTaskIdle `json:"idle,omitempty"`
 	// The collaboration-role pipeline projection while that Labs switch is on; absent while it is off.
 	RolePipeline *RolePipelineSummary `json:"role_pipeline,omitempty"`
+	// When the task was created. Absent when the stored row does not carry a creation time.
+	CreatedAt time.Time `json:"created_at,omitzero"`
+	// When the task was completed; absent while it is open or its completion time is not stored.
+	DoneAt time.Time `json:"done_at,omitzero"`
+	// When the task was cancelled; absent unless it was cancelled.
+	CancelledAt time.Time `json:"cancelled_at,omitzero"`
+	// The task's due time; absent when no due time is set.
+	DueAt time.Time `json:"due_at,omitzero"`
+	// The slug of the project the task belongs to; absent when it belongs to no project.
+	Project string `json:"project,omitempty"`
+	// The effective direction id after the same explicit, supervisor, origin and parent-chain resolution as the To-dos
+	// board; absent when the task resolves to no direction.
+	EffectiveDirectionID wireids.ConversationID `json:"effective_direction_id,omitempty"`
+	// The label of effective_direction_id from the owner's direction settings; absent when no label is known.
+	EffectiveDirectionName string `json:"effective_direction_name,omitempty"`
+	// Whether the task currently has an open ask awaiting the owner.
+	AskPending bool `json:"ask_pending,omitempty"`
+	// Whether the task is muted from supervision and digest nudges, aligned with PUT /api/v1/tasks/{id}/quiet and the
+	// committed TaskWritten.Quiet; absent when the task is not quiet.
+	Quiet bool `json:"quiet,omitempty"`
+	// The task's priority level; absent when no priority is stored (the normal default is the empty stored value). The
+	// projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string through.
+	Priority CoreTaskPriority `json:"priority,omitempty"`
 }
 
 // TaskListCounts: server-computed counts over the matching, visible tasks before pagination. Needs you is part of

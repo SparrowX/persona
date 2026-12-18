@@ -36,7 +36,7 @@ import { Button, cx, Dialog, IconButton, Loading } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { setReplyMotionEnabled, useReplyMotionSetting } from "../../ui/stream/motion";
 import { LarkAvatar } from "../inbox/InboxParts";
-import { useNavPages } from "../Sidebar";
+import { useNavPages } from "../SidebarParts";
 import { AccountLanguageRow } from "../settings/AccountLanguageRow";
 import { DevModeRows } from "../settings/DevModeSettings";
 import { ReplyMotionPreview, TranslationDisplayPreview } from "../settings/GeneralSettingPreviews";
@@ -99,7 +99,7 @@ function TranslationCard({ onModel }: { onModel: () => void }) {
 
   return (
     <>
-      <Group title={t("settings-nav.tab_translate")} anchor="settings-translation">
+      <Group title={t("settings-nav.tab_translate")} anchor="settings-translation" collapsible>
         <Row
           icon="translate"
           anchor="translate-auto"
@@ -389,7 +389,7 @@ function StartAndChatCard() {
   const returnPosition = useMainChatReturnPosition();
 
   return (
-    <Group title={t("settings-v2.section_main_chat")} anchor="start-page">
+    <Group title={t("settings-v2.section_main_chat")} anchor="start-page" collapsible>
       <Row
         anchor="open-on"
         label={
@@ -504,7 +504,7 @@ function AboutPersonaCard() {
     typeof window !== "undefined" ? window.personaDesktop?.openLocalSettings : undefined;
 
   return (
-    <Group title={t("settings.about_persona")} anchor="about-persona">
+    <Group title={t("settings.about_persona")} anchor="about-persona" collapsible>
       {typeof openDesktopSettings === "function" && (
         <Row
           anchor="desktop-options"

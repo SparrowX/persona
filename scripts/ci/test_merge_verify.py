@@ -233,7 +233,7 @@ class SelectionRuleTests(unittest.TestCase):
                                  f"RUNTIME_PREFIXES key {key} leaked")
             for secret in ("GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY"):
                 self.assertNotIn(secret, built)
-            self.assertEqual(built["GOFLAGS"], ste.with_trimpath("-gcflags=all=-dwarf=false -ldflags=-w"))
+            self.assertEqual(built["GOFLAGS"], ste.with_trimpath("-gcflags=all=-dwarf=false -ldflags=-w -p=2"))
             self.assertEqual(built["GOWORK"], "off")
             self.assertEqual(built["LANG"], "C.UTF-8")
 
@@ -476,8 +476,8 @@ class SelectionRuleTests(unittest.TestCase):
                 self.assertTrue(home.is_relative_to(Path(tmp)))
                 mode = mv.go_user_config_dir(home, sandbox) / "go" / "telemetry" / "mode"
                 self.assertEqual(mode.read_text(encoding="utf-8").strip(), "off")
-                result = subprocess.run(["go", "env", "GOTELEMETRY"], env=sandbox, capture_output=True, text=True,
-                                        timeout=60)
+                result = subprocess.run(["go", "env", "GOTELEMETRY"], env=sandbox, capture_output=True,
+                                        encoding="utf-8", errors="replace", timeout=60)
                 self.assertEqual(result.stdout.strip(), "off", result.stderr)
                 self.assertEqual([p.name for p in (home / ".config/go/telemetry").iterdir()], ["mode"])
         home = Path("/sandbox/home")
@@ -538,6 +538,10 @@ class MergeVerifyRepoTests(unittest.TestCase):
             "GIT_AUTHOR_EMAIL": "test@example.com",
             "GIT_COMMITTER_NAME": "Test User",
             "GIT_COMMITTER_EMAIL": "test@example.com",
+            "PERSONA_CI_HOST": "",
+            "PERSONA_CI_HOST_MARKER": str(self.root_tmp / "absent-ci-host-marker"),
+            "PERSONA_CI_SLOT": "",
+            "PERSONA_CI_TICKET": "",
         })
         self.git("init", "-q", "-b", "main")
         self.git("config", "commit.gpgSign", "false")

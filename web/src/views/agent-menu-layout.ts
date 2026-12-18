@@ -6,7 +6,7 @@ import type { Session } from "../lib/types";
 import type { ArchiveCloseActions, NoticeTone } from "./AgentMenus";
 import type { MenuItem } from "../ui/menu-model";
 import { isPanelMenuItem } from "./chat/fixed-chat-placements";
-import { CONVERSATION_TASKS, isHeaderPlacementID } from "./chat/conversation-header-placements";
+import { CONVERSATION_NEW_SEGMENT, CONVERSATION_TASKS, isHeaderPlacementID } from "./chat/conversation-header-placements";
 
 // DESIGN_SYSTEM §3.4: an Agent's menu is one inventory in sections (#13396; the user's 2026-12-11 "sectioned, every
 // item listed, in a tidy order"). The frequent actions come first; then this conversation (Share… first, #26515), what
@@ -133,15 +133,16 @@ function developerMenuItem(developerItems: MenuItem[]): MenuItem | null {
     : null;
 }
 
-const MAIN_CONTEXT_KEYS = new Set(["compact", "clear", "newmain"]);
+const CONTEXT_KEYS = new Set(["compact", CONVERSATION_NEW_SEGMENT, "clear", "newmain"]);
 
-/** Group main-chat sidebar menu context controls + prior mains under Context and copy actions under Developer (#30048).
+/** Group sidebar context controls and any prior mains under Context, and main chat copies under Developer (#30048).
  *  Pinned placement entries remain top-level without duplication. */
 export function groupMainSidebarMenu(
   items: readonly MenuItem[],
   pinnedKeys: ReadonlySet<string>,
   priorMains: readonly MenuItem[],
   priorMainsLoading = false,
+  groupDeveloper = true,
 ): MenuItem[] {
   const contextControls: MenuItem[] = [];
   const developerItems: MenuItem[] = [];
@@ -150,12 +151,12 @@ export function groupMainSidebarMenu(
   let developerSlot = -1;
 
   for (const item of items) {
-    if (MAIN_CONTEXT_KEYS.has(item.key) && !pinnedKeys.has(item.key)) {
+    if (CONTEXT_KEYS.has(item.key) && !pinnedKeys.has(item.key)) {
       if (contextSlot < 0) contextSlot = out.length;
       contextControls.push({ ...item, divider: false });
       continue;
     }
-    if (item.key === "copy" && !pinnedKeys.has(item.key)) {
+    if (groupDeveloper && item.key === "copy" && !pinnedKeys.has(item.key)) {
       if (developerSlot < 0) developerSlot = out.length;
       developerItems.push(item);
       continue;
@@ -184,9 +185,7 @@ export function groupMainSidebarMenu(
 }
 
 export interface AssistantMenuLayoutOptions {
-  /** Group main-chat context controls and prior main chats under Context (#30048). */
-  mainContextMenu?: boolean;
-  /** Resolved previous main chats (newest first) shown inside Context when `mainContextMenu` is on. */
+  /** Previous main chats are only offered during the main chat trial (#30048). */
   priorMains?: readonly MenuItem[];
   /** True while on-demand previous main chats are still loading. */
   priorMainsLoading?: boolean;
@@ -197,12 +196,8 @@ const ASSISTANT_PLACES = new Set([
   "takeover-continue", "terminal", "session-review", "session-review-with", "compare", "pin", "mute",
 ]);
 
-// A Persona conversation's ⋯ (#26515, after the owner's 2026-12-02 "grouped, the same items in the same order" as the
-// phone): Share… first; the conversation's places (Knowledge, Details, Background activity; the web's own panes and
-// pages; Back to Main Chat last); its context (Ask on the side, Clear, New Main Chat…); the conversation itself
-// (Rename…, Export, Interrupt); then one **Developer** submenu with what only someone looking under the hood needs
-// (Session Info, Compact, Copy Folder Path, Copy Info, Copy Session ID, the resume command); Archive and any other way
-// out last. Preserve the order of the trailing places and projected toolbar overflow.
+// Share and conversation destinations come first, followed by context controls, session actions,
+// diagnostics and copies, then ways out. Only group actions left in More by the header placement resolver.
 export function groupAssistantMenu(items: MenuItem[], options?: AssistantMenuLayoutOptions): MenuItem[] {
   const remaining = new Map(items.map((item) => [item.key, item]));
   const take = (...keys: string[]) => keys.flatMap((key) => {
@@ -212,19 +207,11 @@ export function groupAssistantMenu(items: MenuItem[], options?: AssistantMenuLay
   });
   const share = take("share");
   const last = take("archive", "restore", "close", "delete");
-  const mainContextMenu = Boolean(options?.mainContextMenu);
-  const developer = mainContextMenu
-    ? take("info", "cwd", "copyinfo", "sid", "resume")
-    : take("info", "compact", "cwd", "copyinfo", "sid", "resume");
-  let context: MenuItem[];
-  if (mainContextMenu) {
-    const sideChat = take("side-chat");
-    const contextControls = take("compact", "clear", "newmain").map((item) => ({ ...item, divider: false }));
-    const submenu = mainContextItem(contextControls, options?.priorMains, options?.priorMainsLoading);
-    context = submenu ? [...sideChat, submenu] : sideChat;
-  } else {
-    context = take("side-chat", "clear", "newmain");
-  }
+  const developer = take("info", "cwd", "copyinfo", "sid", "resume");
+  const context = take("side-chat");
+  const controls = take("compact", "new-segment", "clear", "newmain").map((item) => ({ ...item, divider: false }));
+  const submenu = mainContextItem(controls, options?.priorMains, options?.priorMainsLoading);
+  if (submenu) context.push(submenu);
   const session = take("rename", "export", "stop");
   const back = take("main");
   const places = [

@@ -9,6 +9,8 @@ struct ModelSwitchAllView: View {
     var model: ModelSwitchAllModel
     @State private var conversationsExpanded = false
     @State private var skippedExpanded = false
+    /// False once the page is gone: an Apply that answers after that keeps its result but must not dismiss again.
+    @State private var visible = false
 
     var body: some View {
         SettingsForm {
@@ -26,11 +28,15 @@ struct ModelSwitchAllView: View {
                 }
             }
             if model.sources != nil {
-                modeAndSourcesSection
-                if !model.isBalanced && model.selectedSource != nil {
-                    singleSourceDetailSection
+                // Locked while Apply is in flight: the write already carries this choice (#33872 review).
+                Group {
+                    modeAndSourcesSection
+                    if !model.isBalanced && model.selectedSource != nil {
+                        singleSourceDetailSection
+                    }
+                    optionsSection
                 }
-                optionsSection
+                .disabled(model.choicesLocked)
             }
             if let across = model.across {
                 acrossAgentsSection(across)
@@ -56,6 +62,13 @@ struct ModelSwitchAllView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.loadAll()
+        }
+        .onAppear {
+            visible = true
+        }
+        .onDisappear {
+            visible = false
+            model.close()
         }
         .sheet(isPresented: pinDraftPresented) {
             if let draft = model.pinDraft {
@@ -263,6 +276,22 @@ struct ModelSwitchAllView: View {
                     get: { model.includeBackground },
                     set: { model.setIncludeBackground($0) },
                     id: "switch-all-includeBackground"
+                )
+            } else if model.needsLegacyBackgroundConfirmation {
+                NoticeBanner(
+                    text: String(localized: "This older version cannot keep background processing models unchanged. Applying will switch them too. [Switch All]"),
+                    tone: .caution,
+                    lineLimit: nil
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("switch-all-legacy-background-warning")
+
+                optionRow(
+                    String(localized: "I understand and want to switch background processing models too. [Switch All]"),
+                    get: { model.legacyBackgroundConfirmed },
+                    set: { model.confirmLegacyBackgroundSwitch($0) },
+                    id: "switch-all-legacy-background-confirm"
                 )
             }
 
@@ -608,7 +637,7 @@ struct ModelSwitchAllView: View {
                     Task {
                         if await model.runApply() {
                             Haptics.success()
-                            dismiss()
+                            if visible { dismiss() }
                         } else {
                             Haptics.error()
                         }

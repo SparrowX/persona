@@ -56,7 +56,7 @@ import {
   MESSAGE_WORK_STEPS,
   projectMessageProcessBlocks,
 } from "./message-process-blocks-placements";
-import { messageStream } from "./MessageStream";
+import { messageStream } from "../shell/chat/MessageStream";
 import { SegmentView } from "./SegmentView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -175,6 +175,23 @@ describe("core/message.process-blocks placements (#28869 Phase 8-2)", () => {
     expect(stream(snapshot)).toEqual([MESSAGE_ANSWER_BODY, MESSAGE_WORK_STEPS, "media"]);
     const withoutWork = makeProcessBlocksSnapshot({ entries: DEFAULT_PROCESS_BLOCK_ORDER.map(hidden) });
     expect(stream(withoutWork)).toEqual(["media", MESSAGE_ANSWER_BODY]);
+  });
+
+  it("reorders only adopted Web slots and combines work only when thinking directly precedes it", () => {
+    const snapshot = makeProcessBlocksSnapshot();
+    snapshot.layout.baseline[0]!.entries = [
+      webEntry(MESSAGE_WORK_STEPS, "pinned"),
+      webEntry("core/message.future-block", "pinned"),
+      { ...webEntry(MESSAGE_TURN_SOURCES, "hidden"), binding: { hosts: ["ios"] } },
+      webEntry(MESSAGE_THINKING_BLOCK, "pinned"),
+    ];
+    snapshot.recommendation.baseline = snapshot.layout.baseline;
+    const blocks = projectMessageProcessBlocks(snapshot, "regular");
+    expect(blocks.order).toEqual([
+      MESSAGE_WORK_STEPS, MESSAGE_THINKING_BLOCK, MESSAGE_ANSWER_BODY, MESSAGE_TURN_SOURCES, MESSAGE_TURN_CHANGES,
+    ]);
+    expect(blocks.combineThinkingAndWork).toBe(false);
+    expect(blocks.showTurnSources).toBe(true);
   });
 
   it("enforces host-protected answer-body even when a crafted placement marks it hidden", () => {

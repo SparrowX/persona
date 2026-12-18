@@ -255,6 +255,7 @@ type Page struct {
 	ToSeq          *int         `json:"to_seq,omitempty"`
 	CommittedToSeq *int         `json:"committed_to_seq,omitempty"`
 	HasMore        *bool        `json:"has_more,omitempty"`
+	NextBeforeSeq  int          `json:"next_before_seq,omitempty"`
 	MoreAfter      bool         `json:"more_after,omitempty"`
 	More           bool         `json:"more,omitempty"`
 	StrictRead     bool         `json:"strict_read,omitempty"`
@@ -1078,11 +1079,13 @@ func (s *Component) maybePromptNavigationBackfill(st PageStore, machine, sid str
 				end = max(end, r.Through)
 			}
 		}
+		// Coverage ranges are (From, Through], so the exclusive lower bound passed to Covers is the clear floor
+		// itself: a range whose From is the first visible seq does not prove that seq and must schedule backfill.
 		from := 0
 		if h.ClearFloorSeq != nil && *h.ClearFloorSeq > 0 {
-			from = *h.ClearFloorSeq + 1
+			from = *h.ClearFloorSeq
 		}
-		if end < from || logread.Covers(h.NavigationCoverage, from, end) {
+		if end <= from || logread.Covers(h.NavigationCoverage, from, end) {
 			return
 		}
 	}

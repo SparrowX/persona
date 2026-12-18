@@ -16,27 +16,25 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/reportline"
 	"github.com/nwverse/persona/server/internal/assistant/settingcard"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
+	"github.com/nwverse/persona/server/internal/assistant/triagepace"
+	"github.com/nwverse/persona/server/internal/assistant/uiplacements/uiplacementshttp"
 	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistant/webfonts"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// persona_settings: Persona changes its own settings for the user (docs/assistant/assistant.md "Current structure", the
-// "Control Persona itself" row). The assistant's own ("About me", its launcher, "notify tasks the main chat starts only
-// in the main chat") are its to read and change; the hub's (the inbox's rules, the blocked Claude config directories,
-// mail accounts…) are the hub's settings app's, which asks the user itself (app.tool persona_settings). Reads are free;
-// every change is a card on the phone that says what changes (before → after) and is applied only when approved, except
-// the exact reversible-setting allowlist when the owner's switch is on.
+// persona_settings routes reads and changes to their owner. Manager writes use an approval card
+// or an audited reversible change. The hub's settings app handles its own approvals.
 
 // personaSettingsInput is the complete built-in call, shared by direct and exact-batch execution.
 type personaSettingsInput struct {
@@ -69,20 +67,17 @@ type ownChange struct {
 	summary  string                   // for the assistant: the change made nothing to do
 	cardText func(l i18n.Lang) string // what the card says, in the user's language
 	apply    func(ctx context.Context) (string, error)
-	// revision is the state revision captured for an exact owner-action batch,
-	// when this setter has one. modelProfileWrite marks one catalog increment;
-	// later items in that same batch expect the revision advanced by their own
-	// predecessors, while an external write still conflicts.
+	// Exact batches advance the captured revision once per preceding modelProfileWrite.
+	// An external write still conflicts.
 	revision          *int64
 	modelProfileWrite bool
 	profileAfter      map[string]models.ModelProfile
-	// applyChecksProposal marks an apply that re-reads current state and
-	// atomically checks the approved state itself. Rebuilding such an
-	// operation would move its comparison baseline forward and hide a conflict.
+	// Rebuilding an apply that checks its own approved revision would hide a conflict.
 	applyChecksProposal bool
 	// reversible is present only on the audited, exactly restorable settings. Its raw before-image distinguishes an
 	// unset pointer from an explicitly saved default; applyAutomatic checks it again under the settings write lock.
-	reversible *reversibleSetting
+	reversible    *reversibleSetting
+	layoutRestore json.RawMessage
 	// decisionClass optionally overrides proto.SettingDecisionClass when a setting's decision class depends on its
 	// payload (e.g. standing authorizations adding an outward message or spending grant).
 	decisionClass proto.DecisionClass
@@ -191,7 +186,7 @@ func (c *ownChange) card(l i18n.Lang) string {
 
 func (s *Service) ownSettings(ctx context.Context) []ownSetting {
 	values := moduleValues(s, ctx)
-	return slices.DeleteFunc(s.allOwnSettings(), func(o ownSetting) bool {
+	return slices.DeleteFunc(s.allOwnSettings(ctx), func(o ownSetting) bool {
 		return values.Hidden(ctx, o.Key)
 	})
 }
@@ -252,14 +247,18 @@ func (s *Service) setModuleSwitch(ctx context.Context, raw json.RawMessage) (*ow
 	}, nil
 }
 
-func (s *Service) allOwnSettings() []ownSetting {
+func (s *Service) layoutSetting() uiplacementshttp.Setting {
+	return uiplacementshttp.NewSetting(s.managerIdentity(), s.hello, s.uiPlacementsStore, s.publishPlacements)
+}
+
+func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 	getSet := []string{"get", "set"}
 	communicationSetting := ownSetting{Setting: settings.ManagerEntry(agentCommunicationKey, getSet),
 		get: func(ctx context.Context) (string, error) {
 			v, err := s.agentCommunicationEnabled(ctx)
 			return fmt.Sprint(v), err
 		}, set: s.setAgentCommunication}
-	settings := []ownSetting{
+	own := []ownSetting{
 		{Setting: settings.ManagerEntry(outboundPrivacyKey, getSet),
 			get: s.outboundPrivacyMode, set: s.setOutboundPrivacy,
 			cardTitle: func(l i18n.Lang) string { return i18n.T(l, "assistant-outbound.privacy_title") }},
@@ -271,6 +270,9 @@ func (s *Service) allOwnSettings() []ownSetting {
 		{Setting: settings.ManagerEntry(outboundComposeModeKey, getSet),
 			get: func(ctx context.Context) (string, error) { return outboundComposeMode(s, ctx).String(), nil },
 			set: s.setOutboundComposeMode},
+		{Setting: settings.ManagerEntry(outboundDocBriefModeKey, getSet),
+			get: func(ctx context.Context) (string, error) { return outboundDocBriefMode(s, ctx).String(), nil },
+			set: s.setOutboundDocBriefMode},
 		s.hiddenDirSetting(),
 		s.blockedHerdrSessionsSetting(),
 		{Setting: settings.ManagerEntry(modulesKey, getSet),
@@ -401,6 +403,12 @@ func (s *Service) allOwnSettings() []ownSetting {
 		{Setting: settings.ManagerEntry(settings.TerminalCooldownKey, getSet),
 			get: s.getTerminalCooldown,
 			set: s.setTerminalCooldown},
+		{Setting: settings.ManagerEntry(settings.ReportLinesKey, getSet),
+			get: func(ctx context.Context) (string, error) { return reportline.Document(ctx, s.store()) },
+			set: func(ctx context.Context, v json.RawMessage) (*ownChange, error) {
+				return adaptSettingsChange(reportline.Set(ctx, s.store(), v))
+			}},
+		{Setting: settings.ManagerEntry(settings.QuotaRoutingKey, getSet), get: s.models().QuotaRoutingDocument, set: s.setQuotaRouting},
 		{Setting: settings.ManagerEntry(autopullIdleDirectionsKey, getSet),
 			get: func(ctx context.Context) (string, error) {
 				return fmt.Sprint(autopullIdleDirectionsOf(s.settings(ctx))), nil
@@ -439,9 +447,9 @@ func (s *Service) allOwnSettings() []ownSetting {
 				return minutesDaysLabel(s.lang(ctx), s.minutesDays(ctx)), nil
 			},
 			set: s.setMinutesDays},
-		{Setting: settings.ManagerEntry("assistant.kb_topics", getSet),
-			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.kbTopics(ctx)), nil },
-			set: s.setKBTopics},
+		{Setting: settings.ManagerEntry("assistant.kb_topics", getSet), set: s.setKBTopics,
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.kbTopics(ctx)), nil }},
+		{Setting: settings.ManagerEntry(settings.KBRewritePacingKey, getSet), get: settings.KBRewritePacingGet(s.Store), set: settings.KBRewritePacingSet(s.Store, adaptSettingsChange)},
 		{Setting: settings.ManagerEntry("assistant.main_background_folded", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.mainBackgroundFolded(ctx)), nil },
 			set: s.setMainBackgroundFolded},
@@ -480,11 +488,6 @@ func (s *Service) allOwnSettings() []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.leaders", getSet),
 			get: s.getLeaders,
 			set: s.setLeaders},
-		bindModuleSetting(s, settings.BriefingWaitsKey),
-		bindModuleSetting(s, settings.WeeklyReviewKey),
-		bindModuleSetting(s, modapi.OwnerWordsProgressAwayKey),
-		bindModuleSetting(s, modapi.OwnerWordsTriageEnabledKey),
-		bindModuleSetting(s, modapi.OwnerWordsTriageEveryKey),
 		{Setting: settings.ManagerEntry("assistant.interject_background", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.interjectBackground(ctx)), nil },
 			set: s.setInterjectBackground},
@@ -578,14 +581,15 @@ func (s *Service) allOwnSettings() []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.urgent_relay", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.settings(ctx).UrgentRelay), nil },
 			set: s.setUrgentRelay},
+		s.offByDefaultBoolSetting("assistant.relay_no_interrupt_owner_turn", "assistant-settings_tool.change_relay_no_interrupt_owner_turn", getSet, func(v *Settings) **bool { return &v.RelayNoInterruptOwnerTurn }),
 		{Setting: settings.ManagerEntry("assistant.relay_queue_alert_minutes", getSet),
 			get: func(ctx context.Context) (string, error) {
-				return fmt.Sprint(relayQueueAlertMinutesOf(s.settings(ctx))), nil
+				return fmt.Sprint(relaypriority.AlertMinutesOf(s.settings(ctx).RelayQueueAlertMinutes)), nil
 			},
 			set: s.setRelayQueueAlertMinutes},
 		{Setting: settings.ManagerEntry("assistant.chat_reply_relay", getSet),
 			get: func(ctx context.Context) (string, error) {
-				return fmt.Sprint(chatReplyRelayOn(s.settings(ctx))), nil
+				return fmt.Sprint(relaypriority.ChatReplyRelayOn(s.settings(ctx).ChatReplyRelay)), nil
 			},
 			set: s.setChatReplyRelay},
 		s.chatReplyMutedChatsSetting(),
@@ -676,15 +680,56 @@ func (s *Service) allOwnSettings() []ownSetting {
 			set: s.setMemoryHandoffStanding},
 		s.trustSetting(),
 	}
-	settings = append(settings, urgentCallOwnSettings(s)...)
-	settings = append(settings, s.labsOwnSettings()...)
-	if s.managerIdentity() == assistantwire.AssistantID {
-		settings = append(settings, s.webFontSetting("sans"), s.webFontSetting("mono"))
+	for _, key := range settings.ModuleSettingKeys {
+		own = append(own, bindModuleSetting(s, key))
 	}
-	settings = append(settings, s.staleTodoOwnSettings()...)
-	settings = append(settings, s.idleAutoRotateSettings(getSet)...)
-	settings = append(settings, s.watchStallSettings(getSet)...)
-	return append(settings, communicationSetting)
+	own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.RecordingDayAudioUploadKey, getSet), get: settings.RecordingDayAudioUploadGet(s.Store), set: settings.RecordingDayAudioUploadSet(s.Store, adaptSettingsChange, s.settingsChanged)})
+	own = append(own, s.inboxRunSettings()...)
+	if layout := s.layoutSetting(); layout.Available(ctx) {
+		own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.UIPlacementsKey, []string{"get", "set", "reset"}), get: layout.Get,
+			change: func(ctx context.Context, action string, v json.RawMessage) (*ownChange, error) {
+				edit, err := layout.Prepare(ctx, action, v)
+				if err != nil || edit == nil {
+					return &ownChange{summary: settings.UIPlacementsKey + " is unchanged"}, err
+				}
+				before, after, undo := edit.Audit()
+				return &ownChange{applyChecksProposal: true, cardText: edit.Card, apply: edit.Apply, proposalDigest: edit.Digest(), layoutRestore: undo,
+					reversible: &reversibleSetting{before: before, after: after, restoreArgs: undo, customSave: edit.Apply}}, nil
+			}})
+	}
+	own = append(own, urgentCallOwnSettings(s)...)
+	own = append(own, s.labsOwnSettings()...)
+	if s.managerIdentity() == assistantwire.AssistantID {
+		own = append(own, s.webFontSetting("sans"), s.webFontSetting("mono"))
+	}
+	own = append(own, s.staleTodoOwnSettings()...)
+	own = append(own, s.idleAutoRotateSettings(getSet)...)
+	own = append(own, s.watchStallSettings(getSet)...)
+	own = append(own, intOwnSettings(s, getSet, triagepace.IntNames, triagepace.CatalogKey, triagepace.IntRange, triagepace.IntKeys,
+		func(v Settings, name string) int { return triagepace.IntValue(v.InboxPaceSettings, name) },
+		func(v *Settings, name string) **int { return triagepace.Field(&v.InboxPaceSettings, name) })...) // the Inbox's pacing
+	own = append(own, intOwnSettings(s, getSet, settings.BudgetIntNames, settings.BudgetCatalogKey, settings.BudgetIntRange, settings.BudgetIntKeys,
+		func(v Settings, name string) int { return settings.BudgetIntValue(v.ToolBudgets, name) },
+		func(v *Settings, name string) **int { return settings.BudgetIntField(&v.ToolBudgets, name) })...) // compact tool and pinned skill budgets
+	return append(own, communicationSetting)
+}
+
+// intOwnSettings binds a component's bounded whole-number settings by short name: their catalog key, the range they
+// take, their messages (bad, unchanged, change, saved), the value in effect and the stored field.
+func intOwnSettings(s *Service, a, names []string, key func(string) string, bounds func(string) (int, int),
+	msgs func(string) (string, string, string, string), value func(Settings, string) int, field func(*Settings, string) **int) []ownSetting {
+	out := make([]ownSetting, 0, len(names))
+	for _, name := range names {
+		lo, hi := bounds(name)
+		bad, same, ch, sv := msgs(name)
+		out = append(out, ownSetting{Setting: settings.ManagerEntry(key(name), a),
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(value(s.settings(ctx), name)), nil },
+			set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+				return s.setIntSetting(ctx, raw, func(n int) bool { return n >= lo && n <= hi }, bad, value(s.settings(ctx), name), true, same, ch, false,
+					func(v *Settings) **int { return field(v, name) }, sv)
+			}})
+	}
+	return out
 }
 
 func (s *Service) watchStallSettings(a []string) []ownSetting {
@@ -699,17 +744,8 @@ func (s *Service) watchStallSettings(a []string) []ownSetting {
 				func(v *Settings) **bool { return &v.WatchStallGuard }, watchstall.GuardApplied)
 		}}
 	fields := map[string]func(*Settings) **int{"watch_max_wait_minutes": func(v *Settings) **int { return &v.WatchMaxWaitMinutes }, "watch_stall_after_minutes": func(v *Settings) **int { return &v.WatchStallAfterMinutes }, "watch_stall_escalate_minutes": func(v *Settings) **int { return &v.WatchStallEscalateMinutes }}
-	out := []ownSetting{guard}
-	for _, name := range watchstall.IntNames {
-		lo, hi := watchstall.IntRange(name)
-		bad, same, ch, sv := watchstall.IntKeys(name)
-		out = append(out, ownSetting{Setting: settings.ManagerEntry(watchstall.CatalogKey(name), a),
-			get: func(ctx context.Context) (string, error) { return fmt.Sprint(watchstall.IntValue(c(ctx), name)), nil },
-			set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-				return s.setIntSetting(ctx, raw, func(n int) bool { return n >= lo && n <= hi }, bad, watchstall.IntValue(c(ctx), name), true, same, ch, false, fields[name], sv)
-			}})
-	}
-	return out
+	return append([]ownSetting{guard}, intOwnSettings(s, a, watchstall.IntNames, watchstall.CatalogKey, watchstall.IntRange, watchstall.IntKeys,
+		func(v Settings, name string) int { return watchstall.IntValue(v.Settings, name) }, func(v *Settings, name string) **int { return fields[name](v) })...)
 }
 
 func (s *Service) labsOwnSettings() []ownSetting {
@@ -799,16 +835,17 @@ func (s *Service) lookupManagedOwnSetting(ctx context.Context, key string) (ownS
 }
 
 func (s *Service) checkPersonaSettingLocation(ctx context.Context, call ToolCall, a personaSettingsInput) error {
-	if (a.Key == standingAuthorizationsKey || a.Key == agentCommunicationKey) && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main || call.MachineID != s.settings(ctx).MachineID) {
-		return errors.New("only the main conversation may change standing authorizations")
-	}
-	if _, ok := directionPromptSettingID(a.Key); ok && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main) {
-		return errors.New("only the main conversation may change direction prompts")
-	}
-	if _, ok := directionAutoReviewPolicySettingID(a.Key); ok && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main) {
-		return errors.New("only the main conversation may change direction auto-review policies")
-	}
-	return nil
+	cfg := s.settings(ctx)
+	return settings.CheckSettingLocation(a.Action, a.Key, call.MachineID, call.SessionID, cfg.Main, cfg.mainRouteMachine(), s.sameMachine, func(id string) bool {
+		seat, ok := s.activeSupervisor(ctx, id)
+		d, host := s.directionOf(id), s.directionMachine(ctx, cfg, id)
+		if call.SessionID != id || !ok || !seat.IsDirection() || d == nil || d.EndedAt != nil || d.Outside != nil ||
+			host != "" && !s.sameMachine(call.MachineID, host) {
+			return false
+		}
+		inactive, err := s.inactiveDirectionLeaders(ctx, []string{id})
+		return err == nil && len(inactive) == 0
+	})
 }
 
 func (s *Service) toolPersonaSettings(ctx context.Context, call ToolCall, args json.RawMessage) proto.ToolResult {
@@ -868,6 +905,9 @@ func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 }
 
 func missingManagedSettingErr(key string) error {
+	if key == settings.UIPlacementsKey {
+		return uiplacementshttp.ErrUnavailable
+	}
 	if key == settings.RetiredModelLedBundleKey {
 		return settings.ErrModelLedBundleRetired
 	}
@@ -919,11 +959,8 @@ func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key
 		cardSummary = settings.RedactSensitiveSummary(title, action)
 	}
 	prev := ch.approvalPreview(l, title, "", sensitive)
-	class := ch.decisionClass
-	if !class.Valid() {
-		class = proto.SettingDecisionClass(o.Key, action, false)
-	}
-	return settings.NewPreparedSetting(settings.NewBatchCardEntry(title, o.Key, action, cardSummary, value, prev, sensitive, digest), class, ch.applyChecksProposal, ch.apply), nil
+	entry := settings.NewBatchCardEntry(title, o.Key, action, cardSummary, value, prev, sensitive, digest)
+	return settings.NewPreparedSetting(entry, ch.decisionClass, ch.applyChecksProposal, ch.apply).WithLayoutRestore(ch.layoutRestore), nil
 }
 
 func (s *Service) runBatchPersonaSettings(ctx context.Context, call ToolCall, req settings.BatchRequest) proto.ToolResult {
@@ -944,7 +981,7 @@ func (s *Service) managedSettingTool(ctx context.Context, call ToolCall, a perso
 		return proto.TextResult(settings.ErrModelLedBundleRetired.Error(), true), true
 	}
 	var execution *ownerActionExecution
-	if a.Action == "set" || a.Action == "add" || a.Action == "remove" {
+	if a.Action == "set" || a.Action == "add" || a.Action == "remove" || a.Action == "reset" {
 		var err error
 		execution, err = s.consumeOwnerBuiltin(ctx, call.MachineID, call.SessionID, settings.ToolName, call.Arguments)
 		if err != nil {
@@ -992,7 +1029,7 @@ func (s *Service) prepareOwnSettingAction(ctx context.Context, o ownSetting, act
 	switch {
 	case action == "set" && o.set != nil:
 		return o.set(ctx, value)
-	case action != "set" && o.change != nil && slices.Contains(o.Actions, action):
+	case o.change != nil && slices.Contains(o.Actions, action):
 		return o.change(ctx, action, value)
 	default:
 		return nil, fmt.Errorf("%s does not take %q (it takes %s)", o.Key, action, strings.Join(o.Actions, ", "))
@@ -1037,11 +1074,6 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 	if change.apply == nil {
 		return change.summary, nil // nothing to change
 	}
-	toolName := o.toolName
-	if toolName == "" {
-		toolName = "persona_settings"
-	}
-	now := time.Now().UTC()
 	class := change.decisionClass
 	if !class.Valid() {
 		class = proto.SettingDecisionClass(o.Key, action, false)
@@ -1052,45 +1084,43 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 		source := settings.ReversibleSource(o.Key, s.reversibleSettingsEnabled(ctx), s.hello(ctx).Assistant.InternalFleetAutonomy)
 		return s.applyAutomaticReversibleSetting(ctx, call, o.Key, action, source, class, cardSummary, change.reversible)
 	}
+	card, op := s.buildOwnSettingCardOp(ctx, call, o, action, value, change, l, proposal, expectedDigest, sensitive, cardSummary, title, class, "")
+	return settings.Confirm(ctx, settingsHost{s, s}, card, op)
+}
+
+func (s *Service) buildOwnSettingCardOp(ctx context.Context, call ToolCall, o ownSetting, action string, value json.RawMessage, change *ownChange, l i18n.Lang, proposal, expectedDigest string, sensitive bool, cardSummary, title string, class proto.DecisionClass, cardID string) (proto.Interaction, approvalops.Operation) {
+	toolName := o.toolName
+	if toolName == "" {
+		toolName = "persona_settings"
+	}
+	now := time.Now().UTC()
+	if cardID == "" {
+		cardID = "ix_" + randomHex(6)
+	}
 	footer := settingcard.Text(ctx, l, title, o.Key, class, sensitive)
 	shown := settings.CardToolInput(toolName, o.Key, title, action, value, change.approvalPreview(l, title, footer, sensitive), sensitive)
-	card := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: call.MachineID, SessionID: call.SessionID,
-		Kind: proto.IxPermission, ToolName: toolName, Summary: cardSummary + footer,
-		ToolInput: shown, SessionTitle: "Persona", Private: s.justMeNow(call.MachineID, call.SessionID),
-		DecisionClass: class, CreatedAt: now, ExpiresAt: now.Add(settingCardWait)}
+	card := proto.Interaction{ID: cardID, MachineID: call.MachineID, SessionID: call.SessionID, Kind: proto.IxPermission, ToolName: toolName, Summary: cardSummary + footer, ToolInput: shown, SessionTitle: "Persona", Private: s.justMeNow(call.MachineID, call.SessionID), DecisionClass: class, CreatedAt: now, ExpiresAt: now.Add(settingCardWait)}
 	replacement := call.MachineID + "\x00" + call.SessionID + "\x00setting\x00" + o.Key
 	deniedText := "The user declined the change: nothing changed."
 	unansweredText := prompts.RenderSettingUnanswered()
-	op := approvalops.Operation{
-		Replacement: replacement,
-		Denied:      deniedText,
-		Unanswered:  unansweredText,
-		Durable:     s.buildAssistantSettingDurable(call, toolName, action, o.Key, value, l, proposal, expectedDigest, sensitive, change.applyChecksProposal, card, replacement, deniedText, unansweredText),
-		Apply: func(ctx context.Context, _ proto.Resolution) (string, error) {
-			if change.applyChecksProposal {
-				// This apply already re-reads and compares the approved revision
-				// under its state lock; do not rebase it onto a newer revision.
-				return change.apply(ctx)
-			}
-			// Rebuild from current state: only the exact complete proposal the owner
-			// approved may execute, checked against both visible summary and full-content digest.
-			fresh, err := s.prepareOwnSettingAction(ctx, o, action, value)
-			if err != nil {
-				// The setter only rebuilds and validates a fresh operation here;
-				// fresh.apply below is the first possible side effect.
-				return "", fmt.Errorf("%w: validate the approved operation against current state: %v", approvalops.ErrNotApplied, err)
-			}
-			if fresh == nil || fresh.apply == nil {
-				return "", approvalops.ErrStale
-			}
-			freshProposal := fresh.card(l)
-			if freshProposal != proposal || fresh.effectiveDigest(o.Key, action, freshProposal) != expectedDigest {
-				return "", approvalops.ErrStale
-			}
-			return fresh.apply(ctx)
-		},
-	}
-	return settings.Confirm(ctx, settingsHost{s, s}, card, op)
+	op := approvalops.Operation{LayoutRestore: change.layoutRestore, Replacement: replacement, Denied: deniedText, Unanswered: unansweredText, Durable: s.buildAssistantSettingDurable(call, toolName, action, o.Key, value, l, proposal, expectedDigest, sensitive, change.applyChecksProposal, card, replacement, deniedText, unansweredText), Apply: func(ctx context.Context, _ proto.Resolution) (string, error) {
+		if change.applyChecksProposal {
+			return change.apply(ctx)
+		}
+		fresh, err := s.prepareOwnSettingAction(ctx, o, action, value)
+		if err != nil {
+			return "", fmt.Errorf("%w: validate the approved operation against current state: %v", approvalops.ErrNotApplied, err)
+		}
+		if fresh == nil || fresh.apply == nil {
+			return "", approvalops.ErrStale
+		}
+		freshProposal := fresh.card(l)
+		if freshProposal != proposal || fresh.effectiveDigest(o.Key, action, freshProposal) != expectedDigest {
+			return "", approvalops.ErrStale
+		}
+		return fresh.apply(ctx)
+	}}
+	return card, op
 }
 
 func (s *Service) trustedInternalCaller(ctx context.Context, machine, session string) bool {
@@ -1234,10 +1264,11 @@ func (s *Service) setIdleAutoCompact(ctx context.Context, raw json.RawMessage) (
 }
 
 func (s *Service) setIntSetting(ctx context.Context, raw json.RawMessage, valid func(int) bool, badKey string, before int, unchanged bool, unchangedKey, changeKey string, tokenFormat bool, field func(*Settings) **int, savedKey string) (*ownChange, error) {
-	var value int
-	if err := json.Unmarshal(raw, &value); err != nil || !valid(value) {
+	var in *int // null is no number, not zero
+	if err := json.Unmarshal(raw, &in); err != nil || in == nil || !valid(*in) {
 		return nil, i18n.Err(badKey)
 	}
+	value := *in
 	if unchanged && value == before {
 		return &ownChange{summary: i18n.T(s.lang(ctx), unchangedKey)}, nil
 	}
@@ -2115,6 +2146,13 @@ func (s *Service) setOutboundComposeMode(ctx context.Context, v json.RawMessage)
 		func(st *Settings, val string) { st.OutboundComposeMode = &val }, false)
 }
 
+func (s *Service) setOutboundDocBriefMode(ctx context.Context, v json.RawMessage) (*ownChange, error) {
+	return s.setOutboundChoice(ctx, v, outboundDocBriefModeKey, "assistant-settings_tool.change_outbound_doc_brief_mode",
+		"value must be off, shadow or enforce", outboundDocBriefMode(s, ctx).String(),
+		func(r string) (string, bool) { m, ok := outboundcompose.ParseMode(r); return m.String(), ok },
+		func(st *Settings, val string) { st.OutboundDocBriefMode = &val }, false)
+}
+
 // setMemoryEntityNonMain opens entity-mentioned memory outside the main chat.
 func (s *Service) setMemoryEntityNonMain(ctx context.Context, v json.RawMessage) (*ownChange, error) {
 	return s.setBoolSetting(ctx, v, s.memoryEntityNonMainOn, memoryEntityNonMainSettingKey+" is unchanged", func(l i18n.Lang, before, after string) string {
@@ -2327,13 +2365,13 @@ func (s *Service) setRelayQueueAlertMinutes(ctx context.Context, raw json.RawMes
 		return nil, i18n.Err("assistant-settings_tool.bad_relay_queue_alert_minutes")
 	}
 	return s.setIntSetting(ctx, raw, func(v int) bool { return v >= 0 && v <= relaypriority.MaxQueueAlertMinutes },
-		"assistant-settings_tool.bad_relay_queue_alert_minutes", relayQueueAlertMinutesOf(s.settings(ctx)), true,
+		"assistant-settings_tool.bad_relay_queue_alert_minutes", relaypriority.AlertMinutesOf(s.settings(ctx).RelayQueueAlertMinutes), true,
 		"assistant-settings_tool.relay_queue_alert_minutes_unchanged", "assistant-settings_tool.change_relay_queue_alert_minutes", false,
 		func(v *Settings) **int { return &v.RelayQueueAlertMinutes }, "assistant-settings_tool.relay_queue_alert_minutes_saved")
 }
 
 func (s *Service) setChatReplyRelay(ctx context.Context, v json.RawMessage) (*ownChange, error) {
-	ch, err := s.setBoolSetting(ctx, v, func(ctx context.Context) bool { return chatReplyRelayOn(s.settings(ctx)) },
+	ch, err := s.setBoolSetting(ctx, v, func(ctx context.Context) bool { return relaypriority.ChatReplyRelayOn(s.settings(ctx).ChatReplyRelay) },
 		"assistant.chat_reply_relay is unchanged", func(l i18n.Lang, before, after string) string {
 			return i18n.T(l, "assistant-settings_tool.change_chat_reply_relay", i18n.Args{"before": before, "after": after})
 		}, func(v *Settings) **bool { return &v.ChatReplyRelay },
@@ -2344,7 +2382,7 @@ func (s *Service) setChatReplyRelay(ctx context.Context, v json.RawMessage) (*ow
 	apply := ch.apply
 	ch.apply = func(ctx context.Context) (string, error) {
 		out, err := apply(ctx)
-		if err == nil && !chatReplyRelayOn(s.settings(ctx)) {
+		if err == nil && !relaypriority.ChatReplyRelayOn(s.settings(ctx).ChatReplyRelay) {
 			s.dropQueuedChatReplies(ctx, "", time.Time{})
 		}
 		return out, err

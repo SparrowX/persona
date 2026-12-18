@@ -25,21 +25,36 @@ export function createQueueJournal({ owner, read, write, validMarker, validEcho 
     }
   }
 
+  // Accept both the original v1 client receipts and snapshots written with mixed IDs.
+  function validReceipt(r) {
+    return (r?.clientMsgId === undefined || typeof r.clientMsgId === 'string') &&
+      (r?.onceId === undefined || typeof r.onceId === 'string') &&
+      (typeof r?.clientMsgId === 'string' || typeof r?.onceId === 'string') &&
+      (r.echo === undefined || validEcho(r.echo))
+  }
+
   function restore(id) {
     if (sessions.has(id)) return sessions.get(id).inputs
     try {
       const data = read(id, MAX_BYTES)
       if (data === undefined) return []
+      const { receipts, onceReceipts = [] } = data
       if (data.version !== 1 || data.owner !== owner || data.id !== id ||
           !Array.isArray(data.inputs) || !data.inputs.every(validInput) ||
-          !Array.isArray(data.receipts) || data.receipts.length > MAX_RECEIPTS ||
-          !data.receipts.every(r =>
-            (r?.clientMsgId === undefined || typeof r.clientMsgId === 'string') &&
-            (r?.onceId === undefined || typeof r.onceId === 'string') &&
-            (typeof r?.clientMsgId === 'string' || typeof r?.onceId === 'string') &&
-            (r.echo === undefined || validEcho(r.echo)))) throw new Error('Invalid queue')
+          !Array.isArray(receipts) || !Array.isArray(onceReceipts) ||
+          receipts.length + onceReceipts.length > MAX_RECEIPTS ||
+          !receipts.every(validReceipt)) throw new Error('Invalid queue')
+      // Preserve insertion order across restarts so both kinds share one FIFO limit.
+      const history = receipts.slice()
+      let last = -1
+      for (const { position, ...receipt } of onceReceipts) {
+        if (!Number.isInteger(position) || position <= last || position > history.length ||
+            receipt.clientMsgId !== undefined || !validReceipt(receipt)) throw new Error('Invalid queue')
+        history.splice(position, 0, receipt)
+        last = position
+      }
       unavailable.delete(id)
-      sessions.set(id, { inputs: data.inputs, receipts: data.receipts })
+      sessions.set(id, { inputs: data.inputs, receipts: history })
       return data.inputs
     } catch (error) {
       if (error?.code !== 'ENOENT') unavailable.add(id)
@@ -54,7 +69,13 @@ export function createQueueJournal({ owner, read, write, validMarker, validEcho 
     const safe = inputs.map(({ text, images, clientMsgId, onceId, resumeKey, dispatch }) => ({
       text, images: images.map(({ mime, data }) => ({ mime, data })), clientMsgId, onceId, resumeKey, dispatch,
     }))
-    const json = JSON.stringify({ version: 1, owner, id, inputs: safe, receipts: state.receipts })
+    // Older v1 readers reject the entire queue if any receipt lacks a string clientMsgId.
+    const disk = { version: 1, owner, id, inputs: safe, receipts: [] }
+    for (const [position, receipt] of state.receipts.entries()) {
+      if (receipt.clientMsgId !== undefined) disk.receipts.push(receipt)
+      else (disk.onceReceipts ??= []).push({ ...receipt, position })
+    }
+    const json = JSON.stringify(disk)
     const reserve = inputs.reduce((n, input) => n + (input.dispatch ? 0 : 128), 0)
     if (Buffer.byteLength(json) + reserve > MAX_BYTES) throw new Error('Queue too large')
     write(id, json)

@@ -84,6 +84,12 @@ func (c *Component) FollowsCurrentModel(ctx context.Context, machine, sid string
 		// physical logical-send boundary, which queues it behind this switch.
 		return false, nil
 	}
+	if c.host.Models().LeavesPrivateProfile(ctx, models.ModelPick{Launcher: current.Launcher, Runtime: current.Runtime, Channel: current.Channel}, models.ModelPick{Launcher: launcher}) {
+		// The node refuses to go on in place out of the managed private profile the transcript lives in, and a Lark
+		// conversation has no picker or Clear to recover: it keeps its connection, as the root's DefaultLeavesProfile
+		// keeps every other conversation that follows a default.
+		return false, nil
+	}
 	// A model or effort change within one execution path needs no new segment.
 	// Apply the whole purpose binding, not just its launcher name.
 	params["launcher"] = launcher
@@ -159,16 +165,10 @@ func (c *Component) larkAgentStartSwitch(ctx context.Context, machine, sid strin
 		return errors.New("this hub cannot move an existing Lark /agent conversation to another runtime; update the manager")
 	}
 	sw := c.host.Convswitch()
-	sw.Lock()
-	defer sw.Unlock()
-	state, _, err := sw.Load(ctx)
+	state, err := sw.Refresh(ctx)
 	if err != nil {
 		return err
 	}
-	if err := sw.AdvanceLocked(ctx, &state); err != nil {
-		return err
-	}
-	defer func() { sw.Settle(state) }()
 	for _, batch := range state.Batches {
 		for _, item := range batch.Items {
 			if item.Machine == machine && item.ConversationID == sid &&
@@ -184,10 +184,10 @@ func (c *Component) larkAgentStartSwitch(ctx context.Context, machine, sid strin
 	}
 	item.OperationID, item.Outcome = larkAgentSwitchPrefix+randomHex(16), convswitch.Queued
 	batch := convswitch.ConversationSwitchBatch{ID: randomHex(16), Items: []convswitch.ConversationSwitchItem{item}, FirstTurn: true}
-	if err := sw.SubmitLocked(ctx, &state, batch); err != nil {
+	if err := sw.Submit(ctx, &state, batch); err != nil {
 		return err
 	}
-	if err := sw.AdvanceLocked(ctx, &state); err != nil {
+	if err := sw.Advance(ctx, &state); err != nil {
 		return err
 	}
 	c.host.LogicalChanged()

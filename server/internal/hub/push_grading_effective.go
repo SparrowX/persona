@@ -105,14 +105,12 @@ type pushGradingEvaluation struct {
 	AttentionHeld  bool
 }
 
-// applyPushGradingNotifyUserLevel derives the effective level for a NotifyPush
-// (notify_user) alert under cfg when grading or attention mode is active.
-// Level-less main-conversation alerts use cfg.NotifyUser.Main (default P1) and
-// level-less non-main alerts use cfg.NotifyUser.Others (default P1), except
-// server-verified owner-subscribed or one-time owner-requested alerts
-// (PushGateSubscribed), which default to P0 unless cfg explicitly overrides
-// notify_user.main / notify_user.others. Non-main alerts are capped to no more
-// urgent than cfg.NotifyUser.OthersMax when configured.
+// applyPushGradingNotifyUserLevel derives the effective level for a NotifyPush (notify_user) alert under cfg when
+// grading or attention mode is active. Level-less main-conversation alerts use cfg.NotifyUser.Main (default P1) and
+// level-less non-main alerts use cfg.NotifyUser.Others (default P1), except server-verified owner-subscribed or
+// one-time owner-requested alerts (PushGateSubscribed), which default to P0 unless cfg explicitly overrides
+// notify_user.main / notify_user.others. Non-main alerts are capped to no more urgent than cfg.NotifyUser.OthersMax
+// when configured.
 func applyPushGradingNotifyUserLevel(cfg pushGradingEffective, attnActive, isMain bool, explicitLevel, derivedLevel string, gateClass assistantwire.PushGateClass) string {
 	return assistantwire.ApplyPushGradingNotifyUserLevel(wirePushGradingEffective(cfg), attnActive, isMain, explicitLevel, derivedLevel, gateClass)
 }
@@ -189,7 +187,7 @@ func evaluatePushGradingDecision(
 		inputLevel = assistantwire.LevelP2
 	}
 
-	// A scheduled briefing's first-turn notify_user is an owner-approved delivery of the briefing itself: push
+	// A scheduled briefing's first-turn notify_user or its finished push is the delivery of the briefing itself: push
 	// grading, including active attention modes, must not hold or silence it. The policy flag is set only when the
 	// assistant marks the notification and push grading is on, so this never weakens the default decision gate.
 	if policy.scheduledBriefing {

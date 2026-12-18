@@ -137,7 +137,7 @@ export function heldCounts(counts: ListCounts, rows: readonly Session[], marks: 
     const counted = foldedStateWith(s);
     if (counted === "unread" && foldedStateWith(own, sides && countSides(sides)) !== "unread") {
       unread++;
-      if (s.agent_introduced || s.is_subagent) agentIntroducedUnread++;
+      if (s.background_unread ?? (s.agent_introduced || s.is_subagent)) agentIntroducedUnread++;
     } else if (own !== s && counted !== "unread" && s.work?.just_finished) finished++;
   }
   if (!unread && !finished) return counts;
@@ -188,4 +188,10 @@ export function nextDue(marks: SeenMarks, now: number): number | undefined {
 /** Not answered yet: sent again once the socket is back (an HTTP request that failed waits for that). */
 export function unansweredMarks(marks: SeenMarks, now: number): string[] {
   return Object.keys(marks).filter((key) => !marks[key].answered && marks[key].recordedAt === undefined && !expired(marks[key], now));
+}
+
+/** A finished reply can be marked as seen. Muting suppresses Just finished for legacy rows;
+ *  with a manager view the phase and reason already account for the user's preferences. */
+export function canMarkAgentSeen(s: Session, muted: boolean): boolean {
+  return unseen(s) && (Boolean(s.view) || !muted || activityOf(s) === "unread");
 }

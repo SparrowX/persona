@@ -167,27 +167,11 @@ func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to strin
 		}
 		return landed, err
 	}
-	landed, err := check()
-	if !landed && err == nil && !inDoubt && !res.Queued && !msg.DeliveryQueued {
-		for _, wait := range supervisionConfirmDelays {
-			if wait > 0 {
-				t := time.NewTimer(wait)
-				select {
-				case <-ctx.Done():
-					t.Stop()
-					err = ctx.Err()
-				case <-t.C:
-				}
-				if err != nil {
-					break
-				}
-			}
-			landed, err = check()
-			if landed || err != nil {
-				break
-			}
-		}
+	var delays []time.Duration
+	if !inDoubt && !res.Queued && !msg.DeliveryQueued {
+		delays = supervisionConfirmDelays
 	}
+	landed, err := supervisequeue.CheckTranscript(ctx, delays, check)
 	if landed && s.confirmTodoRelay(ctx, *msg) {
 		if inDoubt {
 			s.logf("relay to %s: transcript confirmed a try in doubt; queue retirement pending", short(to))

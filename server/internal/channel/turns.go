@@ -43,6 +43,9 @@ type Run struct {
 	Started time.Time `json:"started"`
 	// Seen: the conversation was seen working since (until then a quiet one may just not have started).
 	Seen bool `json:"seen,omitempty"`
+	// ReceiptPending keeps the original IDs after a missing reply. Only a matching
+	// transcript can resolve it. Never send more input on this run.
+	ReceiptPending bool `json:"receipt_pending,omitempty"`
 	// Held: answered once; its background work goes on, and the turn that work starts is answered too.
 	Held bool `json:"held,omitempty"`
 	// HeldAt is when the current background wait began. Started stays at the original message for HeldMost; HeldAt
@@ -316,7 +319,7 @@ type End string
 const (
 	EndDone      End = ""
 	EndStopped   End = "stopped"   // interrupted (/stop, the app, the terminal)
-	EndError     End = "error"     // the turn ended in a model API error
+	EndError     End = "error"     // the turn failed or returned no answer after recovery
 	EndGaveUp    End = "gave_up"   // not done in RunMost (HeldMost for a held run)
 	EndGone      End = "gone"      // the conversation was closed or deleted
 	EndOffline   End = "offline"   // its machine is offline
@@ -369,9 +372,12 @@ func (r *Run) Check(l Look) Step {
 
 // Reading is what reading the conversation found.
 type Reading struct {
-	Answer string // the turn's answer ("" when it has no words)
-	Found  bool   // the run's message is in the conversation
-	Last   int    // the last line read
+	// receiptTail identifies the watched input at the end of this transcript, even if its answer is not yet confirmed.
+	receiptTail   bool
+	receiptLastID string // guards a continuation-only page against history renumbering
+	Answer        string // the turn's answer ("" when it has no words)
+	Found         bool   // the run's message is in the conversation
+	Last          int    // the last line read
 	// History is the transcript history generation observed while reading ("" when the source reports none).
 	History string
 	// Rescanned reports that ReadTurn recovered the turn by scanning from the start after a history change or seq shrink.
@@ -394,11 +400,13 @@ type Reading struct {
 
 // Result is what to send when a run is over (or held: answered once, waiting on its background work).
 type Result struct {
-	Answer string
-	Note   string
-	Held   bool
-	End    End // how a final one ended
-	Last   int
+	// ReceiptOnly closes an earlier watch without claiming the conversation's current turn.
+	ReceiptOnly bool
+	Answer      string
+	Note        string
+	Held        bool
+	End         End // how a final one ended
+	Last        int
 	// History is the transcript history generation the read ended in ("" when unknown).
 	History string
 	// Rescanned reports that the read recovered from a renumbered or shrunk transcript.
@@ -410,9 +418,19 @@ type Result struct {
 	Stopped string
 }
 
-// Decide is, after reading, whether the run is answered: nil to keep waiting. A message not found past QueuedMost
-// never gets here: the caller gives up and asks for it again (reading the whole tail would answer with the previous
-// turn's words).
+// MarkNoAnswer explains a silent or placeholder reply once recovery is exhausted.
+// The explanation must not turn that failure into a successful completion.
+func (res *Result) MarkNoAnswer(lang i18n.Lang) {
+	reason := i18n.T(lang, "assistant-channels_runs.reason_silent")
+	if Placeholder(res.Answer) {
+		reason = i18n.T(lang, "assistant-channels_runs.reason_placeholder", i18n.Args{"text": strings.TrimSpace(res.Answer)})
+	}
+	res.Answer = i18n.T(lang, "assistant-channels_runs.no_answer", i18n.Args{"reason": reason})
+	res.End = EndError
+}
+
+// Decide is, after reading, whether the run is answered: nil to keep waiting.
+// The caller handles a missing answer without borrowing another turn's words.
 func (r *Run) Decide(rd Reading, l Look) *Result {
 	held := l.Background > 0
 	if r.Held && rd.Unrelated {
@@ -516,6 +534,10 @@ func (r *Run) Find(items []proto.Item, holds func(proto.Item) bool) (int, bool) 
 func Answer(items []proto.Item) []proto.Item {
 	var texts []proto.Item
 	var parts []transcript.AnswerPart
+	// placeholderMarks indexes texts/parts that are a terminal whole-reply sentinel
+	// projected as folded thinking. Indices are per reset segment, so a notice or a
+	// new user input clears the segment and the marks together.
+	placeholderMarks := map[int]bool{}
 	var last *proto.Item
 	for i, it := range items {
 		switch {
@@ -523,12 +545,24 @@ func Answer(items []proto.Item) []proto.Item {
 			last = &items[i]
 			texts = append(texts, it)
 			parts = append(parts, transcript.AnswerPart{Text: it.Text})
+		case it.Role == "assistant" && it.Kind == proto.KindThinking && it.FullSize == 0 &&
+			transcript.ReplyPlaceholder(it.Text):
+			// The node projects a whole-reply sentinel (foreground work or a background round) as folded
+			// thinking. Keep it as the terminal placeholder answer for a bare turn so channel recovery still
+			// asks again and names the sentinel. When AnswerParts also retains substantive text, the sentinel
+			// is terminal classification only: appending it would join the runtime words onto the report,
+			// stop Placeholder matching the whole answer and leak the sentinel into the channel message.
+			last = &items[i]
+			idx := len(texts)
+			texts = append(texts, it)
+			parts = append(parts, transcript.AnswerPart{Text: it.Text})
+			placeholderMarks[idx] = true
 		case it.Kind == proto.KindToolUse:
 			if n := len(parts); n > 0 {
 				parts[n-1].BeforeTool = true
 			}
 		case it.Kind == proto.KindNotice || it.Role == "user" && it.Kind == proto.KindText:
-			texts, parts = nil, nil
+			texts, parts, placeholderMarks = nil, nil, map[int]bool{}
 		}
 	}
 	if len(texts) == 0 {
@@ -538,6 +572,17 @@ func Answer(items []proto.Item) []proto.Item {
 		return nil
 	}
 	keep := transcript.AnswerParts(parts)
+	// Drop the sentinel only when real text survives; a turn whose only retained block is the sentinel
+	// keeps it so the placeholder classification and recovery path are unchanged.
+	substantive := make([]int, 0, len(keep))
+	for _, i := range keep {
+		if !placeholderMarks[i] {
+			substantive = append(substantive, i)
+		}
+	}
+	if len(substantive) > 0 {
+		keep = substantive
+	}
 	out := make([]proto.Item, 0, len(keep))
 	for _, i := range keep {
 		out = append(out, texts[i])

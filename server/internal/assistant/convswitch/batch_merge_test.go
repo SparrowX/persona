@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -23,9 +25,7 @@ func queuedBatch(id string, sessions ...string) ConversationSwitchBatch {
 
 func submit(t *testing.T, c *Component, state *ConversationSwitchState, b ConversationSwitchBatch) {
 	t.Helper()
-	c.Lock()
-	defer c.Unlock()
-	if err := c.SubmitLocked(t.Context(), state, b); err != nil {
+	if err := c.Submit(t.Context(), state, b); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -68,7 +68,8 @@ func TestBatchLateProgressAndSummary(t *testing.T) {
 	next := current.workingCopy()
 	item := &next.batch("a").Items[1]
 	item.Outcome, item.Phase = Switched, "accepted"
-	if err := c.update(ctx, &current, progressEdit(current, next).merge); err != nil {
+	advance := progressEdit(current, next)
+	if err := c.update(ctx, &current, advance.merge); err != nil {
 		t.Fatal(err)
 	}
 	puts = base.MemStore().Puts()
@@ -124,23 +125,22 @@ func TestBatchConditionalRestoreAndPrune(t *testing.T) {
 	c := New(fakeHost{base})
 	var state ConversationSwitchState
 	forward := queuedBatch("forward", "one")
-	forward.Items[0].Outcome, forward.Items[0].Phase = Switched, "accepted"
+	forward.Items[0].Outcome, forward.Items[0].Phase = Switching, "active"
 	forward.Fallback = &ConversationSwitchFallback{Continued: true}
 	submit(t, c, &state, forward)
-	restore := func(id string) progress {
+	restore := func() progress {
 		next := state.workingCopy()
-		next.Batches[0].Fallback.Done = true
-		next.Batches[0].Fallback.RestoreBatch = id
-		b := queuedBatch(id, "one")
-		b.RestoreOf, b.FirstTurn = forward.ID, true
-		next.Batches = append(next.Batches, b)
+		b := &next.Batches[0]
+		b.Items[0].Outcome, b.Items[0].Phase = Switched, "accepted"
+		next.QueueLimitReturn(b, b.Items[0], time.Now())
 		return progressEdit(state, next)
 	}
-	first, late := restore("first"), restore("late")
+	first, late := restore(), restore()
+	want := first.policies[forward.ID].restore.ID
 	prune := progressEdit(state, ConversationSwitchState{})
 	injected := errors.New("storage unavailable")
 	base.MemStore().FailPuts(injected)
-	if err := c.update(ctx, &state, first.merge); !errors.Is(err, injected) || state.Batches[0].Fallback.Done || len(state.Batches) != 1 {
+	if err := c.update(ctx, &state, first.merge); !errors.Is(err, injected) || state.Batches[0].Fallback.Done || state.Batches[0].Items[0].Outcome != Switching || len(state.Batches) != 1 {
 		t.Fatalf("published failed commit: %+v %v", state, err)
 	}
 	base.MemStore().FailPuts(nil)
@@ -153,7 +153,8 @@ func TestBatchConditionalRestoreAndPrune(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(state.Batches) != 2 || state.batch("forward").Fallback.RestoreBatch != "first" || state.batch("first") == nil || base.MemStore().Puts() != puts {
+	if len(state.Batches) != 2 || state.batch("forward").Fallback.RestoreBatch != want || state.batch(want) == nil ||
+		state.batch(want).RestoreOf != forward.ID || state.Batches[0].Items[0].Outcome != Switched || base.MemStore().Puts() != puts {
 		t.Fatalf("stale restore or prune broke forward link: %+v", state)
 	}
 }
@@ -246,5 +247,38 @@ func TestBatchPruneKeepsConcurrentReturn(t *testing.T) {
 	current.Batches = append(current.Batches, queuedBatch("parallel", "two"))
 	if changed, err := prune.merge(&current); err != nil || !changed || len(current.Batches) != 1 || current.Batches[0].ID != "parallel" {
 		t.Fatalf("pruning removed unrelated work: %+v %v", current, err)
+	}
+}
+
+// An intent's record reaches the book with its times as the process made them: here in a local zone at offset zero,
+// which the store writes as "Z" and decodes as UTC. The pass that follows admission must still settle the batch in
+// the write that records its outcome, and the caller continues from the stored copy.
+func TestBatchSettlesInThePassAfterAdmission(t *testing.T) {
+	ctx := t.Context()
+	base := platformtest.NewBase(t)
+	settle := func(_ context.Context, s *ConversationSwitchState, _ time.Time) bool {
+		changed := false
+		for _, b := range s.Batches {
+			if af := b.AutoFresh; af != nil && !af.Settled && ItemsSettled(b.Items) {
+				af.Settled, changed = true, true
+			}
+		}
+		return changed
+	}
+	observer := batchObserver{observe: func(k OperationKey) Receipt { return k.Accepted(proto.SwitchHandoff) }}
+	c := New(chatHost{fakeHost{base}, observer}, settle)
+	b := queuedBatch("rotation", "one")
+	b.AutoFresh = &ConversationSwitchAutoFresh{ActivityAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("local", 0))}
+	var state ConversationSwitchState
+	submit(t, c, &state, b)
+	if err := c.Advance(ctx, &state); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := c.Load(ctx)
+	if err != nil || len(saved.Batches) != 1 || saved.Batches[0].Items[0].Outcome != Switched || !saved.Batches[0].AutoFresh.Settled {
+		t.Fatalf("outcome written without its settlement: %+v %v", saved, err)
+	}
+	if !reflect.DeepEqual(state, saved) {
+		t.Fatalf("the caller continues from %+v, the store holds %+v", state, saved)
 	}
 }

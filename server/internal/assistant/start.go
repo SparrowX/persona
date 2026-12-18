@@ -126,6 +126,12 @@ func (s *Service) prepareSpace(ctx context.Context, machine, space string) (stri
 // build. A new build may embed different built-in skills. Plugin skill files always go through because
 // plugins.assistant hands them out once.
 func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onlyChanged bool) (string, bool, error) {
+	return s.prepareSpaceOnce(ctx, machine, space, onlyChanged, false)
+}
+
+var errSegmentSkillsMissing = errors.New("the node still needs plugin skill files")
+
+func (s *Service) prepareSpaceOnce(ctx context.Context, machine, space string, onlyChanged, requireSkills bool) (string, bool, error) {
 	if requestDevicesMemo(ctx) == nil {
 		ctx = withRequestDeviceMemo(ctx)
 	}
@@ -141,6 +147,9 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 		e, ok := s.spaceTrack(ctx, space)
 		if !ok {
 			return "", false, fmt.Errorf("space %q has no directory on this version", space)
+		}
+		if docs := s.spaceDocs(); docs != nil {
+			docs.BeforePrepare(ctx, space, s.canonical(machine))
 		}
 		dir, tmpl, track = trackRel(e), trackTemplateSpace, e
 	}
@@ -294,6 +303,11 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 	if err := s.call(ctx, machine, DeviceAssistantPrepare, params, &prep); err != nil {
 		return "", false, err
 	}
+	if tmpl == trackTemplateSpace && prep.SpaceMDDigest != "" {
+		if docs := s.spaceDocs(); docs != nil {
+			docs.Prepared(ctx, space, s.canonical(machine), prep.SpaceMDDigest)
+		}
+	}
 	given.spaceMD = prep.SpaceMDDigest
 	s.preparedMu.Lock()
 	if s.prepared == nil {
@@ -314,6 +328,9 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 	if len(prep.Need) > 0 {
 		if err := s.appCall(ctx, AppPlugins, PluginsSkillsNeed, map[string]any{"machine_id": machine, "names": prep.Need}, nil); err != nil {
 			s.logf("assistant: plugin skills %v: %v", prep.Need, err)
+		}
+		if requireSkills {
+			return "", false, errSegmentSkillsMissing
 		}
 	}
 	return prep.Cwd, true, nil
@@ -366,6 +383,7 @@ func (s *Service) refreshInstructions(ctx context.Context) {
 	if s.hello(ctx).Assistant.Standby {
 		return // a mesh member: the center's assistant is the one in use (docs/mesh.md)
 	}
+	s.checkSpaceDocs(ctx, "")
 	machine := s.settings(ctx).MachineID
 	if machine == "" {
 		return
@@ -617,6 +635,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 		SessionID      string `json:"session_id"`
 		PermissionMode string `json:"permission_mode"`
 		GuestRuntime   bool   `json:"guest_runtime"`
+		CodexTitle     bool   `json:"codex_title"`
 	}
 	if p.GuestTools == nil {
 		s.putCacheKeepalive(ctx, machine, "", main, params)
@@ -681,6 +700,12 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 			if err := s.recordAcceptedSupervisionRole(context.WithoutCancel(ctx), machine, sess.SessionID, role); err != nil {
 				s.logf("record accepted assistant supervision role: %v", err)
 			}
+		}
+	}
+	if res.CodexTitle && p.GuestTools == nil && !p.Untitled && sess.SessionID != "" {
+		sess.Agent = "codex"
+		if main {
+			s.agentNaming().NameCodex(sess, mainTitle)
 		}
 	}
 	return sess, res.GuestRuntime, nil
@@ -768,6 +793,8 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	// Keep the manager's authorization and in-flight start space until origin and space are recorded.
 	finishStart := s.beginAssistantStartSpace(machine, p.Space, p.NewSessionID)
 	defer finishStart()
+	pendingPageStart := s.beginPageRoutineStart(ctx, machine, p, main)
+	defer func() { s.finishPageRoutineStart(ctx, pendingPageStart, err) }()
 	if p.Origin == OriginAside { // a runtime side picks its id before originSet can hold it (aside_policy.go)
 		defer s.startingAssistants.BeginAside(s.canonical(machine), p.OriginRef)()
 	}
@@ -830,7 +857,10 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 		guestAdopted = true
 	}
 	sess.Origin, sess.OriginRef, sess.OpenedBy = firstNonEmpty(p.Origin, OriginUser), p.OriginRef, p.OpenedBy
-	s.originSet(ctx, sess.MachineID, sess.SessionID, sess.Origin, sess.OriginRef, sess.OpenedBy)
+	if err = s.bindPageRoutineStart(ctx, pendingPageStart, sess.MachineID, sess.SessionID); err != nil {
+		return sess, err
+	}
+	s.noteOrigin(ctx, sess.SessionID, convOrigin{MachineID: sess.MachineID, Origin: sess.Origin, Ref: sess.OriginRef, Ext: sess.OpenedBy, Visitor: p.Visitor})
 	// Its space, for when no computer lists it (conversation_space.go).
 	s.noteConversationSpaces(ctx, []db.ConversationSpace{{MachineID: sess.MachineID, SessionID: sess.SessionID, Space: p.Space}})
 	s.setConversationOriginDevice(sess.SessionID, string(p.OriginDeviceID))
@@ -846,7 +876,7 @@ func (s *Service) startConversation(ctx context.Context, p startParams) (proto.S
 	}
 	return s.startSignedIn(ctx, StartParams{Text: prompts.MessageSourceText(p.Text, p.Source), PermissionMode: p.PermissionMode, Purpose: p.Purpose, Space: p.Space,
 		Origin: p.Origin, OriginRef: p.OriginRef, MachineID: p.MachineID, Cwd: p.Cwd, TaskExecution: p.TaskExecution,
-		LegacyTaskExecution: p.LegacyTaskExecution, PromptSelections: p.PromptSelections, TaskModel: p.TaskModel, NewSessionID: p.NewSessionID})
+		LegacyTaskExecution: p.LegacyTaskExecution, PromptSelections: p.PromptSelections, TaskModel: p.TaskModel, NewSessionID: p.NewSessionID, Visitor: p.Visitor})
 }
 
 // Start is assistant.start: a conversation one of the hub's features starts (the inbox's AI twin), or the channels'
@@ -867,7 +897,14 @@ func (s *Service) startUserWith(ctx context.Context, p StartParams, start func(c
 		return proto.Session{}, err
 	}
 	if !p.Untitled {
-		s.titleNew(sess.MachineID, sess.SessionID, time.Now())
+		if sess.Agent == "codex" && !p.Main && (p.Origin == "" || p.Origin == OriginUser) && p.GuestTools == nil {
+			space := runSpace(sess)
+			text, _ := titleMessageExcerpts(p.Text, 0)
+			native := s.agentNaming().NewCodexTitle(sess, text, len(p.Images) > 0, p.Public, func() bool { return s.cachedSpaceBlocked(space) })
+			s.insertTitle(context.Background(), sess.SessionID, &convTitle{MachineID: sess.MachineID, By: titlePending, Started: time.Now().UTC(), codex: native})
+		} else {
+			s.titleNew(sess.MachineID, sess.SessionID, time.Now())
+		}
 	}
 	return sess, nil
 }
@@ -1741,7 +1778,7 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		}
 	}
 	if err == nil && said {
-		if owner && (p.Human || p.ReplyInput) && !marked && id != "" {
+		if owner && (p.Human || p.ReplyInput || p.ChannelOwner) && !marked && id != "" {
 			sharedelegation.RecordAssistantOwnerText(ctx, s.store(), p.MachineID, p.SessionID, id, text)
 			finalText, _ := params["text"].(string)
 			s.turnResumeComponent().RecordOwner(ctx, p.MachineID, p.SessionID, id, finalText, params)
@@ -1954,12 +1991,12 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 	} else {
 		delete(p, "is_leader")
 	}
-	if role == "main" || role == "leader" {
+	if role != "" {
 		p["idle_compaction"] = s.idleCompactionPolicy(ctx)
 	}
 	s.putCacheKeepalive(ctx, machine, sid, p["is_main"] == true, p)
 	leader := s.supervisionRoleOf(ctx, sid).IsLeader()
-	putMainCompactWindow(cfg, p, leader) // a direction's lead is held to it too (#15318)
+	putMainCompactWindow(cfg, p, leader || role == "space")
 	supervisor := leader || s.isBackground(ctx, sid)
 	if err := s.resolveSendModel(ctx, machine, sid, p, lang, supervisor); err != nil {
 		return err
@@ -2033,6 +2070,11 @@ func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p m
 		// taking over and the message go to its own agent after all.
 		followsSetting, handedOff = false, true
 	}
+	// The background supervisor runs under its own purpose (which follows Main chat until it is set apart), whoever
+	// writes to it: the hub's relays already do (RelayBackgroundModel), so a message typed to it must too. Its default
+	// is resolved once: what the profile check below reads is what def.Apply puts on the message.
+	purpose := s.conversationModelPurpose(ctx, machine, sid)
+	def := s.models().DefaultOf(purpose)
 	if l == "" {
 		c, known := s.session(ctx, machine, sid)
 		if known && c.SourceKind == proto.SourceRuntime {
@@ -2056,6 +2098,8 @@ func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p m
 				}
 			}
 		}
+		// Following a default that would leave the managed profile the session runs in keeps its connection instead.
+		followsSetting = followsSetting && !(known && s.models().DefaultLeavesProfile(ctx, machine, def, c.Launcher))
 		if known && !followsSetting {
 			l = c.Launcher // no launcher picked: the one this conversation runs
 			if l != "" {
@@ -2091,24 +2135,19 @@ func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p m
 		return err
 	}
 	pickedLauncher := l != ""
-	// The background supervisor runs under its own purpose (which follows Main chat until it is set apart), whoever
-	// writes to it: the hub's relays already do (backgroundModel), so a message typed to it must too.
-	purpose := s.conversationModelPurpose(ctx, machine, sid)
 	if pickedLauncher {
 		if err := s.models().ApplyPickedModel(ctx, p); err != nil {
 			return err
 		}
-	} else {
-		if err := preservePermissionMode(p, func() error { return s.models().ApplyModel(ctx, purpose, p) }); err != nil {
-			return err
-		}
+	} else if err := preservePermissionMode(p, func() error { return def.Apply(ctx, p) }); err != nil {
+		return err
 	}
 	if purpose == models.PurposeMain {
 		if err := s.models().MainDefaultExecution(ctx, machine, sid, p); err != nil {
 			return err
 		}
 	}
-	if err := s.models().FinishAndCheckSendModel(ctx, machine, purpose, p, pickedLauncher, picked); err != nil {
+	if err := s.models().FinishAndCheckSendModel(ctx, machine, sid, purpose, p, pickedLauncher, picked); err != nil {
 		return err
 	}
 	if (hasPick || s.larkAgentConversation(ctx, machine, sid)) && (asked || picked) {
@@ -2148,8 +2187,8 @@ func (s *Service) sendOnPick(ctx context.Context, machine, sid string, p map[str
 		}
 		pick.MachineID = machine
 	}
-	if err := s.models().OtherKindPick(ctx, machine, sid, pick.Launcher); err != nil {
-		return err
+	if err := errors.Join(s.models().OtherKindPick(ctx, machine, sid, pick.Launcher), s.models().StalePickRefusal(ctx, machine, sid, pick, lang)); err != nil {
+		return err // a pick of another kind, or one out of the session's managed profile: nothing is sent
 	}
 	return preservePermissionMode(p, func() error {
 		return s.models().ApplyAndCheckPickFor(ctx, machine, s.conversationModelPurpose(ctx, machine, sid), p, pick)
@@ -2185,9 +2224,8 @@ func (s *Service) isTaskConversation(ctx context.Context, machine, sid string) b
 }
 
 // Rename is assistant.rename: the user renames conversation p.SessionID in the app ({title?, tab_name?}). The main
-// conversation has no title to change; a Codex one keeps the assistant's title (its tab is still renamed). The node
-// renames; a new title is the user's from now on. An extension's (p.Extension, as the hub's auth found it) is only a
-// hint (titleHinted): the hub still names a conversation it started, as it names the others.
+// conversation has no title to change. A new Codex chat follows the saved title through titleSet, with tab
+// changes handled separately. A user's title sticks. An extension's title is only a hint (titleHinted).
 // An active direction updates its canonical name instead, preserving the ordinary title.
 func (s *Service) Rename(ctx context.Context, p RenameParams) (json.RawMessage, error) {
 	params := p.Params
@@ -2206,7 +2244,7 @@ func (s *Service) Rename(ctx context.Context, p RenameParams) (json.RawMessage, 
 	directionTitle := strings.TrimSpace(title) != "" && p.Extension == "" &&
 		p.MachineID == s.settings(ctx).MachineID && seat.IsDirection()
 	if c, _ := s.session(ctx, p.MachineID, p.SessionID); c.Agent == "codex" || directionTitle {
-		delete(params, "title") // only the assistant's title for Codex (its conversation_rename does the same)
+		delete(params, "title") // keep Codex out of the Claude transcript writer (see titleSet)
 	}
 	out := json.RawMessage(`{"ok":true}`)
 	if params["title"] != nil || params["tab_name"] != nil {

@@ -1,6 +1,7 @@
 package supervisequeue
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -72,5 +73,26 @@ func TestAdvanceRelayLookQueuedWaitAndRelease(t *testing.T) {
 	wait, elapsed, released = AdvanceRelayLook(&queued, &looks, &lookAfter, t0, t0, t0, t0, t0.Add(10*time.Minute+5*time.Second), 10*time.Second, 10*time.Minute, 3)
 	if !released || queued || looks != 1 || wait != 10*time.Second || elapsed != 10*time.Minute+5*time.Second {
 		t.Fatalf("past window: queued=%v looks=%d wait=%v elapsed=%v released=%v", queued, looks, wait, elapsed, released)
+	}
+}
+
+func TestCheckTranscriptStopsAtConfirmationOrCancellation(t *testing.T) {
+	calls := 0
+	check := func() (bool, error) {
+		calls++
+		return calls == 2, nil
+	}
+	if ok, err := CheckTranscript(t.Context(), nil, check); ok || err != nil || calls != 1 {
+		t.Fatalf("queued checks: ok=%v err=%v calls=%d", ok, err, calls)
+	}
+	calls = 0
+	if ok, err := CheckTranscript(t.Context(), []time.Duration{0, 0}, check); !ok || err != nil || calls != 2 {
+		t.Fatalf("ordinary checks: ok=%v err=%v calls=%d", ok, err, calls)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	calls = 0
+	if ok, err := CheckTranscript(ctx, []time.Duration{time.Hour}, check); ok || err != context.Canceled || calls != 1 {
+		t.Fatalf("canceled checks: ok=%v err=%v calls=%d", ok, err, calls)
 	}
 }

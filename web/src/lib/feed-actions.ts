@@ -8,8 +8,9 @@ import {
   routeTodoId, setFeedActionBusy, setRoute, type FeedItem, type PlanStartOptions, type PlanTask, type TaskPlan,
 } from "./feed";
 import { getInbox, itemPath, loadRoutedItem } from "./inbox";
-import { itemHeaders, MANAGER_HEADER, sameManager, stampedHeaders } from "./manager-choice";
+import { MANAGER_HEADER, managerHeaderFor, sameManager, stampedHeaders } from "./manager-choice";
 import { closePanel, getPanel } from "./panel";
+import { apiTaskTwin } from "./task-twin";
 import { getState, putTodo, refreshTodos } from "./store";
 import { deleteTodo, type TaskResultReport, type Todo } from "./todos";
 
@@ -78,8 +79,11 @@ export async function sendTaskResult(todo: Todo) {
   if (!result?.can_send || getFeedState().busy[key]) return;
   setFeedActionBusy(key, true);
   try {
-    const next = await api<TaskResultReport>(`/todos/${enc(todo.id)}/send-result`, {
-      method: "POST", headers: itemHeaders(todo.manager), json: { result_id: result.id },
+    // Core twin first (#34278); stamp the row's owner explicitly because /tasks writes select the manager by
+    // request only, unlike the legacy /todos owner lookup. Rows that omit manager still resolve the legacy note.
+    const owner = todo.manager ?? managerHeaderFor(`/todos/${enc(todo.id)}`);
+    const next = await apiTaskTwin<TaskResultReport>(`/tasks/${enc(todo.id)}/send-result`, `/todos/${enc(todo.id)}/send-result`, {
+      method: "POST", headers: stampedHeaders(owner), json: { result_id: result.id },
     });
     const current = getState().todos.find((item) => item.id === todo.id && sameManager(item.manager, todo.manager));
     if (current?.result_report?.id === result.id && current.result_report.state === result.state) {
@@ -104,7 +108,15 @@ export async function retryTask(todo: Todo, on?: { launcher: string; model?: str
   if (getFeedState().busy[key]) return;
   setFeedActionBusy(key, true);
   try {
-    const res = await api<{ todo: Todo }>(`/todos/${enc(todo.id)}/retry`, on ? { method: "POST", json: on } : { method: "POST" });
+    const encodedId = enc(todo.id);
+    // The legacy call relied on buildHeaders' path note (/todos/<id>) for owner routing; the /tasks relay selects by
+    // request selector only, so carry the row manager (or the same noted owner) explicitly.
+    const owner = todo.manager ?? managerHeaderFor(`/todos/${encodedId}`);
+    const res = await apiTaskTwin<{ todo: Todo }>(`/tasks/${encodedId}/retry`, `/todos/${encodedId}/retry`, {
+      method: "POST",
+      headers: stampedHeaders(owner),
+      ...(on ? { json: on } : {}),
+    });
     if (res.todo) putTodo(res.todo);
     void refreshTodos();
   } finally {

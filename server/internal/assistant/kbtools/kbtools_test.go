@@ -25,10 +25,12 @@ import (
 // fake base for the language and the time zone, and a record of everything else the tools asked of it, in order.
 type fakeHost struct {
 	*platformtest.FakeBase
-	e        *kb.Engine
-	kbErr    error
-	outward  bool
-	checkErr error
+	e           *kb.Engine
+	kbErr       error
+	outward     bool
+	checkErr    error
+	retireFacts CallerFacts
+	retireErr   error
 
 	mu    sync.Mutex
 	asked []string
@@ -42,7 +44,8 @@ func newHost(t *testing.T) *fakeHost {
 	}
 	b := platformtest.NewBase(t)
 	b.SetLocation(time.FixedZone("UTC+8", 8*3600))
-	return &fakeHost{FakeBase: b, e: &kb.Engine{Store: st, EarlierMeetingsInAnswers: true}}
+	return &fakeHost{FakeBase: b, e: &kb.Engine{Store: st, EarlierMeetingsInAnswers: true},
+		retireFacts: CallerFacts{conversation: "main", isMain: true}}
 }
 
 func (h *fakeHost) note(s string) {
@@ -69,6 +72,13 @@ func (h *fakeHost) OutwardReader(context.Context) bool { return h.outward }
 func (h *fakeHost) CheckWrite(_ context.Context, args json.RawMessage) error {
 	h.note("check " + string(args))
 	return h.checkErr
+}
+
+func (h *fakeHost) RetireCallerFacts(context.Context) (CallerFacts, error) {
+	if h.retireErr != nil {
+		return CallerFacts{}, h.retireErr
+	}
+	return h.retireFacts, nil
 }
 
 func (h *fakeHost) MinutesActionLines(_ context.Context, id string, m *kb.Minutes) string {
@@ -443,6 +453,55 @@ func TestKBUpdate(t *testing.T) {
 	}
 	if asked := r.Asked(); len(asked) != 0 {
 		t.Fatalf("a read-only knowledge base asked %q", asked)
+	}
+}
+
+// TestKBUpdateProjectNoteRoundTrip was sunk from the assistant root package to keep the root test-line ratchet
+// shrinking: it exercises the kb_update/kb_get tool contract, which lives here.
+func TestKBUpdateProjectNoteRoundTrip(t *testing.T) {
+	h := newHost(t)
+	ctx := context.Background()
+	args := `{"kind":"projects","id":"Project note","note":"  First line\n second line  ","project_kind":"invalid","status":"invalid","projects":["other"],"importance":"invalid","relevance":101,"chats":["missing"]}`
+	if got := h.tool(t, ctx, "kb_update", args); got != "Saved projects/project-note.\nNot saved: projects (projects entries do not use projects)." {
+		t.Fatalf("update: %q", got)
+	}
+	out := h.tool(t, ctx, "kb_get", `{"kind":"projects","id":"Project note"}`)
+	if !strings.Contains(out, `"note": "First line second line"`) {
+		t.Fatalf("get note: %q", out)
+	}
+	if !strings.Contains(out, "\"locked_fields\": [\n    \"note\"\n  ]") || strings.Contains(out, `"locked": true`) {
+		t.Fatalf("get locks: %q", out)
+	}
+}
+
+// TestKBUpdateRemovesOneLink was sunk from the assistant root package to keep the root test-line ratchet shrinking:
+// kb_update takes a wrong person/chat off a project for good and keeps the lists open to the pipeline (#10333).
+func TestKBUpdateRemovesOneLink(t *testing.T) {
+	h := newHost(t)
+	ctx := context.Background()
+	if err := h.e.Store.PutPerson(&kb.Person{ID: "alice", Name: "alice", Projects: []string{"billing-migration"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.Store.PutChat(&kb.Chat{ID: "team-chat", Name: "team-chat", Kind: "group", Projects: []string{"billing-migration"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.Store.PutProject(&kb.Project{Slug: "billing-migration", Name: "billing-migration", Status: "active",
+		People: []string{"alice"}, Chats: []string{"team-chat"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.tool(t, ctx, "kb_update", `{"kind":"projects","id":"billing-migration","remove_people":["alice"],"remove_chats":["team-chat"]}`); got != "Saved projects/billing-migration." {
+		t.Fatalf("update: %q", got)
+	}
+	p, _ := h.e.Store.Project("billing-migration")
+	if len(p.People)+len(p.Chats)+len(p.LockedFields) != 0 || len(p.Excluded["people"]) != 1 || len(p.Excluded["chats"]) != 1 {
+		t.Fatalf("after removal people=%v chats=%v locked=%v excluded=%v", p.People, p.Chats, p.LockedFields, p.Excluded)
+	}
+	p.People, p.Chats = []string{"alice", "bob"}, []string{"team-chat", "new-chat"}
+	if err := h.e.Store.PutProject(p); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ = h.e.Store.Project("billing-migration"); strings.Join(p.People, ",") != "bob" || strings.Join(p.Chats, ",") != "new-chat" {
+		t.Fatalf("pipeline after removal people=%v chats=%v", p.People, p.Chats)
 	}
 }
 

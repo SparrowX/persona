@@ -169,18 +169,26 @@ test('session.send deduplicates retries by independent once_id and preserves que
   await rt.start()
   await node.ready
 
-  const first = await node.peer.call('session.send', { session_id: 's1', text: 'digest', once_id: 'relay-123' })
-  const retry = await node.peer.call('session.send', { session_id: 's1', text: 'digest', once_id: 'relay-123' })
+  const first = await node.peer.call('session.send', { session_id: 's1', text: 'digest', once_id: 'relay-x' })
+  const retry = await node.peer.call('session.send', { session_id: 's1', text: 'digest', once_id: 'relay-x' })
   assert.deepEqual(first, { ok: true, queued: true, queued_durable: true })
   assert.deepEqual(retry, { ok: true, queued: true, queued_durable: true })
   assert.equal(received.length, 1)
-  assert.equal(received[0].once_id, 'relay-123')
+  assert.equal(received[0].once_id, 'relay-x')
   assert.equal(received[0].client_msg_id, undefined)
 
   // A client_msg_id with the same raw string uses a separate namespace from once_id.
-  const owner = await node.peer.call('session.send', { session_id: 's1', text: 'owner', client_msg_id: 'relay-123' })
+  const owner = await node.peer.call('session.send', { session_id: 's1', text: 'owner', client_msg_id: 'relay-x' })
   assert.deepEqual(owner, { ok: true, queued: true })
   assert.equal(received.length, 2)
+
+  // A client can supply a string that looks exactly like the internal relay cache key.
+  const collision = { session_id: 's1', text: 'another input', client_msg_id: 'once:relay-x' }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await node.peer.call('session.send', collision), owner)
+  }
+  assert.equal(received.length, 3)
+  assert.equal(received[2].text, collision.text)
 })
 
 test('fork advertises native support and returns the driver response', async (t) => {

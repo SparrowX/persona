@@ -67,11 +67,12 @@ func declaredPageSlots(page *db.AssistantPageRow) pageSlots {
 	return slots
 }
 
-// pageHasRoutineData says whether page p has anything a routine may ever update: a watch or a keyed component in one of
-// the slot shapes (safeSlotFields). Without one, every grant leaves the routine nothing (EffectivePageSlots).
+// pageHasRoutineData says whether page p has anything a routine may ever update: a watch, or a component in one of the
+// slot shapes (safeSlotFields), keyed or still waiting for the key FillPageKeys gives it. Without one, every grant
+// leaves the routine nothing (EffectivePageSlots).
 func pageHasRoutineData(p *db.AssistantPageRow) bool {
 	slots := declaredPageSlots(p)
-	return slots.Reading || len(slots.Items) > 0
+	return slots.Reading || len(slots.Items) > 0 || pageHasKeylessFields(p)
 }
 
 func EffectivePageSlots(page *db.AssistantPageRow, raw json.RawMessage) (pageSlots, error) {
@@ -155,8 +156,12 @@ func (c *Component) usePageSlots(ctx context.Context, routine string, writer db.
 	if err != nil {
 		return "", err
 	}
+	if err := c.FillKeys(ctx, store, in.ID); err != nil {
+		return "", err
+	}
 	var result string
 	var reading *db.AssistantPageRow
+	var verifiedReading *db.AssistantPageReadingRow
 	var displayAt time.Time
 	var clearedMark *db.AssistantPageRow
 	var superseded int64
@@ -175,7 +180,8 @@ func (c *Component) usePageSlots(ctx context.Context, routine string, writer db.
 		if expected != 0 && expected != page.Version {
 			return PageWriteError(db.ErrAssistantPageVersion)
 		}
-		result, err = c.pagePatch(context.WithValue(locked, pendingPageReading{}, &reading), store, page, writer, in)
+		pending := context.WithValue(context.WithValue(locked, pendingPageReading{}, &reading), pendingVerifiedPageReading{}, &verifiedReading)
+		result, err = c.pagePatch(pending, store, page, writer, in)
 		if err != nil {
 			return err
 		}
@@ -204,7 +210,11 @@ func (c *Component) usePageSlots(ctx context.Context, routine string, writer db.
 	}
 	c.pages.events.refresh.supersedeTerminal(in.ID, superseded)
 	if reading != nil {
-		c.pageReadingCommitted(ctx, reading)
+		if verifiedReading != nil {
+			c.pageReadingCommitted(ctx, reading, verifiedReading)
+		} else {
+			c.pageReadingCommitted(ctx, reading)
+		}
 	} else if !displayAt.IsZero() {
 		if runID := c.pages.events.refresh.runForWrite(clearedMark); runID != 0 {
 			c.completePageRefresh(ctx, in.ID, displayAt, runID)

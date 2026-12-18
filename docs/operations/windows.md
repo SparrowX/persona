@@ -274,10 +274,12 @@ herdr has a native Windows build since 0.9.5 (ConPTY panes, [official notes](htt
 
   Background shell commands use the same PowerShell 7 resolver: `PERSONA_PWSH` when explicitly set, Herdr's configured
   `pwsh.exe`, PATH, then standard PowerShell 7 installation directories. An invalid explicit path fails without a
-  fallback. Stock native background Codex keeps its direct argv/file-stdin route. The node does not start Windows
-  PowerShell 5, and starts Git Bash only for a gated skill tool's bash script (see Shell below). Orca must support
-  explicit shell selection; Herdr App terminals receive PowerShell 7 explicitly. Missing support returns an error before
-  terminal creation.
+  fallback; with none set, a candidate that does not work is passed over for the next. The Microsoft Store's
+  `pwsh.exe` alias counts, explicit or on PATH, and gives the executable in the installed package (#34259). Stock
+  native background Codex keeps its direct argv/file-stdin route. The node does not start Windows PowerShell 5, and
+  starts Git Bash only for a gated skill tool's bash script (see Shell below). Orca must support explicit shell
+  selection; Herdr App terminals receive PowerShell 7 explicitly. Missing support returns an error before terminal
+  creation.
 
   A Claude Code launcher starting from exactly the Windows user home uses Persona's assistant directory instead.
   The CLI kind determines this rule, including custom Claude profiles. Ordinary projects, home subdirectories and
@@ -287,9 +289,14 @@ herdr has a native Windows build since 0.9.5 (ConPTY panes, [official notes](htt
   tool sets retain both PowerShell and Bash. User environment, permissions, hooks and authentication settings remain
   intact. Opaque wrappers retain their own settings and receive the process preference without a forced overlay.
 
-  Windows generated hooks retain AskUserQuestion's Pre/Post lifecycle and perform no command review. Cached
-  PowerShell PreToolUse calls continue without contacting the node or changing Claude's permission decision. There is
-  no PowerShell AST gate, policy handshake, hook-failure blocking or policy-specific CLI version floor. Existing
+  Windows generated hooks retain AskUserQuestion's Pre/Post lifecycle and perform no command review on ordinary sessions. Cached
+  PowerShell PreToolUse calls on ordinary sessions continue without contacting the node or changing Claude's permission decision, with
+  no PowerShell AST gate, policy handshake, hook-failure blocking or policy-specific CLI version floor. Enforced read-only dispatches
+  (`PERSONA_DISPATCH_READONLY=1`, `--dispatch-readonly`) are the exception: they attach the dedicated wildcard `onFailure: "block"`
+  `PreToolUse` hook (where supported by the installed Claude Code version; older versions ignore `onFailure` and fall back to the
+  hook client's own fail-closed denial plus the `PermissionRequest` second gate), forward `PowerShell` to the node (where it is
+  denied before execution), fail closed when the node is unreachable or in standby, and launch Claude in `default` (ask) mode so
+  `PermissionRequest` remains active. Existing
   non-Windows Bash behavior remains. Voice KeyCommand and DSH wake commands use PowerShell syntax on Windows.
 
 - **Herdr restore**: a Windows PowerShell 7 pane receives a short `resume_argv` pointing to a retained private
