@@ -960,3 +960,321 @@ func TestPreflightInboxAgentEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestAutoRetrySwapsDefaultPairOffUnhealthyWithNotice(t *testing.T) {
+	t.Run("swaps to healthy pair on same machine with pair_switched_unhealthy", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t,
+			proto.Launcher{Name: "claude", Agent: "claude", Source: "path"},
+			proto.Launcher{Name: "gw-claude", Agent: "claude", Source: "zshrc"},
+		)
+		h.settings.collaborationRoles = false
+		h.HandleCalls(func(_ context.Context, _, method string, _ any) (any, error) {
+			if method == assistantwire.DeviceLaunchersList {
+				return map[string]any{"launchers": []proto.Launcher{
+					{Name: "claude", Agent: "claude", Source: "path"},
+					{Name: "gw-claude", Agent: "claude", Source: "zshrc"},
+				}}, nil
+			}
+			return nil, assistantwire.ErrNoDevice
+		})
+		// Default agent.new points to native claude; simulate a start failure making claude unhealthy.
+		c.RecordStartFailure(t.Context(), "box", "claude", errors.New("session.start: context deadline exceeded"))
+
+		resolved, _, err := c.ResolveLaunch(WithDeferUnhealthyWhen(t.Context(), true), LaunchResolveReq{
+			Draft:        assistantwire.LaunchDraftInput{Machine: "box"},
+			DraftFn:      launchadapt.DraftFromTaskPlan,
+			EntryPoint:   "task_plan",
+			TaskDispatch: true,
+			Caller:       assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if err != nil {
+			t.Fatalf("auto-retry ResolveLaunch failed: %v", err)
+		}
+		if resolved.Channel != "shell:gw-claude" {
+			t.Fatalf("expected auto-retry to swap to healthy shell:gw-claude, got %+v", resolved)
+		}
+		if !slices.ContainsFunc(resolved.Notices, func(n assistantwire.LaunchNoticeWire) bool {
+			return n.Kind == assistantwire.LaunchNoticePairSwitchedUnhealthy
+		}) {
+			t.Fatalf("expected pair_switched_unhealthy notice, got %+v", resolved.Notices)
+		}
+	})
+
+	t.Run("falls back to sole unhealthy default when no healthy pair exists", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t,
+			proto.Launcher{Name: "claude", Agent: "claude", Source: "path"},
+		)
+		h.settings.collaborationRoles = false
+		h.SetDevices(assistantwire.Device{ID: "box", Name: "Box", Online: true, Reachable: true, ClaudeVersion: "2.1.300"})
+		h.HandleCalls(func(_ context.Context, _, method string, _ any) (any, error) {
+			if method == assistantwire.DeviceLaunchersList {
+				return map[string]any{"launchers": []proto.Launcher{
+					{Name: "claude", Agent: "claude", Source: "path"},
+				}}, nil
+			}
+			return nil, assistantwire.ErrNoDevice
+		})
+		c.RecordStartFailure(t.Context(), "box", "claude", errors.New("session.start: context deadline exceeded"))
+		c.RecordStartFailure(t.Context(), "box", "codex", errors.New("session.start: context deadline exceeded"))
+
+		resolved, _, err := c.ResolveLaunch(WithDeferUnhealthyWhen(t.Context(), true), LaunchResolveReq{
+			Draft:        assistantwire.LaunchDraftInput{Machine: "box"},
+			DraftFn:      launchadapt.DraftFromTaskPlan,
+			EntryPoint:   "task_plan",
+			TaskDispatch: true,
+			Caller:       assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if err != nil {
+			t.Fatalf("sole unhealthy auto-retry ResolveLaunch failed: %v", err)
+		}
+		if resolved.Channel != "native:claude" {
+			t.Fatalf("expected fallback to native:claude, got %+v", resolved)
+		}
+		if !slices.ContainsFunc(resolved.Notices, func(n assistantwire.LaunchNoticeWire) bool {
+			return n.Kind == assistantwire.LaunchNoticePairUsedUnhealthy
+		}) {
+			t.Fatalf("expected pair_used_unhealthy notice on unhealthy fallback, got %+v", resolved.Notices)
+		}
+	})
+}
+
+func preferPolicySoleClaudeComponent(t *testing.T) *Component {
+	t.Helper()
+	c, h := newRoleLaunchComponent(t, proto.Launcher{Name: "gw-claude", Agent: "claude", Source: "zshrc"})
+	h.settings.collaborationRoles = false
+	launchers := []proto.Launcher{{Name: "claude", Agent: "claude", Source: "path"}, {Name: "gw-claude", Agent: "claude", Source: "zshrc"}}
+	h.SetDevices(assistantwire.Device{ID: "box", Name: "Box", Online: true, Reachable: true, ClaudeVersion: "2.1.300"})
+	h.HandleCalls(func(_ context.Context, _, method string, _ any) (any, error) {
+		if method == assistantwire.DeviceLaunchersList {
+			return map[string]any{"launchers": launchers}, nil
+		}
+		return nil, assistantwire.ErrNoDevice
+	})
+	return c
+}
+
+func preferPolicyTaskReq(launcher string) LaunchResolveReq {
+	return LaunchResolveReq{
+		Draft:        assistantwire.LaunchDraftInput{Machine: "box", Launcher: launcher},
+		DraftFn:      launchadapt.DraftFromTaskPlan,
+		EntryPoint:   "task_plan",
+		TaskDispatch: true,
+		Caller:       assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+	}
+}
+
+func TestPreferPolicyNativeSignOutStillRefuses(t *testing.T) {
+	c := preferPolicySoleClaudeComponent(t)
+	ctx := t.Context()
+	c.RecordHealth(ctx, "box", "claude", HealthResult{NotLoggedIn: true, Err: "Not logged in · Please run /login", Source: HealthSourceCheck})
+	c.RecordHealth(ctx, "box", "gw-claude", HealthResult{Err: "API Error: 500 upstream", Source: HealthSourceCheck, Kind: ErrKindOther})
+	for _, launcher := range []string{"claude", ""} {
+		w, _, err := c.ResolveLaunch(WithDeferUnhealthyWhen(ctx, true), preferPolicyTaskReq(launcher))
+		if err == nil && w.Channel == proto.NativeChannel("claude") {
+			t.Errorf("launcher %q: Prefer started signed-out native channel: %+v", launcher, w)
+		}
+	}
+}
+
+func TestPreferPolicyAllowsOnlyDeferrableSoleUnhealthyKinds(t *testing.T) {
+	reset := time.Now().Add(3 * time.Hour)
+	for _, tc := range []struct {
+		name  string
+		rec   HealthResult
+		allow bool
+	}{
+		{"timeout from failed start", HealthResult{Err: "session.start: context deadline exceeded", Source: HealthSourceStart, Kind: ErrKindTimeout}, true},
+		{"usage limit until known reset", HealthResult{Err: "You've hit your usage limit", Source: HealthSourceCheck, Kind: ErrKindUsageLimit, ResetsAt: &reset}, false},
+		{"crashing CLI", HealthResult{Err: "segmentation fault (core dumped)", Source: HealthSourceCheck, Kind: ErrKindOther}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := preferPolicySoleClaudeComponent(t)
+			ctx := t.Context()
+			c.RecordHealth(ctx, "box", "claude", tc.rec)
+			c.RecordHealth(ctx, "box", "gw-claude", tc.rec)
+			c.RecordHealth(ctx, "box", "codex", tc.rec)
+			if w, _, err := c.ResolveLaunch(ctx, preferPolicyTaskReq("")); err == nil {
+				t.Fatalf("Refuse policy started %q although every launcher is unhealthy", w.Channel)
+			}
+			w, _, err := c.ResolveLaunch(WithDeferUnhealthyWhen(ctx, true), preferPolicyTaskReq(""))
+			if tc.allow {
+				if err != nil {
+					t.Fatalf("Prefer refused deferrable %s record: %v", tc.rec.Kind, err)
+				}
+				if !slices.ContainsFunc(w.Notices, func(n assistantwire.LaunchNoticeWire) bool {
+					return n.Kind == assistantwire.LaunchNoticePairUsedUnhealthy
+				}) {
+					t.Fatalf("expected pair_used_unhealthy notice on unhealthy fallback, got %+v", w.Notices)
+				}
+				return
+			}
+			if err == nil {
+				t.Errorf("Prefer started %q despite non-deferrable %s record", w.Channel, tc.rec.Kind)
+			}
+		})
+	}
+}
+
+func TestPreferPolicyRefusesNonNativeNotLoggedIn(t *testing.T) {
+	c := preferPolicySoleClaudeComponent(t)
+	ctx := t.Context()
+	c.RecordHealth(ctx, "box", "gw-claude", HealthResult{NotLoggedIn: true, Err: "Not logged in · Please run /login", Source: HealthSourceCheck})
+	if r, ok := c.LauncherHealth(ctx, "box", "gw-claude"); !ok || r.Kind != ErrKindAuth || !r.Failing() {
+		t.Fatalf("record: %+v %v", r, ok)
+	}
+	if _, _, err := c.ResolveLaunch(ctx, preferPolicyTaskReq("gw-claude")); err == nil {
+		t.Fatal("Refuse policy started signed-out gateway launcher")
+	}
+	if w, _, err := c.ResolveLaunch(WithDeferUnhealthyWhen(ctx, true), preferPolicyTaskReq("gw-claude")); err == nil {
+		t.Errorf("Prefer started signed-out gateway launcher %q", w.Channel)
+	}
+}
+
+func TestPreferPolicyRefusesUsageLimitedPreset(t *testing.T) {
+	c, h := newRoleLaunchComponent(t)
+	ctx := t.Context()
+	tiers := map[string]ModelTier{"dev": {Launcher: "claude", Model: "development-model", DisplayName: "Development"}}
+	if err := h.MemStore().PutSetting(ctx, ModelProfilesKey, ModelProfiles{Profiles: []ModelProfile{{ID: "economy", Name: "Economy", Tiers: tiers}}}); err != nil {
+		t.Fatal(err)
+	}
+	reset := time.Now().Add(3 * time.Hour)
+	for _, l := range []string{"claude", "codex"} {
+		c.RecordHealth(ctx, "box", l, HealthResult{Err: "You've hit your usage limit", Source: HealthSourceCheck, Kind: ErrKindUsageLimit, ResetsAt: &reset})
+	}
+	req := LaunchResolveReq{
+		Draft:        assistantwire.LaunchDraftInput{Machine: "box", Workdir: "/code/app", Preset: "dev"},
+		DraftFn:      launchadapt.DraftFromTaskPlan,
+		EntryPoint:   "task_plan",
+		TaskDispatch: true,
+		Caller:       assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+	}
+	if w, _, err := c.ResolveLaunch(ctx, req); err == nil {
+		t.Fatalf("Refuse policy started usage-limited preset pair %q", w.Channel)
+	}
+	if w, _, err := c.ResolveLaunch(WithDeferUnhealthyWhen(ctx, true), req); err == nil {
+		t.Errorf("Prefer started preset %q on usage-limited pair %q", w.Preset, w.Channel)
+	}
+}
+
+func TestPlacementHealthIsScopedToTheNamedLauncher(t *testing.T) {
+	ctx := t.Context()
+	c, _ := newRoleLaunchComponent(t, proto.Launcher{Name: "work", Agent: "claude", Source: "zshrc"})
+	c.RecordHealth(ctx, "box", "work", HealthResult{Err: "start timed out", Kind: ErrKindTimeout, Source: HealthSourceCheck})
+	req := LaunchResolveReq{
+		Draft:   assistantwire.LaunchDraftInput{Machine: "box", Launcher: "work"},
+		DraftFn: launchadapt.DraftFromTaskPlan,
+		Caller:  assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+	}
+	refused := func(r LaunchResolveReq) {
+		t.Helper()
+		_, _, err := c.ResolveLaunch(ctx, r)
+		if refusal, ok := errors.AsType[*assistantwire.LaunchRefusalError](err); !ok || refusal.Code != assistantwire.LaunchFailChannelUnavailable {
+			t.Fatalf("expected unavailable channel, got %v", err)
+		}
+	}
+	refused(req)
+	recheck := req.WithPlacementHealth()
+	wire, _, err := c.ResolveLaunch(ctx, recheck)
+	if err != nil || wire.Runtime != "claude" || wire.Channel != "shell:work" {
+		t.Fatalf("the original launcher must reach its dispatch health gate: %+v, %v", wire, err)
+	}
+	if _, bad := c.LauncherUnusable(ctx, "box", "work"); !bad {
+		t.Fatal("a preview changed the health record")
+	}
+	refused(req) // the second pass did not change the shared declaration
+	recheck.Draft = assistantwire.LaunchDraftInput{Machine: "box", Runtime: "claude", Channel: "shell:work"}
+	refused(recheck) // an explicit pair remains pinned
+}
+
+func TestTaskSuccessorResolvesCurrentRole(t *testing.T) {
+	for _, tc := range []struct {
+		name, preset, source, want string
+		off, readonly              bool
+	}{
+		{"reselect role", "builder", "preset", "current", false, false},
+		{"previous plan supplied a model", "builder", "explicit", "current", false, false},
+		{"disabled", "builder", "preset", "previous", true, false},
+		{"unassigned", "", "preset", "previous", false, false},
+		{"removed", "removed", "preset", "", false, false},
+		{"role tightened", "reader", "preset", "current", false, false},
+		{"read only", "builder", "preset", "current", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			c, h := newRoleLaunchComponent(t)
+			h.settings.collaborationRoles = !tc.off
+			putRoleLaunchProfile(t, h, map[string]ModelTier{"builder": {Launcher: "claude", Model: "current", DisplayName: "Builder"}, "reader": {Launcher: "claude", Model: "current", DisplayName: "Reader", Readonly: true}})
+			last := proto.Session{MachineID: "box", SessionID: "stopped", Cwd: "/code/app", Agent: "claude", Launcher: "claude"}
+			prev := assistantwire.ResolvedLaunchWire{Machine: "box", Todo: "todo", Preset: tc.preset, Runtime: "claude", LegacyLauncher: "claude", Model: "previous", Sources: assistantwire.LaunchSourcesWire{Model: tc.source}}
+			last.PermissionMode = "bypassPermissions"
+			if tc.readonly {
+				prev.Capability = "readonly"
+
+			}
+			got, _, err := c.ResolveTaskSuccessor(ctx, assistantwire.Device{ID: "box", Online: true, Reachable: true}, last, "todo", "", &prev)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("missing role accepted")
+				}
+				return
+			}
+			if err != nil || got.Model != tc.want || !tc.off && got.Preset != tc.preset {
+				t.Fatalf("successor launch = %+v, %v", got, err)
+			}
+			params := map[string]any{}
+			c.ApplyResolvedToParams(ctx, got, params)
+			if params["model"] != tc.want || params["cwd"] != last.Cwd {
+				t.Fatalf("start = %v", params)
+			}
+			if (tc.readonly || tc.preset == "reader") && (params["enforce_readonly"] != true || got.Capability != "readonly") {
+				t.Fatalf("lost read-only ceiling: %+v", got)
+			}
+		})
+	}
+}
+
+func TestTaskSuccessorPermissionIntent(t *testing.T) {
+	for _, tc := range []struct{ name, ceiling, mode, preset, wantCap, wantMode string }{
+		{"workspace plan", "workspace", "plan", "", "workspace", "plan"},
+		{"full plan", "full", "plan", "", "full", "plan"},
+		{"bare plan", "", "plan", "", "readonly", "plan"},
+		{"writable", "full", "bypassPermissions", "", "full", "bypassPermissions"},
+		{"tighter role", "full", "bypassPermissions", "plan", "readonly", "plan"},
+		{"read-only runtime bypass", "readonly", "bypassPermissions", "", "readonly", "plan"},
+		{"workspace ceiling", "workspace", "bypassPermissions", "", "workspace", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, h := newRoleLaunchComponent(t)
+			h.settings.collaborationRoles = true
+			putRoleLaunchProfile(t, h, map[string]ModelTier{"builder": {Launcher: "claude", DisplayName: "Builder", PermissionMode: tc.preset}})
+			last := proto.Session{MachineID: "box", SessionID: "old", Agent: "claude", Launcher: "claude", Cwd: "/code/app", PermissionMode: tc.mode}
+			prev := assistantwire.ResolvedLaunchWire{Machine: "box", Todo: "todo", Preset: "builder", Runtime: "claude", Capability: tc.ceiling}
+			r, _, err := c.ResolveTaskSuccessor(t.Context(), assistantwire.Device{ID: "box", Online: true, Reachable: true}, last, "todo", "", &prev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			params := map[string]any{}
+			c.ApplyResolvedToParams(t.Context(), r, params)
+			mode, _ := params["permission_mode"].(string)
+			if r.Capability != tc.wantCap || mode != tc.wantMode || (params["enforce_readonly"] == true) != (tc.wantCap == "readonly") {
+				t.Fatalf("resolved %+v, sent %v", r, params)
+			}
+		})
+	}
+}
+
+func TestTaskSuccessorPreservesPlanAcrossCandidates(t *testing.T) {
+	c, h := newRoleLaunchComponent(t, proto.Launcher{Name: "agy", Agent: "agy", Source: "zshrc"})
+	h.settings.collaborationRoles = true
+	putRoleLaunchProfile(t, h, map[string]ModelTier{"builder": {Launcher: "agy", DisplayName: "Builder", CandidatePolicy: CandidatePolicyOrdered, Candidates: []TierCandidate{{Launcher: "agy"}, {Launcher: "claude"}}}})
+	last := proto.Session{MachineID: "box", SessionID: "old", Cwd: "/code/app", PermissionMode: "plan", Agent: "claude", Launcher: "claude"}
+	prev := assistantwire.ResolvedLaunchWire{Machine: "box", Todo: "todo", Preset: "builder", Runtime: "claude", Capability: "workspace"}
+	target := assistantwire.Device{ID: "box", Online: true, Reachable: true}
+	got, pick, err := c.ResolveTaskSuccessor(t.Context(), target, last, "todo", "", &prev)
+	if err != nil || got.Runtime != "claude" || got.Capability != "workspace" || got.LegacyMode != "plan" || pick == nil || pick.Candidate != 1 {
+		t.Fatalf("fallback: %+v, %+v, %v", got, pick, err)
+	}
+	if _, _, err := c.ResolveTaskSuccessor(t.Context(), target, last, "todo", "agy", &prev); err == nil {
+		t.Fatal("substituted a different runtime or dropped the plan requirement")
+	}
+}

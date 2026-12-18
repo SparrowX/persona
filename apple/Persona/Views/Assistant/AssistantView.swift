@@ -2077,7 +2077,7 @@ struct StarterComposer: View {
 
     #if os(iOS)
     private var composerPlacement: UIPlacementProjection? {
-        model.link(machine.group)?.uiPlacementProjection(in: ComposerActionPlacement.region.id)
+        model.link(machine.group)?.composerShellPlacements.composer
     }
 
     /// The attachment menu on iPhone (touch and hold) and on iPad (tap).
@@ -2280,7 +2280,8 @@ struct StarterComposer: View {
                 dialing
                     .transition(.opacity)
             } else if let shell {
-                ShellComposerBar(placeholder: placeholder ?? String(localized: "Ask \(model.assistantShownName)"), text: textBinding, selection: $selection,
+                ShellComposerBar(placeholder: placeholder ?? String(localized: "Ask \(model.assistantShownName)"),
+                                 showsFieldHoldPrompt: placeholder == nil, text: textBinding, selection: $selection,
                                  focused: {
                                      #if os(iOS)
                                      $shellFocused

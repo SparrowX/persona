@@ -677,6 +677,10 @@ type memConvSwitchTerminalStore struct {
 	feed     map[string][]db.FeedRow
 }
 
+func (s *memConvSwitchTerminalStore) UpdateSetting(ctx context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	return s.Store.(*memStore).UpdateSetting(ctx, key, edit)
+}
+
 func (m *memConvSwitchTerminalStore) AppendFeed(_ context.Context, row db.FeedRow) error {
 	m.feedMu.Lock()
 	defer m.feedMu.Unlock()
@@ -1258,6 +1262,14 @@ func (e *guestExt) RecordNodeSent(_ context.Context, machine string, params json
 func (e *guestExt) MailAttachment(_ context.Context, req proto.MailAttachmentRequest) (proto.MailAttachment, error) {
 	e.attachments = append(e.attachments, req)
 	return proto.MailAttachment{Filename: "statement.pdf", Mime: "application/pdf", Size: 4, Data: []byte("%PDF")}, nil
+}
+
+// settingsToolAs is persona_settings as conversation session on the server calls it: its text, and whether it refused.
+func settingsToolAs(ctx context.Context, s *Service, session string) func(args string) (string, bool) {
+	return func(args string) (string, bool) {
+		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: session})
+		return r.Content[0].Text, r.IsError
+	}
 }
 
 func guestService(t *testing.T) (*fakeHub, *Service, *guestExt) {

@@ -21,16 +21,27 @@ type Directory struct {
 	recovery   Queue
 	deliveries Deliveries
 	order      Queue
+	output     Output
 }
+
+// NewDirectory builds a resident execution directory. A resident process
+// constructs one and shares it across every logical connection; the zero value
+// is still usable for a standalone Node's own directory.
+func NewDirectory() *Directory { return &Directory{} }
 
 func (d *Directory) Connect(ctx context.Context) *Binding[context.Context] {
 	return d.connection.Bind(ctx)
 }
+
+// Generation is the current connection replacement generation (zero before
+// any connection binds).
+func (d *Directory) Generation() uint64      { return d.connection.Snapshot().Generation() }
 func (d *Directory) Routes() *Routes         { return &d.routes }
 func (d *Directory) Input() *Input           { return &d.input }
 func (d *Directory) Writes() *Queue          { return &d.writes }
 func (d *Directory) Recovery() *Queue        { return &d.recovery }
 func (d *Directory) Deliveries() *Deliveries { return &d.deliveries }
+func (d *Directory) Output() *Output         { return &d.output }
 
 // Begin records arrival before a potentially slow startup. Check the lease
 // after waiting and before allowing any input to reach the adapter.

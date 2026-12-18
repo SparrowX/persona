@@ -20,7 +20,9 @@ import (
 // that knows config.own: the manager lays its manager.json over the hello (assistant/ownconfig); an older hub still
 // sends its hub.json's, which a manager.json section replaces. Its own settings are its own (Profile).
 type Hello struct {
-	Owner string `json:"owner"`
+	// UIPlacementsOwner is present only on the manager serving the hub's shared Interface Layout.
+	UIPlacementsOwner UIPlacementOwnerRef `json:"ui_placements_owner,omitzero"`
+	Owner             string              `json:"owner"`
 	// OwnerNotes is manager.json's assistant.notes: what the assistant knows about the user until "About me" is edited.
 	OwnerNotes string `json:"owner_notes"`
 	// AssistantName is what the owner calls this assistant (a custom name, else the chosen look's), which its prompts
@@ -171,10 +173,11 @@ type Placement struct {
 	// WorkMachines is retired; kept only for wire compatibility with older hubs and ignored.
 	WorkMachines []string `json:"work_machines,omitempty"`
 	// Standby: this hub is a member of a mesh group, whose center runs the scheduled tasks (docs/server/mesh.md).
-	Standby             bool                        `json:"standby,omitempty"`
-	MemoryDreaming      bool                        `json:"memory_dreaming,omitempty"`
-	OutboundVoiceGate   proto.OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
-	OutboundComposeMode string                      `json:"outbound_compose_mode,omitempty"`
+	Standby              bool                        `json:"standby,omitempty"`
+	MemoryDreaming       bool                        `json:"memory_dreaming,omitempty"`
+	OutboundVoiceGate    proto.OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
+	OutboundComposeMode  string                      `json:"outbound_compose_mode,omitempty"`
+	OutboundDocBriefMode string                      `json:"outbound_doc_brief_mode,omitempty"`
 	// CompleteAgentlessTodos lets a supervising conversation complete its own agentless memo without another card.
 	CompleteAgentlessTodos bool `json:"complete_agentless_todos,omitempty"`
 	// AutoApproveReversibleSettings skips confirmation cards only for the exact, restorable Assistant settings allowlist.
@@ -227,6 +230,7 @@ const (
 	// The node's (docs/protocol/protocol.md "hub ↔ node").
 	DeviceSessionItems              = "session.items"                 // {session_id, turns} → {items}
 	DeviceSessionRename             = "session.rename"                // {session_id, title?, tab_name?} → {ok}
+	DeviceAssistantCodexTitle       = "session.name_codex_assistant"  // {session_id, title} → {ok}, only on the creating connection
 	DeviceSessionRenameTabIfCurrent = "session.rename_tab_if_current" // {session_id, tab_id, expected_tab_name, tab_name} → {ok}
 	DeviceAssistantSend             = "assistant.send"                // {session_id, text, resume_only?, permission_mode?, …model} → {session_id}
 	DeviceSessionSend               = "session.send"                  // {session_id, text} → {}
@@ -432,7 +436,9 @@ type Notification struct {
 	SessionID string `json:"session_id,omitempty"`
 	// Asked: the conversation asked for this push itself (notify_user): the conversation's own finished push is left
 	// out. (The assistant sends it to the Feishu bot and the channels with pushes on itself.)
-	Asked             bool `json:"asked,omitempty"`
+	Asked bool `json:"asked,omitempty"`
+	// ScheduledBriefing: the push delivers a scheduled briefing: its first-turn notify_user (with Asked), or the routine's
+	// own NotifyDone (its counts, or the fallback when the run failed). Honoured only from the assistant while grading is on.
 	ScheduledBriefing bool `json:"scheduled_briefing,omitempty"`
 	// Interaction is a NotifyInput push's card.
 	Interaction *proto.Interaction `json:"interaction,omitempty"`

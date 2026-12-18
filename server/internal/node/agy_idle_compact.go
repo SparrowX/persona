@@ -543,7 +543,7 @@ func (n *Node) agySessionSafeIdleCheck(h *runtimeConn, row proto.Session, checkG
 	if n.runtimes != nil && n.runtimes.compacting(id) {
 		return false
 	}
-	if n.activeAsks.Active(id) || n.hasPendingInteraction(id) {
+	if n.activeAskTable().Active(id) || n.hasPendingInteraction(id) {
 		return false
 	}
 	if n.state != nil {
@@ -568,7 +568,7 @@ func (n *Node) agySessionSafeIdleCheck(h *runtimeConn, row proto.Session, checkG
 	if _, _, held := n.agyOpenIn(id); held {
 		return false
 	}
-	return true
+	return !n.agySwarmWorks(id) // its workers post to it
 }
 
 func (n *Node) deleteAgyIdleCandidates(drop []agyIdlePruneCandidate) {

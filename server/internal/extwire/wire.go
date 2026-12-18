@@ -49,6 +49,18 @@ var Routes = []string{
 	"GET /api/v1/meetings/lark/join/{id}",
 	"GET /api/v1/meetings/lark/upcoming",
 	"POST /api/v1/meetings/lark/calendar-grant",
+	// The meetings the assistant joins and books, at any provider (feature meetings_join).
+	"GET /api/v1/meetings/upcoming",
+	"POST /api/v1/meetings/calendar-grant",
+	"POST /api/v1/meetings/join",
+	"GET /api/v1/meetings/joins/{id}",
+	"DELETE /api/v1/meetings/joins/{id}",
+	"GET /api/v1/meetings/bookings",
+	"POST /api/v1/meetings/bookings",
+	"DELETE /api/v1/meetings/bookings/{id}",
+	"POST /api/v1/meetings/bookings/{id}/skip",
+	"GET /api/v1/meetings/rules",
+	"PUT /api/v1/meetings/rules",
 	"/api/v1/channels/{id}/bind",
 	"/api/v1/mail/",
 	"GET /api/v1/settings/inbox-twin",
@@ -88,6 +100,7 @@ var Routes = []string{
 	"/api/v1/iphone",
 	"/api/v1/iphone/",
 	"/api/v1/error-reports",
+	"/api/v1/telemetry/web", // the web app's own timings, while the manager sends telemetry (feature telemetry)
 	"/api/v1/subscriptions",
 	"/api/v1/subscriptions/",
 	"/api/v1/text-lookup",
@@ -250,6 +263,25 @@ func (v *OwnerVerdict) UnmarshalJSON(data []byte) error {
 type Emit struct {
 	Event  string          `json:"event"`
 	Params json.RawMessage `json:"params"`
+}
+
+// WebTelemetry is POST /api/v1/telemetry/web's body: the web app's own timings, numbers only (internal/telemetry's
+// WebMeasure says which names and ranges it records).
+type WebTelemetry struct {
+	Measures []WebMeasure `json:"measures"`
+}
+
+// WebMeasure is one of them: "ttfb", "dom_ready", "load", "lcp", "inp" or "long_frame" in milliseconds, or "cls",
+// the cumulative layout shift in thousandths.
+type WebMeasure struct {
+	Name  string `json:"name"`
+	Value int64  `json:"value"`
+}
+
+// WebTelemetryReply is its answer: whether the manager sends telemetry, and how many of the measures it recorded.
+type WebTelemetryReply struct {
+	Enabled  bool `json:"enabled"`
+	Recorded int  `json:"recorded"`
 }
 
 // ErrorReports is EventErrorReports' params.

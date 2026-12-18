@@ -263,11 +263,16 @@ type NodeRuntime struct {
 }
 
 // NodePermissions: what the program on computers asks for there: hosts it reaches, files outside its data directory,
-// macOS's privacy permissions.
+// macOS's privacy permissions, or to register agents through the computer's runtime socket.
 type NodePermissions struct {
 	Network      []string `json:"network,omitempty"`
 	Files        bool     `json:"files,omitempty"`
 	MacosPrivacy bool     `json:"macos_privacy,omitempty"`
+	// Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay
+	// socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's
+	// runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an
+	// extension-namespaced runtime id and cannot claim a built-in family.
+	AgentRuntimes bool `json:"agent_runtimes,omitempty"`
 }
 
 type SecretSpec struct {
@@ -405,6 +410,7 @@ type Contributes struct {
 	CloudHosts             []CloudHostItem            `json:"cloud_hosts,omitempty"`
 	CodeIntelligence       []CodeIntelligenceItem     `json:"code_intelligence,omitempty"`
 	TerminalSessions       []TerminalSessionItem      `json:"terminal_sessions,omitempty"`
+	Outbound               []OutboundItem             `json:"outbound,omitempty"`
 	Messaging              []MessagingItem            `json:"messaging,omitempty"`
 	// Extra keys stay at this object's level on the wire; they cannot replace declared fields.
 	AdditionalProperties ExtraJSON `json:"-"`
@@ -416,7 +422,7 @@ func (v *Contributes) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	declared := map[string]json.RawMessage{}
-	for _, key := range []string{"connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "messaging"} {
+	for _, key := range []string{"connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging"} {
 		if value, ok := extra[key]; ok {
 			declared[key] = value
 			delete(extra, key)
@@ -448,7 +454,7 @@ func (v Contributes) MarshalJSON() ([]byte, error) {
 	}
 	for key, value := range v.AdditionalProperties {
 		switch key {
-		case "connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "messaging":
+		case "connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging":
 			continue
 		}
 		fields[key] = value
@@ -1042,6 +1048,20 @@ type TerminalSessionItem struct {
 	Description string `json:"description,omitempty"`
 	// Optional concurrent session cap (default and hard limit 4 per extension).
 	MaxSessions int `json:"max_sessions,omitempty"`
+}
+
+// OutboundItem: A domain-neutral outbound hook (outbound.prepare, outbound.observe; outbound.schema.json). The hub
+// asks the program to prepare candidate outbound text for the surfaces this item declares and to observe delivery.
+// The hook never sends or blocks: the hub keeps the visible-write airlock and fails open when the extension is
+// absent, times out or returns invalid output. No permission scope is added; the owner installs and enables the
+// extension as usual.
+type OutboundItem struct {
+	ID string `json:"id"`
+	// Optional display name for the contribution; the extension id when absent.
+	Name string `json:"name,omitempty"`
+	// The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is OutboundSurface
+	// in outbound.schema.json.
+	Surfaces []string `json:"surfaces"`
 }
 
 // MemorySourceItem: the extension's memory, read by the manager one entry at a time (memory.entries;
@@ -2633,6 +2653,24 @@ type ErrorFrame struct {
 	Column   int    `json:"column,omitempty"`
 	// Persona's own code, not a library's or the system's.
 	InApp bool `json:"in_app,omitempty"`
+	// A native frame's instruction address, lowercase hexadecimal: with the report's images, a backend that has the
+	// debug symbols symbolicates it.
+	Address string `json:"address,omitempty"`
+}
+
+// ErrorImage: A binary image a native stack ran through: which build of it (its UUID, by which debug symbols such as
+// a dSYM are found) and where it was loaded.
+type ErrorImage struct {
+	// The image's file name, never a path.
+	Name string `json:"name,omitempty"`
+	// The image's build UUID (Mach-O LC_UUID), lowercase.
+	Uuid string `json:"uuid"`
+	// Where the image was loaded, lowercase hexadecimal.
+	Address string `json:"address"`
+	// The image's size in bytes, when known.
+	Size int `json:"size,omitempty"`
+	// The CPU architecture, such as arm64e.
+	Arch string `json:"arch,omitempty"`
 }
 
 // ErrorException: one exception of a report; frames innermost last (the order Sentry uses).
@@ -2675,6 +2713,8 @@ type ErrorReport struct {
 	Tags        map[string]string `json:"tags,omitempty"`
 	// It happened in an earlier run of the app and is sent now.
 	PreviousLaunch bool `json:"previous_launch,omitempty"`
+	// The binary images the frames' addresses fall in, for symbolication.
+	Images []ErrorImage `json:"images,omitempty"`
 	// Set by the manager: reports with the same one are the same problem.
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// Set by the manager: how many of this fingerprint it folded into this one (1 or more).
@@ -7160,6 +7200,10 @@ type ConnectorInboxThing struct {
 	// The newest message's full text, at most 4000 characters, for matching watch-rule keywords; preview stays the short
 	// display line. Without it the hub matches against preview.
 	LastText string `json:"last_text,omitempty"`
+	// The thing's new messages @-mention the owner by the owner's own identity, which watch rules and source pre-filters
+	// match with the mention term "me". An @all alone, a mention of a bot, or a mention of someone with the owner's
+	// display name is not one. Optional: an older hub ignores it.
+	Mentioned bool `json:"mentioned,omitempty"`
 	// The thread as text, for triage, drafting and the AI twin.
 	Context string    `json:"context,omitempty"`
 	At      time.Time `json:"at,omitzero"`
@@ -7188,7 +7232,9 @@ type ConnectorInboxThing struct {
 	Why  string `json:"why,omitempty"`
 	// The selected card names the current user in a responsibility role. The built-in Lark source uses it to override
 	// sender mutes only; chat mutes and an already handled state still apply.
-	OwnerAssigned bool `json:"owner_assigned,omitempty"`
+	OwnerAssigned   bool                            `json:"owner_assigned,omitempty"`
+	Oncall          *ConnectorOncallSignal          `json:"oncall,omitempty"`
+	OncallCandidate *ConnectorOncallSourceCandidate `json:"oncall_candidate,omitempty"`
 	// The user's own triage rules for this source or account; when set the model gets them instead of the hub's.
 	Rules string `json:"rules,omitempty"`
 	// ConnectorDone: ends the open item.
@@ -7337,6 +7383,62 @@ type ConnectorLarkMessageID string
 
 // String returns the ID as it is on the wire.
 func (v ConnectorLarkMessageID) String() string { return string(v) }
+
+// ConnectorOncallSeverity: structured severity of an oncall notice extracted from a verified built-in Feishu card.
+// A value this side does not know keeps its raw string and is not Valid.
+type ConnectorOncallSeverity string
+
+const (
+	ConnectorOncallSeverityP0 ConnectorOncallSeverity = "P0"
+	ConnectorOncallSeverityP1 ConnectorOncallSeverity = "P1"
+)
+
+// ConnectorOncallSeverities are the values of ConnectorOncallSeverity, in order.
+var ConnectorOncallSeverities = []ConnectorOncallSeverity{ConnectorOncallSeverityP0, ConnectorOncallSeverityP1}
+
+// Valid reports whether v is one of ConnectorOncallSeverities.
+func (v ConnectorOncallSeverity) Valid() bool {
+	switch v {
+	case ConnectorOncallSeverityP0, ConnectorOncallSeverityP1:
+		return true
+	}
+	return false
+}
+
+// ConnectorOncallSignal: structured oncall alert attributes extracted from a verified built-in Feishu card. Only the
+// built-in lark-cli source sends it; the hub ignores it from third-party extensions.
+type ConnectorOncallSignal struct {
+	Severity ConnectorOncallSeverity `json:"severity"`
+	// App identifier of the bot that sent the card.
+	SenderApp string `json:"sender_app,omitempty"`
+	// Display name of the bot that sent the card.
+	SenderName string `json:"sender_name,omitempty"`
+	// The group chat the card was posted in.
+	ChatID ConnectorLarkChatID `json:"chat_id,omitempty"`
+	// Display name of the group chat.
+	ChatName string `json:"chat_name,omitempty"`
+	// Ticket or incident reference extracted from the card, when present.
+	TicketRef string `json:"ticket_ref,omitempty"`
+	// Whether the card explicitly assigns the owner in a responsibility role.
+	Assigned bool `json:"assigned,omitempty"`
+	// Whether the card directly mentions the owner.
+	Mentioned bool `json:"mentioned,omitempty"`
+	// When the alert card was sent, when known.
+	SentAt time.Time `json:"sent_at,omitzero"`
+}
+
+// ConnectorOncallSourceCandidate: A Feishu bot that recently sent the owner a structured P0/P1 card, used only to
+// pre-fill trusted source options in Settings without enabling calls automatically.
+type ConnectorOncallSourceCandidate struct {
+	// App identifier of the candidate bot.
+	SenderApp string `json:"sender_app"`
+	// Display name of the candidate bot.
+	SenderName string `json:"sender_name,omitempty"`
+	// The group chat where the candidate card was seen.
+	ChatID ConnectorLarkChatID `json:"chat_id,omitempty"`
+	// Display name of the group chat.
+	ChatName string `json:"chat_name,omitempty"`
+}
 
 type ConnectorTag struct {
 	// ConnectorTagKey, or the connector's own.
@@ -9313,7 +9415,7 @@ func (v KBRecordingMeetingID) String() string { return string(v) }
 
 // KBRawSpeakerTurn: one engine-labelled speaking interval encoded as [start_seconds, end_seconds, cluster]. The hub
 // validates the finite, nonnegative times and nonempty cluster, then assigns its own speaker ids; no names or
-// voiceprints are accepted.
+// biometric profiles are accepted.
 // It stays opaque: Heterogeneous JSON tuple [start, end, cluster].
 type KBRawSpeakerTurn json.RawMessage
 
@@ -9325,11 +9427,40 @@ func (v *KBRawSpeakerTurn) UnmarshalJSON(data []byte) error {
 	return (*json.RawMessage)(v).UnmarshalJSON(data)
 }
 
+// KBSpeakerRole: A generic role hint for one raw speaker cluster. The hub uses owner only for its existing
+// owner-speaker mark and never stores a name, biometric profile or extension-specific profile.
+// A value this side does not know keeps its raw string and is not Valid.
+type KBSpeakerRole string
+
+const (
+	KBSpeakerRoleOwner   KBSpeakerRole = "owner"
+	KBSpeakerRoleOther   KBSpeakerRole = "other"
+	KBSpeakerRoleUnknown KBSpeakerRole = "unknown"
+)
+
+// KBSpeakerRoles are the values of KBSpeakerRole, in order.
+var KBSpeakerRoles = []KBSpeakerRole{KBSpeakerRoleOwner, KBSpeakerRoleOther, KBSpeakerRoleUnknown}
+
+// Valid reports whether v is one of KBSpeakerRoles.
+func (v KBSpeakerRole) Valid() bool {
+	switch v {
+	case KBSpeakerRoleOwner, KBSpeakerRoleOther, KBSpeakerRoleUnknown:
+		return true
+	}
+	return false
+}
+
+type KBSpeakerRoleHint struct {
+	Role KBSpeakerRole `json:"role"`
+	// Optional finite confidence in the role, from 0 to 1.
+	Confidence *float64 `json:"confidence,omitempty"`
+}
+
 // KBPutSpeakerTurnsParams: kb.put_speaker_turns (permission kb.put_speaker_turns, granted by name only): import a
 // generic raw speaker timeline into a day recording or a meeting accepted by the existing speaker layer. run
 // identifies this attempt for idempotent retries: the same run and body change nothing, and the same run with another
 // body returns run_reused. engine names the producing tool. covered optionally lists the analyzed spans in recording
-// seconds. Only times and raw cluster labels are accepted; the hub never stores embeddings, voiceprint vectors,
+// seconds. Only times and raw cluster labels are accepted; the hub never stores embeddings, biometric profiles,
 // speaker names or extension-specific profile fields. A cleared roster, expired transcript, unsupported recording,
 // deleted recording or read-only knowledge base is refused with a structured code.
 type KBPutSpeakerTurnsParams struct {
@@ -9341,6 +9472,10 @@ type KBPutSpeakerTurnsParams struct {
 	// Analyzed [start, end] spans in recording seconds; omitted when unknown.
 	Covered [][]float64        `json:"covered,omitempty"`
 	Turns   []KBRawSpeakerTurn `json:"turns"`
+	// Optional role hints keyed by a cluster label appearing in turns. At most one cluster may be owner. The hints join
+	// the import idempotency digest. The hub applies owner to its existing owner-speaker mark only while the user has
+	// not manually edited speaker identity.
+	Speakers map[string]KBSpeakerRoleHint `json:"speakers,omitempty"`
 }
 
 type KBPutSpeakerTurnsResult struct {
@@ -9392,6 +9527,13 @@ type KBReadRecordingAudioResult struct {
 	// The next position to request: the current position while more contiguous audio may remain, or the next held span
 	// after a gap. Absent when no held audio remains at or after this read.
 	NextFromSeconds *float64 `json:"next_from_seconds,omitempty"`
+	// Present for an active day-audio staging window: whether the uploader marked the set complete. Absent for meetings
+	// and after the window closes or expires.
+	AudioUploadComplete *bool `json:"audio_upload_complete,omitempty"`
+	// RFC 3339 time of the first completion mark; present only when audio_upload_complete is true.
+	AudioSealedAt string `json:"audio_sealed_at,omitempty"`
+	// RFC 3339 deadline of the active day-audio staging window; absent for meetings and after closure or expiry.
+	AudioUntil string `json:"audio_until,omitempty"`
 }
 
 // KBRegenerateRecapParams: kb.regenerate_recap (permission kb.regenerate_recap, granted by name only): ask the
@@ -9400,6 +9542,9 @@ type KBReadRecordingAudioResult struct {
 // neither writes the recap directly nor waits for the model.
 type KBRegenerateRecapParams struct {
 	ID KBRecordingID `json:"id"`
+	// When true, refreshing a day recap does not arm a new historical or next-day push. An already waiting normal
+	// evening push remains armed. Ignored for meeting minutes.
+	Silent bool `json:"silent,omitempty"`
 }
 
 type KBRegenerateRecapResult struct {
@@ -10073,6 +10218,12 @@ type ModelCompleteParams struct {
 	Messages []ModelMessage `json:"messages"`
 	// Room for the answer; 0 is 4096. Connections speaking the Responses API are sent none.
 	MaxTokens int `json:"max_tokens,omitempty"`
+	// Optional sampling temperature, aligned with the hub's ai.Request.Temperature: higher values make the answer more
+	// random, 0 is the most deterministic. Omit it to keep the model/provider default; an explicit 0 is preserved and
+	// means fully deterministic. The hub forwards it only when the chosen protocol and model accept it and it is in that
+	// protocol's range; protocols that require temperature 1 with extended thinking, or that enable non-off reasoning,
+	// omit it per their existing compatibility rules.
+	Temperature *float64 `json:"temperature,omitempty"`
 	// A JSON Schema the answer must match: the hub asks for JSON matching it, checks the reply (type, enum, const,
 	// properties, required, additionalProperties, items, prefixItems, lengths, bounds, allOf / anyOf / oneOf, local
 	// $ref) and asks once more when it does not match; the result's json has the decoded value. At most 64 KiB.
@@ -14739,6 +14890,116 @@ type TerminalClosedEvent struct {
 	Reason    string            `json:"reason,omitempty"`
 }
 
+// OutboundSurface: the kind of outbound content a prepare call describes: conversational/addressed text (message) or
+// a document body/edit (document).
+const (
+	OutboundSurfaceMessage  = "message"
+	OutboundSurfaceDocument = "document"
+)
+
+// OutboundSurfaces are the values of OutboundSurface, in order.
+var OutboundSurfaces = []string{"message", "document"}
+
+// OutboundSlotKind: the neutral structural category of one placeholder slot.
+const (
+	OutboundSlotKindEntityRef = "entity_ref"
+	OutboundSlotKindMention   = "mention"
+	OutboundSlotKindLink      = "link"
+)
+
+// OutboundSlotKinds are the values of OutboundSlotKind, in order.
+var OutboundSlotKinds = []string{"entity_ref", "mention", "link"}
+
+// OutboundSeverity: how advisory an annotation is. Neither value blocks sending; the hub decides what to surface.
+const (
+	OutboundSeveritySoft = "soft"
+	OutboundSeverityInfo = "info"
+)
+
+// OutboundSeverities are the values of OutboundSeverity, in order.
+var OutboundSeverities = []string{"soft", "info"}
+
+// OutboundSlot: metadata about one placeholder slot in text. It carries only the slot identity, structural kind and a
+// short display label, never the raw referenced value, mention target, URL or other sensitive payload.
+type OutboundSlot struct {
+	// The stable slot identifier as the hub knows it.
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	// A short, non-sensitive display label for the slot.
+	Label string `json:"label,omitempty"`
+}
+
+// OutboundAnnotation: A provider-produced note about the content. Candidate feedback only; the hub decides whether
+// and how to surface it.
+type OutboundAnnotation struct {
+	// A stable, machine-readable annotation code in the provider's own namespace.
+	Code     string `json:"code"`
+	Severity string `json:"severity"`
+	// A short human-readable note. It must not repeat secrets the hub did not send.
+	Message string `json:"message"`
+}
+
+// OutboundPrepareParams: the neutral input to outbound.prepare. text and ask are model-facing content; slots describe
+// structure only and never hold raw sensitive values. The set of categorical vocabularies (purpose, channel, origin,
+// audience, privacy_scope) is open: unknown values are informational and a provider may ignore them rather than
+// reject the call.
+type OutboundPrepareParams struct {
+	Surface string `json:"surface"`
+	// The neutral intent, e.g. inform, ask, review or signoff; open vocabulary.
+	Purpose string `json:"purpose,omitempty"`
+	// The transport category (im, email, doc, code_review, channel_reply, web_publish, generic); not a vendor.
+	Channel string `json:"channel,omitempty"`
+	// The Core entry point that produced the content (main, leader, inbox_agent, desktop, api, bot_group, node_cli).
+	Origin string `json:"origin,omitempty"`
+	// The intended reader register, e.g. engineer or executive.
+	Audience string `json:"audience,omitempty"`
+	// How far the content may travel (owner_private, internal_workspace, external_shared, public).
+	PrivacyScope string `json:"privacy_scope,omitempty"`
+	// The current outbound text the provider may propose a candidate for.
+	Text string `json:"text,omitempty"`
+	// An optional ask or instruction about the rewrite.
+	Ask string `json:"ask,omitempty"`
+	// BCP-47-ish language hint for the text, e.g. en or zh-Hans.
+	Lang string `json:"lang,omitempty"`
+	// Number of recipients the content is addressed to, when known.
+	RecipientCount int `json:"recipient_count,omitempty"`
+	// Whether the audience is a group or chat rather than one person.
+	IsGroup bool `json:"is_group,omitempty"`
+	// Non-sensitive structural metadata about placeholders in text.
+	Slots []OutboundSlot `json:"slots,omitempty"`
+	// Annotations already known to the hub, so the provider can avoid repeating them.
+	AnnotationsIn []OutboundAnnotation `json:"annotations_in,omitempty"`
+}
+
+// OutboundPrepareResult: A provider's candidate output. An empty text means no rewrite is proposed and the hub keeps
+// the original. All fields are optional; the hub validates any candidate text through its visible-write airlock
+// before adoption.
+type OutboundPrepareResult struct {
+	// An optional candidate rewrite.
+	Text        string               `json:"text,omitempty"`
+	Annotations []OutboundAnnotation `json:"annotations,omitempty"`
+	// Stable guard/rule codes the provider raised; candidate signals only.
+	GuardCodes []string `json:"guard_codes,omitempty"`
+	// The model that produced the result when the provider used one.
+	Model string `json:"model,omitempty"`
+}
+
+// OutboundObserveParams: A best-effort delivery observation. It carries only non-sensitive, non-reversible metadata;
+// the provider must not use it to send anything.
+type OutboundObserveParams struct {
+	Surface string `json:"surface"`
+	// sent: a message was delivered; doc_write: a document was written.
+	Kind string `json:"kind"`
+	// The neutral transport category.
+	Channel string `json:"channel,omitempty"`
+	// A non-reversible hash of the sending account, never the account itself.
+	AccountHash string `json:"account_hash,omitempty"`
+	// An opaque document reference when kind is doc_write.
+	DocRef string `json:"doc_ref,omitempty"`
+	// RFC 3339 UTC time at which the delivery happened.
+	Timestamp time.Time `json:"timestamp,omitzero"`
+}
+
 // requiredJSONComponent preserves required fields only inside stream payloads.
 type requiredJSONComponent Component
 
@@ -15481,6 +15742,7 @@ var newDef = map[string]func() any{
 	"CloudHostItem":                       func() any { return new(CloudHostItem) },
 	"CloudCustomAction":                   func() any { return new(CloudCustomAction) },
 	"TerminalSessionItem":                 func() any { return new(TerminalSessionItem) },
+	"OutboundItem":                        func() any { return new(OutboundItem) },
 	"MemorySourceItem":                    func() any { return new(MemorySourceItem) },
 	"RepositoryLinkLabel":                 func() any { return new(RepositoryLinkLabel) },
 	"RoutineFactsItem":                    func() any { return new(RoutineFactsItem) },
@@ -15580,6 +15842,7 @@ var newDef = map[string]func() any{
 	"NotifyAction":                        func() any { return new(NotifyAction) },
 	"NotifyActionInput":                   func() any { return new(NotifyActionInput) },
 	"ErrorFrame":                          func() any { return new(ErrorFrame) },
+	"ErrorImage":                          func() any { return new(ErrorImage) },
 	"ErrorException":                      func() any { return new(ErrorException) },
 	"ErrorBreadcrumb":                     func() any { return new(ErrorBreadcrumb) },
 	"ErrorReport":                         func() any { return new(ErrorReport) },
@@ -15815,6 +16078,8 @@ var newDef = map[string]func() any{
 	"ConnectorThingChannel":               func() any { return new(ConnectorThingChannel) },
 	"ConnectorOwnerPromise":               func() any { return new(ConnectorOwnerPromise) },
 	"ConnectorOwnerResponse":              func() any { return new(ConnectorOwnerResponse) },
+	"ConnectorOncallSignal":               func() any { return new(ConnectorOncallSignal) },
+	"ConnectorOncallSourceCandidate":      func() any { return new(ConnectorOncallSourceCandidate) },
 	"ConnectorTag":                        func() any { return new(ConnectorTag) },
 	"ConnectorThingExtra":                 func() any { return new(ConnectorThingExtra) },
 	"ConnectorThingGroup":                 func() any { return new(ConnectorThingGroup) },
@@ -15949,6 +16214,7 @@ var newDef = map[string]func() any{
 	"KBHit":                               func() any { return new(KBHit) },
 	"KBUpdateParams":                      func() any { return new(KBUpdateParams) },
 	"KBUpdateResult":                      func() any { return new(KBUpdateResult) },
+	"KBSpeakerRoleHint":                   func() any { return new(KBSpeakerRoleHint) },
 	"KBPutSpeakerTurnsParams":             func() any { return new(KBPutSpeakerTurnsParams) },
 	"KBPutSpeakerTurnsResult":             func() any { return new(KBPutSpeakerTurnsResult) },
 	"KBAckRecordingAudioParams":           func() any { return new(KBAckRecordingAudioParams) },
@@ -16270,6 +16536,11 @@ var newDef = map[string]func() any{
 	"TerminalCloseParams":                 func() any { return new(TerminalCloseParams) },
 	"TerminalFrameEvent":                  func() any { return new(TerminalFrameEvent) },
 	"TerminalClosedEvent":                 func() any { return new(TerminalClosedEvent) },
+	"OutboundSlot":                        func() any { return new(OutboundSlot) },
+	"OutboundAnnotation":                  func() any { return new(OutboundAnnotation) },
+	"OutboundPrepareParams":               func() any { return new(OutboundPrepareParams) },
+	"OutboundPrepareResult":               func() any { return new(OutboundPrepareResult) },
+	"OutboundObserveParams":               func() any { return new(OutboundObserveParams) },
 }
 
 // Call is one call or event of an extension point's protocol (the schemas' x-methods and x-events): who
@@ -16454,6 +16725,8 @@ var Calls = map[string]Call{
 	"terminal.close":                   {Name: "terminal.close", From: "hub", Params: "TerminalCloseParams", Result: "Empty"},
 	"terminal.frame":                   {Name: "terminal.frame", From: "program", Params: "TerminalFrameEvent", Result: "", Event: true},
 	"terminal.closed":                  {Name: "terminal.closed", From: "program", Params: "TerminalClosedEvent", Result: "", Event: true},
+	"outbound.prepare":                 {Name: "outbound.prepare", From: "hub", Params: "OutboundPrepareParams", Result: "OutboundPrepareResult"},
+	"outbound.observe":                 {Name: "outbound.observe", From: "hub", Params: "OutboundObserveParams", Result: ""},
 }
 
 const (

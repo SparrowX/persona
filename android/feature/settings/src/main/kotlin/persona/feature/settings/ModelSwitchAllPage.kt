@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -66,11 +67,18 @@ internal fun LazyListScope.switchAllEntry(state: ModelSwitchAllState, onOpen: ()
 
 /** The switch itself: choose, preview, apply. Nothing is written before a preview. */
 @Composable
-internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) {
+internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, writeScope: CoroutineScope? = null, onBack: () -> Unit) {
     val state by model.state.collectAsState()
     val scope = rememberCoroutineScope()
+    // Apply runs in the caller's scope when it has one, so leaving the page does not cancel a write the hub may already
+    // have made: its Undo receipt and the catalog reload still land (#33872 review).
+    val applyScope = writeScope ?: scope
+    val locked = state.choiceLocked
     val feedback = LocalAppFeedback.current
     val res = androidx.compose.ui.platform.LocalContext.current.resources
+    DisposableEffect(model) {
+        onDispose { model.close() }
+    }
     LaunchedEffect(model) {
         model.loadSources()
         model.loadPins()
@@ -115,7 +123,7 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                         if (state.isBalanced) {
                             val picked = choice.balancedSources.firstOrNull { it.provider == source.provider }
                             val checked = picked != null
-                            val canSelect = !down && (checked || choice.balancedSources.size < 3)
+                            val canSelect = !locked && !down && (checked || choice.balancedSources.size < 3)
                             JGroupItem(GroupPosition.of(index, list.size)) {
                                 JRow(source.name, Modifier.testTag("switch-all-balanced-source-${source.provider}"), subtitle = note,
                                     enabled = canSelect, chevron = false,
@@ -125,8 +133,8 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                         } else {
                             JGroupItem(GroupPosition.of(index, list.size)) {
                                 JRow(source.name, Modifier.testTag("switch-all-source-${source.provider}"), subtitle = note,
-                                    enabled = !down, chevron = false,
-                                    trailing = { JRadio(source.provider == choice.provider, null, enabled = !down) },
+                                    enabled = !down && !locked, chevron = false,
+                                    trailing = { JRadio(source.provider == choice.provider, null, enabled = !down && !locked) },
                                     onClick = { model.pickSource(source.provider) })
                             }
                         }
@@ -141,7 +149,7 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                             models.forEachIndexed { mIdx, (id, name) ->
                                 item("balanced-model-${source.provider}-$id") {
                                     JGroupItem(GroupPosition.of(mIdx, models.size)) {
-                                        JRow(name, Modifier.testTag("switch-all-balanced-model-${source.provider}-$id"), chevron = false,
+                                        JRow(name, Modifier.testTag("switch-all-balanced-model-${source.provider}-$id"), chevron = false, enabled = !locked,
                                             trailing = { JRadio(id == picked.model, null) },
                                             onClick = { model.pickBalancedModel(source.provider, id) })
                                     }
@@ -163,7 +171,7 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                 val totalModels = 1 + folded.size
                 item("model-") {
                     JGroupItem(GroupPosition.of(0, totalModels)) {
-                        JRow(sourceDefault, chevron = false,
+                        JRow(sourceDefault, chevron = false, enabled = !locked,
                             trailing = { JRadio(choice.model.isEmpty(), null) }, onClick = { model.pickModel("") })
                     }
                 }
@@ -172,7 +180,7 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                     val checked = entry.matchesModel(choice.model)
                     item("model-$keyId") {
                         JGroupItem(GroupPosition.of(index + 1, totalModels)) {
-                            JRow(entry.name, chevron = false,
+                            JRow(entry.name, chevron = false, enabled = !locked,
                                 trailing = { JRadio(checked, null) }, onClick = { if (!checked) model.pickModel(entry.baseId ?: entry.id) })
                         }
                     }
@@ -188,7 +196,7 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                 efforts.forEachIndexed { index, (id, name) ->
                     item("effort-$id") {
                         JGroupItem(GroupPosition.of(index, efforts.size)) {
-                            JRow(name, chevron = false,
+                            JRow(name, chevron = false, enabled = !locked,
                                 trailing = { JRadio(id == selectedEffort, null) }, onClick = { model.pickEffort(id) })
                         }
                     }
@@ -341,7 +349,7 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                 } else {
                     stringResource(R.string.settings_switch_all_apply_idle)
                 }
-                JButton(applyLabel, { scope.launch { if (model.apply()) onBack() } },
+                JButton(applyLabel, { applyScope.launch { if (model.apply()) onBack() } },
                     Modifier.testTag("switch-all-apply"), size = JButtonSize.Small,
                     enabled = state.canApply, loading = state.busy == ModelSwitchAllBusy.Apply)
             }
@@ -362,12 +370,26 @@ private data class SwitchOptionRow(
 
 private fun LazyListScope.switchAllOptions(state: ModelSwitchAllState, model: ModelSwitchAllModel) {
     val choice = state.choice
+    if (state.needsLegacyBackgroundConfirmation) {
+        item("legacy-background-warning") {
+            JNotice(
+                stringResource(R.string.settings_switch_all_legacy_background_warning),
+                Modifier.padding(top = Tokens.Space.s).testTag("switch-all-legacy-background-warning"),
+                status = Status.NeedsYou,
+            )
+        }
+    }
     item("options-header") { JSectionHeader(stringResource(R.string.settings_switch_all_options)) }
     val rows = buildList {
-        add(SwitchOptionRow("background", "switch-all-include-background", R.string.settings_switch_all_include_background,
-            choice.includeBackground, subtitleRes = R.string.settings_switch_all_include_background_hint) { on ->
-            model.choose { it.copy(includeBackground = on) }
-        })
+        if (state.backgroundOptInSupported) {
+            add(SwitchOptionRow("background", "switch-all-include-background", R.string.settings_switch_all_include_background,
+                choice.includeBackground, subtitleRes = R.string.settings_switch_all_include_background_hint,
+                onToggle = model::setIncludeBackground))
+        } else if (state.needsLegacyBackgroundConfirmation) {
+            add(SwitchOptionRow("legacy-background-confirm", "switch-all-legacy-background-confirm",
+                R.string.settings_switch_all_legacy_background_confirm, state.legacyBackgroundConfirmed,
+                onToggle = model::confirmLegacyBackgroundSwitch))
+        }
         add(SwitchOptionRow("overrides", "switch-all-option-0", R.string.settings_switch_all_include_overrides,
             choice.includeOverrides) { on -> model.choose { it.copy(includeOverrides = on) } })
         add(SwitchOptionRow("tiers", "switch-all-option-1", R.string.settings_switch_all_include_tiers,
@@ -394,7 +416,7 @@ private fun LazyListScope.switchAllOptions(state: ModelSwitchAllState, model: Mo
                 val mod = if (row.indented) Modifier.padding(start = Tokens.Space.l).testTag(row.tag) else Modifier.testTag(row.tag)
                 JSwitchRow(
                     stringResource(row.titleRes), row.checked, row.onToggle, mod,
-                    enabled = row.enabled, titleLines = 2,
+                    enabled = row.enabled && !state.choiceLocked, titleLines = 2,
                     subtitle = row.subtitleRes?.let { stringResource(it) },
                     subtitleLines = Int.MAX_VALUE,
                 )

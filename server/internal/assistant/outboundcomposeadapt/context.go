@@ -134,6 +134,7 @@ func ResolveAudienceRegister(chatTitle, ask string) visiblewrite.AudienceRegiste
 	}
 	for _, cue := range []string{
 		"executive", "leadership", "management", "board", "steerco",
+		// i18n-ignore: matched against incoming Chinese chat titles and asks
 		"管理层", "高管", "老板", "总监", "汇报", "周报汇报", "月报汇报",
 	} {
 		if strings.Contains(combined, cue) {
@@ -154,6 +155,11 @@ func ResolveAudienceRegister(chatTitle, ask string) visiblewrite.AudienceRegiste
 // AssembleContextPack builds a PrivacyScope-filtered ContextPack using strictly local runtime state
 // (ZERO network RPCs, NEVER reads people/*/summary.md, NEVER reads other chats).
 func (c *Component) AssembleContextPack(ctx context.Context, req ContextRequest) outboundcompose.ContextPack {
+	pack, _ := c.assembleContextPackWithCorpus(ctx, req)
+	return pack
+}
+
+func (c *Component) assembleContextPackWithCorpus(ctx context.Context, req ContextRequest) (outboundcompose.ContextPack, []string) {
 	now := c.now()
 	rawSnippets := make([]outboundcompose.ContextSnippet, 0, len(req.explicitSnippets)+16)
 	rawSnippets = append(rawSnippets, req.explicitSnippets...)
@@ -237,7 +243,7 @@ func (c *Component) AssembleContextPack(ctx context.Context, req ContextRequest)
 	}
 
 	register := ResolveAudienceRegister(chatTitle, req.ask)
-	return outboundcompose.BuildContextPack(
+	pack := outboundcompose.BuildContextPack(
 		req.draft,
 		req.targetScope,
 		req.accountScope,
@@ -248,6 +254,7 @@ func (c *Component) AssembleContextPack(ctx context.Context, req ContextRequest)
 		outboundcompose.WithIsGroup(isGroup),
 		outboundcompose.WithContextAudienceRegister(register),
 	)
+	return pack, humanCorpus
 }
 
 // lookupSameChatLocal resolves the same chat by exact direct key lookup only (zero full-disk
@@ -395,6 +402,7 @@ func isBotSenderName(lowerSender string) bool {
 	if lowerSender == "bot" || lowerSender == "assistant" || lowerSender == "persona" {
 		return true
 	}
+	// i18n-ignore: matched against Chinese bot sender suffixes in stored chat logs
 	for _, suffix := range []string{" bot", "_bot", "-bot", "(bot)", "[bot]", "机器人"} {
 		if strings.HasSuffix(lowerSender, suffix) {
 			return true
@@ -486,7 +494,8 @@ func formatProjectMemorySnippet(rec kb.ProjectMemoryRecord) string {
 			return rec.Question + " -> " + rec.Decision
 		}
 		return strings.TrimSpace(rec.Decision)
-	case kb.ProjectMemoryLessonRetired:
+	case kb.ProjectMemoryLessonRetired, kb.ProjectMemoryRetired:
+		// Tombstones keep the retired text only for audit; it must not reach outbound composition as a snippet.
 		return ""
 	default:
 		return strings.TrimSpace(rec.Conclusion)

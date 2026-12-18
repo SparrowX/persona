@@ -575,6 +575,17 @@ func TestPageMarshalJSONPreservesHTML(t *testing.T) {
 	}
 }
 
+func TestPageNextBeforeSeqRoundTrip(t *testing.T) {
+	raw, err := Page{nextBeforeSeq: 9}.MarshalJSON()
+	if err != nil || !strings.Contains(string(raw), `"next_before_seq":9`) {
+		t.Fatalf("encoded page = %s, err=%v", raw, err)
+	}
+	var p Page
+	if err := json.Unmarshal(raw, &p); err != nil || p.NextBeforeSeq() != 9 {
+		t.Fatalf("decoded cursor = %d, err=%v", p.nextBeforeSeq, err)
+	}
+}
+
 func TestFoldedCacheHitReappliesRequestedWindow(t *testing.T) {
 	var c Cache
 	k := keyOf("m", "s")
@@ -1109,6 +1120,51 @@ func TestNonRereadPageRaisingWatermarkKeepsUnreplacedFrontier(t *testing.T) {
 	for _, it := range e.items {
 		if strings.HasPrefix(it.ID, "proj") {
 			t.Fatalf("settled reread kept superseded projection %s", it.ID)
+		}
+		if old, dup := seen[it.Seq]; dup && old != it.ID {
+			t.Fatalf("duplicate copies at seq %d: %s and %s", it.Seq, old, it.ID)
+		}
+		seen[it.Seq] = it.ID
+	}
+}
+
+func TestCompleteRereadWithCommittedWatermarkKeepsProjectionFloor(t *testing.T) {
+	var c Cache
+	k := keyOf("m", "s")
+	s := Session{listed: true, rev: 1}
+	proj := func(prefix string, seq int) proto.Item {
+		return proto.Item{ID: fmt.Sprintf("%s%d#0", prefix, seq), Seq: seq, Role: "assistant", Kind: proto.KindText, Text: fmt.Sprintf("%s %d", prefix, seq)}
+	}
+	items := []proto.Item{userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"), proj("old", 4), proj("old", 5), proj("old", 6), proj("old", 7)}
+	page := latestPage("h", false, items...)
+	page.committedToSeq = ptr(3)
+	c.Store(k, s, Query{turns: 2}, page)
+
+	// A complete reread through 7 still reports committed_to_seq=3: rows above 3 remain projections, so the
+	// cache frontier must not advance past the watermark.
+	c.Store(k, s, Query{after: true, afterSeq: 0}, Page{
+		items:          []proto.Item{userItem(1, "q1"), assistantItem(2, "a1"), userItem(3, "q2"), proj("projected", 4), proj("projected", 5), proj("projected", 6), proj("projected", 7)},
+		committedToSeq: ptr(3), span: Span{history: "h", fromSeq: ptr(0), toSeq: ptr(7)},
+	})
+	e := c.entries[k]
+	if e == nil || e.committedToSeq == nil || *e.committedToSeq != 3 || e.projectionFrontier != 3 || !e.projectionFrontierSet {
+		t.Fatalf("complete reread raised frontier past watermark: %+v", e)
+	}
+
+	// A later authoritative reread anchored at the watermark uses the committed watermark as its floor and
+	// replaces every projected row at 4..7 with the persisted IDs.
+	c.Store(k, s, Query{after: true, afterSeq: 3}, Page{
+		items: []proto.Item{proj("persisted", 4), proj("persisted", 5), proj("persisted", 6), proj("persisted", 7)},
+		span:  Span{history: "h", fromSeq: ptr(3), toSeq: ptr(7)},
+	})
+	e = c.entries[k]
+	if e == nil || e.committedToSeq != nil || e.projectionFrontierSet || len(e.items) != 7 {
+		t.Fatalf("authoritative reread did not settle: %+v", e)
+	}
+	seen := map[int]string{}
+	for _, it := range e.items {
+		if strings.HasPrefix(it.ID, "old") || strings.HasPrefix(it.ID, "projected") {
+			t.Fatalf("superseded projection survived authoritative reread: %s", it.ID)
 		}
 		if old, dup := seen[it.Seq]; dup && old != it.ID {
 			t.Fatalf("duplicate copies at seq %d: %s and %s", it.Seq, old, it.ID)

@@ -2,8 +2,9 @@
 // Only loaded when the Labs switch is on; a default install makes no request.
 import { api } from "./api";
 import { MANAGER_HEADER } from "./manager-choice";
-import type { RolePipelineState } from "./task-core-wire";
-export type { RolePipelineState };
+import { apiTaskTwin } from "./task-twin";
+import type { RolePipelineSeatState, RolePipelineState } from "./task-core-wire";
+export type { RolePipelineSeatState, RolePipelineState };
 
 export type RoleStageKind = "investigate" | "design" | "implement" | "verify" | "review" | "custom";
 
@@ -20,8 +21,6 @@ export interface RolePersonalAgent {
   name: string;
   background?: boolean;
 }
-
-export type RolePipelineSeatState = "pending" | "running" | "passed" | "changes" | "failed";
 
 export interface RolePipelineVerifySeat {
   role: string;
@@ -104,6 +103,8 @@ export interface RolePipeline {
   reworks?: RolePipelineRework[];
   hot_swaps?: RolePipelineHotSwap[];
   stage_heads?: string[];
+  /** Terminal sessions recorded by the manager. They may be absent on older pipelines. */
+  stage_sessions?: { stage_index: number; machine_id: string; session_id: string }[];
   created_at: string;
   updated_at: string;
   revision?: number;
@@ -156,7 +157,7 @@ export function announceRolePipelineChange(todoId: string) {
 /** The to-do's pipeline, or null when it has none (404). */
 export async function readRolePipeline(todoId: string, manager?: string, signal?: AbortSignal): Promise<RolePipeline | null> {
   try {
-    const res = await api<RolePipelineResponse>(`/todos/${encodeURIComponent(todoId)}/pipeline`, { headers: headers(manager), signal });
+    const res = await apiTaskTwin<RolePipelineResponse>(`/tasks/${encodeURIComponent(todoId)}/pipeline`, `/todos/${encodeURIComponent(todoId)}/pipeline`, { headers: headers(manager), signal });
     return res.pipeline ?? null;
   } catch (e) {
     if ((e as { status?: number }).status === 404) return null;
@@ -165,7 +166,7 @@ export async function readRolePipeline(todoId: string, manager?: string, signal?
 }
 
 export async function startRolePipeline(todoId: string, manager: string | undefined, stages: RolePipelineStage[], maxReworkRounds: number): Promise<RolePipeline> {
-  const res = await api<RolePipelineResponse>(`/todos/${encodeURIComponent(todoId)}/pipeline`, {
+  const res = await apiTaskTwin<RolePipelineResponse>(`/tasks/${encodeURIComponent(todoId)}/pipeline`, `/todos/${encodeURIComponent(todoId)}/pipeline`, {
     method: "POST", headers: headers(manager), json: { stages, max_rework_rounds: maxReworkRounds },
   });
   if (!res.pipeline) throw new Error("no pipeline");
@@ -173,7 +174,7 @@ export async function startRolePipeline(todoId: string, manager: string | undefi
 }
 
 export async function hotSwapRole(todoId: string, manager: string | undefined, role: string, reason?: string): Promise<RolePipeline> {
-  const res = await api<RolePipelineResponse>(`/todos/${encodeURIComponent(todoId)}/pipeline/hot-swap`, {
+  const res = await apiTaskTwin<RolePipelineResponse>(`/tasks/${encodeURIComponent(todoId)}/pipeline/hot-swap`, `/todos/${encodeURIComponent(todoId)}/pipeline/hot-swap`, {
     method: "POST", headers: headers(manager), json: { role, reason },
   });
   if (!res.pipeline) throw new Error("no pipeline");
@@ -181,7 +182,7 @@ export async function hotSwapRole(todoId: string, manager: string | undefined, r
 }
 
 export async function cancelRolePipeline(todoId: string, manager?: string): Promise<RolePipeline> {
-  const res = await api<RolePipelineResponse>(`/todos/${encodeURIComponent(todoId)}/pipeline/cancel`, {
+  const res = await apiTaskTwin<RolePipelineResponse>(`/tasks/${encodeURIComponent(todoId)}/pipeline/cancel`, `/todos/${encodeURIComponent(todoId)}/pipeline/cancel`, {
     method: "POST", headers: headers(manager), json: {},
   });
   if (!res.pipeline) throw new Error("no pipeline");
@@ -200,7 +201,7 @@ export async function readRoleAgents(manager?: string, signal?: AbortSignal): Pr
 }
 
 export async function dispatchRoleAgent(todoId: string, manager: string | undefined, revision: number): Promise<RolePipeline> {
-  const res = await api<RolePipelineResponse>(`/todos/${encodeURIComponent(todoId)}/pipeline/dispatch`, {
+  const res = await apiTaskTwin<RolePipelineResponse>(`/tasks/${encodeURIComponent(todoId)}/pipeline/dispatch`, `/todos/${encodeURIComponent(todoId)}/pipeline/dispatch`, {
     method: "POST", headers: headers(manager), json: { expected_revision: revision },
   });
   if (!res.pipeline) throw new Error("no pipeline");

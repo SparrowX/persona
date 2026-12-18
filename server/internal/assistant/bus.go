@@ -251,11 +251,11 @@ func NewBusHub(o BusOptions) *BusHub {
 		assistantwire.CapabilityMeetingAttendance, assistantwire.CapabilityMeetingConversation, assistantwire.CapabilityMeetingPhotos, assistantwire.CapabilityMeetingLiveView,
 		assistantwire.CapabilityMeetingHighlights, assistantwire.CapabilityMeetingNotes, assistantwire.CapabilityMeetingEcho, assistantwire.CapabilityMeetingTranscription, assistantwire.CapabilityMeetingSpeakers,
 		assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityExecutionPoolReserve, assistantwire.CapabilityAgentStartPlan,
-		assistantwire.CapabilityTaskInput, assistantwire.CapabilityRecordingDay, assistantwire.CapabilityAssistantSearch, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthTell, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityDirectionSessions, assistantwire.CapabilityExternalQuietMessages, assistantwire.CapabilityHTTPBodyStream, assistantwire.CapabilityAssistantStartServiceTier, assistantwire.CapabilityAssistantStartOpID,
+		assistantwire.CapabilityTaskInput, assistantwire.CapabilityRecordingDay, assistantwire.CapabilityAssistantSearch, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthTell, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityDirectionSessions, assistantwire.CapabilityExternalQuietMessages, assistantwire.CapabilityHTTPBodyStream, assistantwire.CapabilityAssistantStartServiceTier, assistantwire.CapabilityAssistantStartOpID,
 		assistantwire.CapabilityMCPWait, assistantwire.CapabilitySessionsSideFold, assistantwire.CapabilitySessionsSpaceOrder, assistantwire.CapabilityCountsView, assistantwire.CapabilityRemoteImages, assistantwire.CapabilityTodoView,
 		assistantwire.CapabilityTodoRevision, assistantwire.CapabilityTodoPlaces, assistantwire.CapabilityTodoAsks, assistantwire.CapabilityTodoTimeline, assistantwire.CapabilityTodoImages, devicewire.SharingCapability, devicewire.DevelopmentPackagesCapability, devicewire.PublishedPackagesCapability,
 		assistantwire.CapabilityExtensionInfoAccessScoped, assistantwire.CapabilityConversationTopics, assistantwire.CapabilityConversationOrganize, assistantwire.CapabilityManagerRestart, devicewire.SSHProbeCapability, assistantwire.CapabilityBusLanes, devicewire.ContentSearchCapability}
-	capabilities = append(capabilities, taskCapabilities()...)
+	capabilities = append(append(capabilities, taskCapabilities()...), handoffCapabilities()...)
 	capabilities = append(capabilities, assistantwire.CapabilityTodoDecisionLater, assistantwire.CapabilityTaskDecisionLater)
 	if reviewEnabled {
 		capabilities = append(capabilities, assistantwire.CapabilityProjectReview)
@@ -269,6 +269,9 @@ func NewBusHub(o BusOptions) *BusHub {
 		caps := withHealth(withRecording(withPools(slices.Clone(capabilities), svc), svc), svc)
 		if svc == nil {
 			return views.WithPages(caps, id, nil), nil
+		}
+		if svc.fleetOn() {
+			caps = append(caps, assistantwire.CapabilitySessionHandoff, assistantwire.CapabilityAgentStartResults)
 		}
 		caps = navprefshttp.WithSidebarVisibility(caps, svc.store())
 		if svc.uiPlacementsStore() != nil {
@@ -343,6 +346,9 @@ func (b *BusHub) Serve(ctx context.Context, svc *Service) error {
 // Connected: the connection to the hub is up now (the knowledge base closes while it is not, kb.go).
 func (b *BusHub) Connected() bool { return b.client.Peer() != nil }
 
+// WaitConnected blocks until the hub bus handshake completes or ctx ends.
+func (b *BusHub) WaitConnected(ctx context.Context) error { return b.client.Wait(ctx) }
+
 // machineUID returns the host's local machine UID for manager.hello ("" when unavailable).
 func (b *BusHub) machineUID() string {
 	if uid := strings.TrimSpace(b.opts.MachineUID); uid != "" {
@@ -389,8 +395,7 @@ func (b *BusHub) IssueSharePlanGrants(ctx context.Context, p assistantwire.Share
 	return buswire.Call(ctx, b.client, assistantwire.ShareIssuePlanGrantsMethod, p)
 }
 
-// onHello keeps the hub's answer to manager.hello. A new connection: the hub shows nothing of the assistant until it
-// reports the whole of it again.
+// onHello keeps the hub's answer to manager.hello and restores the full snapshot on each connection.
 func (b *BusHub) onHello(conn uint64, res json.RawMessage) error {
 	b.sourceMu.Lock()
 	defer b.sourceMu.Unlock()
@@ -471,13 +476,10 @@ func (b *BusHub) onHello(conn uint64, res json.RawMessage) error {
 	}
 	if svc != nil {
 		svc.workReconnected() // turns that ended while it was away are looked for at the next tick (agents_work.go)
-		// The whole snapshot goes once the connection counts as up (after this returns): before that it is offline,
-		// and the hub would show nothing of the assistant until its next change.
+		// Only the current peer may wake consumers and resync, once the handshake has completed.
 		go func() {
 			if b.client.Wait(ctx) == nil && conn == b.conns.Load() {
-				if changes.View() {
-					broadcastSettingsChanged(ctx, svc)
-				}
+				applySourceChanges(ctx, svc, changes)
 				svc.Resync(context.WithoutCancel(ctx))
 				svc.replayPendingDecisionAnswers(context.WithoutCancel(ctx), 24*time.Hour) // and the answers settled while the hub was away (#25289)
 			}
@@ -511,8 +513,18 @@ func (b *BusHub) Wait(ctx context.Context) error { return b.client.Wait(ctx) }
 // Client is the bus connection (for the devices: their calls and events to the hub).
 func (b *BusHub) Client() *bus.Client { return b.client }
 
-func (b *BusHub) markHelloed() {
-	b.helloOnce.Do(func() { close(b.helloed) })
+func (b *BusHub) markHelloed() { b.helloOnce.Do(func() { close(b.helloed) }) }
+
+func applySourceChanges(ctx context.Context, s *Service, changes settings.SourceChanges) {
+	if changes.SetupRelays() {
+		s.resumeSetupRelays(ctx, "", "", false)
+	}
+	if changes.SupervisionPin() {
+		s.rescheduleSupervision()
+	}
+	if changes.View() {
+		broadcastSettingsChanged(ctx, s)
+	}
 }
 
 // sourceMu orders the merge and its consumers. Keep the old inputs before
@@ -533,10 +545,13 @@ func (b *BusHub) mergeHello(ctx context.Context, s *Service, h Hello, reconnect 
 	if reconnect && b.keptConn == 0 {
 		s.prefs.profile.Invalidate(nil)
 	} else {
-		changes = s.prefs.profile.RefreshSources(ctx, oldInputs, newInputs, s.store, withProfileDigest, s.logf,
-			func(record storedSettings) settings.SavedDefaults { return record.Value().sourceDefaults() })
+		changes = s.prefs.profile.RefreshSources(ctx, oldInputs, newInputs, s.store, withProfileDigest, s.logf, func(record storedSettings) settings.SavedDefaults {
+			v := record.Value()
+			return settings.Saved(v.MachineID, v.Launcher, v.Notes, v.OutboundVoiceGate).
+				WithMain(v.Main, v.MainMachineID, v.Timezone).WithPreferences(v.MemoryDreaming, v.SupervisionBatchMinutes)
+		})
 	}
-	s.refreshToolVisibility(ctx, reconnect, keep)
+	s.refreshToolVisibility(ctx, reconnect, changes.MCP(), keep)
 	if reconnect || changes.Inventory() {
 		s.invalidateDevicesList()
 	}
@@ -672,8 +687,9 @@ type codedError struct {
 	kind   error
 }
 
-func (e *codedError) Error() string { return e.msg }
-func (e *codedError) Unwrap() error { return e.kind }
+func (e *codedError) Error() string     { return e.msg }
+func (e *codedError) Unwrap() error     { return e.kind }
+func (e *codedError) RelayCode() string { return e.code }
 
 // RefusalCode names a refusal that stays until something changes (conversationhistory.ClassifyReadFailure): a machine
 // another manager owns. Any other coded error is "".
@@ -1396,9 +1412,7 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 			s.ownershipMayHaveChanged()
 			s.trustChanged(ctx, before, h.Assistant.Machines)
 		}
-		if changes.View() {
-			broadcastSettingsChanged(ctx, s)
-		}
+		applySourceChanges(ctx, s, changes)
 		if changes.Profile() {
 			s.publishSnapshot(ctx, false)
 		}

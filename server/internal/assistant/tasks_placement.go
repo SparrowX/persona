@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
+	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
@@ -79,7 +80,7 @@ func (s *Service) taskRerouteWorkspace(ctx context.Context, task PlanTask, from,
 	if task.Cwd == "" || task.backendWorkspace() {
 		return true
 	}
-	cwd := models.Rehome(task.Cwd, from, alt)
+	cwd := s.rerouteCwd(ctx, task, from, alt)
 	if strings.HasPrefix(cwd, "~") && alt.Home == "" {
 		p.hit(alt.ID, "directory_unknown", nil)
 		return false
@@ -90,6 +91,15 @@ func (s *Service) taskRerouteWorkspace(ctx context.Context, task PlanTask, from,
 		return false
 	}
 	return s.taskDirectoryExists(ctx, alt.ID, cwd)
+}
+
+// rerouteCwd keeps the probed repository mapping when a task is persisted on the target machine.
+func (s *Service) rerouteCwd(ctx context.Context, task PlanTask, from, alt Device) string {
+	cwd := models.Rehome(task.Cwd, from, alt)
+	if mapped, ok := s.repoMappedCwd(ctx, task, from, alt); ok {
+		return mapped
+	}
+	return cwd
 }
 
 // placeTask names t's machine by its id and makes ~ in its directory that machine's home; false: no such machine.
@@ -143,7 +153,7 @@ func (s *Service) healthyPlace(ctx context.Context, t *PlanTask) bool {
 		if t.scratchWorkspace() {
 			t.Machine, t.Cwd, t.WorkspaceResolved = alt.ID, "", nil
 		} else {
-			t.Machine, t.Cwd = alt.ID, models.Rehome(t.Cwd, m, alt)
+			t.Machine, t.Cwd = alt.ID, s.rerouteCwd(ctx, *t, m, alt)
 		}
 	}
 	return moved
@@ -213,6 +223,19 @@ func (s *Service) readonlyLaunchersOn(ctx context.Context, m Device) []string {
 		names = append(names, l.Name)
 	}
 	return names
+}
+
+// repoMappedCwd maps the source Git remote to the target's configured path; a miss keeps home re-homing.
+func (s *Service) repoMappedCwd(ctx context.Context, task PlanTask, from, alt Device) (string, bool) {
+	paths := loadadmit.RepoPaths(s.admissionSettings(ctx).RepoPaths)
+	if len(paths) == 0 || task.Cwd == "" {
+		return "", false
+	}
+	identity, ok := readStandingIdentity(ctx, s, from.ID, taskRunDir(task))
+	if !ok || identity.Origin == "" {
+		return "", false
+	}
+	return loadadmit.RepoPathForMachines(paths, identity.Origin, alt.ID, alt.Name)
 }
 
 // taskDirectoryExists checks a flexible task's directory, coalescing probes.
@@ -407,12 +430,12 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		if m, err = s.placePlanStart(ctx, t, own, params, retry); err != nil {
 			return "", "", err
 		}
-		resolved, tierPickRes, fit, _, err = s.resolvePlanTask(ctx, t, launchadapt.DraftFromTaskPlan, keep, &m)
+		resolved, tierPickRes, fit, _, err = s.resolvePlanTask(models.WithRetryDeferUnhealthy(ctx, retry, t.autoRetrying), t, launchadapt.DraftFromTaskPlan, keep, &m)
 	} else {
-		resolved, tierPickRes, fit, _, err = s.resolvePlanTask(ctx, t, launchadapt.DraftFromTaskPlan, keep)
+		resolved, tierPickRes, fit, _, err = s.resolvePlanTask(models.WithRetryDeferUnhealthy(ctx, retry, t.autoRetrying), t, launchadapt.DraftFromTaskPlan, keep)
 	}
 	if err != nil {
-		return "", "", s.models().FixedQuotaRefusal(ctx, t.Machine, t.MachinePolicy == machineFixed, err)
+		return "", "", s.models().FixedQuotaRefusal(ctx, t.Machine, placementrank.IsFixed(t.MachinePolicy), err)
 	}
 	s.models().ApplyResolvedToParams(ctx, resolved, params)
 	t.Dispatch, t.tierChoice = nil, tierPickRes
@@ -540,7 +563,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		s.applyStartExtras(ctx, t, caller, facts, defaults, fit.Agent, params, presetNote)
 	}
 	defaultGoal := s.applyStartGoal(ctx, t, defaults, withDefaults, fit.Agent, defaultGoalRefusedOn(m, params, fit), params)
-	if t.MachinePolicy == machineFixed || (t.Tier != "" && !t.startFilled.Preset) {
+	if placementrank.IsFixed(t.MachinePolicy) || (t.Tier != "" && !t.startFilled.Preset) || retry || t.autoRetrying {
 		launcher := s.models().StartLauncher(ctx, t.Launcher)
 		r, bad := s.models().LauncherUnusableNow(ctx, m.ID, launcher)
 		if bad && r.Kind == models.ErrKindUsageLimit && tierPickRes != nil {
@@ -678,6 +701,10 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		entry = s.taskEntryWithHost(ctx, m.ID, fit, entryHost)
 	}
 	entry.Readonly = t.Readonly
+	contract, committed := s.committedBriefOfTodo(t.TodoID)
+	if !committed && t.Brief != nil {
+		contract = *t.Brief
+	}
 	criteria := t.DoneWhen
 	if t.Role != roleLeader {
 		criteria = workerPromptCriteria(t)
@@ -689,7 +716,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		entry.Language = language
 		rules = append(rules, prompts.RenderSlimTaskHandoff(prompts.SlimTaskHandoff{
 			TaskHandoff: entry, HasTodo: t.TodoID != "", UnderLeader: t.Parent != "",
-			Continues: promptContinues, Investigation: investigation, PlanFirst: t.planFirst,
+			Continues: promptContinues, Investigation: investigation, PlanFirst: t.planFirst, DeliveryPRHint: !t.Readonly && prompts.DeliveryPRHintAllowed(string(contract.WorkModeNow)),
 		}))
 	} else {
 		if len(t.DoneWhen) > 0 { // what the supervisor will check (supervise.go)
@@ -710,10 +737,6 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		rules = append(rules, slimWorkerTaskFiles(t, language))
 	} else {
 		rules = append(rules, prompts.RenderTaskFiles(language))
-	}
-	contract, committed := s.committedBriefOfTodo(t.TodoID)
-	if !committed && t.Brief != nil {
-		contract = *t.Brief
 	}
 	delivery := !t.Readonly && s.deliveryGateForMode(ctx, contract.CompletionModeNow) == deliveryGateLive
 	if delivery {
@@ -1408,6 +1431,9 @@ func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func
 	}
 	var agent models.StartAgent
 	req := s.planTaskLaunchReq(ctx, t)
+	if placementrank.IsFixed(t.MachinePolicy) {
+		req = req.WithPlacementHealth()
+	}
 	req.DraftFn, req.Keep, req.DescribePreset, req.Target, req.OutAgent = draftFn, keep, true, tgt, &agent
 	req.FailClosedReadonly, req.Caller = true, assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"}
 	if spawn, ok := ctx.Value(taskSpawnLaunchKey{}).(assistantwire.LaunchCallerInput); ok {

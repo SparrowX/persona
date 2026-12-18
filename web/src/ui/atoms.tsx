@@ -136,6 +136,7 @@ export function IconButton({
   disabled,
   iconSize = 15,
   pressed,
+  "aria-haspopup": hasPopup,
   buttonRef,
   testId,
 }: {
@@ -151,6 +152,7 @@ export function IconButton({
   iconSize?: number;
   /** A button that turns a mode on and off (Overview's Arrange cards): whether it is on (aria-pressed, drawn as `active`). */
   pressed?: boolean;
+  "aria-haspopup"?: React.AriaAttributes["aria-haspopup"];
   /** The button itself (not forwarded through `ref`: these buttons are plain, and a named prop keeps the call sites explicit). */
   buttonRef?: React.Ref<HTMLButtonElement>;
   testId?: string;
@@ -162,6 +164,7 @@ export function IconButton({
       data-testid={testId}
       aria-label={label}
       aria-pressed={pressed}
+      aria-haspopup={hasPopup}
       title={title ?? undefined}
       disabled={disabled}
       onClick={onClick}
@@ -215,6 +218,7 @@ export function Button({
   "aria-pressed"?: boolean;
   /** The id of what it shows or hides. */
   "aria-controls"?: string;
+  "aria-haspopup"?: React.AriaAttributes["aria-haspopup"];
   /** The id of text that describes this button to screen readers. */
   "aria-describedby"?: string;
   /** A fuller name for screen readers, starting with the visible words, as "Show 2 more in Export". */
@@ -1266,7 +1270,7 @@ export function useExit(open: boolean, ms: number, play: () => (Animation | unde
 }
 
 /** A menu panel's exit (#23823): its entrance played back, toward the edge it grew from (pop-in's `--pop-dy`), as the
- *  all-chats panel leaves (views/assistant/AllChatsPopover.tsx). */
+ *  all-chats panel leaves (views/shell/navigation/AllChatsPopover.tsx). */
 export const MENU_OUT_MS = 140;
 
 /** Plays a closed menu panel's exit on a copy of it. Menus are dropped by their callers the moment they close (about
@@ -1396,7 +1400,7 @@ export function Dialog({
       ref={backdrop}
       data-closing={exit.leaving || undefined}
       inert={exit.leaving || undefined}
-      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/25 px-4 pt-[12vh] pb-8 backdrop-blur-[2px] dark:bg-black/45 max-sm:top-(--kb-top) max-sm:bottom-auto max-sm:h-(--kb-h) max-sm:items-end max-sm:overflow-hidden max-sm:p-0"
+      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/25 px-4 pt-[max(12vh,calc(var(--mac-titlebar-inset)+(--spacing(2))))] pb-8 backdrop-blur-[2px] dark:bg-black/45 max-sm:top-(--kb-top) max-sm:bottom-auto max-sm:h-(--kb-h) max-sm:items-end max-sm:overflow-hidden max-sm:p-0"
       style={{ animation: "fade-in 140ms ease-out both" }}
       onMouseDown={(e) => {
         if (e.target !== e.currentTarget) return;

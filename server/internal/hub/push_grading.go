@@ -191,8 +191,8 @@ type pushPolicy struct {
 	derivedLevel bool
 	asked        bool
 	mainConv     bool
-	// scheduledBriefing marks a scheduled briefing's own first-turn notify_user, which push grading must let through
-	// so the briefing can deliver the owner-approved notice it was configured for.
+	// scheduledBriefing marks a scheduled briefing's own delivery (its first-turn notify_user, or the routine's
+	// finished push with its counts), which push grading must let through so the briefing reaches the owner.
 	scheduledBriefing bool
 	// link is the page the push opens (assistantwire.Notification.Link, checked): the payload carries it as `link`.
 	link string
@@ -443,12 +443,10 @@ func (p *Pusher) effectiveGradingFor(ctx context.Context, manager string) (cfg, 
 	return cfg, baseCfg
 }
 
-// applyPushGrading decides whether one alert push may go out. With grading off
-// for this push's manager and no active owner attention mode, it allows
-// everything and touches nothing. It runs once per push call, never per device:
-// a held push is one intercepted entry however many devices would have received
-// it. The dedup check and recording of an allowed push happen under one hold of
-// gradingMu, so concurrent pushes with the same key remain atomic.
+// applyPushGrading decides whether one alert push may go out. With grading off for this push's manager and no active
+// owner attention mode, it allows everything and touches nothing. It runs once per push call, never per device: a held
+// push is one intercepted entry however many devices would have received it. The dedup check and recording of an
+// allowed push happen under one hold of gradingMu, so concurrent pushes with the same key remain atomic.
 func (p *Pusher) applyPushGrading(policy pushPolicy) (allow bool, reason string) {
 	allow, reason, _ = p.applyPushGradingID(policy)
 	return allow, reason

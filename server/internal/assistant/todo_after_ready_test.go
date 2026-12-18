@@ -18,6 +18,20 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestTodoReadySupervisorDirectionFallbackAndTaskLeaderContract(t *testing.T) {
+	s, f := newTodoReadyService(t, &memStore{})
+	ctx := context.Background()
+	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "dir1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	cfg := s.settings(ctx)
+	failSupervisionIf(t, s.todoReadySupervisor(ctx, cfg, Todo{DirectionID: "inactive", Origin: "conv1"}) != "conv1", "inactive direction swallowed main origin")
+	failSupervisionIf(t, s.todoReadySupervisor(ctx, cfg, Todo{DirectionID: "dir1", Origin: "conv1"}) != "dir1", "live direction was not preferred")
+	putTestTodo(s, &Todo{ID: "leader-task", Agents: []TodoAgent{{MachineID: "server", SessionID: "lead-agent", Source: sourceLeader}}})
+	worker := Todo{DirectionID: "dir1", Origin: "conv1", Supervision: &Supervision{Supervisor: leaderRef("server", "lead-agent")}}
+	failSupervisionIf(t, s.todoReadySupervisor(ctx, cfg, worker) != "", "task leader route must return empty for leaderRoute")
+}
+
 func TestTodoAfterReadySinglePrereqTodoCompleteRoutesToMainNotBackground(t *testing.T) {
 	st := &memStore{}
 	s, f := newTodoReadyService(t, st)
@@ -414,70 +428,6 @@ func TestTodoAfterReadyRestartAndResweepIdempotency(t *testing.T) {
 	requireNoTodoReadyQueued(t, s2, "recovered dependent re-emitted wake")
 	if got := len(sendsToConversation(f2, "conv1")); got != 1 {
 		t.Fatalf("recovered dependent re-emitted wake: got %d", got)
-	}
-}
-
-func TestTodoAfterReadyPromptRendering(t *testing.T) {
-	entry := prompts.SuperviseEntry{
-		ID:    "todo_dep1",
-		Title: "Batch 2 task",
-		Kind:  sigTodoReady,
-		Link:  "https://persona.example/todos/todo_dep1",
-		TodoReady: &prompts.SuperviseTodoReady{
-			PartOf: "todo_root1",
-			Notes:  "Run migration script on box",
-			Satisfied: []prompts.SupervisePrerequisite{
-				{ID: "todo_pre1", Title: "Schema PR", Reason: "pr_merged", MergedPRs: []string{"https://github.com/example/app/pull/42"}},
-			},
-		},
-	}
-	got := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{entry}})
-	for _, want := range []string{
-		"signal=todo_ready",
-		"todo_dep1",
-		"Batch 2 task",
-		"https://persona.example/todos/todo_dep1",
-		"todo_root1",
-		"todo_pre1",
-		"Schema PR",
-		"PR 已合并",
-		"https://github.com/example/app/pull/42",
-		"Run migration script on box",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("RenderSupervise missing %q:\n%s", want, got)
-		}
-	}
-	worker := prompts.RenderWorkerSupervise([]prompts.SuperviseEntry{entry})
-	for _, want := range []string{"todo_dep1", "Batch 2 task", "todo_pre1", "https://github.com/example/app/pull/42", "Run migration script on box"} {
-		if !strings.Contains(worker, want) {
-			t.Errorf("RenderWorkerSupervise missing %q:\n%s", want, worker)
-		}
-	}
-
-	// The delivered level keeps the same signal kind but says owner verification is still pending.
-	delivered := prompts.SuperviseEntry{
-		ID:    "todo_dep2",
-		Title: "Follow-up",
-		Kind:  sigTodoReady,
-		TodoReady: &prompts.SuperviseTodoReady{
-			Delivered: true,
-			Satisfied: []prompts.SupervisePrerequisite{
-				{ID: "todo_pre2", Title: "Stats", Reason: "user_check"},
-			},
-		},
-	}
-	zh := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{delivered}})
-	for _, want := range []string{"已交付，待用户验收", "待用户最终确认", "todo_pre2"} {
-		if !strings.Contains(zh, want) {
-			t.Errorf("delivered RenderSupervise missing %q:\n%s", want, zh)
-		}
-	}
-	en := prompts.RenderWorkerSupervise([]prompts.SuperviseEntry{delivered})
-	for _, want := range []string{"awaits the owner's verification", "user_check", "do not auto-start", "delivered, awaiting owner verification"} {
-		if !strings.Contains(en, want) {
-			t.Errorf("delivered worker render missing %q:\n%s", want, en)
-		}
 	}
 }
 

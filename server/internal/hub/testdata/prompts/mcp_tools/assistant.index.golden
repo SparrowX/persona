@@ -102,6 +102,7 @@ leader_progress
 decision_record
 decisions_query
 rulebook_read
+propose_external_actions
 kb_history_plan
 kb_history_status
 kb_history_stop
@@ -114,6 +115,8 @@ bgjob_register
 bgjob_update
 bgjob_status
 bgjob_ack
+kb_graph
+kb_relations
 task_list
 task_get
 task_create

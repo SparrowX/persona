@@ -24,7 +24,7 @@ import { exactTime } from "../../lib/relative-time";
 import type { ShareSelectionInput } from "../../lib/share-image";
 import { starrable, type StarOrigin } from "../../lib/starred-rows";
 import { getSession, getState, useStore } from "../../lib/store";
-import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { useMessageActions } from "../shell/chat/message-action-model";
 import { mediaMatches, NARROW, PHONE, useMedia } from "../../lib/viewport";
 import { cx, Menu, toast, type MenuItem } from "../../ui/atoms";
 import { copySelection } from "../../lib/selection-snapshot";
@@ -38,7 +38,7 @@ import { CommentMarks } from "./CommentMarks";
 import { LatestReplyId } from "./latest-message-time";
 import { LazyReplyFiles } from "./LazyFileCards";
 import { LazyReplyPorts } from "./LazyTurnExtras";
-import { MessageActions } from "./MessageActions";
+import { MessageActions } from "../shell/chat/MessageActions";
 import { replyTranslationId } from "../../lib/reply-translation-memory";
 import { resolveSelectionToolbarPlacements } from "./selection-toolbar-placements";
 
@@ -195,7 +195,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
 
   const fallbackShareMessage = useCallback(
     (pick: ForwardPick) => {
-      void import("./share-image").then(
+      void import("../shell/chat/share-image").then(
         ({ openShareMessage }) => openShareMessage(fallbackForwardChat(), pick),
         (err: unknown) => toast(errorText(err), "error"),
       );
@@ -205,7 +205,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
 
   const fallbackShareSelection = useCallback(
     (input: ShareSelectionInput) => {
-      void import("./share-image").then(
+      void import("../shell/chat/share-image").then(
         ({ openShareSelection }) => openShareSelection(fallbackForwardChat(), input),
         (err: unknown) => toast(errorText(err), "error"),
       );
@@ -599,9 +599,7 @@ function PinnedSelectionToolbar({
   onCopy: () => void;
   onShareImage?: () => void;
 }) {
-  const publicPlacements = usePublicUIPlacements();
-  const compact = useMedia(PHONE);
-  const resolved = resolveSelectionToolbarPlacements(publicPlacements, compact ? "compact" : "regular");
+  const resolved = useMessageActions(resolveSelectionToolbarPlacements, useMedia(PHONE));
   const visible = resolved.visible.filter(
     (id) => id === "core/message.selection-copy" || (id === "core/message.selection-share" && Boolean(onShareImage)),
   );

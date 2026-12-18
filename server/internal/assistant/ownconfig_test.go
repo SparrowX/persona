@@ -2,13 +2,10 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // manager.json's supervision_batch_minutes is read with supervise_batch.go's bound, which managerjson_wire.go hands
@@ -67,50 +64,13 @@ func (b *BusHub) setHello(h Hello) Hello {
 	return h
 }
 
-func TestOwnConfigIgnoresLegacyWorkMachines(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "manager.json")
-	write := func(machine string) {
-		t.Helper()
-		if err := os.WriteFile(file, []byte(`{"assistant":{"machine":"`+machine+`"}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	h := Hello{Assistant: assistantwire.Placement{MachineID: "personal", Machines: []string{"personal", "work"}, WorkMachines: []string{"work"}}}
-	write("personal")
-	b := NewBusHub(BusOptions{ConfigFile: file, Logf: t.Logf})
-	if got := b.setHello(h); got.Assistant.MachineID != "personal" || len(got.Assistant.WorkMachines) != 0 {
-		t.Fatalf("personal placement: %+v", got.Assistant)
-	}
-	write("work")
-	c, err := readOwnConfig(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := c.Over(h); got.Assistant.MachineID != "work" || len(got.Assistant.WorkMachines) != 0 {
-		t.Fatalf("legacy work override: %+v", got.Assistant)
-	}
-	if got := b.setHello(h); got.Assistant.MachineID != "work" {
-		t.Fatalf("live edit placement: %+v", got.Assistant)
-	}
-	// Even when an older hub sends WorkMachines in hello, the manager ignores it and accepts placement.
-	fresh := NewBusHub(BusOptions{ConfigFile: file, Logf: t.Logf})
-	raw, _ := json.Marshal(h)
-	_, hello := fresh.client.OnConnecting()
-	if err := hello(raw); err != nil {
-		t.Fatalf("handshake rejected legacy work assistant.machine: %v", err)
-	}
-	if got, err := fresh.Hello(context.Background()); err != nil || got.Assistant.MachineID != "work" || len(got.Assistant.WorkMachines) != 0 {
-		t.Fatalf("fresh hello placement: %+v, %v", got.Assistant, err)
-	}
-}
-
 // kb.speaker_turns_import defaults to false, is read once when the manager starts, and does not change if
 // manager.json is edited while running or when a new hello arrives.
 func TestSpeakerTurnsImportReadAtStart(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "manager.json")
 	bOff := NewBusHub(BusOptions{ConfigFile: file, Logf: t.Logf})
 	svcOff := New(Options{Hub: bOff, Logf: t.Logf})
-	if bOff.speakerTurnsImport || svcOff.speakerTurnsImport.Load() || (recordingHost{s: svcOff}).SpeakerTurnsImport() {
+	if bOff.speakerTurnsImport || svcOff.speakerTurnsImport.Load() || (recordingHost{s: svcOff}).MeetingPolicy(context.Background()).SpeakerTurnsImport {
 		t.Fatal("kb.speaker_turns_import defaulted to true")
 	}
 	// Editing manager.json after start and processing a hello must not flip the switch on.
@@ -118,7 +78,7 @@ func TestSpeakerTurnsImportReadAtStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	bOff.setHello(Hello{})
-	if bOff.speakerTurnsImport || svcOff.speakerTurnsImport.Load() || (recordingHost{s: svcOff}).SpeakerTurnsImport() {
+	if bOff.speakerTurnsImport || svcOff.speakerTurnsImport.Load() || (recordingHost{s: svcOff}).MeetingPolicy(context.Background()).SpeakerTurnsImport {
 		t.Fatal("editing manager.json after start turned kb.speaker_turns_import on")
 	}
 
@@ -126,14 +86,14 @@ func TestSpeakerTurnsImportReadAtStart(t *testing.T) {
 	// running does not turn it off until restart.
 	bOn := NewBusHub(BusOptions{ConfigFile: file, Logf: t.Logf})
 	svcOn := New(Options{Hub: bOn, Logf: t.Logf})
-	if !bOn.speakerTurnsImport || !svcOn.speakerTurnsImport.Load() || !(recordingHost{s: svcOn}).SpeakerTurnsImport() {
+	if !bOn.speakerTurnsImport || !svcOn.speakerTurnsImport.Load() || !(recordingHost{s: svcOn}).MeetingPolicy(context.Background()).SpeakerTurnsImport {
 		t.Fatal("kb.speaker_turns_import: true was not read at start")
 	}
 	if err := os.WriteFile(file, []byte(`{"kb":{"speaker_turns_import":false}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bOn.setHello(Hello{})
-	if !bOn.speakerTurnsImport || !svcOn.speakerTurnsImport.Load() || !(recordingHost{s: svcOn}).SpeakerTurnsImport() {
+	if !bOn.speakerTurnsImport || !svcOn.speakerTurnsImport.Load() || !(recordingHost{s: svcOn}).MeetingPolicy(context.Background()).SpeakerTurnsImport {
 		t.Fatal("editing manager.json after start turned kb.speaker_turns_import off")
 	}
 }

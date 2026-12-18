@@ -3,8 +3,11 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -89,6 +92,8 @@ type NodeSession struct {
 	// MCPPolicy is the node-owned third-party MCP exposure this Agent started with. It is opaque here like
 	// PendingSwitch: an absent value on an older row means legacy inheritance when the node resumes it.
 	MCPPolicy json.RawMessage `json:"mcp_policy,omitempty"`
+	// PendingModel is the node-owned in-place model queue, including any terminal failure.
+	PendingModel json.RawMessage `json:"pending_model,omitempty"`
 	// EngineHistory: the conversation's earlier stretches this session continues after a switch between Claude Code
 	// and Codex (node/engine_switch.go), opaque here like PendingSwitch, kept with the model so the session list leaves
 	// those sessions out after a node restart too.
@@ -197,7 +202,7 @@ const putNodeSessionSQL = `WITH saved AS (
 			|| jsonb_build_object('recovery_pending', $59::text, 'recovery_hook_pending', $60::boolean,
 				'segment_retired', $61::boolean) || jsonb_build_object('side_of', $62::text, 'side_promoted', $63::boolean, 'mcp_policy', $64::jsonb,
 				'compact_profile', $65::text, 'compact_instructions', $66::text, 'discussion_ledger', NULLIF($67::text, ''),
-				'discussion_revision', $68::bigint), now() FROM saved
+				'discussion_revision', $68::bigint) || jsonb_build_object('pending_model', $69::jsonb), now() FROM saved
 		ON CONFLICT (key) DO UPDATE SET value = (CASE
 			WHEN COALESCE((settings.value->>'stop_cause_at')::bigint, 0) > $26
 				OR (COALESCE((settings.value->>'stop_cause_at')::bigint, 0) = $26
@@ -324,19 +329,35 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt,
 		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.SegmentOperation, s.AutomaticCompacts,
 		s.FreshFork, s.InheritedTitle, s.TodoCreationID, s.RevokedGuestRoomID, jsonOrNil(s.CodexGoalPause), s.RecoveryPending,
-		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted, jsonOrNil(s.MCPPolicy), s.CompactProfile, s.CompactInstructions, s.DiscussionLedger, discussionRevision(s.DiscussionLedger))
+		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted, jsonOrNil(s.MCPPolicy), s.CompactProfile, s.CompactInstructions, s.DiscussionLedger, discussionRevision(s.DiscussionLedger), jsonOrNil(s.PendingModel))
 	return err
 }
 
-// nodeSessionsSQL reads a machine's sessions from the last 60 days through node_sessions_started (0418), with the
-// model settings PutNodeSession keeps beside each one.
+// NodeSessionStop reads the committed marker after the state writer has merged pending
+// snapshots. Neither an unrelated session nor the age of this session affects the lookup.
+func (d *DB) NodeSessionStop(ctx context.Context, machine, id string) (NodeSession, bool, error) {
+	var row NodeSession
+	err := d.pool.QueryRow(ctx, `SELECT s.value->>'stop_cause', (s.value->>'stop_cause_at')::bigint
+		FROM node_sessions n JOIN settings s ON s.key = 'node_model.' || n.machine_id || '.' || n.session_id
+		WHERE n.machine_id = $1 AND n.session_id = $2`, machine, id).Scan(&row.StopCause, &row.StopCauseAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NodeSession{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+// A user stop or exit can arrive long after launch. Keep it for the same 60-day
+// recovery window after the write, or a restart would treat the stop as unknown.
 // settings holds a node_model row for every session ever started, so the row is fetched per session through
 // settings_pkey: a join on the computed key lets the planner hash all of settings instead. The jsonb comes back
 // whole because extracting its fields in an outer SELECT repeats the subquery once per field.
 const nodeSessionsSQL = `SELECT n.session_id, n.pane, n.launcher, n.cwd, n.started_at, n.tasks, n.creation_id, n.incarnation,
 		COALESCE((SELECT s.value FROM settings s WHERE s.key = 'node_model.' || n.machine_id || '.' || n.session_id), '{}')
 		FROM node_sessions n
-		WHERE n.machine_id = $1 AND (n.started_at > now() - interval '60 days' OR n.creation_id <> '')`
+		WHERE n.machine_id = $1 AND (n.started_at > now() - interval '60 days' OR n.creation_id <> ''
+			OR (n.updated_at > now() - interval '60 days' AND
+				(SELECT s.value->>'stop_cause' FROM settings s WHERE s.key = 'node_model.' || n.machine_id || '.' || n.session_id)
+				IN ('user', 'exit')))`
 
 // nodeModel is the node_model.<machine>.<session> settings value PutNodeSession writes.
 type nodeModel struct {
@@ -371,6 +392,7 @@ type nodeModel struct {
 	RevokedGuestRoomID   string          `json:"revoked_guest_room_id"`
 	PendingSwitch        json.RawMessage `json:"pending_switch"`
 	MCPPolicy            json.RawMessage `json:"mcp_policy"`
+	PendingModel         json.RawMessage `json:"pending_model"`
 	EngineHistory        json.RawMessage `json:"engine_history"`
 	PendingHandoff       json.RawMessage `json:"pending_handoff"`
 	ModelRecovery        json.RawMessage `json:"model_recovery"`
@@ -448,6 +470,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.UltracodeProcess, s.PendingSwitch, s.EngineHistory = jsonOrNil(m.UltracodeProcess), jsonOrNil(m.PendingSwitch), jsonOrNil(m.EngineHistory)
 		s.MCPPolicy = jsonOrNil(m.MCPPolicy)
 		s.PendingHandoff = jsonOrNil(m.PendingHandoff)
+		s.PendingModel = jsonOrNil(m.PendingModel)
 		s.ModelRecovery = jsonOrNil(m.ModelRecovery)
 		s.IdleCompaction = jsonOrNil(m.IdleCompaction)
 		s.AutomaticCompacts = jsonOrNil(m.AutomaticCompacts)

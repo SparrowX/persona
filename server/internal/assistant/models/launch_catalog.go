@@ -30,7 +30,15 @@ func (d ExecDecl) launchFacts() (launch.LaunchFacts, bool) {
 
 // factsSnapshot is the declarations as the launch resolver takes them. asked is the launcher the start names ("" for
 // none, and for a catalog view): on the pair it runs, Claude Code's tier aliases mean what that launcher says.
-func (d ExecDecl) factsSnapshot(asked string) assistantwire.LaunchFactsSnapshot {
+func (d ExecDecl) factsSnapshot(asked string, allowDefer ...func(string) bool) assistantwire.LaunchFactsSnapshot {
+	var deferFn func(string) bool
+	if len(allowDefer) > 0 {
+		deferFn = allowDefer[0]
+	}
+	return d.factsSnapshotWithDefer(asked, deferFn)
+}
+
+func (d ExecDecl) factsSnapshotWithDefer(asked string, allowDefer func(string) bool) assistantwire.LaunchFactsSnapshot {
 	snap := assistantwire.LaunchFactsSnapshot{ReadonlyUnsupported: d.readonlyUnsupported}
 	for _, name := range slices.Sorted(maps.Keys(d.Runtimes)) {
 		snap.Runtimes = append(snap.Runtimes, d.Runtimes[name])
@@ -54,8 +62,14 @@ func (d ExecDecl) factsSnapshot(asked string) assistantwire.LaunchFactsSnapshot 
 				snap.NotLoggedIn = append(snap.NotLoggedIn, assistantwire.LaunchMachineFlagInput{Machine: id, Channel: chName})
 			}
 		}
-		for _, up := range d.unhealthyPairs[id] {
-			snap.Unhealthy = append(snap.Unhealthy, assistantwire.LaunchMachineFlagInput{Machine: id, Runtime: up[0], Channel: up[1]})
+		for i, up := range d.unhealthyPairs[id] {
+			kind := ""
+			if i < len(d.unhealthyPairKinds[id]) {
+				kind = d.unhealthyPairKinds[id][i]
+			}
+			snap.Unhealthy = append(snap.Unhealthy, assistantwire.LaunchMachineFlagInput{
+				Machine: id, Runtime: up[0], Channel: up[1], Deferrable: allowDefer != nil && allowDefer(kind),
+			})
 		}
 		if !mr.Online {
 			continue
@@ -269,13 +283,23 @@ func IsReadonlyRefusal(err error) bool {
 	return errors.As(err, &refusal) && refusal.Code == "readonly_unsupported"
 }
 
+// WithPlacementHealth is for callers that check the selected launcher immediately
+// before dispatch and own a specific retry policy. Normal starts stay fail-closed.
+func (req LaunchResolveReq) WithPlacementHealth() LaunchResolveReq {
+	req.placementHealth = true
+	return req
+}
+
 type LaunchResolveReq struct {
-	Draft         assistantwire.LaunchDraftInput
-	DraftFn       func(assistantwire.LaunchDraftInput) kitoutcome.Of[launch.LaunchDraft, launch.Fail]
-	Space         string
-	DirectionID   string // the direction lead the start is for, whose pin it follows (direction_pins.go)
-	SpaceDefaults *assistantwire.LaunchDefaultsInput
-	Caller        assistantwire.LaunchCallerInput
+	placementHealth bool
+	// compatibilityCheck limits target-specific health annotation to automatic placement's read-only check.
+	compatibilityCheck bool
+	Draft              assistantwire.LaunchDraftInput
+	DraftFn            func(assistantwire.LaunchDraftInput) kitoutcome.Of[launch.LaunchDraft, launch.Fail]
+	Space              string
+	DirectionID        string // the direction lead the start is for, whose pin it follows (direction_pins.go)
+	SpaceDefaults      *assistantwire.LaunchDefaultsInput
+	Caller             assistantwire.LaunchCallerInput
 	// EntryPoint names the dispatch tool for entry-specific refusal wording ("a2a_send", "agent_start", "task_plan").
 	EntryPoint     string
 	Keep           *TierKeep
@@ -286,6 +310,7 @@ type LaunchResolveReq struct {
 	OutAgent       *StartAgent
 
 	SkipModelDefaults, IgnorePresetPermission, AllowUnlistedMachine, AllowUnlistedExplicitLauncher, AllowManagedAgyReadonly, RequireLauncher, LauncherDefaultEffort, SkipPresenceCheck bool
+	DeferUnhealthyKinds                                                                                                                                                                []string
 	// KeepLegacyDefaults preserves launch defaults for dedicated review, repair, and recovery starts.
 	KeepLegacyDefaults bool
 	// RequireCompatibleEffort applies task effort preflight to dispatch entries that don't use tier quota routing.
@@ -298,6 +323,7 @@ type LaunchResolveReq struct {
 	// soft prompt-only escape and silently started writable. Strong-enforcing runtimes (Claude plan/sandbox,
 	// Codex sandbox) are unaffected.
 	FailClosedReadonly bool
+	requirePlanPhase   bool // A writable successor must preserve a pending approval.
 }
 
 func (c *Component) modelStartDefaults(ctx context.Context, skipModel bool) assistantwire.LaunchDefaultsInput {
@@ -636,10 +662,62 @@ func (c *Component) resolvedStartAgent(ctx context.Context, machine string, list
 	return StartAgent{Agent: r.Runtime, Snapshot: snap}
 }
 
-// FixedQuotaRefusal keeps the fixed task diagnostic after a failed quota probe.
+type deferUnhealthyKey struct{}
+
+type deferUnhealthySpec struct {
+	kinds []string
+}
+
+func (s deferUnhealthySpec) active() bool { return len(s.kinds) > 0 }
+func (s deferUnhealthySpec) allows(kind string) bool {
+	return slices.Contains(s.kinds, kind)
+}
+
+// WithDeferUnhealthyWhen enables UnhealthyPolicyPrefer in ResolveLaunch for retry-deferrable kinds
+// (timeout and not_in_terminal) while keeping native sign-in, auth, usage-limit, and crash failures fail-closed.
+func WithDeferUnhealthyWhen(ctx context.Context, deferCheck bool) context.Context {
+	if !deferCheck {
+		return ctx
+	}
+	return WithDeferUnhealthyKinds(ctx, ErrKindTimeout, ErrKindNotInTerminal)
+}
+
+// WithRetryDeferUnhealthy enables UnhealthyPolicyPrefer for the exact failure kind(s) a manual or automatic retry
+// may re-attempt (not_in_terminal for manual retry, timeout for automatic retry).
+func WithRetryDeferUnhealthy(ctx context.Context, retry, autoRetrying bool) context.Context {
+	switch {
+	case retry && autoRetrying:
+		return WithDeferUnhealthyKinds(ctx, ErrKindNotInTerminal, ErrKindTimeout)
+	case retry:
+		return WithDeferUnhealthyKinds(ctx, ErrKindNotInTerminal)
+	case autoRetrying:
+		return WithDeferUnhealthyKinds(ctx, ErrKindTimeout)
+	default:
+		return ctx
+	}
+}
+
+// WithDeferUnhealthyKinds enables UnhealthyPolicyPrefer for the listed non-login LauncherHealth.Kind values only.
+func WithDeferUnhealthyKinds(ctx context.Context, kinds ...string) context.Context {
+	if len(kinds) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, deferUnhealthyKey{}, deferUnhealthySpec{kinds: slices.Clone(kinds)})
+}
+
+func deferUnhealthyPolicy(ctx context.Context) deferUnhealthySpec {
+	v, _ := ctx.Value(deferUnhealthyKey{}).(deferUnhealthySpec)
+	return v
+}
+
+func deferUnhealthy(ctx context.Context) bool {
+	return deferUnhealthyPolicy(ctx).active()
+}
+
+// FixedQuotaRefusal keeps the fixed task diagnostic after a failed health probe.
 func (c *Component) FixedQuotaRefusal(ctx context.Context, machine string, fixed bool, err error) error {
 	if name := HealthBlockedLauncher(err); fixed && name != "" {
-		if r, bad := c.LauncherUnusable(ctx, machine, name); bad && r.Kind == ErrKindUsageLimit {
+		if r, bad := c.LauncherUnusable(ctx, machine, name); bad {
 			return i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{"machine": machine, "launcher": name, "reason": r.Error})
 		}
 	}
@@ -679,6 +757,10 @@ func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (as
 				wire, pick, err = c.resolveLaunch(ctx, req, allowTierEffortFallback, effortRejectedCount > 0, rejected)
 			}
 		}
+		unsupportedPlan := err == nil && req.requirePlanPhase && wire.Capability != "readonly" && !dispatchcap.PlanRuntimeSupported(wire.Runtime)
+		if unsupportedPlan {
+			err = errors.New("the successor runtime cannot preserve the required plan phase")
+		}
 		if err == nil && len(skippedReadonly) > 0 {
 			wire.Notices = append(wire.Notices, assistantwire.LaunchNoticeWire{
 				Kind: assistantwire.LaunchNoticePairSwitchedReadonly, Original: strings.Join(skippedReadonly, ", "),
@@ -689,7 +771,8 @@ func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (as
 		}
 		retryEffort := allowTierEffortFallback && IsEffortRefusal(err) && pick != nil && !pick.Bypass
 		retryReadonly := allowTierReadonlyFallback && IsReadonlyRefusal(err) && pick != nil && !pick.Bypass && pick.Of > 1
-		if !retryEffort && !retryReadonly {
+		retryPlan := unsupportedPlan && noSelection && pick != nil && !pick.Bypass && pick.Of > 1
+		if !retryEffort && !retryReadonly && !retryPlan {
 			if pick == nil {
 				if effortRejectedCount == 0 && readonlyErr != nil {
 					return wire, pick, readonlyErr
@@ -718,7 +801,7 @@ func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (as
 		}
 		if retryEffort {
 			effortRejectedCount++
-		} else if readonlyErr == nil {
+		} else if retryReadonly && readonlyErr == nil {
 			readonlyErr = err
 		}
 		refusals = append(refusals, err)
@@ -1003,17 +1086,47 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 			}
 		}
 	}
+	var deferred proto.ExecutionSpec
 	resolve := func() (assistantwire.ResolvedLaunchWire, launch.Fail) {
-		snap := d.factsSnapshot(cmp.Or(strings.TrimSpace(draftIn.Launcher), presetLauncher, spaceDefs.Launcher, modelDefs.Launcher))
+		deferSpec := deferUnhealthyPolicy(ctx)
+		if len(req.DeferUnhealthyKinds) > 0 {
+			deferSpec.kinds = append(slices.Clone(deferSpec.kinds), req.DeferUnhealthyKinds...)
+		}
+		var allowDefer func(string) bool
+		if deferSpec.active() {
+			allowDefer = deferSpec.allows
+		}
+		snap := d.factsSnapshot(cmp.Or(strings.TrimSpace(draftIn.Launcher), presetLauncher, spaceDefs.Launcher, modelDefs.Launcher), allowDefer)
+		if deferred.Channel != "" {
+			snap.Unhealthy = slices.DeleteFunc(snap.Unhealthy, func(f assistantwire.LaunchMachineFlagInput) bool {
+				return f.Machine == targetMachine && f.Channel == deferred.Channel && (f.Runtime == "" || f.Runtime == deferred.Runtime)
+			})
+		}
 		snap.SignedInStandIn = standIn
 		snap.EffectiveHost, snap.DeferNoModeExplicitEffort = cmp.Or(strings.TrimSpace(draftIn.Host), defaultHost), personStart(ctx)
 		snap.RequireCompatibleEffort = requireCompatibleEffort
+		snap.DeferUnhealthyRefusal = deferSpec.active()
 		snap.Preset, snap.SpaceDefaults, snap.ModelDefaults, snap.Caller = presetInput, spaceDefs, modelDefs, caller
 		return kitoutcome.Unpack(launchadapt.ResolveDraft(req.DraftFn, assistantwire.LaunchResolveInput{
 			Draft: draftIn, Facts: snap, SwapNotes: swapNotes, PresetPerm: presetPerm,
 		}))
 	}
 	wire, rf := resolve()
+	// Let normal selection prefer a healthy candidate first. Only a fixed placement's
+	// own health gate may recheck this blocked pair. Keep sign-in, preset, explicit
+	// channel, capability and model constraints in the ordinary resolver.
+	if rf != nil && req.placementHealth && hasTargetDev && req.Draft.Runtime == "" && req.Draft.Channel == "" &&
+		req.Draft.Preset == "" && presetInput == nil && !req.RequireLauncher {
+		detail := launchadapt.InspectFailure(rf)
+		// A channel refusal need not name a runtime. Recover it from the exact
+		// launcher alias, never from a different pair on the same channel.
+		if alias, found := d.Alias(sel.launcher()); found && detail.BlockReason == "unhealthy" &&
+			detail.Channel != "" && alias.Spec.Channel == detail.Channel && alias.Spec.Runtime != "" &&
+			(detail.Runtime == "" || detail.Runtime == alias.Spec.Runtime) {
+			deferred = alias.Spec
+			wire, rf = resolve()
+		}
+	}
 	if rf == nil && hasTargetDev && wire.Runtime == "agy" && wire.Model != "" && wire.LegacyLauncher != "" {
 		scope := execModelScope{machine: targetMachine, launcher: wire.LegacyLauncher}
 		if len(d.agyCatalogs[scope]) == 0 && c.loadChannelModels(ctx, &d, targetMachine, wire.LegacyLauncher, wire.Channel, effHost) {
@@ -1072,6 +1185,25 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 					name = d.launcherFor(cmp.Or(spaceDefs.Runtime, modelDefs.Runtime), detail.Channel)
 				}
 				if alias, found := d.Alias(name); found && alias.Spec.Channel == detail.Channel {
+					refusal.Launcher = name
+				}
+			}
+		}
+		if req.compatibilityCheck && hasTargetDev {
+			detail := launchadapt.InspectFailure(rf)
+			if refusal, ok := errors.AsType[*assistantwire.LaunchRefusalError](err); ok && refusal.Launcher == "" &&
+				detail.Code == assistantwire.LaunchFailChannelUnavailable &&
+				(detail.BlockReason == "unhealthy" || detail.BlockReason == "not_logged_in") {
+				selected := []string{req.Draft.Launcher, sel.launcher()}
+				runtimeFirst := []string{req.Draft.Runtime, detail.Runtime}
+				runtimeFallback := []string{draftIn.Runtime, spaceDefs.Runtime, modelDefs.Runtime}
+				targetLaunchers := list
+				if len(targetLaunchers) == 0 {
+					if actual, err := c.MachineLaunchers(ctx, targetMachine); err == nil {
+						targetLaunchers = actual
+					}
+				}
+				if name := targetCompatibilityLauncher(d, targetLaunchers, detail.Channel, selected, runtimeFirst, runtimeFallback); name != "" {
 					refusal.Launcher = name
 				}
 			}
@@ -1253,6 +1385,116 @@ func (c *Component) TaskStartLauncher(ctx context.Context, req LaunchResolveReq,
 	return c.StartLauncher(ctx, sel.launcher()), nil
 }
 
+// targetCompatibilityLauncher finds the failed channel's launcher among the launchers the target computer actually
+// reported. Aliases from other machines in the fleet-wide declaration never qualify. An explicitly requested runtime
+// wins over a default launcher name that happens to share a multi-runtime channel; a selected preset launcher wins when
+// no runtime was named. Only an unambiguous single channel match is used as the final fallback.
+func targetCompatibilityLauncher(d ExecDecl, target []proto.Launcher, channel string, selected, runtimeFirst, runtimeFallback []string) string {
+	channel = strings.TrimSpace(channel)
+	if channel == "" {
+		return ""
+	}
+	type targetAlias struct{ name, runtime string }
+	var matches []targetAlias
+	for _, l := range target {
+		rt := snapshotRuntime(l)
+		ch, _ := snapshotChannel(l, rt)
+		if l.Source == "persona" {
+			if alias, ok := d.Alias(l.Name); ok {
+				ch = alias.Spec.Channel
+				if alias.Spec.Runtime != "" {
+					rt = alias.Spec.Runtime
+				}
+			}
+		}
+		if ch == channel {
+			matches = append(matches, targetAlias{name: l.Name, runtime: rt})
+		}
+	}
+	byName := func(names []string) string {
+		for _, want := range names {
+			want = strings.TrimSpace(want)
+			if want == "" {
+				continue
+			}
+			for _, m := range matches {
+				if m.name == want {
+					return m.name
+				}
+			}
+		}
+		return ""
+	}
+	byRuntime := func(runtimes []string) string {
+		for _, want := range runtimes {
+			want = strings.TrimSpace(want)
+			if want == "" {
+				continue
+			}
+			for _, m := range matches {
+				if m.runtime == want {
+					return m.name
+				}
+			}
+		}
+		return ""
+	}
+	explicitRuntime := false
+	for _, runtime := range runtimeFirst {
+		if strings.TrimSpace(runtime) != "" {
+			explicitRuntime = true
+			break
+		}
+	}
+	if explicitRuntime {
+		// An explicit runtime that this target's launcher set cannot match must not fall back to another runtime on
+		// the same channel; that would certify the wrong launcher's health.
+		return byRuntime(runtimeFirst)
+	}
+	if name := byName(selected); name != "" {
+		return name
+	}
+	fallback := append([]string{}, runtimeFallback...)
+	if rt, ok := proto.NativeChannelRuntime(channel); ok {
+		fallback = append(fallback, rt)
+	}
+	if name := byRuntime(fallback); name != "" {
+		return name
+	}
+	if len(matches) == 1 {
+		return matches[0].name
+	}
+	return ""
+}
+
+// TaskStartCompatibility is TaskStartLauncher plus target-side validation of explicit runtime,
+// channel and speed choices. Automatic placement must not judge only the default launcher and then
+// choose a computer where the real start is refused for one of those constraints.
+func (c *Component) TaskStartCompatibility(ctx context.Context, req LaunchResolveReq, machine string) (string, error) {
+	if strings.TrimSpace(req.Draft.Runtime) == "" && strings.TrimSpace(req.Draft.Channel) == "" &&
+		strings.TrimSpace(req.Draft.Speed) == "" && strings.TrimSpace(req.Draft.Preset) == "" {
+		return c.TaskStartLauncher(ctx, req, machine)
+	}
+	req.TaskDispatch, req.Target = true, nil
+	req.Draft.Machine = machine
+	req.compatibilityCheck = true
+	req.FailClosedReadonly = true
+	if req.DraftFn == nil {
+		req.DraftFn = launchadapt.DraftFromTaskPlan
+	}
+	if req.Caller.Ceiling == "" {
+		req.Caller.Ceiling, req.Caller.Outbound = "full", "allowed"
+	}
+	resolved, _, err := c.ResolveLaunch(ctx, req)
+	if blocked := HealthBlockedLauncher(err); blocked != "" {
+		return blocked, nil // the caller's launcher-health path decides whether this is only a transient failure
+	}
+	if err != nil {
+		return "", err
+	}
+	return c.StartLauncher(ctx, cmp.Or(resolved.LegacyLauncher, resolved.Runtime)), nil
+}
+
 // FitTaskLaunch rechecks launch compatibility on the destination after placement reroutes a task.
 func (c *Component) FitTaskLaunch(ctx context.Context, req LaunchResolveReq, priorDefault string, explicitLauncher bool, params map[string]any) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
 	str := func(k string) string { v, _ := params[k].(string); return strings.TrimSpace(v) }
@@ -1313,4 +1555,77 @@ func IsTerminalLauncherSource(source, agent string) bool {
 		return false // managed agy starts on its runtime (node/runtimes_start.go), not a pane
 	}
 	return source == "" || source == "zshrc" || source == "path" || source == "persona" || source == "builtin" && agent == "claude"
+}
+
+// ResolveTaskSuccessor chooses the next worker on the stopped session's computer.
+// A nil pick keeps the original launcher and legacy permission handling.
+func (c *Component) ResolveTaskSuccessor(sctx context.Context, m assistantwire.Device, last proto.Session, todoID, runtime string, prev *assistantwire.ResolvedLaunchWire) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
+	req := LaunchResolveReq{
+		Draft: assistantwire.LaunchDraftInput{
+			Machine: m.ID, Workdir: last.Cwd, Launcher: last.Launcher,
+			LegacyPermissionMode: last.PermissionMode, Todo: todoID,
+		},
+		DraftFn:            launchadapt.DraftFromTaskSuccessor,
+		KeepLegacyDefaults: true,
+		Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+	}
+	// A role's previous selection must not become a space override. Only
+	// inherit a role recorded for this task, never another task's assignment.
+	assigned := prev != nil && prev.Preset != "" && prev.Todo == todoID
+	roles := c.collaborationRolesEnabled(sctx)
+	if runtime != "" && !roles {
+		return assistantwire.ResolvedLaunchWire{}, nil, errors.New("collaboration roles were disabled before takeover")
+	}
+	if roles && (assigned || runtime != "") {
+		if prev == nil {
+			prev = &assistantwire.ResolvedLaunchWire{}
+		}
+		req.KeepLegacyDefaults = false
+		req.TaskDispatch, req.FailClosedReadonly, req.Target = true, true, &m
+		req.Draft.Runtime, req.Draft.Launcher = runtime, ""
+		req.requirePlanPhase = last.PermissionMode == "plan"
+		req.Caller.Ceiling = cmp.Or(prev.Capability, dispatchcap.ModeRequiredCeiling(last.PermissionMode))
+		req.Caller.Outbound = cmp.Or(prev.Outbound, "allowed")
+		// The old runtime's mode can be writable even for enforced read-only work.
+		// Carry the ceiling separately and let a stricter role lower it.
+		req.Draft.LegacyPermissionMode = ""
+		if dispatchcap.ReadonlyIntent(false, last.PermissionMode, prev.Capability) {
+			req.Draft.Capability, req.Draft.LegacyPermissionMode, req.Draft.ReadonlyWork = "readonly", "plan", true
+		}
+		if assigned {
+			req.Draft.Preset = prev.Preset
+		}
+	} else if prev != nil {
+		d := prev.DefaultsInput()
+		req.SpaceDefaults = &d
+	}
+	resolved, pick, err := c.ResolveLaunch(sctx, req)
+	if err != nil {
+		return assistantwire.ResolvedLaunchWire{}, nil, err
+	}
+	if req.Draft.Runtime != "" && resolved.Runtime != req.Draft.Runtime {
+		return assistantwire.ResolvedLaunchWire{}, nil, errors.New("the requested successor runtime is unavailable")
+	}
+
+	if !req.KeepLegacyDefaults {
+		// A named workspace grant with a plan phase is still writable after approval.
+		// Passing its mode alone into the draft would instead request read-only work.
+		if resolved.Capability != "readonly" {
+			mode := last.PermissionMode
+			inherit := mode != "" && resolved.Sources.Capability == "launcher_default" &&
+				dispatchcap.Covers(resolved.Capability, dispatchcap.ModeRequiredCeiling(mode)) &&
+				PermissionModeSupported(resolved.Runtime, 0, mode)
+			if mode == "plan" || inherit {
+				resolved.LegacyMode, resolved.Sources.Capability = mode, "explicit"
+			}
+		}
+		if pick == nil {
+			return assistantwire.ResolvedLaunchWire{}, nil, errors.New("missing collaboration role")
+		}
+		pick = c.CheckResolvedTaskQuota(sctx, resolved, pick)
+		if pick != nil && pick.QuotaBlocked {
+			return assistantwire.ResolvedLaunchWire{}, nil, errors.New(pick.QuotaNote)
+		}
+	}
+	return resolved, pick, nil
 }

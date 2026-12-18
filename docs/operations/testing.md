@@ -263,7 +263,7 @@ and `ios-build` (`scripts/ci/apple.sh ios-build`, 60-minute limit: the unsigned 
 app and extensions, and the no-CallKit, stack-frame and AppleDomain checks on it, #11828). The `ios` lane itself no longer
 runs the device build; the local `all` lane runs everything. `gh workflow run apple-test.yml -f lane=ios-core-only` or
 `-f lane=ios-build` runs one of them on its own. The offline unit-test build passes CI-only settings (no debug info, no
-index store, `-driver-batch-size-limit 150`) that `apple/project.yml`, local and release builds do not use.
+index store, `-driver-batch-size-limit 100`) that `apple/project.yml`, local and release builds do not use.
 The compatibility job uses the runner's installed iOS 18.6 image, or requests that exact version from Xcode.
 Each dispatch resolves packages, builds the ad-hoc test host, and runs the offline suites with the regular iOS fixture exclusions.
 The About version comparisons use their English visual configuration and disposable screenshot directories. The compact suite
@@ -1015,7 +1015,7 @@ With `--compare-main`, a run that failed then reruns only those failures at the 
 
 `--compare-tip` also reruns the `ALREADY` ones at the base ref's tip: `TIP-PASS` means main fixed it after the merge base (merge it), `TIP-FAIL` that it still fails, `TIP-?` that the tip gave no answer (a timeout, no such test there). The rules are the PR watcher's (only named tests are compared; no attribution when the change edits the test), kept in `scripts/ci/check_fast_compare.py`, which does not import the watcher. A guard command is compared by its exit code, and its line names the output lines the base's run does not have, since a change can add to a failure main already has. A go command's package patterns whose directory the base does not have (`./internal/<new>/...`) are left out of its rerun there, since go fails on such a pattern before it checks anything: the Windows vet of a new package and an existing group compares the existing group alone. Go tests rerun with `-count=1` in a go slot, each rerun under its check's timeout. Nothing is decided from hosted CI, whose main runs are hours old. The exit code stays the run's: a failure main already has is still a failure, and the verdict is what to say about it in the PR. `--all --compare-main` finds the merge base and the changed files as diff mode does.
 
-**Web tests a change reaches** (#10619). In diff mode the web check runs `npx vitest related --run` from the changed files, so a change to one view runs the tests whose imports reach it (about 56 for `web/src/views/chat/ChatView.tsx`) instead of all ~1,360 test files. `python3 scripts/ci/paths.py --web-plan` makes the plan from one scan of `web/src` and every web test, done at run time, nothing listed by hand:
+**Web tests a change reaches** (#10619). In diff mode the web check runs `npx vitest related --run` from the changed files, so a change to one view runs the tests whose imports reach it (about 56 for `web/src/views/shell/chat/ChatView.tsx`) instead of all ~1,360 test files. `python3 scripts/ci/paths.py --web-plan` makes the plan from one scan of `web/src` and every web test, done at run time, nothing listed by hand:
 
 - Every related run also includes each test that reads files from disk (`fs`, `node:fs`, `fs/promises`, `node:fs/promises`, `readFileSync`, `import.meta.glob`, a `?raw` or other query import; about 85): vitest related follows only imports whose id is a file on disk, so it never sees what they read. So does each test that builds or serves through a Vite config (it imports `vite` or `vitest/node`): `web/scripts/public-share-build.test.mjs` builds the public viewer, whose config reads `web/src/styles.css` with `readFileSync`. A `web/src` module that reads through `fs` brings the tests that import it, and a module that reads through Vite joins when a file it names changes (`web/src/lib/html-runtime/host.ts` for its `frame.js`).
 - The whole suite (`npm test`) runs instead for a change to `web/src/lib/store.ts`, `web/src/lib/api.ts`, `web/src/ui/atoms.tsx` or `web/src/i18n/` (most tests import them: about 825, 1,040, 930 and 1,190), to a `web/src` module the Vite configs import, to anything the vitest setup files reach, or to anything in `web/` outside `web/src` (the Vite and TypeScript configs, `package.json`, `package-lock.json`, `scripts/`, `e2e/`), and always with `--all`. The setup files are the `setupFiles` and `globalSetup` the Vite configs name; what they reach is each of them, what it reads, and each module it imports, followed to the end (`web/src/i18n/test-setup.ts` loads `web/src/admin/catalog.ts`). Every test runs them first, but vitest related follows only a test's own imports. When the scan fails, a `web/` change runs the whole suite.
@@ -3026,6 +3026,30 @@ go run ./scripts/fleetsoak -label head -minutes 20 -out <directory>
 go run ./scripts/fleetsoak -label base -minutes 20 -out <directory> -tree <a worktree of the base commit>/server
 go run ./scripts/fleetsoak -compare <base directory>/report.json <head directory>/report.json
 ```
+
+For the mixed profile, use the same driver for both trees and add
+`-mixed -clients 3 -interval 2s -warmup 15s -minutes 3` to both runs. This profile uses five simulated computers
+with 885 sessions, 1,086 archive records, 43 logical conversations including eight offline heads, 648 tasks and
+208 generated histories. Four active conversations append 26 items per list change on the first node.
+The driver reads a logical conversation, and the manager persists new items through its regular history path.
+The baseline schedules 213 HTTP reads per minute and maintains 24 tool discovery watches.
+Each watcher sends its own revision back after the first list. Polls start at second 2 and every 32 seconds
+thereafter, allowing for the manager's 30-second heartbeat. A watch taking 30 seconds can be healthy.
+HTTP rates are based on aggregate counts. Node intervals and arrival times are synthetic.
+The driver skips the market refresh and sets GOMAXPROCS to two for the service. This alone does not limit
+the host to two CPUs. Use a two-vCPU Linux VM for the whole service and database when testing contention.
+
+Add `-ramp -minutes 30` for five equal stages (0.5×, 1×, 1.5×, 2×, recovery). Minutes must be a multiple of five.
+The rate multiplier applies to HTTP and node traffic. Recovery keeps only history, model, task and direction
+tree reads at the baseline rate. For a separate overload experiment, a positive `-tool-bursts` replaces
+the watches with that many bursts per minute at 1×, each requesting 24 full lists without a revision.
+These bursts scale with the ramp and bypass the node's cache and request coalescing.
+Keep the profile, `-tool-bursts`, `-interval`, duration and client count unchanged between builds.
+Check `requests.csv` and `stats/tools.csv` for scheduled offsets, routes or caller indexes, milliseconds from the scheduled
+start and success. Each node records scheduled and actual send times in `stats/soakNN.csv`. Missing sends,
+missing tool replies, empty full lists and failed requests fail the run. Check the manager goroutine profiles
+in `stats/*.stacks` every 15 seconds for waiting comparisons and check that queues drain during recovery.
+A send receipt alone does not establish that the manager processed the change.
 
 - It builds `personad` from `-tree` and runs a throwaway hub with its manager: a home directory of its own under
   `/tmp`, a free loopback port, and a `persona-ci-db-fleetsoak-<pid>` Postgres 18 container, all removed when it ends

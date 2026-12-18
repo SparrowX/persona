@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 var (
@@ -44,7 +45,7 @@ func (h *Manager) JobHints() <-chan w.JobHint { return h.jobProbes.channel() }
 
 // Return a queue slot when a hint leaves the channel, even if the job
 // was removed or the manager cannot write. Cooldowns remain in force.
-func (h *Manager) JobHintConsumed(id w.ExtensionID) {
+func (h *Manager) JobHintConsumed(id wireids.ExtensionID) {
 	p := &h.jobProbes
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -58,7 +59,7 @@ func (p *jobProbes) changed(id string, data json.RawMessage) {
 	if len(data) > 4096 || json.Unmarshal(data, &a) != nil || a.JobKey == "" || len(a.JobKey) > 128 || strings.TrimSpace(a.JobKey) != a.JobKey || strings.ContainsAny(a.JobKey, "|\r\n\x00") {
 		return
 	}
-	hint := w.JobHint{ExtensionID: w.ExtensionID(id), JobKey: a.JobKey}
+	hint := w.JobHint{ExtensionID: wireids.ExtensionID(id), JobKey: a.JobKey}
 	ch := p.channel()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -99,7 +100,6 @@ type jobGate struct {
 	until    time.Time
 }
 
-func unavailableJob() (w.JobSnapshot, error) { return w.JobSnapshot{State: w.StateUnavailable}, nil }
 func (g *jobGate) run(parent context.Context, read func(context.Context) (w.JobSnapshot, error)) (w.JobSnapshot, error) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
@@ -131,7 +131,7 @@ func (g *jobGate) run(parent context.Context, read func(context.Context) (w.JobS
 	}
 	g.timeouts = 0
 	if errors.Is(err, host.ErrNotRunning) {
-		return unavailableJob()
+		return w.UnavailableSnapshot("extension_unavailable"), nil
 	}
 	var re *rpc.Error
 	if errors.As(err, &re) && re.Code == wire.ErrorCodeUnknownMethod {
@@ -165,18 +165,27 @@ func (h *Manager) ProbeJobs(ctx context.Context, id string) (w.JobsStatusResult,
 
 func (h *Manager) probe(ctx context.Context, id string, spec w.ProbeSpec, result *w.JobsStatusResult) (w.JobSnapshot, error) {
 	if h.extensions == nil || h.extensions.reg == nil {
-		return unavailableJob()
+		return w.UnavailableSnapshot("extension_unavailable"), nil
 	}
 	p := h.extensions.reg.SnapshotExact(id)
-	if p == nil || !p.Record.Enabled || p.Problem != "" || p.Manifest == nil {
-		return unavailableJob()
+	if p == nil {
+		return w.UnavailableSnapshot("extension_missing"), nil
+	}
+	if !p.Record.Enabled {
+		return w.UnavailableSnapshot("intentional_stop"), nil
+	}
+	if p.Problem != "" {
+		return w.UnavailableSnapshot("extension_problem"), nil
+	}
+	if p.Manifest == nil {
+		return w.UnavailableSnapshot("extension_unavailable"), nil
 	}
 	v, _ := h.jobProbes.gates.LoadOrStore(id, &jobGate{busy: make(chan struct{}, 1)})
 	g := v.(*jobGate)
 	return g.run(ctx, func(ctx context.Context) (w.JobSnapshot, error) {
 		hp := h.extensions.runtimeAt(id)
 		if hp == nil || hp.proc == nil || !hp.recordUpdatedAt.Equal(p.Record.UpdatedAt) || !hp.proc.Ready() && !hp.proc.Spec().OnCall || !sameExtensionRevision(h.extensions.reg.SnapshotExact(id), p) {
-			return unavailableJob()
+			return w.UnavailableSnapshot("extension_unavailable"), nil
 		}
 		if spec.Tool != "" {
 			t, ok := h.offered(ctx, spec.Tool, true)
@@ -218,7 +227,7 @@ func jobStatus(ctx context.Context, key string, call statusCall, result *w.JobsS
 		if s.JobKey == "" || key != "" && s.JobKey != key {
 			continue
 		}
-		s, err := checkedSnapshot(s)
+		s, err := w.CheckedSnapshot(s, errJobRead)
 		if err != nil {
 			continue
 		}
@@ -256,16 +265,5 @@ func (cache *statusSchemas) statusTool(ctx context.Context, t offeredTool, spec 
 		return w.JobSnapshot{}, errJobRead
 	}
 	s.JobKey = spec.JobKey
-	return checkedSnapshot(s)
-}
-func checkedSnapshot(s w.JobSnapshot) (w.JobSnapshot, error) {
-	switch s.State {
-	case w.StateRunning, w.StateResting, w.StatePaused, w.StateWaitingConfirmation, w.StateFailed, w.StateCompleted, w.StateUnavailable, w.StateUnknown:
-	default:
-		return w.JobSnapshot{}, errJobRead
-	}
-	if s.Processed == nil {
-		s.Processed = s.Done
-	}
-	return s, nil
+	return w.CheckedSnapshot(s, errJobRead)
 }

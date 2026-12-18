@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/conversationtopics/topicprogress"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
@@ -26,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -71,7 +73,10 @@ type PlanTask struct {
 	ForceReason           string `json:"force_reason,omitempty"`
 	schedulerWarnings     []string
 	schedulerForceAudited bool
-	shareDelegation       *devicewire.ShareDelegationRequest
+	noRecommendation      bool // a resumed session cannot move to another computer
+	// prepareSpaceFirst marks an ordinary Space task bound to another computer before its managed workspace is made.
+	prepareSpaceFirst bool
+	shareDelegation   *devicewire.ShareDelegationRequest
 	// InboxItem explicitly names the handed-off item this task is for, never the conversation's latest item.
 	InboxItem string `json:"inbox_item,omitempty"`
 	// InboxHandoff is the hub-owned operation validated when the plan was made.
@@ -527,6 +532,7 @@ type tasksState struct {
 	// sessions do not spam repeated "left closed" / "ended a turn: dropped" lines on every unrelated turn (#16421);
 	// keyed by (task, DoneAt, agent, start/end), guarded by mu, and capped in size.
 	closedTurnLogged map[closedTurnLogKey]struct{}
+	sendFailures     *taskapp.SendFailureWatch
 	// retrying: the tasks whose agent is starting (again), one start at a time: a Retry after a failed start (#1396), a
 	// Continue, a new agent after all of the task's stopped (startTaskSuccessor), or a plan taking the to-do over
 	// (todo_id, takeTodoForTask: taking). A message on the card that would start another waits for that one and goes
@@ -587,7 +593,7 @@ type tasksState struct {
 }
 
 func newTasksState() tasksState {
-	return tasksState{recoverBefore: time.Now(), plans: map[string]*TaskPlan{}, feed: map[string][]FeedItem{},
+	return tasksState{recoverBefore: time.Now(), plans: map[string]*TaskPlan{}, feed: map[string][]FeedItem{}, sendFailures: taskapp.NewSendFailureWatch(),
 		working: map[string]time.Time{}, receipted: map[string]time.Time{}, retrying: map[string]*taskStart{},
 		outcomes: map[string]time.Time{}, reusing: map[string]bool{}, taking: map[string]*taskStart{}, sendsOut: map[[2]string]*sendsOut{},
 		workspaceDispatching: map[string]bool{},
@@ -599,7 +605,7 @@ func newTasksState() tasksState {
 		overlapRefresh:       map[string]uint64{},
 		turns: turnsState{again: map[string]bool{}, looked: map[turnRecoveryKey]turnLook{}, recovering: map[string]bool{}, tries: map[string]int{},
 			retry:   map[turnRecoveryKey]turnRetry{},
-			judging: map[string]int{}, closed: map[SessionRef]turnLook{}}}
+			judging: map[string]int{}, closed: map[SessionRef]proofLook{}}}
 }
 
 // ---- plans and the feed: storage ----
@@ -1078,26 +1084,23 @@ func (s *Service) planStartsAtOnce(ctx context.Context, tasks []PlanTask) bool {
 	return s.planAutoStartReasons(ctx, tasks, nil) != nil
 }
 
-// pureReadOnlyRolePipeline reports whether every stage of a task's requested pipeline only reads. Such a pipeline is
-// authorized like a read-only task: there is no workspace write to confirm, so the plan starts without a card.
+// previewRolePlan checks the whole task before approval, before stage zero narrows its own permissions.
+func (s *Service) previewRolePlan(ctx context.Context, t PlanTask) (*assistantwire.RolePipeline, error) {
+	if t.RolePipeline == nil || !t.RolePipeline.Enabled || !s.rolePipelineOn(ctx) {
+		return nil, nil
+	}
+	roles := s.collaborationRoles(ctx)
+	if roles == nil {
+		// Defer validation to Start. An unavailable catalog cannot prove read-only intent.
+		return nil, nil
+	}
+	in, _ := rolepipeline.StartRequest(t.RolePipeline, roles, dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability))
+	return rolepipeline.Normalize("plan", t.Title, in, maxReworkRoundsOf(s.settings(ctx)), time.Now(), roles)
+}
+
 func (s *Service) pureReadOnlyRolePipeline(ctx context.Context, t PlanTask) bool {
-	if !s.rolePipelineOn(ctx) {
-		return false
-	}
-	in, enabled := rolepipeline.StartRequest(t.RolePipeline, s.collaborationRoles(ctx))
-	if !enabled || len(in.Stages) == 0 {
-		return false
-	}
-	for _, st := range in.Stages {
-		role, ok := rolepipeline.Find(s.collaborationRoles(ctx), string(st.Role))
-		if !ok {
-			return false
-		}
-		if st.Worktree || st.Kind == assistantwire.RoleStageImplement || !(st.ReadOnly || role.ReadOnly) {
-			return false
-		}
-	}
-	return true
+	p, err := s.previewRolePlan(ctx, t)
+	return err == nil && p != nil && !slices.ContainsFunc(p.Stages, func(st assistantwire.RolePipelineStage) bool { return !st.ReadOnly || st.Worktree })
 }
 
 // planAutoStartReasons gives each task's reason in plan order, or nil if the whole plan must wait. A scheduled
@@ -1147,7 +1150,6 @@ func taskRunDir(t PlanTask) string {
 	}
 	return r.Path
 }
-func trustMode(t PlanTask) string { return planproposal.TrustMode(t.Readonly) }
 func trustedTask(covered func(key string) bool, t PlanTask) bool {
 	return covered(trustKey(t)) || covered(trustFolderKey(t))
 }
@@ -1505,6 +1507,9 @@ func (s *Service) taskRoutes() {
 		out := map[string]any{"plan": s.planWithSpace(r.Context(), p)}
 		if p.State == planDismissed && p.Resolution == planResolutionCovered {
 			out["auto_covered"] = true
+			if p.directWorkerPlan() {
+				out["message"] = i18n.T(s.requestLang(r), "assistant-tasks.worker_plan_covered")
+			}
 		}
 		if warnings := placementSchedulerWarnings(p.Tasks); len(warnings) > 0 {
 			out["warnings"] = warnings

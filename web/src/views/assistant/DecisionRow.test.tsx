@@ -391,7 +391,7 @@ describe("a decision in the Needs you tray", () => {
     expect(fifth.textContent).toBe("E" + "E happens");
     act(() => fifth.click());
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/accept"), body: { asked_at: at, option: "E" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/accept"), body: { asked_at: at, option: "E" } }]);
   });
 
   it("opens the custom answer on request and keeps what was typed when Escape is pressed (#23364)", async () => {
@@ -495,7 +495,7 @@ describe("a decision in the Needs you tray", () => {
     expect(optionButtons()[0].querySelector("svg")).not.toBeNull(); // the armed press sends: it shows the send mark
     act(() => optionButtons()[0].click());
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/accept"), body: { asked_at: at, option: "10% first" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/accept"), body: { asked_at: at, option: "10% first" } }]);
   });
 
   it("posts the option chosen with the round, once, and says it was answered", async () => {
@@ -504,7 +504,7 @@ describe("a decision in the Needs you tray", () => {
     act(() => second.click());
     act(() => second.click());
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/accept"), body: { asked_at: at, option: "Everyone now" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/accept"), body: { asked_at: at, option: "Everyone now" } }]);
     expect(row().querySelector("[data-decision-done]")!.textContent).toBe(t("assistant-decisionrow.chosen", { option: "Everyone now" }));
     expect(optionButtons()).toEqual([]);
   });
@@ -571,7 +571,7 @@ describe("a decision in the Needs you tray", () => {
     const response = menuRow(t("assistant-decisionrow.not_what_i_asked"));
     act(() => response.click());
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/accept"), body: { asked_at: at, response: "not_what_i_asked" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/accept"), body: { asked_at: at, response: "not_what_i_asked" } }]);
     expect(row().querySelector("[data-decision-done]")!.textContent).toBe(t("assistant-decisionrow.responded"));
   });
 
@@ -684,6 +684,91 @@ describe("a decision in the Needs you tray", () => {
     { const press = aside(1); expect(press.textContent).toContain(t("assistant-task-actions.dismiss_blocked_detail", { option: decision.options![1].label })); await act(async () => press.click()); }
     await flush();
     expect(posts).toEqual([{ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
+  });
+
+  it("renders an inline Dismiss button beside Send again on a blocked round and clears Needs you on decline (#34424)", async () => {
+    ask = { ...decision, delivery: "blocked", chosen: decision.options![1].label, card: { card_class: "answer", actions: [{ key: "later" }, { key: "dismiss" }] } };
+    const toast = vi.spyOn(atoms, "toast");
+    await mount();
+    const kept = row().querySelector("[data-decision-kept]")!;
+    const buttons = [...kept.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual([t("todos.ask_resend"), t("tasks-core.ask_dismiss")]);
+    listedTodo = { ...todo, ask: undefined, decision_review: undefined, supervision: { ...todo.supervision!, state: "rework" } };
+    const dismiss = buttons.find((b) => b.textContent === t("tasks-core.ask_dismiss"))!;
+    await act(async () => dismiss.click());
+    await flush();
+    expect(posts).toEqual([{ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
+    expect(row()).toBeNull();
+    expect(host.querySelector('[data-tray-entry="needs"]')?.textContent).toBe(t("lib-state-labels.needs_you"));
+    expect(toast).toHaveBeenCalledWith(t("assistant-brief.recorded_not_delivered"), "ok");
+    toast.mockRestore();
+  });
+
+  it("surfaces inline Dismiss immediately after recordedRefusal and submits outcome decline (#34424)", async () => {
+    status = 423;
+    refusal = { code: "dialog_open", delivered: "none", recorded: true, retryable: false, error: "a dialog is open", dialog: "Approaching rate limits", machine_id: "demo", session_id: "worker" };
+    ask = { ...decision, card: { card_class: "answer", actions: [{ key: "later" }, { key: "dismiss" }] } };
+    await mount();
+    act(() => optionButtons()[1].click());
+    await flush();
+    const kept = row().querySelector("[data-decision-kept]")!;
+    const buttons = [...kept.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual([t("todos.ask_resend"), t("assistant-decisionrow.open_terminal"), t("tasks-core.ask_dismiss")]);
+    status = 200;
+    refusal = { delivered: "none", outcome: "answered" };
+    listedTodo = { ...todo, ask: undefined, decision_review: undefined, supervision: { ...todo.supervision!, state: "rework" } };
+    const dismiss = buttons.find((b) => b.textContent === t("tasks-core.ask_dismiss"))!;
+    await act(async () => dismiss.click());
+    await flush();
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual({ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } });
+    expect(row()).toBeNull();
+  });
+
+  it("shares the admission and busy guard between Send again and inline Dismiss (#34424)", async () => {
+    ask = { ...decision, delivery: "blocked", chosen: decision.options![1].label, card: { card_class: "answer", actions: [{ key: "later" }, { key: "dismiss" }] } };
+    await mount();
+    let releaseResend!: () => void;
+    postGate = new Promise<void>((done) => { releaseResend = done; });
+    const kept = row().querySelector("[data-decision-kept]")!;
+    const resend = [...kept.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("todos.ask_resend"))!;
+    const dismiss = [...kept.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("tasks-core.ask_dismiss"))!;
+    act(() => { resend.click(); dismiss.click(); });
+    expect(resend.disabled).toBe(true);
+    expect(resend.getAttribute("aria-busy")).toBe("true");
+    expect(dismiss.disabled).toBe(true);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].path).toContain("/tasks/decision-task/accept");
+    await act(async () => releaseResend());
+    await flush();
+    expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-decisionrow.chosen", { option: decision.options![1].label }));
+
+    // Dismiss in flight blocks Send again on a mounted TaskDecision (even without aside) and settles cleanly.
+    const { TaskDecision } = await import("./TaskDecision");
+    posts = [];
+    let releaseDismiss!: () => void;
+    postGate = new Promise<void>((done) => { releaseDismiss = done; });
+    act(() => root.render(<TaskDecision todo={todo} rowKey="task:decision-task" />));
+    const directKept = host.querySelector("[data-decision-kept]")!;
+    const directResend = [...directKept.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("todos.ask_resend"))!;
+    const directDismiss = [...directKept.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("tasks-core.ask_dismiss"))!;
+    act(() => { directDismiss.click(); directResend.click(); });
+    expect(directDismiss.disabled).toBe(true);
+    expect(directDismiss.getAttribute("aria-busy")).toBe("true");
+    expect(directResend.disabled).toBe(true);
+    expect(posts).toEqual([{ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
+    await act(async () => releaseDismiss());
+    await flush();
+    expect(host.querySelector("[data-decision-kept]")).toBeNull();
+    expect(host.querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-brief.recorded_not_delivered"));
+  });
+
+  it("hides inline Dismiss on a blocked round when card.actions does not offer dismiss (#34424)", async () => {
+    ask = { ...decision, delivery: "blocked", chosen: decision.options![1].label, card: { card_class: "answer", actions: [{ key: "later" }] } };
+    await mount();
+    const kept = row().querySelector("[data-decision-kept]")!;
+    expect([...kept.querySelectorAll("button")].map((b) => b.textContent)).toEqual([t("todos.ask_resend")]);
+    expect(menuRow(t("assistant-task-actions.dismiss_draft"))).toBeUndefined();
   });
 
   it("answers in own words directly inline, keeping an unrelated conversation draft route intact", async () => {
@@ -814,7 +899,7 @@ describe("a decision in the Needs you tray", () => {
     act(() => { optionButtons()[0].click(); send.click(); });
     expect(input.disabled).toBe(true);
     expect(send.disabled).toBe(true);
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/accept"), body: { asked_at: at, option: "10% first" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/accept"), body: { asked_at: at, option: "10% first" } }]);
     await act(async () => release());
     expect(row().querySelector("[data-decision-reply]")).toBeNull();
     expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-decisionrow.chosen", { option: "10% first" }));

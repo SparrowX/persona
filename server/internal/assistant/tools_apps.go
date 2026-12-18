@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/kbtools"
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicecontrol"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -55,14 +56,31 @@ func (h kbToolsHost) Knowledge(ctx context.Context) (*kb.Engine, error) {
 
 func (h kbToolsHost) OutwardReader(ctx context.Context) bool { return isOutwardReader(ctx) }
 
-// CheckWrite runs the check withKBWriteCheck gave ctx (tools.go) on the words kb_update args write.
+// CheckWrite runs knowledge.KBWriteCheckOf on the words a knowledge-base write args carry.
 func (h kbToolsHost) CheckWrite(ctx context.Context, args json.RawMessage) error {
-	if check := kbWriteCheckOf(ctx); check != nil {
-		if text := kbUpdateText(args); text != "" {
+	if check := knowledge.KBWriteCheckOf(ctx); check != nil {
+		if text := kbtools.UpdateWriteText(args); text != "" {
 			return check(text)
 		}
 	}
 	return nil
+}
+
+// RetireCallerFacts gathers the caller's role and bound project for the kbtools retire policy (#33599). The decision
+// itself lives in the kbtools component; this is the root's thin fact adapter over its supervision primitives.
+func (h kbToolsHost) RetireCallerFacts(ctx context.Context) (kbtools.CallerFacts, error) {
+	caller, ok := ctx.Value(toolCallerKey{}).(toolCaller)
+	if !ok || caller.conversation == "" {
+		return kbtools.CallerFacts{}, nil
+	}
+	isMain := h.s.isMain(ctx, caller.conversation)
+	var isLeader bool
+	var bound string
+	if h.s.supervisionRoleOf(ctx, caller.conversation).IsLeader() {
+		isLeader = true
+		bound, _ = h.s.leaderBoundProject(ctx, caller.conversation)
+	}
+	return kbtools.NewCallerFacts(caller.conversation, isMain, isLeader, bound), nil
 }
 
 func (h kbToolsHost) MinutesActionLines(ctx context.Context, id string, m *kb.Minutes) string {

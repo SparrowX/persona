@@ -54,6 +54,19 @@ func (policy scope) evaluatePaths(raw json.RawMessage, cwd string, external Exte
 	if !ok {
 		return syntax
 	}
+	// Node-local dispatch can propagate a validated literal `cd` through the
+	// ordered segments. Card/remote scopes (no local filesystem) keep the
+	// historical per-segment evaluation against the supplied cwd.
+	if policy.local() && containsCDSegment(segments) {
+		if verdict, handled := policy.evaluateCDChain(segments, line, cwd, external); handled {
+			return verdict
+		}
+	}
+	return policy.evaluateSegments(segments, cwd, external)
+}
+
+// evaluateSegments evaluates every flattened segment against one cwd.
+func (policy scope) evaluateSegments(segments [][]string, cwd string, external ExternalClassifier) Verdict {
 	for _, w := range segments {
 		if external != nil {
 			if handled, allowed := external(w[0], w[1:], cwd); handled {
@@ -74,6 +87,15 @@ func (policy scope) evaluatePaths(raw json.RawMessage, cwd string, external Exte
 		}
 	}
 	return Verdict{Allowed: true}
+}
+
+func containsCDSegment(segments [][]string) bool {
+	for _, w := range segments {
+		if len(w) > 0 && w[0] == "cd" {
+			return true
+		}
+	}
+	return false
 }
 
 // matchesLongFlagPrefix reports whether flag (without any =value suffix) is an unambiguous
@@ -168,19 +190,25 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 		return policy.safeReadonlyExpand(words[1:], cwd)
 	case "unexpand":
 		return policy.safeReadonlyUnexpand(words[1:], cwd)
+	case "column":
+		return policy.safeReadonlyColumn(words[1:], cwd)
 	case "stat":
 		return policy.safeReadonlyStat(words[1:], cwd)
 	case "file":
 		return policy.safeReadonlyFile(words[1:], cwd)
-	case "sha1sum", "sha256sum", "sha512sum", "md5sum":
-		return policy.safeReadonlyChecksum(words[1:], cwd, false)
-	case "shasum":
-		return policy.safeReadonlyChecksum(words[1:], cwd, true)
+	case "strings":
+		return policy.safeReadonlyStrings(words[1:], cwd)
+	case "fd", "fdfind":
+		return policy.safeReadonlyFD(words[1:], cwd)
+	case "go":
+		return policy.safeReadonlyGo(words[1:], cwd)
+	case "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "b2sum", "shasum", "md5sum", "md5":
+		return policy.safeReadonlyChecksum(words[0], words[1:], cwd)
 	case "basename", "dirname":
 		return safeReadonlyPathNameUtil(words[0], words[1:])
 	case "uname":
 		return safeReadonlyUname(words[1:])
-	case "whoami", "uptime", "nproc":
+	case "whoami", "uptime", "nproc", "free":
 		return safeReadonlySysInfo(words[0], words[1:])
 	case "date":
 		return safeReadonlyDate(words[1:])
@@ -208,7 +236,8 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 		// Do not include --color (optional =WHEN only, never consumes the next token) or -w / -I
 		// (take no argument on BSD/macOS ls). Reject -L/-H/--dereference symlink following.
 		return policy.safeReadonlyFileTool(words[1:], cwd, false, false, true, map[string]bool{
-			"--ignore": true, "--time-style": true, "--sort": true, "--format": true, "--width": true,
+			"--ignore": true, "--hide": true, "--time": true, "--time-style": true,
+			"--sort": true, "--format": true, "--indicator-style": true, "--quoting-style": true, "--width": true,
 		})
 	case "wc":
 		return policy.safeReadonlyFileTool(words[1:], cwd, false, true, false, nil)
@@ -345,7 +374,7 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 		return policy.safeReadonlyGitSubmodule(args[i+1:], curCwd)
 	case "count-objects":
 		return safeReadonlyGitCountObjects(args[i+1:])
-	case "show", "diff", "diff-tree", "diff-index", "diff-files", "log", "status", "rev-parse", "rev-list", "merge-base", "ls-files", "ls-tree", "cat-file", "grep", "blame", "describe", "shortlog", "show-ref", "name-rev", "for-each-ref", "cherry":
+	case "show", "diff", "diff-tree", "diff-index", "diff-files", "range-diff", "log", "status", "rev-parse", "rev-list", "merge-base", "ls-files", "ls-tree", "cat-file", "grep", "blame", "annotate", "describe", "shortlog", "show-ref", "name-rev", "for-each-ref", "cherry":
 	default:
 		return false
 	}
@@ -389,9 +418,9 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 						matchesLongFlagPrefix(flag, "--filters", len("--fi")) {
 						return false
 					}
-				case "blame":
+				case "blame", "annotate":
 					if matchesLongFlagPrefix(flag, "--contents", len("--con")) ||
-						matchesLongFlagPrefix(flag, "--ignore-revs-file", len("--ignore-r")) {
+						(flag != "--ignore-rev" && matchesLongFlagPrefix(flag, "--ignore-revs-file", len("--ignore-r"))) {
 						return false
 					}
 				case "ls-files":
@@ -399,16 +428,54 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 						matchesLongFlagPrefix(flag, "--exclude-per-directory", len("--exclude-p")) {
 						return false
 					}
+					if (flag == "--format" || flag == "--exclude") && !hasVal {
+						if j+1 >= len(rest) {
+							return false
+						}
+						j++
+					}
 				case "rev-parse":
 					if matchesLongFlagPrefix(flag, "--resolve-git-dir", len("--resolve-g")) {
 						return false
 					}
 				case "diff", "diff-tree", "diff-index", "diff-files":
-					if flag == "--word-diff-regex" && !hasVal {
-						if j+1 >= len(rest) {
+					switch flag {
+					case "--word-diff-regex", "--ignore-matching-lines", "--color-moved-ws",
+						"--diff-filter", "--src-prefix", "--dst-prefix":
+						if !hasVal {
+							if j+1 >= len(rest) {
+								return false
+							}
+							j++
+						}
+					case "--remerge-diff":
+						if sub == "diff-tree" {
 							return false
 						}
-						j++
+					case "--diff-merges":
+						if sub == "diff-tree" {
+							val := strings.TrimPrefix(a, flag+"=")
+							if !hasVal {
+								if j+1 >= len(rest) {
+									return false
+								}
+								j++
+								val = rest[j]
+							}
+							if val == "remerge" || val == "r" {
+								return false
+							}
+						}
+					}
+				case "range-diff":
+					switch flag {
+					case "--word-diff-regex", "--ignore-matching-lines", "--color-moved-ws", "--creation-factor", "--diff-merges":
+						if !hasVal {
+							if j+1 >= len(rest) {
+								return false
+							}
+							j++
+						}
 					}
 				case "log", "shortlog", "show":
 					// On git shortlog, --committer (-c) is a boolean grouping flag (not a pattern filter) and shortlog has no diff output.
@@ -420,7 +487,26 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 							}
 							j++
 						}
-					case "--committer", "--word-diff-regex":
+					case "--remerge-diff":
+						if sub != "shortlog" {
+							return false
+						}
+					case "--diff-merges":
+						if sub != "shortlog" {
+							val := strings.TrimPrefix(a, flag+"=")
+							if !hasVal {
+								if j+1 >= len(rest) {
+									return false
+								}
+								j++
+								val = rest[j]
+							}
+							if val == "remerge" || val == "r" {
+								return false
+							}
+						}
+					case "--committer", "--word-diff-regex", "--ignore-matching-lines", "--color-moved-ws", "--exclude",
+						"--diff-filter", "--src-prefix", "--dst-prefix":
 						if sub != "shortlog" && !hasVal {
 							if j+1 >= len(rest) {
 								return false
@@ -430,7 +516,17 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 					}
 				case "rev-list":
 					switch flag {
-					case "--grep", "--author", "--committer", "--since", "--after", "--until", "--before", "--format", "--max-count", "--skip":
+					case "--grep", "--author", "--committer", "--since", "--after", "--until", "--before", "--format", "--max-count", "--skip", "--date", "--exclude":
+						if !hasVal {
+							if j+1 >= len(rest) {
+								return false
+							}
+							j++
+						}
+					}
+				case "describe":
+					switch flag {
+					case "--match", "--exclude":
 						if !hasVal {
 							if j+1 >= len(rest) {
 								return false
@@ -475,23 +571,41 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 				continue
 			}
 			if strings.HasPrefix(a, "-") && len(a) > 1 {
-				if (sub != "grep" && strings.HasPrefix(a, "-o")) || strings.HasPrefix(a, "-x") {
+				if (sub != "grep" && sub != "ls-files" && strings.HasPrefix(a, "-o")) ||
+					(sub != "ls-files" && strings.HasPrefix(a, "-x")) {
 					return false
 				}
 				switch sub {
-				case "diff", "diff-tree", "diff-index", "diff-files", "show", "log", "rev-list":
+				case "diff", "diff-tree", "diff-index", "diff-files", "range-diff", "show", "log", "rev-list":
 					bundle := a[1:]
 					for k := 0; k < len(bundle); k++ {
 						ch := bundle[k]
 						if ch == 'o' || ch == 'O' || ch == 'x' {
 							return false
 						}
-						if ch == 'G' || ch == 'S' {
+						if ch == 'G' || ch == 'S' || (ch == 'I' && sub != "rev-list") {
 							if k == len(bundle)-1 {
 								if j+1 >= len(rest) {
 									return false
 								}
 								j++
+							}
+							break
+						}
+						if ch == 'L' && sub == "log" {
+							var lval string
+							if k == len(bundle)-1 {
+								if j+1 >= len(rest) {
+									return false
+								}
+								j++
+								lval = rest[j]
+							} else {
+								lval = bundle[k+1:]
+							}
+							idx := strings.LastIndex(lval, ":")
+							if idx < 0 || idx+1 >= len(lval) || !policy.safeReadonlyGitArg(lval[idx+1:], curCwd) {
+								return false
 							}
 							break
 						}
@@ -503,18 +617,36 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 					bundle := a[1:]
 					for k := 0; k < len(bundle); k++ {
 						ch := bundle[k]
-						if ch == 'o' || ch == 'x' || ch == 'X' {
+						if ch == 'X' {
 							return false
 						}
+						if ch == 'x' {
+							if k == len(bundle)-1 {
+								if j+1 >= len(rest) {
+									return false
+								}
+								j++
+							}
+							break
+						}
 					}
-				case "blame":
+				case "blame", "annotate":
 					bundle := a[1:]
 					for k := 0; k < len(bundle); k++ {
 						ch := bundle[k]
 						if ch == 'S' || ch == 'o' || ch == 'x' {
 							return false
 						}
-						if ch == 'L' || ch == 'C' || ch == 'M' {
+						if ch == 'L' {
+							if k == len(bundle)-1 {
+								if j+1 >= len(rest) {
+									return false
+								}
+								j++
+							}
+							break
+						}
+						if ch == 'C' || ch == 'M' {
 							break
 						}
 					}
@@ -1023,7 +1155,7 @@ func (policy scope) safeReadonlySearch(args []string, cwd string, isRG bool) boo
 			shortValueFlags[ch] = true
 		}
 	} else {
-		for _, f := range []string{"--include", "--exclude", "--exclude-dir", "--devices"} {
+		for _, f := range []string{"--include", "--exclude", "--exclude-dir", "--devices", "--group-separator"} {
 			valueFlags[f] = true
 		}
 		shortValueFlags['D'] = true
@@ -1326,7 +1458,7 @@ func (policy scope) safeReadonlySort(args []string, cwd string) bool {
 		"--general-numeric-sort": false, "--ignore-nonprinting": false, "--month-sort": false,
 		"--human-numeric-sort": false, "--numeric-sort": false, "--random-sort": false,
 		"--reverse": false, "--version-sort": false, "--check": false, "--merge": false,
-		"--stable": false, "--unique": false, "--zero-terminated": false,
+		"--stable": false, "--unique": false, "--zero-terminated": false, "--debug": false,
 		"--key": true, "--field-separator": true, "--buffer-size": true,
 		"--batch-size": true, "--parallel": true, "--sort": true,
 	}, map[string]bool{"--check": true}, -1)
@@ -1470,6 +1602,16 @@ func (policy scope) safeReadonlyUnexpand(args []string, cwd string) bool {
 	}, nil, -1)
 }
 
+func (policy scope) safeReadonlyColumn(args []string, cwd string) bool {
+	// Omit -n fail-closed: BSD column -n is boolean while util-linux column -n takes a table name.
+	return policy.safeReadonlyStrictFileTool(args, cwd, "txeLJd", "socNORTWH", map[string]bool{
+		"--table": false, "--separator": true, "--output-separator": true, "--output-width": true,
+		"--fillrows": false, "--json": false, "--table-columns": true, "--table-noheadings": false,
+		"--table-order": true, "--table-right": true, "--table-truncate": true, "--table-hide": true,
+		"--table-wrap": true, "--table-empty-lines": false, "--table-header-repeat": false,
+	}, nil, -1)
+}
+
 func (policy scope) safeReadonlyStat(args []string, cwd string) bool {
 	// Rejects -L/--dereference (symlink following) as well as -f and -t (whose arity differs between GNU and BSD/macOS stat).
 	return policy.safeReadonlyStrictFileTool(args, cwd, "xsrln", "c", map[string]bool{
@@ -1485,17 +1627,25 @@ func (policy scope) safeReadonlyFile(args []string, cwd string) bool {
 	}, nil, -1)
 }
 
-func (policy scope) safeReadonlyChecksum(args []string, cwd string, isShasum bool) bool {
+func (policy scope) safeReadonlyChecksum(cmd string, args []string, cwd string) bool {
 	// Hashing workspace files only: rejects -c/--check (which reads paths from inside the checksum file).
-	if isShasum {
+	switch cmd {
+	case "shasum":
 		return policy.safeReadonlyStrictFileTool(args, cwd, "btU0", "a", map[string]bool{
 			"--algorithm": true, "--binary": false, "--text": false,
 			"--UNIVERSAL": false, "--01": false, "--tag": false,
 		}, nil, -1)
+	case "b2sum":
+		return policy.safeReadonlyStrictFileTool(args, cwd, "btz", "l", map[string]bool{
+			"--binary": false, "--text": false, "--tag": false, "--zero": false, "--length": true,
+		}, nil, -1)
+	case "md5":
+		return policy.safeReadonlyStrictFileTool(args, cwd, "qrp", "s", nil, nil, -1)
+	default:
+		return policy.safeReadonlyStrictFileTool(args, cwd, "btz", "", map[string]bool{
+			"--binary": false, "--text": false, "--tag": false, "--zero": false,
+		}, nil, -1)
 	}
-	return policy.safeReadonlyStrictFileTool(args, cwd, "btz", "", map[string]bool{
-		"--binary": false, "--text": false, "--tag": false, "--zero": false,
-	}, nil, -1)
 }
 
 func safeReadonlyPathNameUtil(cmd string, args []string) bool {
@@ -1663,6 +1813,29 @@ func safeReadonlySysInfo(cmd string, args []string) bool {
 			return false
 		}
 		return true
+	case "free":
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--") {
+				switch arg {
+				case "--bytes", "--kibi", "--mebi", "--gibi", "--tebi",
+					"--kilo", "--mega", "--giga", "--human", "--si",
+					"--total", "--wide", "--lohi":
+				default:
+					return false
+				}
+				continue
+			}
+			if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+				for j := 1; j < len(arg); j++ {
+					if !strings.ContainsRune("bkmghtwl", rune(arg[j])) {
+						return false
+					}
+				}
+				continue
+			}
+			return false
+		}
+		return true
 	default:
 		return false
 	}
@@ -1670,6 +1843,9 @@ func safeReadonlySysInfo(cmd string, args []string) bool {
 
 func safeReadonlyDate(args []string) bool {
 	seenFormat := false
+	noSet := false
+	hasInputFormat := false
+	nonFormatPos := 0
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if strings.ContainsRune(a, '\x00') {
@@ -1681,8 +1857,17 @@ func safeReadonlyDate(args []string) bool {
 				return false
 			}
 			seenFormat = true
-		case a == "-u" || a == "-R" || a == "--utc" || a == "--universal" || a == "--rfc-email":
+		case a == "-u" || a == "-R" || a == "--utc" || a == "--universal" || a == "--rfc-email" || a == "--rfc-2822":
 		case a == "-I" || a == "--iso-8601":
+		case strings.HasPrefix(a, "--date="):
+			if strings.TrimPrefix(a, "--date=") == "" {
+				return false
+			}
+		case a == "--date":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return false
+			}
+			i++
 		case strings.HasPrefix(a, "-I"):
 			switch strings.TrimPrefix(a, "-I") {
 			case "date", "hours", "minutes", "seconds", "ns":
@@ -1711,9 +1896,49 @@ func safeReadonlyDate(args []string) bool {
 			default:
 				return false
 			}
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1:
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 'u', 'R':
+				case 'j':
+					noSet = true
+				case 'I':
+					switch a[j+1:] {
+					case "", "date", "hours", "minutes", "seconds", "ns":
+					default:
+						return false
+					}
+					j = len(a)
+				case 'v', 'z', 'f':
+					var val string
+					if j+1 < len(a) {
+						val = a[j+1:]
+					} else {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if val == "" || strings.ContainsRune(val, '\x00') {
+						return false
+					}
+					if a[j] == 'f' {
+						hasInputFormat = true
+					}
+					j = len(a)
+				default:
+					return false
+				}
+			}
+		case !strings.HasPrefix(a, "-") && a != "":
+			nonFormatPos++
 		default:
 			return false
 		}
+	}
+	if hasInputFormat || nonFormatPos > 0 {
+		return noSet && nonFormatPos == 1
 	}
 	return true
 }
@@ -1984,9 +2209,14 @@ func (policy scope) safeReadonlyFilterWithFiles(words []string, cwd string) bool
 	if query(words) {
 		return true
 	}
+	splitQuery := query
+	if words[0] == "jq" {
+		// File-bearing jq invocations must provide an explicit filter before file operands.
+		splitQuery = shellread.JqFilterWithExpr
+	}
 	isAwk := words[0] == "awk"
 	for split := len(words) - 1; split >= 2; split-- {
-		if !query(words[:split]) {
+		if !splitQuery(words[:split]) {
 			continue
 		}
 		rest := words[split:]
@@ -2030,8 +2260,8 @@ func stdinStage(w []string) bool {
 		return w[0] == "tr" || len(a) == 0
 	case "yq":
 		return shellread.YqQuery(w)
-	case "paste", "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt",
-		"sha1sum", "sha256sum", "sha512sum", "md5sum", "shasum":
+	case "paste", "expand", "unexpand", "strings", "column", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt",
+		"sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "b2sum", "md5sum", "md5", "shasum":
 		return scope{stdinOnly: true}.safeReadonlySegment(w, "")
 	}
 	return shellread.StreamFilter(w)
@@ -2061,9 +2291,18 @@ func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
 		if !afterEnd && strings.HasPrefix(a, "--") {
 			flag, val, inline := strings.Cut(a, "=")
 			switch flag {
-			case "--summarize", "--human-readable", "--total", "--all", "--bytes", "--one-file-system":
+			case "--summarize", "--human-readable", "--total", "--all", "--bytes", "--one-file-system",
+				"--apparent-size", "--si", "--inodes", "--separate-dirs", "--null", "--count-links":
 				if inline {
 					return false
+				}
+			case "--time":
+				if inline {
+					switch val {
+					case "atime", "access", "use", "ctime", "status", "mtime", "birth", "creation":
+					default:
+						return false
+					}
 				}
 			case "--max-depth":
 				if !inline {
@@ -2076,6 +2315,17 @@ func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
 				if !isUnsignedDigits(val) {
 					return false
 				}
+			case "--exclude", "--block-size", "--threshold", "--time-style":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if val == "" || (flag != "--threshold" && strings.HasPrefix(val, "-")) {
+					return false
+				}
 			default:
 				return false
 			}
@@ -2084,7 +2334,7 @@ func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
 		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
 			for j := 1; j < len(a); j++ {
 				switch a[j] {
-				case 's', 'h', 'k', 'm', 'g', 'b', 'a', 'c', 'x':
+				case 's', 'h', 'k', 'l', 'm', 'g', 'b', 'a', 'c', 'x', 'P', 'S', '0':
 				case 'd':
 					val := a[j+1:]
 					if val == "" {
@@ -2095,6 +2345,19 @@ func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
 						val = args[i]
 					}
 					if !isUnsignedDigits(val) {
+						return false
+					}
+					j = len(a)
+				case 'B', 't', 'I':
+					val := a[j+1:]
+					if val == "" {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if val == "" || (a[j] != 't' && strings.HasPrefix(val, "-")) {
 						return false
 					}
 					j = len(a)
@@ -2114,22 +2377,59 @@ func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
 
 func (policy scope) safeReadonlyDf(args []string, cwd string) bool {
 	afterEnd := false
-	for _, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if !afterEnd && a == "--" {
 			afterEnd = true
 			continue
 		}
 		if !afterEnd && strings.HasPrefix(a, "--") {
-			switch a {
-			case "--human-readable", "--print-type", "--portability", "--inodes", "--local":
-				continue
+			flag, val, inline := strings.Cut(a, "=")
+			switch flag {
+			case "--human-readable", "--print-type", "--portability", "--inodes", "--local",
+				"--si", "--all", "--total":
+				if inline {
+					return false
+				}
+			case "--output":
+				// Optional inline =FIELD_LIST; never consumes the following argument.
+				if inline && val == "" {
+					return false
+				}
+			case "--type", "--exclude-type", "--block-size":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if val == "" || strings.HasPrefix(val, "-") {
+					return false
+				}
 			default:
 				return false
 			}
+			continue
 		}
 		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
 			for j := 1; j < len(a); j++ {
-				if strings.IndexByte("hTkmgPil", a[j]) < 0 {
+				switch a[j] {
+				case 'h', 'T', 'k', 'm', 'g', 'P', 'i', 'l', 'a', 'H', 'Y':
+				case 't', 'x', 'B':
+					val := a[j+1:]
+					if val == "" {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if val == "" || strings.HasPrefix(val, "-") {
+						return false
+					}
+					j = len(a)
+				default:
 					return false
 				}
 			}
