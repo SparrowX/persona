@@ -2970,6 +2970,31 @@ describe("Task usage estimates", () => {
     });
   };
 
+  it("shows unavailable and partial usage and omits the line only for unlinked tasks", async () => {
+    capability();
+    const empty = {
+      ...fixture.summary, found: 0,
+      usage: { input: 0, output: 0, cache_read: 0, cache_write: 0, cache_write_1h: 0, total: 0, requests: 0 },
+    };
+    const todos = {
+      unavailable: { ...empty, sessions: 2, partial: true },
+      partial: { ...fixture.summary, sessions: 2, found: 1, partial: true },
+      unlinked: { ...empty, sessions: 0 },
+    };
+    const tasks = Object.keys(todos).map((id) => ({
+      id, manager: "assistant", title: id, phase: "idle", updated_at: "2026-12-01T12:00:00Z",
+    }));
+    vi.stubGlobal("fetch", vi.fn((input: string) => new URL(input, location.origin).pathname.endsWith("/tasks/usage")
+      ? json({ todos }) : json({ tasks, counts: { open: 3, closed: 0, needs_you: 0 } })));
+    act(() => root.render(<TasksBasicPage />));
+    await flush();
+    const line = (id: string) => host.querySelector(`[data-task-row="${id}"]`)!.querySelector('[data-testid="task-usage-line"]');
+    expect(line("unavailable")?.textContent).toBe(t("task-usage.unavailable"));
+    expect(line("partial")?.textContent).toContain(t("task-usage.partial"));
+    expect(line("partial")?.textContent).toContain("$37.20");
+    expect(line("unlinked")).toBeNull();
+  });
+
   it("batches rendered cards by manager, handles matching IDs, and refreshes on return", async () => {
     capability();
     const batches: string[] = [];

@@ -37,7 +37,7 @@ function headline(summary: TodoUsageSummary, failed = false) {
 
 export function TaskUsageLine(target: UsageTarget) {
   const summary = useTaskUsageRow(target);
-  if (!summary?.sessions || !summary.found) return null;
+  if (!summary?.sessions) return null;
   const text = headline(summary);
   return <span className="block min-w-0 truncate text-submeta text-ink-2 tabular-nums" title={text} data-testid="task-usage-line">{text}</span>;
 }
