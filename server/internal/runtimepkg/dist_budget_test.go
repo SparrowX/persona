@@ -738,9 +738,13 @@ func TestDistBudget(t *testing.T) {
 	// ceiling of 528,642 B.
 	// The cold-MCP bounded replacement/window change plus the shared-worker (ma-review P2) guard coexist with all
 	// of the above; the combined tree measures 529,064 B packed, the exact ceiling below (Go 1.27.1).
+	// Bounded cold MCP discovery replacement widens cold-start window (#34899). Main measured 528,642 B -> 529,064 B.
+	// Antigravity enforced read-only gates companion sessions via runtime-sdk caps, hello readonly_sandbox,
+	// isolated ACP pool scope, and local write/dispatch guards (#34995). Main measured 529,064 B; this adds
+	// 3,372 B for an exact measured ceiling of 532,436 B.
 	// Sanitizing pre-execution Antigravity sign-in refusals in integrations/antigravity/lib/runtime.js
-	// (#33481) adds 108 B packed (529,064 B -> 529,172 B, exact measured size with Go 1.27.1).
-	const budget = 529_172
+	// (#33481) adds 119 B packed (532,436 B -> 532,555 B, exact measured size with Go 1.27.1).
+	const budget = 532_555
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
