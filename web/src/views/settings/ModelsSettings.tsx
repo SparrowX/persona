@@ -3,13 +3,15 @@
 // what is typed on a page stays while another is looked at. Optional feature modules contribute extra pages
 // (`modelsPages`) and Computer rows (`settingsRows: ["models.computers"]`) through the module host.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { enabledModelsPages, useModuleStates } from "../../core/module-host";
+import { enabledModelsPages } from "../../core/module-settings";
+import { useModuleStates } from "../../core/module-host";
 import { ModuleModelsPage } from "../../core/ModuleModelsPage";
 import { SettingsRows } from "../../core/SettingsRows";
 import { t } from "../../i18n";
 import { Segmented } from "../assistant/parts";
 import { useExecutionCatalog } from "../execution/hooks";
 import { DiscoveredToolsCard } from "./DiscoveredToolsCard";
+import { DefaultLauncherHealthBanner } from "../DefaultLauncherHealthBanner";
 import { ExecutionChannelsCard } from "./ExecutionChannelsCard";
 import { ModelConfiguration } from "./ModelConfiguration";
 import { ModelGroups } from "./ModelGroups";
@@ -123,6 +125,7 @@ export function ModelsSettings({ requested, onPage, manager, providers, purpose,
       )}
       {/* on the titles' margin, not a card's inset (SettingsHint is a card's) */}
       <p className="mt-2 mb-4 px-1 text-submeta leading-relaxed text-ink-3">{pageHint(page)}</p>
+      {page !== "uses" && <DefaultLauncherHealthBanner manager={manager} />}
       {/* No SettingsChapter here: the page control is this tab's outline, and a kept page's chapters would list
           what is not on screen. */}
       {pages.filter((p) => drawn.includes(p)).map((p) => (

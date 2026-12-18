@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -38,8 +37,8 @@ func (c *Component) ChatSwitch(ctx context.Context, q assistantwire.ChatModelSwi
 	machine, sid := t.MachineID, t.SessionID
 	refused := chatResult(ConversationSwitchItem{})
 	unavailable := assistantwire.ChatModelSwitchResult{Outcome: assistantwire.ChatRefused, ReasonKey: "assistant-feishu_cards.model_unavailable"}
-	st, ok := c.host.Store().(ports.LogicalSwitchStore)
-	if !ok || machine == "" || sid == "" || (t.Kind != assistantwire.ChatMain && t.Kind != assistantwire.ChatPersona) || strings.TrimSpace(string(q.MessageID)) == "" {
+	switches := c.host.ConversationSwitch()
+	if switches == nil || machine == "" || sid == "" || (t.Kind != assistantwire.ChatMain && t.Kind != assistantwire.ChatPersona) || strings.TrimSpace(string(q.MessageID)) == "" {
 		return unavailable, nil
 	}
 	if q.Reset && (!proto.ExecutionSpec(q.Patch).IsZero() || q.ListedLauncher != "") {
@@ -47,18 +46,10 @@ func (c *Component) ChatSwitch(ctx context.Context, q assistantwire.ChatModelSwi
 	}
 	ctx = models.WithLauncherPurpose(ctx, "assistant")
 	op := chatOperationID(string(q.MessageID))
-	c.Lock()
-	defer c.Unlock()
-	state, _, err := c.Load(ctx)
+	state, err := c.Refresh(ctx)
 	if err != nil {
 		return refused, err
 	}
-	if c.RunLocked(ctx, &state) {
-		if err = c.Save(ctx, state); err != nil {
-			return refused, err
-		}
-	}
-	defer func() { c.Settle(state) }()
 	for _, batch := range state.Batches {
 		for _, item := range batch.Items {
 			if item.OperationID == op {
@@ -79,7 +70,7 @@ func (c *Component) ChatSwitch(ctx context.Context, q assistantwire.ChatModelSwi
 		row.MachineID = m
 		return row, nil
 	}
-	item := c.PlanItem(ctx, state, st, machine, sid, models.ConversationExecution{}, false, nil, resolve)
+	item := c.planItem(ctx, state, switches, machine, sid, models.ConversationExecution{}, false, nil, resolve)
 	if missing {
 		return unavailable, nil
 	}
@@ -102,15 +93,13 @@ func (c *Component) ChatSwitch(ctx context.Context, q assistantwire.ChatModelSwi
 	}
 	item.OperationID, item.Outcome = op, Queued
 	batch := ConversationSwitchBatch{ID: randomHex(16), CreatedAt: time.Now().UTC(), Items: []ConversationSwitchItem{item}, FirstTurn: false}
-	state.Batches = append(state.Batches, batch)
-	if err = c.Save(ctx, state); err != nil {
+	if err = c.Submit(ctx, &state, batch); err != nil {
 		return refused, err
 	}
-	c.RunLocked(ctx, &state)
-	if err = c.Save(ctx, state); err != nil {
+	if err = c.Advance(ctx, &state); err != nil {
 		return refused, err
 	}
 	c.host.LogicalChanged()
 	c.host.HistoryWake()
-	return chatResult(batch.Items[0]), nil
+	return chatResult(state.batch(batch.ID).Items[0]), nil
 }

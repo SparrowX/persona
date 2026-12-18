@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/promisecheck"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -32,7 +33,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-const conversationSegmentsKey = "assistant.segments"
+const conversationSegmentsKey = convswitch.SegmentsKey
 
 // logicalSwitchRequest is what a logical switch of a conversation begins from (convswitch.LogicalSwitchRequest): the
 // root's name for it while the logical switch, the direction clear and their tests use it.
@@ -88,68 +89,17 @@ func (s *Service) checkLogicalTarget(ctx context.Context, machine, launcher, res
 	return target, nil
 }
 
-// sessionEngineAgent is the agent a session row runs: an empty agent outside a runtime is Claude Code, as the node
-// lists a native Claude Code session without one (proto.Session.Agent). A runtime's empty agent stays unknown.
-func sessionEngineAgent(row proto.Session) string {
-	if row.Agent == "" && row.SourceKind != proto.SourceRuntime {
-		return "claude"
-	}
-	return row.Agent
+// sessionEngineAgent is the agent a session row runs; the rule lives with the
+// turnresume component that shares it.
+func sessionEngineAgent(row proto.Session) string { return turnresume.SessionEngineAgent(row) }
+
+func (s *Service) segmentsEnabled(ctx context.Context) bool {
+	return s.convswitch().SegmentsEnabled(ctx)
 }
 
-// conversationExecutionNow is what a conversation runs on now: its logical conversation's active segment once it
-// switched, else what its row says (on machine when the row names none).
-func conversationExecutionNow(machine string, row proto.Session, c *db.LogicalConversation) models.ConversationExecution {
-	if c != nil && c.Epoch > 1 {
-		if active, ok := c.Active(); ok {
-			route := c.Route(active.ID)
-			return models.ConversationExecution{Machine: active.MachineID, Runtime: route.Runtime, Channel: route.Channel, Launcher: active.Launcher, Model: active.Model, Effort: active.Effort, PermissionMode: active.PermissionMode}
-		}
-	}
-	model := row.Model
-	if row.RequestedModel != nil {
-		model = *row.RequestedModel
-	}
-	return models.ConversationExecution{Machine: cmp.Or(row.MachineID, machine), Launcher: cmp.Or(row.Launcher, sessionEngineAgent(row)), Model: model, Effort: row.Effort, PermissionMode: row.PermissionMode}
-}
-func (s *Service) segmentsEnabled(ctx context.Context) bool {
-	if s.store() == nil {
-		return false
-	}
-	var v struct {
-		Enabled *bool `json:"enabled"`
-	}
-	_, err := s.store().Setting(ctx, conversationSegmentsKey, &v)
-	return err == nil && (v.Enabled == nil || *v.Enabled)
-}
 func (s *Service) logicalSwitchRoutes() {
 	s.logicalDeliveryRoutes()
 	s.directionClearRoutes()
-	s.handle("GET /api/v1/assistant/segments", func(w http.ResponseWriter, r *http.Request) {
-		apierr.WriteJSON(w, map[string]any{"enabled": s.segmentsEnabled(r.Context()), "feature": "assistant_segments", "routing": true})
-	})
-	s.handle("PUT /api/v1/assistant/segments", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, 403, i18n.Err("assistant-model_pick.err_role"))
-			return
-		}
-		var p struct {
-			Enabled bool `json:"enabled"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&p); err != nil {
-			apierr.Write(w, 400, err)
-			return
-		}
-		if s.store() == nil {
-			apierr.Call(w, logicalRefusal(r.Context(), "unavailable"))
-			return
-		}
-		if err := s.store().PutSetting(r.Context(), conversationSegmentsKey, p); err != nil {
-			apierr.Call(w, err)
-			return
-		}
-		apierr.WriteJSON(w, p)
-	})
 	s.handle("GET /api/v1/assistant/conversations/{id}/segments", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, 403, i18n.Err("assistant-model_pick.err_role"))
@@ -195,74 +145,21 @@ func (s *Service) logicalSwitchRoutes() {
 			}
 		}
 		enabled := s.segmentsEnabled(ctx)
-		view := map[string]any{"enabled": enabled, "epoch": epoch, "switch": operation,
+		view := map[string]any{"enabled": enabled, "reference_carry": enabled, "epoch": epoch, "switch": operation,
 			"supervision_required": role, "blocked_input": s.logicalBlockedInput(ctx, st, c),
 			"direction_clear": enabled && s.directionClearEligible(ctx, id) && s.supportsDirectionClear(physicalMachine)}
 		if enabled && c != nil {
 			if r.URL.Query().Get("agy_fallback_status") == "1" && s.convswitch().AgyFallbackHandoffPending(ctx, machine, id, epoch) {
 				view["agy_fallback_handoff_pending"] = true
 			}
-			if segment, ok := s.autoFresh().LastSegment(ctx, c); ok {
-				view["last_auto_fresh_segment"] = segment.Ordinal
-				view["last_auto_fresh_segment_after_seq"] = segment.Offset
+			if err := s.autoFresh().AddSessionBoundaries(ctx, c, view); err != nil {
+				apierr.Call(w, err)
+				return
 			}
 		}
 		apierr.WriteJSON(w, view)
 	})
-	s.handle("POST /api/v1/assistant/conversations/{id}/switch", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, 403, i18n.Err("assistant-model_pick.err_role"))
-			return
-		}
-		var p struct {
-			logicalSwitchRequest
-			SourceMachine string `json:"source_machine_id"`
-		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&p); err != nil {
-			apierr.Write(w, 400, err)
-			return
-		}
-		if p.AutoFreshSegment {
-			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-conversation_segments.internal_auto_fresh_segment",
-				i18n.Args{"field": "auto_fresh_segment"}))
-			return
-		}
-		p.AllowOfflineSource, p.FollowsDefault = false, false
-		op, err := s.beginLogicalSwitch(r.Context(), p.SourceMachine, r.PathValue("id"), p.logicalSwitchRequest)
-		if err != nil {
-			apierr.Call(w, err)
-			return
-		}
-		apierr.WriteJSON(w, op)
-	})
-	s.handle("GET /api/v1/assistant/conversations/{id}/switch/{operation}", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, 403, i18n.Err("assistant-model_pick.err_role"))
-			return
-		}
-		st, ok := s.store().(logicalSwitchStore)
-		if !ok {
-			apierr.Call(w, logicalRefusal(r.Context(), "unavailable"))
-			return
-		}
-		op, err := st.ConversationSwitch(r.Context(), r.URL.Query().Get("machine_id"), r.PathValue("id"), r.PathValue("operation"))
-		if err != nil {
-			apierr.Call(w, err)
-			return
-		}
-		if op == nil {
-			http.NotFound(w, r)
-			return
-		}
-		c, err := st.LogicalConversation(r.Context(), r.URL.Query().Get("machine_id"), r.PathValue("id"))
-		if err != nil {
-			apierr.Call(w, err)
-			return
-		}
-		apierr.WriteJSON(w, map[string]any{"operation_id": op.OperationID, "phase": op.Phase, "expected_epoch": op.ExpectedEpoch, "error": op.Error, "blocked_input": s.logicalBlockedInput(r.Context(), st, c)})
-	})
+	s.convswitch().LogicalRoutes(s.beginLogicalSwitch)
 }
 
 func (s *Service) logicalRoleRequired(ctx context.Context, machine, id string) (bool, error) {
@@ -282,11 +179,128 @@ func (s *Service) conversationSwitchBlocked(machine, id string, row proto.Sessio
 	return row.Starting || row.Status == proto.StatusBlocked || row.PendingInteractions > 0 ||
 		backgroundRunning(row) || len(row.Queued) > 0 || row.Compaction.Running() ||
 		slices.ContainsFunc(s.pendingInteractions(), func(ix proto.Interaction) bool {
-			return ix.SessionID == id && ix.MachineID == machine
+			return ix.SessionID == id && s.sameMachine(ix.MachineID, machine)
 		})
 }
 
-func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p logicalSwitchRequest) (any, error) {
+// logicalSwitches is the session side of the book. Mutations use the same epoch
+// and lease fences as direct switches, including a replay after a lost settings write.
+type logicalSwitches struct {
+	s  *Service
+	st logicalSwitchStore
+}
+
+func (l logicalSwitches) Inspect(ctx context.Context, k convswitch.OperationKey, row proto.Session) (convswitch.SwitchSnapshot, error) {
+	m, id, _, _ := k.Address()
+	c, err := l.st.LogicalConversation(ctx, m, id)
+	if err != nil {
+		return convswitch.SwitchSnapshot{}, err
+	}
+	return k.InspectPick(ctx, l.s.models(), row, c, models.ExecutionNow(m, row, c))
+}
+
+func (l logicalSwitches) Apply(ctx context.Context, q convswitch.ConditionalSwitch) (convswitch.Receipt, error) {
+	m, id, _, _ := q.Operation().Address()
+	row, err := q.SourceRow(l.s.session(ctx, m, id))
+	if err != nil {
+		return convswitch.Receipt{}, err
+	}
+	now, err := l.Inspect(ctx, q.Operation(), row)
+	if err != nil {
+		return convswitch.Receipt{}, err
+	}
+	modelsNow := l.s.models()
+	if err := q.Check(ctx, modelsNow, now); err != nil {
+		return convswitch.Receipt{}, err
+	}
+	if q.Reset() {
+		if err := modelsNow.ResetConversationPick(q.PickContext(ctx, ""), id); err != nil {
+			return convswitch.Receipt{}, err
+		}
+		return q.Operation().Accepted(""), nil
+	}
+	level := q.Level(modelsNow.ExecDecl(ctx))
+	if level != models.SwitchHandoff {
+		_, err := modelsNow.PickModelWithSource(q.PickContext(ctx, level), id, m, q.Pick(), l.s.lang(ctx), assistantwire.ModelPickSourceSwitch)
+		if err == nil {
+			l.s.logicalChanged()
+			l.s.historyWake()
+			return q.Operation().Accepted(level), nil
+		}
+		if !q.NeedsHandoff(level, err) {
+			return convswitch.Receipt{}, err
+		}
+	}
+	op, err := l.s.beginLogicalSwitch(ctx, m, id, q.Handoff())
+	if err != nil {
+		return convswitch.Receipt{}, err
+	}
+	return *op, nil
+}
+
+func (l logicalSwitches) Observe(ctx context.Context, k convswitch.OperationKey) (convswitch.Receipt, error) {
+	m, id, operation, _ := k.Address()
+	op, err := l.st.ConversationSwitch(ctx, m, id, operation)
+	if err != nil {
+		return convswitch.Receipt{}, err
+	}
+	if op == nil {
+		return k.RecoverPick(ctx, l.s.models())
+	}
+	var blocked *db.ConversationInput
+	if k.NeedsInput(op.Phase) {
+		c, err := l.st.LogicalConversation(ctx, m, id)
+		if err != nil {
+			return convswitch.Receipt{}, err
+		}
+		blocked = l.s.logicalBlockedInput(ctx, l.st, c)
+	}
+	var handoff json.RawMessage
+	if k.NeedsSummary() {
+		handoff, _, _ = l.st.ConversationPreparation(ctx, m, id, operation)
+	}
+	return convswitch.HandoffReceipt(op, blocked, handoff), nil
+}
+
+func (l logicalSwitches) CancelBeforeActivation(ctx context.Context, k convswitch.OperationKey, reason string) (convswitch.Receipt, error) {
+	m, id, operation, epoch := k.Address()
+	cancelled, err := l.st.CancelConversationSwitch(ctx, m, id, operation, epoch, reason)
+	if errors.Is(err, db.ErrConversationSwitchBusy) {
+		return convswitch.Receipt{}, nil
+	}
+	if err != nil {
+		return convswitch.Receipt{}, err
+	}
+	if !cancelled {
+		op, err := l.st.ConversationSwitch(ctx, m, id, operation)
+		if err != nil {
+			l.s.logf("conversations_switch %s: cancel check: %v", operation, err)
+			return convswitch.Receipt{}, nil
+		}
+		if op == nil || op.Phase != "rejected" || op.Error != reason {
+			return k.CancelLost(), nil
+		}
+	}
+	l.s.afterLogicalSwitchCancel(ctx, l.st, m, id)
+	return k.Accepted(""), nil
+}
+
+// The store checks for real input under the same row lock that accepts the operation.
+func (l logicalSwitches) AcceptIdle(ctx context.Context, k convswitch.OperationKey) (convswitch.Receipt, error) {
+	m, id, operation, epoch := k.Address()
+	accepted, err := l.st.AcceptIdleConversationSwitch(ctx, m, id, operation, epoch)
+	if err != nil || !accepted {
+		return convswitch.Receipt{}, err
+	}
+	l.s.logicalChanged()
+	return k.Accepted(models.SwitchHandoff), nil
+}
+
+func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p logicalSwitchRequest) (*convswitch.Receipt, error) {
+	return s.beginLogicalSwitchWithBinding(ctx, machine, id, p, nil)
+}
+
+func (s *Service) beginLogicalSwitchWithBinding(ctx context.Context, machine, id string, p logicalSwitchRequest, binding *models.BindingSnapshot) (*convswitch.Receipt, error) {
 	st, ok := s.store().(logicalSwitchStore)
 	if !ok {
 		return nil, logicalRefusal(ctx, "unavailable")
@@ -297,13 +311,22 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	if machine == "" || id == "" || p.OperationID == "" || len(p.OperationID) > 128 || p.ExpectedEpoch < 1 {
 		return nil, logicalRefusal(ctx, "unavailable")
 	}
+	if p.Carry != assistantwire.SegmentCarryUnset && (!p.Carry.Valid() || !p.FreshSegment) {
+		return nil, logicalRefusal(ctx, "unavailable")
+	}
+	old, err := st.ConversationSwitch(ctx, machine, id, p.OperationID)
+	if err != nil {
+		return nil, err
+	}
+	if old != nil && p.Carry.Valid() {
+		return p.ReplayNewSegment(old)
+	}
 	var (
 		c              *db.LogicalConversation
 		row            proto.Session
 		known, cLoaded bool
 	)
 	if p.NeedsFreshSegmentExecution() {
-		var err error
 		if c, err = s.physicalLogicalConversation(ctx, st, machine, id); err != nil {
 			return nil, err
 		}
@@ -311,41 +334,17 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 		if row, known = s.session(ctx, machine, id); !known && (c == nil || c.Epoch <= 1) {
 			return nil, logicalRefusal(ctx, "unavailable")
 		}
-		p.ApplyFreshSegmentExecution(conversationExecutionNow(machine, row, c))
+		p.ApplyFreshSegmentExecution(models.ExecutionNow(machine, row, c))
 	}
-	p, err := s.specSwitchRequest(ctx, p)
+	p, err = s.specSwitchRequest(ctx, p)
 	if err != nil {
 		return nil, err
 	}
 	if p.MachineID == "" || p.Launcher == "" {
 		return nil, logicalRefusal(ctx, "unavailable")
 	}
-	request, err := json.Marshal(p)
-	if err != nil {
-		return nil, err
-	}
-	// Replay is checked before current status: accepted operations remain idempotent.
-	old, err := st.ConversationSwitch(ctx, machine, id, p.OperationID)
-	if err != nil {
-		return nil, err
-	}
 	if old != nil {
-		// A retried request from an older client has no config_dir. The
-		// manager-resolved profile lives in the durable request, so use it
-		// for the idempotency comparison rather than treating the retry as a
-		// different operation.
-		var oldRequest logicalSwitchRequest
-		if json.Unmarshal(old.Request, &oldRequest) == nil && p.ConfigDir == "" {
-			p.ConfigDir = oldRequest.ConfigDir
-			request, err = json.Marshal(p)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if string(old.Request) != string(request) {
-			return nil, db.ErrConversationEpoch
-		}
-		return map[string]any{"operation_id": old.OperationID, "phase": old.Phase}, nil
+		return p.Replay(old)
 	}
 	if !cLoaded {
 		c, err = s.physicalLogicalConversation(ctx, st, machine, id)
@@ -354,18 +353,19 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 		}
 		row, known = s.session(ctx, machine, id)
 	}
-	offlineSource := p.AllowOfflineSource && s.machinePhysicallyOffline(ctx, machine)
-	if !known {
-		if !offlineSource || !s.isFailoverEligibleOffline(ctx, machine, id) {
+	if !known && !p.AllowOfflineSource || known && (!row.Assistant || row.PaneID != "") {
+		return nil, logicalRefusal(ctx, "unavailable")
+	}
+	if p.Carry.Valid() {
+		cfg := s.settings(ctx)
+		_, guest, guestErr := s.guestOf(ctx, machine, id)
+		if guestErr != nil || guest || id == cfg.Main || id == cfg.BackgroundSupervisor || row.Archived || row.IsDeleted() || row.LogicalPlaceholder ||
+			row.Status == proto.StatusUnknown || row.Status == proto.StatusOffline {
 			return nil, logicalRefusal(ctx, "unavailable")
 		}
-	} else {
-		if !row.Assistant || row.PaneID != "" {
-			return nil, logicalRefusal(ctx, "unavailable")
-		}
-		if !offlineSource && s.conversationSwitchBusy(machine, id, row) {
-			return nil, logicalRefusal(ctx, "busy")
-		}
+	}
+	if !p.AllowOfflineSource && s.conversationSwitchBusy(machine, id, row) {
+		return nil, logicalRefusal(ctx, "busy")
 	}
 	target, err := s.logicalTarget(ctx, p.MachineID, p.Launcher)
 	if err != nil {
@@ -374,11 +374,11 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	if health, bad := s.models().LauncherUnusable(ctx, p.MachineID, p.Launcher); bad {
 		return nil, s.logicalUnhealthyTargetRefusal(ctx, p.MachineID, p.Launcher, health)
 	}
-	p.ConfigDir, err = s.conversationSwitchConfigDir(ctx, target.Engine, p.ConfigDir)
+	p.ConfigDir, err = s.models().SwitchConfigDir(ctx, target.Engine, p.ConfigDir)
 	if err != nil {
 		return nil, err
 	}
-	request, err = json.Marshal(p)
+	request, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
 	}
@@ -386,14 +386,17 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	if err != nil {
 		return nil, err
 	}
-	if role && !target.SupervisionPolicy {
+	if (role || p.AllowOfflineSource) && !target.SupervisionPolicy {
 		return nil, s.supervisionRuntimeRefusal(ctx, p.MachineID)
+	}
+	if p.AllowOfflineSource && !s.machineFallbackValid(ctx, machine, id, c, p) {
+		return nil, logicalRefusal(ctx, "unavailable")
 	}
 	if c == nil {
 		if p.ExpectedEpoch != 1 {
 			return nil, logicalRefusal(ctx, "unknown_engine")
 		}
-		c, err = s.adoptLogicalSwitchSource(ctx, st, machine, id, row, known, offlineSource)
+		c, err = s.adoptLogicalSwitchSource(ctx, st, machine, id, row, known, p.AllowOfflineSource)
 		if err != nil {
 			return nil, err
 		}
@@ -405,7 +408,12 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	if !ok {
 		return nil, logicalRefusal(ctx, "unavailable")
 	}
-	if err = st.BeginConversationSwitch(ctx, machine, id, db.ConversationSwitch{OperationID: p.OperationID, ExpectedEpoch: p.ExpectedEpoch, SourceSegment: a.ID, Request: request}); err != nil {
+	if binding != nil {
+		if err := s.models().CheckBinding(ctx, *binding); err != nil {
+			return nil, err
+		}
+	}
+	if err = st.BeginConversationSwitch(ctx, machine, id, db.ConversationSwitch{OperationID: p.OperationID, ExpectedEpoch: p.ExpectedEpoch, SourceSegment: a.ID, Request: request, ExpectedPickRevision: p.ExpectedPickRevision}); err != nil {
 		if errors.Is(err, db.ErrConversationSwitchBusy) {
 			return nil, logicalRefusal(ctx, "busy")
 		}
@@ -413,10 +421,10 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	}
 	s.logicalChanged()
 	s.historyWake()
-	return map[string]any{"operation_id": p.OperationID, "phase": "preparing", "epoch": c.Epoch}, nil
+	return convswitch.Started(p.OperationID, "preparing", c.Epoch), nil
 }
 
-func (s *Service) adoptLogicalSwitchSource(ctx context.Context, st logicalSwitchStore, machine, id string, row proto.Session, known, offlineSource bool) (*db.LogicalConversation, error) {
+func (s *Service) adoptLogicalSwitchSource(ctx context.Context, st logicalConversationStore, machine, id string, row proto.Session, known, offlineSource bool) (*db.LogicalConversation, error) {
 	var err error
 	var historyGen string
 	var sourceEngine string
@@ -433,22 +441,17 @@ func (s *Service) adoptLogicalSwitchSource(ctx context.Context, st logicalSwitch
 		}
 		historyGen = page.History
 	} else {
-		// Source machine is offline: read persisted ConversationHistory from Postgres.
-		var page historyPage
-		if err = s.logicalHistory().PhysicalCall(ctx, machine, DeviceSessionItems, map[string]any{"session_id": id, "limit": 1, "lazy_images": true}, &page); err == nil && page.History != "" {
-			historyGen = page.History
-		} else if hs, ok := s.store().(conversationHistoryStore); ok {
-			if h, herr := hs.ConversationHistory(ctx, machine, id); herr == nil && h != nil && h.History != "" {
+		if hs, ok := s.store().(conversationHistoryStore); ok {
+			if h, err := hs.ConversationHistory(ctx, machine, id); err == nil && h != nil {
 				historyGen = h.History
 			}
 		}
-		if sourceEngine == "" {
-			cfg := s.settings(ctx)
-			agent := s.models().LauncherAgent(ctx, machine, cfg.Launcher)
-			if models.AssistantKind(agent) == "" {
-				agent = "claude"
+		if !known {
+			launcher := s.settings(ctx).Launcher
+			agent := s.models().LauncherAgent(ctx, machine, launcher)
+			if models.AssistantKind(agent) != "" {
+				sourceEngine = proto.AssistantExecutionIdentity(agent, "", "", launcher)
 			}
-			sourceEngine = proto.AssistantExecutionIdentity(agent, "", "", cfg.Launcher)
 		}
 	}
 	if historyGen == "" {
@@ -597,24 +600,6 @@ const logicalSwitchErrorLimit = segmentrotate.SwitchErrorLimit
 
 func logicalSwitchErrorText(err error) string { return segmentrotate.SwitchErrorText(err) }
 
-// logicalSwitchExpiredReason says what a switch that ran out of time was still waiting for, with its latest error.
-func logicalSwitchExpiredReason(op *db.ConversationSwitch) string {
-	limit := logicalSwitchPrepareLimit.Round(time.Second).String()
-	var reason string
-	switch op.Phase {
-	case "in_doubt":
-		reason = "the new conversation's preparation could not be confirmed within " + limit
-	case "prepared":
-		reason = "the prepared conversation could not take over within " + limit
-	default:
-		reason = "the new conversation was not ready within " + limit
-	}
-	if op.Error != "" {
-		reason += "; last error: " + op.Error
-	}
-	return reason + "; the conversation kept its original settings"
-}
-
 // logicalSourceMayBeRetired: c's active segment may carry the node's retirement mark, which a send must lift first.
 // An activation retires its source before switching, so any switched conversation may; so may one whose prepared
 // switch was cancelled after that retirement (its abandoned target is a second segment at the first epoch).
@@ -635,7 +620,7 @@ func (s *Service) expireLogicalSwitch(ctx context.Context, st logicalSwitchStore
 	if op.Phase != "preparing" && op.Phase != "prepared" && op.Phase != "in_doubt" {
 		return false
 	}
-	reason := logicalSwitchExpiredReason(op)
+	reason := convswitch.ExpiredReason(op, logicalSwitchPrepareLimit)
 	cancelled, err := st.CancelConversationSwitch(ctx, c.MachineID, c.SessionID, op.OperationID, op.ExpectedEpoch, reason)
 	if err != nil {
 		s.logf("assistant: switch %s past its limit: cancel: %v", op.OperationID, err)
@@ -858,19 +843,18 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		}
 	}
 	op := c.Switch
-	if op != nil && (op.Phase == "preparing" || op.Phase == "in_doubt" && c.Epoch == op.ExpectedEpoch) {
-		var p logicalSwitchRequest
+	var p logicalSwitchRequest
+	if op != nil && c.Epoch == op.ExpectedEpoch {
 		if clear != nil {
 			p = clear.Target
 		} else if err := json.Unmarshal(op.Request, &p); err != nil {
 			return err
 		}
+	}
+	if op != nil && (op.Phase == "preparing" || op.Phase == "in_doubt" && c.Epoch == op.ExpectedEpoch) {
 		if p.PermissionMode == "" {
 			source, _ := s.session(ctx, c.MachineID, c.SessionID)
-			p.PermissionMode = source.PermissionMode
-			if p.PermissionMode == "" {
-				p.PermissionMode = "default"
-			}
+			p.PermissionMode = cmp.Or(source.PermissionMode, "default")
 		}
 		handoff, claimed, err := st.ConversationPreparation(ctx, c.MachineID, c.SessionID, op.OperationID)
 		if err != nil {
@@ -884,7 +868,13 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 			if err != nil || current == nil || current.Phase == "rejected" {
 				return err
 			}
+		} else if len(handoff) == 0 && p.Carry == assistantwire.SegmentCarryNone {
+			// Keep the visible segment history, but never forward even a pending zero-turn handoff.
+			if err = st.PutConversationHandoff(ctx, c.MachineID, c.SessionID, op.OperationID, json.RawMessage(directionClearHandoff)); err != nil {
+				return err
+			}
 		} else if len(handoff) == 0 {
+			summaryTarget := s.convswitch().SummaryTarget(ctx, c.MachineID, c.SessionID, op.OperationID)
 			if source, ok := c.Active(); ok && s.isZeroTurnPreparedSegment(ctx, c, source) {
 				prev, err := st.ConversationPendingHandoff(ctx, c.MachineID, c.SessionID, source.ID)
 				if err != nil && c.ClearFloorSeq != nil {
@@ -898,7 +888,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 				}
 			}
 			if len(handoff) == 0 {
-				h, err := s.logicalSwitchHandoff(ctx, st, c, p.MachineID)
+				h, err := s.logicalSwitchHandoff(ctx, st, c, p.MachineID, p.Carry)
 				if err != nil {
 					return err
 				}
@@ -915,7 +905,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 				return err
 			}
 			if source, fallback := convswitch.SummaryMeta(handoff); source != "" || fallback != "" {
-				s.convswitch().RecordSummary(ctx, c.MachineID, c.SessionID, op.OperationID, source, fallback)
+				s.convswitch().RecordSummary(ctx, summaryTarget, source, fallback)
 			}
 		}
 		method := "assistant.segment.receipt"
@@ -966,14 +956,18 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 			params["title"] = row.Title
 			params["origin"], params["origin_known"] = s.managerOriginDecision(ctx, c.MachineID, c.SessionID, "", false)
 			maps.Copy(params, instructions)
-			s.putSegmentProcessPolicies(ctx, c, params, clear != nil)
+			s.putSegmentProcessPolicies(ctx, c, params, clear != nil || p.Carry == assistantwire.SegmentCarryNone)
 			if p.ConfigDir != "" {
 				params["config_dir"] = p.ConfigDir
 			}
 			if seat, _ := s.activeSupervisor(ctx, c.SessionID); seat.IsSpace() {
 				row.Space = seat.Space
 			}
-			cwd, err := s.prepareSpace(ctx, p.MachineID, row.Space)
+			cwd, _, err := s.prepareSpaceOnce(ctx, p.MachineID, row.Space, false, p.Carry.Valid())
+			if errors.Is(err, errSegmentSkillsMissing) {
+				// The node requested the missing files. Fetch them before the new process discovers skills.
+				cwd, _, err = s.prepareSpaceOnce(ctx, p.MachineID, row.Space, false, true)
+			}
 			if err != nil {
 				_ = s.rejectLogicalSwitchPreparation(ctx, st, c, op, clear, "preparation unavailable", err)
 				return err
@@ -988,11 +982,18 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 			return err
 		}
 		if targetSession == "" {
+			if p.AllowOfflineSource && method == "assistant.segment.prepare" && !s.machineFallbackReady(ctx, c, p) {
+				return s.cancelMachineFallback(ctx, st, c)
+			}
 			raw, err := s.logicalPhysical(switchProtocolPhysical(ctx, c.Epoch), p.MachineID, method, params)
 			// A failed receipt lookup leaves the earlier prepare unconfirmed. Only
 			// a definite failure of the initial prepare can reject it here.
 			if err != nil && method == "assistant.segment.prepare" && logicalNotTaken(err) {
-				return s.rejectLogicalSwitchPreparation(ctx, st, c, op, clear, "preparation refused", err)
+				reason, refusal := "preparation refused", (*rpc.Error)(nil)
+				if clear != nil && errors.As(busError(err), &refusal) && refusal.Code == proto.TurnErrorNotLoggedIn {
+					reason = clearNotLoggedIn // a Clear keeps the node's reason for its receipt (directionClearReceipt)
+				}
+				return s.rejectLogicalSwitchPreparation(ctx, st, c, op, clear, reason, err)
 			}
 			s.notesSendOutcome(ctx, notes, true) // the node runs the prepared policy, or may (in doubt)
 			notes = nil
@@ -1025,12 +1026,17 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 			return logicalRefusal(ctx, "unavailable")
 		}
 		target, err := s.logicalTarget(ctx, p.MachineID, p.Launcher)
+		if p.AllowOfflineSource && (err != nil || !target.SupervisionPolicy || !s.machineFallbackValid(ctx, c.MachineID, c.SessionID, c, p)) {
+			return s.cancelMachineFallback(ctx, st, c)
+		}
 		if err != nil {
 			return err
 		}
 		// Record a provisional bound for preparation. A clear measures the final end after retirement.
-		tailSeq, err := s.logicalSwitchTail(ctx, c, source, p.AllowOfflineSource)
-		if err != nil {
+		var tailSeq int
+		if p.AllowOfflineSource {
+			tailSeq = p.MachineFallback.TailSeq
+		} else if tailSeq, err = s.logicalSwitchTail(ctx, c, source); err != nil {
 			return err
 		}
 		var prepared logwire.Segment
@@ -1049,7 +1055,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 			return err
 		}
 		c, err = st.LogicalConversation(ctx, c.MachineID, c.SessionID)
-		if err != nil || c == nil {
+		if err != nil || c == nil || c.Switch == nil || c.Switch.OperationID != op.OperationID {
 			return err
 		}
 		op = c.Switch
@@ -1079,6 +1085,9 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 				return err
 			}
 		}
+		if p.AllowOfflineSource && !s.machineFallbackReady(ctx, c, p) {
+			return s.cancelMachineFallback(ctx, st, c)
+		}
 		var activationErr error
 		if clear == nil {
 			activationErr = st.ActivateConversationSegment(ctx, c.MachineID, c.SessionID, op.OperationID, c.Epoch)
@@ -1090,6 +1099,10 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 				s.restoreAfterCancelledRetire(ctx, st, c.MachineID, c.SessionID, op.OperationID)
 			}
 			return activationErr
+		}
+		if p.Carry.Valid() {
+			// Standing memory is pinned by public identity, which survives the rotation.
+			s.live.standing.Reset(c.MachineID, c.SessionID)
 		}
 		if isMainSession(s.settings(ctx), c.MachineID, c.SessionID) {
 			s.retireOpenPlans(ctx, c.SessionID)
@@ -1107,6 +1120,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		s.logicalRebind(ctx, c)
 		if clear != nil && c != nil {
 			defer s.resumeDirectionClearDeliveries(c.MachineID, c.SessionID)
+			s.clearSignedOutNotice(ctx, c, op.OperationID, clear)
 		}
 		if c != nil && s.supervises(ctx, c.SessionID) {
 			s.syncAgyIdleCompactionToNodes(ctx)
@@ -1130,55 +1144,26 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 }
 
 // logicalSwitchTail asks for a proven physical end. A reserved empty session can lack a transcript.
-func (s *Service) logicalSwitchTail(ctx context.Context, c *db.LogicalConversation, source logwire.Segment, allowOffline bool) (int, error) {
+func (s *Service) logicalSwitchTail(ctx context.Context, c *db.LogicalConversation, source logwire.Segment) (int, error) {
 	var tail historyPage
 	var tailSeq int
 	err := s.logicalHistory().PhysicalCall(ctx, source.MachineID, DeviceSessionItems, map[string]any{"session_id": source.SessionID, "limit": 1, "lazy_images": true}, &tail)
 	if err == nil && tail.ToSeq != nil && !tail.MoreAfter {
 		tailSeq = *tail.ToSeq
-	} else if s.isZeroTurnEmptyTail(ctx, c, source, tail, err, allowOffline) {
+	} else if s.isZeroTurnEmptyTail(ctx, c, source, tail, err) {
 		tailSeq = 0
-	} else if allowOffline && (errors.Is(busError(err), apierr.ErrOffline) || errors.Is(busError(err), rpc.ErrClosed) || s.machinePhysicallyOffline(ctx, source.MachineID)) {
-		seq, okTail := s.offlineHistoryTailSeq(ctx, source.MachineID, source.SessionID)
-		if !okTail {
-			if err != nil {
-				return 0, err
-			}
-			return 0, logicalRefusal(ctx, "missing_generation")
-		}
-		tailSeq = seq
+	} else if err != nil {
+		return 0, err
 	} else {
-		if err != nil {
-			return 0, err
-		}
 		return 0, logicalRefusal(ctx, "missing_generation")
 	}
 	return tailSeq, nil
 }
 
-func (s *Service) isZeroTurnEmptyTail(ctx context.Context, c *db.LogicalConversation, source logwire.Segment, tail historyPage, err error, allowOfflineSource bool) bool {
+func (s *Service) isZeroTurnEmptyTail(ctx context.Context, c *db.LogicalConversation, source logwire.Segment, tail historyPage, err error) bool {
 	emptyPage := err == nil && (tail.ToSeq == nil || *tail.ToSeq == 0) && len(tail.Items) == 0
 	missingTranscript := err != nil && isMissingTranscriptErr(err)
-	offlineAllowed := allowOfflineSource && err != nil && (errors.Is(busError(err), apierr.ErrOffline) || errors.Is(busError(err), rpc.ErrClosed) || s.machinePhysicallyOffline(ctx, source.MachineID))
-	return (emptyPage || missingTranscript || offlineAllowed) && s.isZeroTurnPreparedSegment(ctx, c, source)
-}
-
-// conversationSwitchConfigDir preserves an explicit per-switch profile. When none is
-// requested, it returns the assistant profile only for the native Claude Code launcher.
-// Runtime/external Claude adapters reject config_dir; sending one there would turn a valid
-// switch into a prepare failure.
-func (s *Service) conversationSwitchConfigDir(ctx context.Context, engine, requested string) (string, error) {
-	if engine != "claude" {
-		return "", nil
-	}
-	if requested != "" {
-		return requested, nil
-	}
-	binding, err := s.models().ResolveModel(ctx, "assistant")
-	if err != nil {
-		return "", err
-	}
-	return binding.ConfigDir, nil
+	return (emptyPage || missingTranscript) && s.isZeroTurnPreparedSegment(ctx, c, source)
 }
 
 func (s *Service) beginZeroTurnRecoverySwitch(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, active logwire.Segment) (*db.LogicalConversation, error) {
@@ -1200,7 +1185,7 @@ func (s *Service) beginZeroTurnRecoverySwitch(ctx context.Context, st logicalCon
 	if role && !target.SupervisionPolicy {
 		return nil, s.supervisionRuntimeRefusal(ctx, active.MachineID)
 	}
-	configDir, err := s.conversationSwitchConfigDir(ctx, target.Engine, "")
+	configDir, err := s.models().SwitchConfigDir(ctx, target.Engine, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1545,7 +1530,7 @@ func renderLogicalHandoff(language string, h mainHandoff, text string) string {
 }
 
 func logicalHandoffExecution(row proto.Session, c *db.LogicalConversation, items []proto.Item) (string, string) {
-	prev := conversationExecutionNow(c.MachineID, row, c)
+	prev := models.ExecutionNow(c.MachineID, row, c)
 	return strings.TrimSpace(prev.Launcher), cmp.Or(strings.TrimSpace(prev.Model), strings.TrimSpace(row.Model), segmentrotate.LastAssistantModel(items))
 }
 
@@ -1631,8 +1616,23 @@ func (h *mainHandoff) setPreviousSession(a logwire.Segment, target string, sourc
 	h.TranscriptPath = source.TranscriptPath
 }
 
-func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, target string) (mainHandoff, error) {
+func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, target string, carry assistantwire.SegmentCarry) (mainHandoff, error) {
 	var h mainHandoff
+	readSource := func(a logwire.Segment, referenceOnly bool) string {
+		var source mainHandoff
+		if err := s.logicalHistory().ReadHandoffSource(ctx, a, target, referenceOnly, &source); err != nil {
+			source = mainHandoff{}
+		}
+		h.setPreviousSession(a, target, source)
+		return source.Summary
+	}
+	if carry == assistantwire.SegmentCarryReference {
+		if a, ok := c.Active(); ok {
+			readSource(a, true)
+		}
+		h.SummarySource = proto.HandoffSummaryNone
+		return h, nil
+	}
 	raw, err := s.logicalHistory().Call(ctx, st, c, DeviceAssistantHandoff, json.RawMessage(`{}`))
 	if err != nil {
 		// When the active source machine is offline and Postgres has no covered page yet,
@@ -1686,25 +1686,10 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 			}
 		}
 
-		// A cached summary needs only the local reference. Otherwise fetch both in the existing live read.
-		local := a.MachineID != "" && a.MachineID == target
-		if h.Summary == "" || local {
-			params := map[string]any{"session_id": a.SessionID}
+		if summary := readSource(a, h.Summary != ""); h.Summary == "" {
+			h.Summary = segmentrotate.SanitizeText(summary)
 			if h.Summary != "" {
-				params["reference_only"] = true
-			} else if local {
-				params["include_reference"] = true
-			}
-			var source mainHandoff
-			if err := s.logicalHistory().PhysicalCall(withLiveHistoryRead(ctx), a.MachineID, DeviceAssistantHandoff, params, &source); err != nil {
-				source = mainHandoff{}
-			}
-			h.setPreviousSession(a, target, source)
-			if h.Summary == "" {
-				if clean := segmentrotate.SanitizeText(source.Summary); clean != "" {
-					h.Summary = clean
-					h.SummarySource = proto.HandoffSummaryRuntime
-				}
+				h.SummarySource = proto.HandoffSummaryRuntime
 			}
 		}
 		if h.Summary != "" {
@@ -1717,7 +1702,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 		h.SummarySource = proto.HandoffSummaryNone
 		return boundLogicalHandoff(h), nil
 	}
-	page, err := s.logicalHistory().Page(ctx, st, c, historyParams{Limit: 500, LazyImages: true})
+	page, err := s.logicalHistory().HandoffPage(ctx, st, c, historyParams{Limit: 500, LazyImages: true})
 	if err != nil {
 		return h, err
 	}
@@ -1820,21 +1805,6 @@ func (s *Service) specSwitchRequest(ctx context.Context, p logicalSwitchRequest)
 	return p, nil
 }
 
-// withSwitchExec puts the turn a switch's target segment runs into params (assistant.segment.prepare / receipt), as
-// withExecTurn does for a send: "exec", and the upstream's model and effort beside the alias.
 func (s *Service) withSwitchExec(ctx context.Context, params map[string]any, p logicalSwitchRequest) {
-	out, ok := s.models().ExecDecl(ctx).ExecTurnOn(proto.ExecutionSpec{Runtime: p.Runtime, Channel: p.Channel, Model: p.Model, Effort: p.Effort}, p.MachineID)
-	if !ok {
-		return
-	}
-	params["exec"] = out.Turn
-	if out.Turn.WireModel != "" {
-		params["model"] = out.Turn.WireModel
-	}
-	switch {
-	case out.Folded:
-		delete(params, "effort")
-	case out.Turn.WireEffort != "":
-		params["effort"] = out.Turn.WireEffort
-	}
+	p.ApplyExecution(s.models().ExecDecl(ctx), params)
 }

@@ -286,19 +286,6 @@ func TestUsageMeterCountsACodexForkOnce(t *testing.T) {
 	}
 }
 
-func TestUsageSession(t *testing.T) {
-	for path, want := range map[string]string{
-		"/h/.claude/projects/-p/0f1e.jsonl":                                                                    "0f1e",
-		"/h/.claude/projects/-p/0f1e/subagents/agent-a1.jsonl":                                                 "0f1e",
-		"/h/.claude/projects/-p/0f1e/subagents/workflows/wf_9c/agent-a2.jsonl":                                 "0f1e",
-		"/h/.codex/sessions/2026/10/29/rollout-2026-10-29T10-00-00-0199a213-81c0-7800-8aa1-bbab2a035a53.jsonl": "0199a213-81c0-7800-8aa1-bbab2a035a53",
-	} {
-		if got := testUsageAdapter(path).Session(path); got != want {
-			t.Errorf("session(%s) = %q, want %q", path, got, want)
-		}
-	}
-}
-
 // A request's later lines that say more (Claude Code up to 2.1.306 wrote the output so far on each content block) add
 // what grew to the request's bucket, not another reply; a copy of the request in another file adds nothing, its later
 // lines included; Claude Code's own error replies count none.

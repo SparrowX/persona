@@ -1165,7 +1165,7 @@ a.path-link { text-decoration-color: transparent; }
    no code shows through it and the bar's tint reads as before. A scroll area with a sticky header of its own sets
    --sticky-top to that header's height, so the head stops under the header instead of going behind it. */
 .prose-j .code-block > [data-code-head] { position: sticky; top: var(--sticky-top, 0px); z-index: 1; background: inherit; }
-/* An exported image cuts a chat into pages with boxes that hide their overflow (views/chat/ExportImage.tsx), each a scroll
+/* An exported image cuts a chat into pages with boxes that hide their overflow (views/shell/chat/ExportImage.tsx), each a scroll
    box: a block running on from the page before would draw its head again over the code at the top of the next page. */
 [data-export-sheet] .prose-j .code-block > [data-code-head] { position: static; }
 /* The hand-written code views that bypass the shared CodeBlock (#25169): the Mermaid source strip, the extension
@@ -1324,18 +1324,6 @@ a.path-link { text-decoration-color: transparent; }
 /* The avatar's circle over the crop: everything outside it dimmed (a spread wider than any box; the box clips it), and
    its edge drawn as wide as a selected card's. */
 @utility crop-ring { border-radius: 9999px; box-shadow: 0 0 0 200vmax var(--crop-scrim), inset 0 0 0 1.5px var(--crop-edge); }
-/* Every exchange remembers the height it was last drawn at (only used while it skips drawing, below): one that starts
-   skipping off screen when a new exchange comes in keeps that height instead of the guess, and nothing on screen moves. */
-section[data-segment] { contain-intrinsic-block-size: auto var(--seg-est, 0px); }
-/* A finished exchange before the last two (SegmentView `offscreen`): off screen the browser skips its layout and paint,
-   and it takes its guessed height (--seg-est) until first drawn, then the drawn one. Not while it holds an open menu's
-   button, a full-screen overlay drawn inside it (a zoomed diagram) or the search hit; the selection, focus and the
-   browser's find keep it drawn by themselves. Its paint is clipped to its box, so the hover bar beside your bubble and
-   focus rings get 32 px around it. */
-.seg-cv:not(:has([aria-haspopup][aria-expanded="true"], [aria-modal="true"], [data-search-hit])) {
-  content-visibility: auto;
-  overflow-clip-margin: 32px;
-}
 /* A tap target of at least 44 × 44 on touch screens without changing how big the control looks: an invisible square
    centred on it (smaller only where the control is already bigger). */
 @utility touch-hit {
@@ -1462,6 +1450,22 @@ select:not([multiple], [size], .appearance-none) {
 .range::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--hover-2) var(--fill, 0%)); }
 .range::-moz-range-track { height: 4px; border-radius: 999px; background: var(--hover-2); }
 .range::-moz-range-progress { height: 4px; border-radius: 999px; background: var(--accent); }
+
+/* ── Overlays under the macOS unified titlebar ──────────────────────────────────────────────────────────────── */
+/* Electron decides drag regions without z-index, so a menu, popover or dialog stacked over the titlebar's drag strip
+   would take clicks as window drags; the traffic lights also draw over it. Overlays keep their top edge below
+   --mac-titlebar-inset (lib/mac-chrome.ts MAC_TITLEBAR_PX, the placement code reads the same value) and are no-drag
+   wherever they end up. */
+:root {
+  --mac-titlebar-inset: 0px;
+}
+:root:has(:is([data-app-shell], [data-admin-shell])[data-mac-chrome="windowed"]) {
+  --mac-titlebar-inset: 44px;
+}
+:root:has(:is([data-app-shell], [data-admin-shell])[data-mac-chrome="windowed"]) :is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], [aria-modal="true"], [data-menu], [data-usage-popover]) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
 
 /* ── macOS unified titlebar + 44 px co-linear Apple G2 control bay (#16607) ────────────────────────────────── */
 /* Hub Admin's sidebar under the same titlebar takes the expanded sidebar's inset and drag strip (#16992). */
@@ -1744,7 +1748,7 @@ select:not([multiple], [size], .appearance-none) {
 .range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--accent), var(--shadow-btn); }
 .range:disabled { opacity: 0.5; cursor: default; }
 
-/* The phone's tab bar (views/PhoneTabBar.tsx) gives its room to the composer while the keyboard is up (lib/viewport.ts). */
+/* The phone's tab bar (views/shell/navigation/PhoneTabBar.tsx) gives its room to the composer while the keyboard is up (lib/viewport.ts). */
 :root[data-kb] [data-phone-tabs] { display: none; }
 /* The Terminal page's bar on a touch screen (views/terminal/ShellPage.tsx: computer, tabs, "+") does the same. On a
    phone on its side (lib/viewport.ts SHORT) the page draws no bar: the three are in its header. */

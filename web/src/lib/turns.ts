@@ -15,6 +15,7 @@ import { markModelChanges, markReplyModels, type ModelChange, type ReplyModel } 
 import { backgroundFoldCategory, backgroundNewsNotice, foldsLeaderChatBackground, foldsMainChatBackground, ownerVisibleBackgroundRound, receiptOf, type BackgroundFoldCategory, type LeaderTimelineMode } from "./main-chat-fold";
 import { sourceKey, sourceOf, userSourceSentinel } from "./message-source";
 import { canonicalMcpToolName, isPersonaMcpServer, readPersonaToolCall } from "./persona-tool-call";
+import { isNoopReviewReceipt, parseInternalCardReview, REVIEW_CLOSURE_TOOL_BARE_NAMES } from "./internal-card-review";
 import { attachedAgentNotices, taskCalls } from "./task-association";
 import { addUsage, countUsage, itemUsage, markFirstUsage, type TurnUsage } from "./turn-usage";
 import type { Botmux, Injected, Item, MessageSource, ModelRefusal, Session, TokenUsage } from "./types";
@@ -256,9 +257,9 @@ function foldMayHideReply(f: Item, hasOrphanResultAfter = false): boolean {
   const fo = f.fold;
   if (!fo || typeof fo.items !== "number") return false;
   const tools = fo.tools ?? 0;
-  const thoughts = fo.thoughts ?? 0;
-  if (fo.items > tools * 2 + thoughts) return true;
-  return hasOrphanResultAfter && fo.items > tools + thoughts;
+  const extra = (fo.thoughts ?? 0) + (fo.images?.filter((img) => img.item_id).length ?? 0);
+  if (fo.items > tools * 2 + extra) return true;
+  return hasOrphanResultAfter && fo.items > tools + extra;
 }
 
 /** Folds that either span across a real user follow-up boundary or sit right before one with no newer visible reply
@@ -1361,11 +1362,19 @@ function turnLines(t: Turn, live: boolean, results?: ReadonlyMap<string, Item>, 
   if (end && user && !live && !waiting && !stale && !end.answer && !t.trailing.length && isOwnMessage(user) && !user.queued && !isLoopTick(user) &&
       !isLocalCommandTurn(user, end.steps) &&
       !end.steps.some((step) => {
-        if (step.kind === "tool" && !step.result) {
-          const { bareName, input } = readPersonaToolCall(step.use);
-          return bareName === "supervision_finish" && input?.visibility === "silent";
+        if (step.kind !== "tool") {
+          return step.kind === "visualization" || step.kind === "image" && step.item.role === "assistant";
         }
-        return step.kind === "visualization" || step.kind === "image" && step.item.role === "assistant";
+        const { bareName, input } = readPersonaToolCall(step.use);
+        // An in-flight silent supervision finish still owns the turn (no empty-response fallback yet). This is the
+        // origin/main behavior for every turn.
+        if (!step.result) return bareName === "supervision_finish" && input?.visibility === "silent";
+        // The successful silent review-tool completion exemption is limited to routed internal card-review turns so a
+        // normal user question that only calls a review tool keeps its original No-response/Retry outcome. An explicit
+        // no-op supervision_finish receipt records no disposition, so it must not take the exemption either.
+        if (step.result.is_error === true) return false;
+        if (isNoopReviewReceipt(step.result)) return false;
+        return Boolean(bareName && REVIEW_CLOSURE_TOOL_BARE_NAMES.has(bareName) && parseInternalCardReview(user));
       }) &&
       !(supervisionDisposition(ordered, results, false) === "silent" && !hasBackgroundReply(ordered, true))) {
     end.emptyResponse = true;
@@ -1388,20 +1397,42 @@ function turnLines(t: Turn, live: boolean, results?: ReadonlyMap<string, Item>, 
   return out;
 }
 
-/** The chat as lines (iOS ChatLines.lines): exchanges, the notices that opened or closed them, recaps, API errors as cards. */
-export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[] {
-  const attached = attachedAgentNotices(items);
-  const feed = withoutReplayedInputs(items).filter((i) => !attached.has(i.id));
+/** The unanswered owner segment a queued supervision/background round continues, walking back past notices, recaps,
+ *  folded supervision rounds and other queued segments absorbed into the same run. */
+function absorbedOwnerSegment(out: ChatLine[]): Segment | undefined {
+  for (let i = out.length - 1; i >= 0; i--) {
+    const line = out[i];
+    if (line.kind === "notice" || line.kind === "recaps" || line.kind === "compact" || line.kind === "supervision") continue;
+    if (line.kind === "apiError") return undefined;
+    const seg = line.seg;
+    if (seg.user?.queued) continue;
+    if (seg.user && isOwnMessage(seg.user) && !seg.answer && !seg.cut) return seg;
+    return undefined;
+  }
+  return undefined;
+}
+
+function projectTurnDisplay(opts: ChatLinesOptions) {
   const background = opts.background === true;
-  const leaderMode: LeaderTimelineMode = !opts.main && (opts.leaderTimelineMode === "focused" || opts.leaderTimelineMode === "full")
-    ? opts.leaderTimelineMode
-    : "legacy";
-  const leaderFullLog = leaderMode === "full";
+  const leaderMode = opts.main ? "legacy" : opts.leaderTimelineMode ?? "legacy";
   // Full-caliber background folding (lib/main-chat-fold.ts, #7711): the main chat with both switches on, or a
   // direction leader conversation in Focused view, folds every category that module names.
   const mainFullFold = foldsMainChatBackground({ isMain: opts.main, foldBackground: background, pushGrading: opts.pushGrading });
   const leaderFold = foldsLeaderChatBackground({ mode: leaderMode, foldBackground: background });
-  const fullFold = mainFullFold || leaderFold;
+  return { background, leaderMode, leaderFold, fullFold: mainFullFold || leaderFold };
+}
+
+/** The chat as lines (iOS ChatLines.lines): exchanges, the notices that opened or closed them, recaps, API errors as cards. */
+export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[] {
+  return projectChatLines(items, opts).lines;
+}
+
+// Inline groups and the rounds they contain must use the same folding decision.
+export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
+  const attached = attachedAgentNotices(items);
+  const feed = withoutReplayedInputs(items).filter((i) => !attached.has(i.id));
+  const { background, leaderMode, leaderFold, fullFold } = projectTurnDisplay(opts);
+  const leaderFullLog = leaderMode === "full";
   const blocks = buildBlocks(foldCompactions(feed), background, fullFold || leaderFullLog);
   const source = feed.at(-1);
   // The latest reply the session needs attended (a failed turn, a blocked session): never folded away by either path.
@@ -1476,17 +1507,15 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
   for (const b of blocks) {
     if (b.kind === "turn" && b.turn.users.length) {
       flush(b.turn.users[0]?.ts);
-      const supervision = !leaderFullLog && b.turn.users.some(isSupervisionInput);
-      const source = !leaderFullLog && !supervision && background
-        ? (fullFold ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
+      const supervision = b.turn.users.some(isSupervisionInput);
+      const source = !supervision && background
+        ? (fullFold || leaderFullLog ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
         : undefined;
-      if (supervision || source) {
-        // Taken in mid-turn right after the owner's unanswered message: that exchange went on in this round, so it is
-        // not the turn's end and never "No response returned" (a queued message of the owner's is treated the same).
-        const prev = out.at(-1);
-        const owner = b.turn.users[0].queued && prev?.kind === "segment" && prev.seg.user && isOwnMessage(prev.seg.user) &&
-          !prev.seg.answer && !prev.seg.cut ? prev.seg : undefined;
-        if (owner) delete owner.emptyResponse;
+      // Taken in mid-turn after the owner's unanswered message: that exchange went on in this round, so it is
+      // not the turn's end and never "No response returned" (a queued message of the owner's is treated the same).
+      const owner = b.turn.users[0].queued && (supervision || source) ? absorbedOwnerSegment(out) : undefined;
+      if (owner) delete owner.emptyResponse;
+      if (!leaderFullLog && (supervision || source)) {
         const ownerVisible = ownerVisibleBackgroundRound({ items: b.turn.users, source });
         round = { lines: [], ordered: [], live: false, source, absorbed: !!owner, ownerVisible };
       }
@@ -1525,7 +1554,7 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
       ? continueSourceLabel(line.seg, previous)
       : undefined;
   }
-  return lines;
+  return { lines, inlineBackgroundFold: fullFold };
 }
 
 const KINDS = ["in", "out", "cache_read", "cache_write", "cache_write_1h"] as const;
@@ -1653,7 +1682,7 @@ export function withSessionTurnError(
 ): ChatLine[] {
   if (!lines.length || !session) return lines;
   const raw = session.turn_error?.trim();
-  if (!raw || session.turn_error_kind === "stopped") return lines;
+  if (!raw || session.turn_error_kind === "stopped" || session.turn_error_kind === "user_stopped") return lines;
   const last = lines[lines.length - 1];
   if (last.kind === "apiError" || (last.kind === "notice" && isInterruptNotice(last.item))) return lines;
   const kind = session.turn_error_kind;
@@ -1674,8 +1703,11 @@ export function withSessionTurnError(
   const ts = session.state_since ?? session.updated_at;
   const item: Item = { id, seq, role: "assistant", kind: "text", text: raw, is_error: true, ...(ts ? { ts } : {}) };
   const errLine: ChatLine = { kind: "apiError", id, item, info: { ...parsed, reason, transient }, count: 1 };
+  // Only the trailing segment that actually carried `emptyResponse` is the failed/unanswered turn: preserve a durable
+  // `cut` marker while clearing it so aggregation never counts it as clean. A normal completed answer followed by a
+  // `no_output` session error must NOT gain `cut` (the adjacent synthetic apiError already blocks review aggregation).
   const head = last.kind === "segment" && last.seg.emptyResponse
-    ? [...lines.slice(0, -1), { ...last, seg: { ...last.seg, emptyResponse: undefined } }]
+    ? [...lines.slice(0, -1), { ...last, seg: { ...last.seg, emptyResponse: undefined, cut: true } }]
     : lines;
   return [...head, errLine];
 }

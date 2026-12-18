@@ -20,17 +20,17 @@ import (
 
 // admissionLines are the resolved lines of one setting that do not depend on a name.
 type admissionLines struct {
-	gate, load, direction  CardSide
-	swap                   CardSide
-	memory, working        CardSide
-	hubMemory, hubWorking  CardSide
-	freeDisk               CardSide
-	runtimeBusyWait        CardSide
-	machines               map[string]assistantwire.MachineAdmission
-	byDirection, byProject map[string]int
-	groups                 map[string]models.LauncherGroup // by trimmed name
-	hubMachine             string
-	lang                   i18n.Lang
+	gate, load, direction          CardSide
+	swap                           CardSide
+	memory, sessionMemory, working CardSide
+	hubMemory, hubWorking          CardSide
+	freeDisk                       CardSide
+	runtimeBusyWait                CardSide
+	machines                       map[string]assistantwire.MachineAdmission
+	byDirection, byProject         map[string]int
+	groups                         map[string]models.LauncherGroup // by trimmed name
+	hubMachine                     string
+	lang                           i18n.Lang
 }
 
 func resolveAdmissionLines(l i18n.Lang, cfg assistantwire.AdmissionSettings, hubMachine string) admissionLines {
@@ -39,12 +39,19 @@ func resolveAdmissionLines(l i18n.Lang, cfg assistantwire.AdmissionSettings, hub
 	if DefaultDirectionCap > 0 {
 		directionDefault = builtIn(strconv.Itoa(DefaultDirectionCap))
 	}
+	sessionMemoryDefault := i18n.T(l, "assistant-settings_tool.admission_session_memory_default", i18n.Args{
+		"light":    HumanBytes(SessionMemoryLightBytes),
+		"standard": HumanBytes(SessionMemoryStandardBytes),
+		"heavy":    HumanBytes(SessionMemoryHeavyBytes),
+	})
 	v := admissionLines{
-		gate:        builtIn(i18n.T(l, "assistant-settings_tool.on")),
-		load:        CardLoadSide(cfg.LoadPerCore, builtIn(CardLoadText(DefaultLoadPerCore))),
-		swap:        CardSwapSide(cfg.MaxSwapPercent, builtIn(CardSwapText(DefaultMaxSwapPercent))),
-		direction:   CardCountSide(cfg.DirectionCap, directionDefault),
-		memory:      CardBytesSide(cfg.MinMemoryBytes, CardBuiltInBytes(l, DefaultMinMemoryBytes)),
+		gate:      builtIn(i18n.T(l, "assistant-settings_tool.on")),
+		load:      CardLoadSide(cfg.LoadPerCore, builtIn(CardLoadText(DefaultLoadPerCore))),
+		swap:      CardSwapSide(cfg.MaxSwapPercent, builtIn(CardSwapText(DefaultMaxSwapPercent))),
+		direction: CardCountSide(cfg.DirectionCap, directionDefault),
+		memory:    CardBytesSide(cfg.MinMemoryBytes, CardBuiltInBytes(l, DefaultMinMemoryBytes)),
+		sessionMemory: sessionMemorySide(l, cfg.SessionMemoryBytes, CardBuiltIn(l,
+			sessionMemoryDefault)),
 		working:     CardCountSide(cfg.MaxClaudeProcs, builtIn(strconv.Itoa(DefaultMaxClaudeProcs))),
 		hubMemory:   CardBytesSide(cfg.HubMinMemoryBytes, CardBuiltInBytes(l, DefaultHubMinMemoryBytes)),
 		hubWorking:  CardCountSide(cfg.HubMaxClaudeProcs, builtIn(strconv.Itoa(DefaultHubMaxClaudeProcs))),
@@ -81,6 +88,23 @@ func (v admissionLines) machine(id string) (memory, working, load, swap CardSide
 	return CardBytesSide(over.MinMemoryBytes, memoryFrom), CardCountSide(over.MaxClaudeProcs, workingFrom),
 		CardLoadSide(over.LoadPerCore, v.load.AsGeneral(v.lang)),
 		CardSwapSide(over.MaxSwapPercent, v.swap.AsGeneral(v.lang))
+}
+
+// sessionMemorySide keeps the stored byte count and adds the heavy-work floor to a lower explicit override.
+func sessionMemorySide(l i18n.Lang, override *int64, fallback CardSide) CardSide {
+	side := CardBytesSide(override, fallback)
+	if override != nil && *override > 0 && *override < SessionMemoryHeavyBytes {
+		side.value = i18n.T(l, "assistant-settings_tool.admission_session_memory_heavy_floor", i18n.Args{
+			"value": side.value,
+			"floor": HumanBytes(SessionMemoryHeavyBytes),
+		})
+	}
+	return side
+}
+
+// machineSessionMemory shows the computer's own session estimate, the global value it inherits, or the workload defaults.
+func (v admissionLines) machineSessionMemory(id string) CardSide {
+	return sessionMemorySide(v.lang, v.machines[id].SessionMemoryBytes, v.sessionMemory.AsGeneral(v.lang))
 }
 
 // machineDisk is one computer's free-disk line: its own (including an explicit 0 opt-out), or the line for every computer.
@@ -184,6 +208,7 @@ func NamedChangeCard(l i18n.Lang, before, after assistantwire.AdmissionSettings,
 	line(i18n.T(l, "assistant-settings_tool.admission_load"), was.load, now.load)
 	line(i18n.T(l, "assistant-settings_tool.admission_swap"), was.swap, now.swap)
 	line(i18n.T(l, "assistant-settings_tool.admission_memory"), was.memory, now.memory)
+	line(i18n.T(l, "assistant-settings_tool.admission_session_memory"), was.sessionMemory, now.sessionMemory)
 	line(i18n.T(l, "assistant-settings_tool.admission_working"), was.working, now.working)
 	line(i18n.T(l, "assistant-settings_tool.admission_hub_memory"), was.hubMemory, now.hubMemory)
 	line(i18n.T(l, "assistant-settings_tool.admission_hub_working"), was.hubWorking, now.hubWorking)
@@ -194,6 +219,8 @@ func NamedChangeCard(l i18n.Lang, before, after assistantwire.AdmissionSettings,
 		nowMemory, nowWorking, nowLoad, nowSwap := now.machine(id)
 		machine := i18n.Args{"machine": CardName(label(computers, id))}
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_memory", machine), wasMemory, nowMemory)
+		line(i18n.T(l, "assistant-settings_tool.admission_machine_session_memory", machine),
+			was.machineSessionMemory(id), now.machineSessionMemory(id))
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_working", machine), wasWorking, nowWorking)
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_load", machine), wasLoad, nowLoad)
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_swap", machine), wasSwap, nowSwap)

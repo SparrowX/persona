@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,6 +145,23 @@ func TestLocalUsageClaudeProfileOrder(t *testing.T) {
 	for i, r := range records {
 		if r.Output != int64(i+1) || r.Key != records[0].Key {
 			t.Fatalf("copy %d out of order: %+v", i, r)
+		}
+	}
+}
+
+func TestUsageSession(t *testing.T) {
+	for path, want := range map[string]string{
+		"/h/.claude/projects/-p/0f1e.jsonl":                                                                    "0f1e",
+		"/h/.claude/projects/-p/0f1e/subagents/agent-a1.jsonl":                                                 "0f1e",
+		"/h/.claude/projects/-p/0f1e/subagents/workflows/wf_9c/agent-a2.jsonl":                                 "0f1e",
+		"/h/.codex/sessions/2026/10/29/rollout-2026-10-29T10-00-00-0199a213-81c0-7800-8aa1-bbab2a035a53.jsonl": "0199a213-81c0-7800-8aa1-bbab2a035a53",
+	} {
+		got := local.Claude{}.Session(path)
+		if strings.HasPrefix(filepath.Base(path), "rollout-") {
+			got = local.Codex{}.Session(path)
+		}
+		if got != want {
+			t.Errorf("session(%s) = %q, want %q", path, got, want)
 		}
 	}
 }

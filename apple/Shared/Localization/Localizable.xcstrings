@@ -45150,6 +45150,28 @@
         }
       }
     },
+    "Choose another destination or try again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose another destination or try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "引き継ぎ先を選び直すか、もう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新选择交接目标，或重试。"
+          }
+        }
+      }
+    },
     "Clear [Web Publishing]": {
       "extractionState": "manual",
       "localizations": {
@@ -45765,6 +45787,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "会话布局"
+          }
+        }
+      }
+    },
+    "Could not open the screen connection.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open the screen connection."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画面への接続を開始できませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法建立屏幕连接。"
           }
         }
       }
@@ -109095,6 +109140,75 @@
         }
       }
     },
+    "Hold to Transcribe Input Box": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold to Transcribe Input Box"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "入力欄の長押しで音声入力"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按住输入框听写"
+          }
+        }
+      }
+    },
+    "Hold to transcribe": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold to transcribe"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可按住 转文字"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "長押しで文字起こし"
+          }
+        }
+      }
+    },
+    "Hold unfocused input box to dictate; release to add to your draft, or slide left to cancel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold unfocused input box to dictate; release to add to your draft, or slide left to cancel"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未フォーカス時に入力欄のどこでも長押しして音声入力できます。指を離すと下書きに入り、左にスライドするとキャンセルします"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未聚焦时按住输入框任意位置即可听写；松手填入草稿，左滑取消"
+          }
+        }
+      }
+    },
     "Holds an agent's stop once to ask what's done, merged, deployed and missing": {
       "extractionState": "manual",
       "localizations": {
@@ -110474,6 +110588,28 @@
         }
       },
       "extractionState": "manual"
+    },
+    "I understand and want to switch background processing models too. [Switch All]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I understand and want to switch background processing models too."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容を理解したうえで、バックグラウンド処理モデルも切り替えます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我已了解，并同意同时切换后台处理模型。"
+          }
+        }
+      }
     },
     "I understand the HTTP transport risk and want to create or update this link. [Agent Sharing]": {
       "extractionState": "manual",
@@ -138349,6 +138485,28 @@
         }
       }
     },
+    "Some messages may be missing from search.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some messages may be missing from search."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一部のメッセージが検索結果に表示されない場合があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分历史消息可能未出现在搜索结果中。"
+          }
+        }
+      }
+    },
     "Something Else [Task Blockers]": {
       "extractionState": "manual",
       "localizations": {
@@ -138843,6 +139001,29 @@
         }
       }
     },
+    "The screen connection was refused (409). Check that Persona and the hub are up to date.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The screen connection was refused (409). Check that Persona and the hub are up to date."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画面への接続が拒否されました（409）。Persona とサーバーが最新か確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "屏幕连接被拒绝（409）。请检查 Persona App 和服务器是否已更新。"
+          }
+        }
+      }
+    },
     "These start once this task is done. [Task Blockers]": {
       "extractionState": "manual",
       "localizations": {
@@ -139205,6 +139386,28 @@
         }
       }
     },
+    "Unavailable [Settings Preview]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unavailable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用不可"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不可用"
+          }
+        }
+      }
+    },
     "Unsigned": {
       "localizations": {
         "en": {
@@ -139223,6 +139426,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "未签名"
+          }
+        }
+      }
+    },
+    "Update the Persona server to mix directions into Pinned and Recent chats. Until then, directions stay in their own section and this badge is unavailable. [Direction Badge Settings]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Persona server to mix directions into Pinned and Recent chats. Until then, directions stay in their own section and this badge is unavailable."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ピン留めや最近のチャットに方向をまとめて表示するには、Personaサーバーを更新してください。それまでは方向が専用セクションに表示されるため、このバッジは利用できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新 Persona 服务器后，方向可与置顶和最近对话混排；在此之前方向会保留在独立分组中，此标识暂不可用。"
           }
         }
       }
@@ -139534,6 +139759,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "等前置事项完成"
+          }
+        }
+      }
+    },
+    "Weekend Trip [Direction Badge Preview]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weekend Trip"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "週末の旅行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "周末出行"
           }
         }
       }
@@ -199324,6 +199571,28 @@
         }
       }
     },
+    "Resume this Claude session directly in Persona.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume this Claude session directly in Persona."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Claude セッションを Persona で直接再開します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接在 Persona 中继续此 Claude 会话。"
+          }
+        }
+      }
+    },
     "Resumed": {
       "extractionState": "manual",
       "localizations": {
@@ -231761,6 +232030,28 @@
       },
       "extractionState": "manual"
     },
+    "Take over this Claude session?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Take over this Claude session?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Claude セッションを引き継ぎますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接管此 Claude 会话？"
+          }
+        }
+      }
+    },
     "Take over this Codex session?": {
       "extractionState": "manual",
       "localizations": {
@@ -250253,6 +250544,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "本月"
+          }
+        }
+      }
+    },
+    "This older version cannot keep background processing models unchanged. Applying will switch them too. [Switch All]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This older version cannot keep background processing models unchanged. Applying will switch them too."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この旧バージョンではバックグラウンド処理モデルを維持できません。適用すると、これらのモデルも切り替わります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此旧版无法保持后台处理模型不变。应用后也会切换这些模型。"
           }
         }
       }
@@ -299207,19 +299520,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "appearance display color theme style text size layout dark light glow return enter keyboard send sidebar task tree icons navigation expand tasks agents"
+            "value": "appearance display color theme style text size layout dark light glow return enter keyboard send sidebar task tree icons navigation expand tasks agents hold dictate transcribe voice input mic"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "外观 显示 颜色 主题 风格 字号 布局 深色 浅色 发光 回车 键盘 发送 侧栏 展开 对话 任务 Agent 图标 导航"
+            "value": "外观 显示 颜色 主题 风格 字号 布局 深色 浅色 发光 回车 键盘 发送 侧栏 展开 对话 任务 Agent 图标 导航 按住 听写 语音 转文字 输入框 麦克风"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "外観 表示 色 テーマ スタイル 文字サイズ レイアウト ダーク ライト Return キーボード 送信 サイドバー タスク エージェント 展開 アイコン ナビゲーション"
+            "value": "外観 表示 色 テーマ スタイル 文字サイズ レイアウト ダーク ライト Return キーボード 送信 サイドバー タスク エージェント 展開 アイコン ナビゲーション 長押し 音声入力 文字起こし 入力欄 マイク"
           }
         }
       }
@@ -323953,6 +324266,28 @@
         }
       }
     },
+    "Also switch background processing models [Switch All]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Also switch background processing models"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンド処理モデルも切り替える"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时切换后台处理模型"
+          }
+        }
+      }
+    },
     "Also switch the active profile's Agent presets [Switch All]": {
       "localizations": {
         "en": {
@@ -324081,6 +324416,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用"
+          }
+        }
+      }
+    },
+    "Background processing kept unchanged (%lld) [Switch All]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background processing kept unchanged (%lld)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンド処理を既定で維持（%lld）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认保留后台处理（%lld）"
           }
         }
       }
@@ -324415,6 +324772,28 @@
         }
       }
     },
+    "Kept by default [Switch All]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept by default"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "既定で維持"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认保留"
+          }
+        }
+      }
+    },
     "limited [Switch All]": {
       "localizations": {
         "en": {
@@ -324719,6 +325098,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "默认关闭。撤销不会把对话改回原来的模型。"
+          }
+        }
+      }
+    },
+    "Off by default: background processing calls run frequently, and switching them to a sign-in subscription launcher can trigger rate limits or risk controls. [Switch All]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default: background processing calls run frequently, and switching them to a sign-in subscription launcher can trigger rate limits or risk controls."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "既定ではオフです。バックグラウンド処理は呼び出し頻度が高く、ログイン式のサブスクリプションランチャーへ切り替えるとレート制限やリスク制御にかかりやすいためです。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认不切换：后台处理调用频率高，切到登录式订阅启动器容易触发风控或限流。"
           }
         }
       }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
@@ -16,12 +15,15 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/hometerm"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
+	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/phonetools"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
+	"github.com/nwverse/persona/server/internal/assistant/toolscope"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
 	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -29,6 +31,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/meetings"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolfold"
@@ -81,7 +84,7 @@ func (s *Service) capabilityCatalog(ctx context.Context) tooltelemetry.Catalog {
 	space := exttools.FilterMainSpace(slices.Clone(tools), s.ext, "space")
 	visibility, _ := s.toolVisibilityPolicies(ctx)
 	return tooltelemetry.NewCatalog(tools, space, visibility, s.ToolFoldingOn(ctx), s.loadAllTools(ctx), s.ToolFoldingSensitiveMode(ctx), agents, assistantOnly).
-		WithSOTASurface(s.fleet.telemetry, s.sotaToolSurfaceOn(ctx), s.settings(ctx).Main, s.toolLanguage(ctx), s.mcpChanges.MatchesRevision)
+		WithSOTASurface(s.fleet.telemetry, s.sotaToolSurfaceOn(ctx), s.settings(ctx).Main, s.toolLanguage(ctx), s.mcpChanges.MatchesRevision).WithBudgets(s.settings(ctx).ToolBudgets)
 }
 
 // phoneToolTries is how many times a tool list asks the hub for the phone's tools, phoneToolRetry apart, before it takes the ones the hub last listed (#6422); tests shorten the wait.
@@ -90,61 +93,23 @@ var (
 	phoneToolRetry = 500 * time.Millisecond
 )
 
-// keptPhoneTools is the phone's tools as the hub last listed them (ok: it has answered since the manager started).
-type keptPhoneTools struct {
-	mu    sync.Mutex
-	tools []proto.Tool
-	ok    bool
-}
-
-func (k *keptPhoneTools) recognizes(name string) bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return slices.ContainsFunc(k.tools, func(tool proto.Tool) bool { return tool.Name == name })
-}
-
-// phoneTools are the phone's tools for a tool list, as the hub lists them now. Tool refresh is driven by task links,
-// not phone connectivity, and older MCP clients list only once. A list made while the hub can't answer (restarting,
-// its link coming back) must not leave the model thinking the phone has no tools (#6422):
-// the hub is asked again briefly, then the list it last gave is used. A call is still the phone's to refuse (a source
-// turned off since). Only a manager the hub never answered lists none, as before.
 func (s *Service) phoneTools(ctx context.Context) []proto.Tool {
-	var err error
-	for try := 1; ; try++ {
-		var phone struct {
-			Tools []proto.Tool `json:"tools"`
-		}
-		if err = s.appCall(ctx, assistantwire.AppPhone, assistantwire.PhoneTools, map[string]any{}, &phone); err == nil {
-			tools := augmentPhoneNotifyTools(phone.Tools)
-			k := &s.phoneKept
-			k.mu.Lock()
-			k.tools, k.ok = slices.Clone(tools), true
-			k.mu.Unlock()
-			return tools
-		}
-		if try >= phoneToolTries || ctx.Err() != nil {
-			break
-		}
-		t := time.NewTimer(phoneToolRetry)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-		case <-t.C:
-		}
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	k := &s.phoneKept
-	k.mu.Lock()
-	tools, ok := slices.Clone(k.tools), k.ok
-	k.mu.Unlock()
-	if !ok {
-		s.logf("mcp tools: the phone's: %v; none listed yet, so none", err)
-		return nil
-	}
-	s.logf("mcp tools: the phone's: %v; the %d the hub last listed", err, len(tools))
-	return tools
+	return s.phoneKept.List(ctx, phoneToolTries, phoneToolRetry, func(ctx context.Context, out any) error {
+		return s.appCall(ctx, assistantwire.AppPhone, assistantwire.PhoneTools, map[string]any{}, out)
+	}, augmentPhoneNotifyTools, s.logf)
+}
+
+func readAccess(s *Service) toolscope.Access {
+	return toolscope.New(s.ext, s.custodyStore(), s.sessionMCPToolsChecked, func(ctx context.Context, machine, session, source string) bool {
+		space := s.agentCallerSpace(ctx, machine, session)
+		policy := s.trackPolicy(ctx, space)
+		_, guest, err := s.guestOf(ctx, machine, session)
+		return err == nil && !guest && toolscope.InSpace(source, space, policy.HideFromExtensions, policy.DenyMainRead)
+	}, func(ctx context.Context, machine, session, id string) bool {
+		task, ok := s.taskOf(ctx, machine, session)
+		policy := s.todoPolicy(ctx, task)
+		return ok && task.ID == id && !policy.DenyMainRead && !policy.HideFromExtensions
+	})
 }
 
 // sessionMCPTools are machine's conversation session's tools: a guest conversation's only its own (guest.go; the
@@ -154,11 +119,10 @@ func (s *Service) phoneTools(ctx context.Context) []proto.Tool {
 // know, is the whole list.
 func (s *Service) sessionMCPTools(ctx context.Context, machine, session string, assistant, guestHint bool) []proto.Tool {
 	tools, err := s.sessionMCPToolsChecked(ctx, machine, session, assistant, guestHint)
-	if err != nil {
+	if err != nil { // only a page-routine identity failure comes with tools: the ones not depending on it (guardTools)
 		s.logf("mcp tools: %v", err)
-		return []proto.Tool{}
 	}
-	return tools
+	return append([]proto.Tool{}, tools...)
 }
 
 func (s *Service) ownerConversationTools(ctx context.Context, machine, session string) []proto.Tool {
@@ -254,6 +218,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 		}
 		tools := s.mcpTools(ctx, assistant)
 		if !assistant {
+			tools = readAccess(s).Append(ctx, s.canonical(machine), session, tools)
 			if s.waitUntilAvailable(ctx, machine, session) {
 				tools = append(tools, toolsNamed([]string{assistantwire.WaitUntilTool})...)
 			}
@@ -270,6 +235,9 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 				return nil, err
 			}
 			tools = append(tools, replies...)
+			if ctx.Value(asideCallerKey{}) == nil && larkxComponent(s).HasFullSession(ctx, session) {
+				tools = append(tools, larkxdm.Tools()...)
+			}
 			tools = append(tools, s.healthTools(ctx, machine, session)...)
 			tools = append(tools, s.externalSources().SourceTools(ctx, machine, session)...)
 			tools = append(tools, s.externalSources().WatchTools(ctx, machine, session)...)
@@ -278,7 +246,11 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			}
 			tools = append(tools, s.ownerConversationTools(ctx, machine, session)...)
 			tools = append(tools, s.inboxReconcileTools(ctx, machine, session)...)
-			tools = exttools.FilterMainSpace(s.guardTools(ctx, machine, session, tools), s.ext, s.agentCallerSpace(ctx, machine, session))
+			tools, resultErr = s.guardTools(ctx, machine, session, tools) // a page-routine identity failure keeps the rest
+			if tools == nil && resultErr != nil {
+				return nil, resultErr
+			}
+			tools = exttools.FilterMainSpace(tools, s.ext, s.agentCallerSpace(ctx, machine, session))
 			if tool, ok := s.sessionReviews.scoped.AssistantTool(ctx); ok && s.agentCallerSpace(ctx, machine, session) == "" {
 				tools = append(tools, tool)
 			}
@@ -310,7 +282,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			tools = roundTools(tools)
 		}
 		tools = foldadapt.FilterBaselineIfFolding(s.ToolFoldingOn(ctx), tools, s.toolFoldingScene(ctx, machine, session, assistant, false, tools), s.ToolFoldingSensitiveMode(ctx), s.ext, visibility.Allowlist)
-		return s.origins.publishing.WithNative(ctx, tools, visibility), nil
+		return s.origins.publishing.WithNative(ctx, tools, visibility), resultErr
 	}
 	// A plain guest's persisted allowlist names connector tools as they were when the guest was created. Intersect
 	// the listed tools with the connectors that currently offer each name, so a connector removed or a name rebound
@@ -387,6 +359,14 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if res, refused := s.inboxModelRefusal(ctx, machine, session, origin, name); refused {
 		return res
 	}
+	if meetings.OwnerOnly(name) && (origin != "" && origin != OriginUser || s.isBackgroundSession(ctx, session) || !s.ownerTurnCaller(ctx, machine, session) ||
+		(shareTurnHost{s}).Unattended(ctx, machine, session) || !s.verifiedOwnerRequestTurn(ctx, machine, session)) {
+		return proto.TextResult(string(meetings.OwnerOnlyRefusal(s.lang(ctx))), true) // it acts for the owner, unconfirmed: on their own turn only
+	}
+	ctx, delegated := readAccess(s).ForCall(ctx, s.canonical(machine), session, name, assistant)
+	if delegated {
+		mcpdedup.PrivateReceipt(ctx)
+	}
 	if res, refused := s.inboxVisibility().ToolRefusal(ctx, machine, session, origin, name, args); refused {
 		return res
 	}
@@ -419,7 +399,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return s.toolSecretStoreFor(ctx, machine, session, args, assistant)
 	}
 	if assistantwire.IsA2ATool(name) {
-		return s.a2aTool(ctx, a2aRef{s.canonical(machine), session}, name, args)
+		return s.a2aTool(toolscope.Caller(ctx, assistant), a2aRef{s.canonical(machine), session}, name, args)
 	}
 	if name == fileTransferTool { // Agents' and assistant conversations' alike (file_transfer.go)
 		return s.fileTransferToolCall(ctx, machine, session, args, assistant)
@@ -472,7 +452,9 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 			return s.sessionReviews.scoped.Call(ctx, machine, session, args, assistant)
 		}
 		callerMachine := machine
-		if name == "browser_fetch_download" {
+		if delegated {
+			callerMachine = s.canonical(machine)
+		} else if name == "browser_fetch_download" {
 			// The file belongs on the machine running this turn. Approval still belongs to the logical conversation.
 			if caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated); ok &&
 				caller.Machine == machine && caller.Session == session && caller.current() {
@@ -521,6 +503,9 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return s.dispatchTool(ctx, machine, session, name, args)
 	}
 	// Per-conversation tools (not in Tools; handlers enforce eligibility) and the assistant's own tools.
+	if assistant && name == larkxdm.ReplyTool && ctx.Value(asideCallerKey{}) == nil {
+		return larkxComponent(s).ReplyCallBySession(ctx, session, name, args)
+	}
 	if assistant && (name == channelroute.ReplyTool || name == spaceStateTool || name == spacereview.ToolName || name == inboxreconcile.ToolName || name == hometerm.ToolName || slices.Contains(healthToolNames, name) || s.isOwnTool(ctx, toolfold.SOTAAuthority(name))) {
 		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
@@ -528,7 +513,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	case name == runtimeCLITool:
 		return proto.TextResult("unknown tool "+name, true)
 	case strings.HasPrefix(name, "phone_"):
-		if s.phoneKept.recognizes(name) {
+		if s.phoneKept.Recognizes(name) {
 			s.live.phone.Note(machine, session, time.Now())
 			tooltelemetry.RecognizeTool(ctx, name)
 		}

@@ -645,7 +645,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		id = s.SessionID
 		bindCache(id)
 		if localAgy && id != "" {
-			defer n.typing.lock(id)()
+			defer n.execution().Writes().Take(id)()
 		}
 		if id == "" {
 			releaseEnv()
@@ -1122,6 +1122,9 @@ func (n *Node) assistantSendResult(id string, queued bool) map[string]any {
 		res["queued"] = true
 	}
 	if id != "" {
+		if n.codexAssistantTitle(id) != nil {
+			res["codex_title"] = true
+		}
 		if m := n.assistantModeOf(id); m != "" {
 			res["permission_mode"] = m
 		}

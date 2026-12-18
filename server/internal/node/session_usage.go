@@ -1,14 +1,12 @@
 package node
 
 import (
+	"cmp"
 	"context"
-	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/node/sessionusage"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/tokenuse"
 )
 
 func init() { nodeRPC(proto.MethodSessionUsage, (*Node).sessionUsage) }
@@ -23,31 +21,20 @@ func (n *Node) sessionUsage(ctx context.Context, p proto.SessionUsageParams) ([]
 		pass = newCodexListPass()
 	}
 	return sessionusage.Collect(ctx, p, func(id string, s *sessionusage.Session) error {
-		if !validID(id) {
+		// Resolve once. The snapshot and directory policy keep the linked ID.
+		transcript := n.runtimes.transcriptOf(id)
+		if transcript == "" && !validID(id) || transcript != "" && !namesTranscript(id, transcript) {
 			return nil
 		}
-		path := n.transcriptPathIn(id, pass)
-		if path == "" {
+		target := cmp.Or(transcript, id)
+		path := n.findOwnTranscriptPath(target, pass)
+		if isClaudeTranscript(path, target) && n.scopedTranscriptAllows(path) {
+			return reader.Claude(ctx, s, path)
+		}
+		if transcript != "" {
 			return nil
 		}
-		if strings.HasPrefix(filepath.Base(path), "rollout-") && rolloutID(path) != "" {
-			home := codexHomeOf(path)
-			if dir := filepath.Dir(path); filepath.Base(dir) == "archived_sessions" {
-				home = filepath.Dir(dir)
-			}
-			if home == "" || !sessionScopeWithin(home, path) {
-				return nil
-			}
-			agent := tokenuse.Codex
-			if home == n.traexHome() {
-				agent = tokenuse.Traex
-			}
-			return reader.Rollout(ctx, s, home, path, agent)
-		}
-		if !isClaudeTranscript(path, id) {
-			return nil
-		}
-		return reader.Claude(ctx, s, path, subagentsDirOf(path))
+		return reader.Rollout(ctx, s, path, n.traexHome())
 	})
 }
 

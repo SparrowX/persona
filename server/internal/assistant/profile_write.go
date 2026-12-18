@@ -15,6 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
+	"github.com/nwverse/persona/server/internal/assistant/directionwake"
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -49,10 +51,8 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		ConversationTagFilters       json.RawMessage                   `json:"conversation_tag_filters"`
 		LeaderOrder                  *[]string                         `json:"leader_order"`
 		ExpectedWorkGuide            *bool                             `json:"expected_work_guide"`
-		ExpectedTodosV2              *bool                             `json:"expected_todos_v2"`        // Deprecated: Legacy write check (assistant.expected-todos-v2).
-		TasksKernel                  *bool                             `json:"tasks_kernel"`             // Deprecated: Legacy write input (assistant.tasks-kernel).
-		ExpectedTasksKernel          *bool                             `json:"expected_tasks_kernel"`    // Deprecated: Legacy write check (assistant.tasks-kernel).
-		ExpectedIntegrationsV2       *bool                             `json:"expected_integrations_v2"` // Deprecated: Legacy write check (assistant.expected-integrations-v2).
+		TasksKernel                  *bool                             `json:"tasks_kernel"`          // Deprecated: Legacy write input (assistant.tasks-kernel).
+		ExpectedTasksKernel          *bool                             `json:"expected_tasks_kernel"` // Deprecated: Legacy write check (assistant.tasks-kernel).
 		ExpectedAgentsHighlights     *bool                             `json:"expected_agents_highlights"`
 		ExpectedTimelineHighlights   *bool                             `json:"expected_timeline_highlights"`
 		ExpectedReadableWorkRows     *bool                             `json:"expected_readable_work_rows"`
@@ -87,18 +87,14 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		DictationExtension            json.RawMessage `json:"dictation_transcription_extension"`
 		TodosV2QuietHoursPatch        json.RawMessage `json:"todos_v2_quiet_hours"`
 	}
-	var raw json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
-		apierr.Write(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := json.Unmarshal(raw, &in); err != nil {
+	raw, fields, err := settings.DecodeProfilePatch(r, &in)
+	if err != nil {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
 	in.PinnedConversations = nil
 	in.PinnedDirectionsMigrated = false
-	if jsonHasKey(raw, "conversation_groups") && settings.Conditional(s.store()) {
+	if fields.Has("conversation_groups") && settings.Conditional(s.store()) {
 		if s.tagEditor().PutLegacyGroupList(w, r, raw, s.prefs.profile.Expire) {
 			apierr.WriteJSON(w, response())
 		}
@@ -135,26 +131,34 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	resets := settings.UILabResets(raw, in.UILabs, in.ExpectedUILabs)
 	if (in.Permission != nil || in.WorkGuide != nil || in.PromptRuntimeSlim != nil || in.ConversationTopicsContext != nil || in.ConversationTopicsAuto != nil ||
 		in.AutoApproveReversibleSettings != nil ||
-		in.AgentNotesDispatch != nil || in.AgentNotesDispatchBytes != nil || in.AgentBackgroundSearch != nil ||
-		in.TodosV2 != nil || in.RestartAutoResume != nil || in.TasksKernel != nil || jsonHasKey(raw, "tasks_kernel") || in.SettingsV2.isSet() ||
+		in.AgentNotesDispatch != nil || in.AgentNotesDispatchBytes != nil || in.AgentBackgroundSearch != nil || settings.ToolBudgetsTouched(in.ToolBudgets) ||
+		in.RestartAutoResume != nil || in.TasksKernel != nil || jsonHasKey(raw, "tasks_kernel") ||
 		in.TodosV2AutoSeen != "" || in.TodosV2PendingReviewSLAHours != nil ||
 		in.TodosV2CanWaitSLAHours != nil || in.TodosV2FoldChildren != nil ||
 		in.TodosV2QuietHoursPatch != nil || in.TodosV2DigestWindowMinutes != nil ||
-		in.IntegrationsV2 != nil || in.UILabs != (assistantwire.UILabs{}) || len(resets) != 0 || in.AgentsHighlights != nil || in.TimelineHighlights != nil || in.ReadableWorkRows != nil || in.WorkspaceCheckpointRewind != nil || in.CollaborationRoles != nil || in.MemoryExtensionStandingBytes != nil ||
+		in.UILabs != (assistantwire.UILabs{}) || len(resets) != 0 || in.AgentsHighlights != nil || in.TimelineHighlights != nil || in.ReadableWorkRows != nil || in.WorkspaceCheckpointRewind != nil || in.CollaborationRoles != nil || in.MemoryExtensionStandingBytes != nil ||
 		settings.VisualAnswersTouched(in.VisualAnswersDensityRaw, in.IntelligentUIV1, in.VisualAnswersLane2B) ||
 		in.WorktreeBuildCache != nil || in.HealthStrengthAtlas != nil || in.SidebarDerivedNav != nil ||
-		in.MemoryDreaming != nil || in.OutboundVoiceGate != nil || in.MemoryEntityNonMain != nil || in.MemoryApplicability != nil || in.MemoryHandoffStanding != nil || in.ApprovalPlainExplain != nil || in.PromptWorkerSlim != nil || in.WaitUntil != nil) && !s.explicitSettingsTarget(w, r) {
+		in.MemoryDreaming != nil || in.OutboundVoiceGate != nil || in.OutboundComposeMode != nil || in.OutboundDocBriefMode != nil || in.MemoryEntityNonMain != nil || in.MemoryApplicability != nil || in.MemoryHandoffStanding != nil || in.ApprovalPlainExplain != nil || in.PromptWorkerSlim != nil || in.WaitUntil != nil) && !s.explicitSettingsTarget(w, r) {
 		return
 	}
 	if in.HealthStrengthAtlas != nil && !s.healthOn() {
 		apierr.Write(w, http.StatusBadRequest, unavailableModuleSetting("health_strength_atlas"))
 		return
 	}
-	if !settings.AcceptGraduatedLabs(w, in.TodosV2, in.ExpectedTodosV2, in.TasksKernel, in.ExpectedTasksKernel,
-		in.IntegrationsV2, in.ExpectedIntegrationsV2, in.SettingsV2.state == labsOff) {
+	if !settings.AcceptGraduatedLabs(w, in.TasksKernel, in.ExpectedTasksKernel) {
 		return
 	}
-	if settings.OnlyLabsSeen(raw, in.LabsSeen != nil) {
+	if menu := fields.OnlyMenu(in.UILabs, in.ExpectedUILabs, resets); menu != nil {
+		saved, err := s.updateProfile(ctx, nil, profileEditOptions{menu: menu})
+		if err != nil {
+			writeSettingsSaveError(w, err)
+		} else {
+			apierr.WriteJSON(w, map[string]any{"manager": s.managerIdentity(), "main_context_menu": saved.MainContextMenu})
+		}
+		return
+	}
+	if fields.OnlyLabsSeen(in.LabsSeen != nil) {
 		if err := settings.PutLabsSeen(ctx, settingsHost{s, s}, labsSeen); err != nil {
 			writeSettingsSaveError(w, err)
 		} else {
@@ -194,7 +198,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if in.MaxReworkRounds != nil || jsonHasKey(raw, "max_rework_rounds") {
+	if in.MaxReworkRounds != nil || fields.Has("max_rework_rounds") {
 		if in.MaxReworkRounds == nil || !validMaxReworkRounds(*in.MaxReworkRounds) {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_max_rework_rounds", i18n.Args{"max": maxTotalReworkRounds}))
 			return
@@ -212,7 +216,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		{in.PrioritizeOwnerRequests, "prioritize_owner_requests", "assistant-profile.bad_prioritize_owner_requests"},
 		{in.CoveredByTask, "covered_by_task", "assistant-profile.bad_covered_by_task"},
 	} {
-		if b.val == nil && !jsonHasKey(raw, b.field) {
+		if b.val == nil && !fields.Has(b.field) {
 			continue
 		}
 		if b.val == nil {
@@ -227,7 +231,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("task_workspace_preference must be prefer-existing or prefer-new"))
 		return
 	}
-	retentionTouched := jsonHasKey(raw, "workspace_cleanup_retention")
+	retentionTouched := fields.Has("workspace_cleanup_retention")
 	if retentionTouched {
 		if !s.explicitSettingsTarget(w, r) {
 			return
@@ -274,7 +278,13 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		machine = in.MachineID
 	}
+	var launcherEdit models.DefaultLauncherEdit
 	if in.Launcher != "" {
+		launcherEdit, err = s.models().PrepareDefaultLauncher(ctx, machine, in.Launcher)
+		if err != nil {
+			apierr.Write(w, http.StatusInternalServerError, err)
+			return
+		}
 		if err := s.checkLauncher(ctx, machine, in.Launcher); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
@@ -327,7 +337,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_idle_auto_compact_minutes"))
 		return
 	}
-	if err := settings.ValidateAgentNotesDispatchBytes(in.AgentNotesDispatchBytes); err != nil {
+	if err := settings.ValidateBudgetSettings(in.AgentNotesDispatchBytes, in.ToolBudgets); err != nil {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
@@ -344,7 +354,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 			return
 		}
-		autoFreshPatch, err = decodeAutoFreshSegmentPatch(in.AutoFreshSegmentPatch)
+		autoFreshPatch, err = settings.DecodeAutoFreshSegmentPatch(in.AutoFreshSegmentPatch)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
@@ -436,6 +446,8 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := settings.ValidateOptions(
+		settings.OptionalString(in.OutboundComposeMode, []string{"off", "shadow", "enforce"}, "outbound_compose_mode must be off, shadow or enforce"),
+		settings.OptionalString(in.OutboundDocBriefMode, []string{"off", "shadow", "enforce"}, "outbound_doc_brief_mode must be off, shadow or enforce"),
 		settings.OptionalString(in.DeliveryGate, deliveryGates, "delivery_gate must be off, merged or live"),
 		settings.StringOption(in.AutoSupervisionMode, supervisionModes, "auto_supervision_mode must be all, outcomes or off"),
 		settings.StringOption(in.AgentCardSupervision, agentCardSupervisionScopes, "agent_card_supervision must be off, main_only, supervised or all"),
@@ -478,8 +490,16 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("main_compact_window must be 0 or 100000–10000000"))
 		return
 	}
-	if d := in.IdleCloseHours; d != nil && (*d < 0 || *d > maxIdleCloseHours) {
+	if d := in.IdleCloseHours; d != nil && (*d < 0 || *d > idleclose.MaxIdleCloseHours) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("idle_close_hours must be 0–8760"))
+		return
+	}
+	if d := in.DoneCloseMinutes; d != nil && !idleclose.ValidDoneMinutes(*d) {
+		apierr.Write(w, http.StatusBadRequest, errors.New("done_close_minutes must be 0–525600"))
+		return
+	}
+	if d := in.DirectionIdleHours; d != nil && (*d < 0 || *d > directionwake.IdleHoursMax) {
+		apierr.Write(w, http.StatusBadRequest, errors.New("direction_idle_hours must be 0–8760"))
 		return
 	}
 	if d := in.ArchiveClosedDays; d != nil && (*d < 0 || *d > maxArchiveClosedDays) {
@@ -510,12 +530,11 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Launcher != "" {
-		rec, err := s.models().ModelRecord(ctx, "assistant")
-		if err == nil {
-			rec.Binding = models.MergeModel(rec.Binding, ModelBinding{Provider: "launcher." + in.Launcher})
-			err = s.models().SaveModel(ctx, "assistant", rec)
-		}
-		if err != nil {
+		if err := s.models().ChangeDefaultLauncher(ctx, launcherEdit); err != nil {
+			if errors.Is(err, models.ErrModelConflict) {
+				apierr.Write(w, http.StatusConflict, err)
+				return
+			}
 			apierr.Write(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -539,8 +558,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			mainMachine = before.MachineID
 		}
 	}
-	var labsSeenChanged bool
-	var leadersReordered bool
+	var labsSeenChanged, leadersReordered, notify bool
 	var beforeTodoSettings Settings
 	var save profileSave
 	if in.TodosV2DigestWindowMinutes != nil && s.store() != nil {
@@ -553,7 +571,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if retentionTouched {
 		save = s.workspaceRetentionWriter(in.WorkspaceCleanupRetention, in.TodosV2DigestWindowMinutes != nil)
 	}
-	saved, err := s.updateSettingsSave(ctx, func(v *Settings) error {
+	saved, err := s.updateSettingsSaveChecked(ctx, func(v *Settings) error {
 		beforeTodoSettings = *v
 		if err := settings.PatchUILabs(&v.UILabs, in.UILabs, in.ExpectedUILabs, resets); err != nil {
 			return err
@@ -590,10 +608,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			v.WorkspaceRules = rules
 		}
 		*v = s.profileDefaults(ctx, *v)
-		v.MachineID, v.Launcher = machine, launcher
-		if in.Launcher != "" {
-			v.Launcher = in.Launcher
-		}
+		v.MachineID, v.Launcher = machine, cmp.Or(in.Launcher, launcher)
 		if in.Main == "-" {
 			v.Main, v.MainMachineID = "", ""
 			v.MainRotatedFrom = nil
@@ -603,13 +618,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		} else if v.Main == before.Main && v.MainMachineID == "" {
 			v.MainMachineID = mainMachine
 		}
-		v.Timezone = zoneWritten(*v, in.Timezone, in.TimezonePicked)
-		if in.TimezonePicked != nil {
-			v.TimezonePicked = in.TimezonePicked
-		}
-		if in.Notes != nil {
-			v.Notes = in.Notes
-		}
+		v.Timezone = settings.ZoneWritten(v.Timezone, v.TimezonePicked, in.Timezone, in.TimezonePicked)
+		v.TimezonePicked = cmp.Or(in.TimezonePicked, v.TimezonePicked)
+		v.Notes = cmp.Or(in.Notes, v.Notes)
 		if in.OwnerAliases != nil {
 			v.OwnerAliases = knowledge.OwnerAliases(in.OwnerAliases)
 		}
@@ -828,6 +839,12 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.IdleCloseHours != nil {
 			v.IdleCloseHours = in.IdleCloseHours
 		}
+		if in.DoneCloseMinutes != nil {
+			v.DoneCloseMinutes = in.DoneCloseMinutes
+		}
+		if in.DirectionIdleHours != nil {
+			v.DirectionIdleHours = in.DirectionIdleHours
+		}
 		if in.ArchiveClosedDays != nil {
 			v.ArchiveClosedDays = in.ArchiveClosedDays
 		}
@@ -877,6 +894,8 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.OutboundVoiceGate != nil {
 			v.OutboundVoiceGate = in.OutboundVoiceGate
 		}
+		v.OutboundComposeMode = cmp.Or(in.OutboundComposeMode, v.OutboundComposeMode)
+		v.OutboundDocBriefMode = cmp.Or(in.OutboundDocBriefMode, v.OutboundDocBriefMode)
 		if in.MemoryEntityNonMain != nil {
 			v.MemoryEntityNonMain = in.MemoryEntityNonMain
 		}
@@ -958,9 +977,11 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			v.ParkWatchAutoApprove = in.ParkWatchAutoApprove
 		}
 		watchstall.ApplyPatch(&v.Settings, &in.Settings.Settings)
+		settings.ApplyToolBudgets(&v.ToolBudgets, in.ToolBudgets)
 		if in.RelayQueueAlertMinutes != nil {
 			v.RelayQueueAlertMinutes = in.RelayQueueAlertMinutes
 		}
+		relaypriority.ApplyBoolPtr(&v.RelayNoInterruptOwnerTurn, in.RelayNoInterruptOwnerTurn)
 		if in.SupervisionTriage != nil {
 			v.SupervisionTriage = in.SupervisionTriage
 		}
@@ -997,12 +1018,8 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		return nil
-	}, save)
+	}, profileEditOptions{save: save, notify: &notify, selectMain: in.Main != ""})
 	if err != nil {
-		if errors.Is(err, settings.ErrLabsConflict) {
-			apierr.WriteCode(w, http.StatusConflict, "configuration_conflict", err)
-			return
-		}
 		writeSettingsSaveError(w, err)
 		return
 	}
@@ -1017,7 +1034,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.todoRevisionChanged()
 	}
 	strengthAtlasChanged := settings.BoolOn(beforeTodoSettings.HealthStrengthAtlas) != settings.BoolOn(saved.HealthStrengthAtlas)
-	if strengthAtlasChanged || retentionTouched || todoProjectionChanged || leadersReordered || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
+	if notify || strengthAtlasChanged || retentionTouched || todoProjectionChanged || leadersReordered || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
 		saved.todosV2QuietHours() != beforeTodoSettings.todosV2QuietHours() ||
 		saved.todosV2DigestWindowMinutes() != beforeTodoSettings.todosV2DigestWindowMinutes() ||
 		settings.UILabsChanged(beforeTodoSettings.UILabs, saved.UILabs) ||
@@ -1128,15 +1145,13 @@ func (s *Service) runtimeAssistantLauncher(ctx context.Context, machine, launche
 	return slices.ContainsFunc(res.Launchers, func(l proto.Launcher) bool { return l.Name == launcher && l.Assistant })
 }
 
-func zoneWritten(saved Settings, zone string, picked *bool) string {
-	return settings.ZoneWritten(saved.Timezone, saved.TimezonePicked, zone, picked)
-}
-
 func writeSettingsSaveError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, settings.ErrLabsConflict):
+		apierr.WriteCode(w, http.StatusConflict, "configuration_conflict", err)
 	case errors.Is(err, settings.ErrProfileConflict):
 		apierr.Write(w, http.StatusConflict, err)
-	case errors.Is(err, settings.ErrLabsSeenLimit), errors.Is(err, errAutoFreshSegmentPatch):
+	case errors.Is(err, settings.ErrLabsSeenLimit), errors.Is(err, settings.ErrAutoFreshSegmentPatch):
 		apierr.Write(w, http.StatusBadRequest, err)
 	case errors.Is(err, errAssistantSettingsUnread):
 		apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))

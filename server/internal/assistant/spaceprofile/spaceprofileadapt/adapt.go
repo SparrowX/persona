@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/fail"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/domainkit/outcome"
@@ -15,9 +16,15 @@ var errSupervisor = errors.New(`supervisor: a conversation id ("" for none), wit
 
 // Record is one space profile's configuration data as plain text fields.
 type Record struct {
-	Slug        string
-	DirName     string
-	WorkDirRoot string
+	Domain            string
+	Projects          []string
+	ContextMode       string
+	SupervisionPolicy string
+	SupervisorID      string
+	Assembly          string
+	Slug              string
+	DirName           string
+	WorkDirRoot       string
 }
 
 // Catalog accumulates state directory names, an optional custom data directory, and registered space profiles before
@@ -54,7 +61,9 @@ func (c *Catalog) Add(r Record) {
 	if sf != nil || df != nil || rf != nil || slug.IsMain() {
 		return
 	}
-	c.profiles = append(c.profiles, spaceprofile.NewProfile(slug, dir, root))
+	// An invalid policy must never remove directory protection.
+	policy, _ := parseContext(r, r.SupervisorID)
+	c.profiles = append(c.profiles, spaceprofile.NewConfiguredProfile(slug, dir, root, policy))
 }
 
 // JudgeWorkdir judges whether POSIX-normalized cwd may host an agent under the accumulated host layout.
@@ -99,6 +108,15 @@ func (c *Catalog) JudgeWorkdirForCaller(cwd, caller string) (Record, spaceprofil
 func (c *Catalog) OwnerSpaceSlug(cwd string) Record {
 	owner, _ := c.JudgeWorkdirForCaller(cwd, "")
 	return owner
+}
+
+// WithDefaultWorkdirRoot returns the caller's track configuration with the shared Space workdir root filled in.
+// Returning the contract value keeps this adapter free of exported primitive results and effect pointers.
+func WithDefaultWorkdirRoot(c assistantwire.TrackKindConfig) assistantwire.TrackKindConfig {
+	if c.WorkDirRoot == "" {
+		c.WorkDirRoot = spaceprofile.WorkdirRootDefault().Wire()
+	}
+	return c
 }
 
 // CheckSupervisorJSON validates the raw JSON value of a track config_override's "supervisor" field: a JSON string that

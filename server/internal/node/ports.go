@@ -1,18 +1,10 @@
 package node
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
-	"io"
-	"net"
-	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -23,8 +15,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/localport"
+	"github.com/nwverse/persona/server/internal/machineops/local/portscan"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
@@ -51,15 +43,6 @@ const (
 	// is a new process that starts listening seconds later; a port an older process opens later waits until the last
 	// listing is portSweep old.
 	portQuiet = 30 * time.Second
-	// portProbeWait: a dev server compiling its first page (next dev) takes seconds to answer; one that accepted the
-	// connection and said nothing by then is listed without a title and asked again next time.
-	portProbeWait = 3 * time.Second
-	maxPortTitle  = 60 // characters
-	// portProbeAgent is the User-Agent of the probe's GET /: a server can tell it from its real clients (the tests'
-	// servers do, as a node on the machine probes them too). A node installed before the Persona-only rename (#6079)
-	// sends its original User-Agent until it is replaced, so what recognizes the probe has to accept both (the tests'
-	// portProbeAgents). Renaming it again leaves every installed node's probe unrecognized the same way.
-	portProbeAgent = "persona-ports"
 )
 
 type portState struct {
@@ -148,10 +131,8 @@ func (r paneRoots) reuse(procs map[int]proc) (kept paneRoots, ok bool) {
 }
 
 type portProbe struct {
-	http    bool // it answered HTTP, or accepted the connection and has not answered yet (pending)
-	pending bool
-	title   string
-	tries   int // probes so far
+	localport.Result
+	tries int
 }
 
 // listener is one listening TCP socket.
@@ -385,118 +366,35 @@ func (n *Node) httpPorts(ctx context.Context, ls []listener, live map[string]boo
 		}
 		pr, ok := n.ports.probes[key]
 		n.ports.mu.Unlock()
-		if !ok || (pr.pending && pr.tries < 5) {
-			got := probePort(ctx, l.port, l.addr)
+		if !ok || (pr.Pending() && pr.tries < 5) {
+			got := portProbe{Result: localport.Probe(ctx, l.port, l.addr)}
 			got.tries = pr.tries + 1
 			pr = got
 			n.ports.mu.Lock()
 			n.ports.probes[key] = pr
 			n.ports.mu.Unlock()
 		}
-		if !pr.http {
+		if !pr.HTTP() {
 			continue
 		}
 		seen[l.port] = true
-		out = append(out, proto.Port{Port: l.port, Addr: l.addr, PID: l.pid, Process: l.cmd, Title: pr.title})
+		out = append(out, proto.Port{Port: l.port, Addr: l.addr, PID: l.pid, Process: l.cmd, Title: pr.Title()})
 	}
 	slices.SortFunc(out, func(a, b proto.Port) int { return a.Port - b.Port })
 	return out
 }
 
-// dialTargets are the addresses to reach a listener bound to addr, from this machine.
-func dialTargets(port int, addr string) []string {
-	p := strconv.Itoa(port)
-	switch addr {
-	case "", "0.0.0.0", "*":
-		return []string{"127.0.0.1:" + p, "[::1]:" + p}
-	case "::", "[::]":
-		return []string{"[::1]:" + p, "127.0.0.1:" + p}
-	}
-	return []string{net.JoinHostPort(strings.Trim(addr, "[]"), p)}
-}
-
 // portDialer is how port.dial reaches a port here; a variable for tests, which stand in for Screen Sharing.
-var portDialer = dialPort
-
-func dialPort(ctx context.Context, port int, addr string) (net.Conn, error) {
-	var d net.Dialer
-	var err error
-	for _, a := range dialTargets(port, addr) {
-		var c net.Conn
-		if c, err = d.DialContext(ctx, "tcp", a); err == nil {
-			return c, nil
-		}
-	}
-	return nil, err
-}
-
-var titleRe = lazyre.New(`(?is)<title[^>]*>(.*?)</title>`)
-
-// probePort asks GET / of a listener as a browser on this machine would (Host localhost:port, which dev servers'
-// host checks accept) and reads the page's title.
-func probePort(ctx context.Context, port int, addr string) portProbe {
-	ctx, cancel := context.WithTimeout(ctx, portProbeWait)
-	defer cancel()
-	conn, err := dialPort(ctx, port, addr)
-	if err != nil {
-		return portProbe{}
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(portProbeWait))
-	host := "localhost:" + strconv.Itoa(port)
-	fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: text/html\r\nConnection: close\r\n\r\n", host, portProbeAgent)
-	br := bufio.NewReader(conn)
-	head, err := br.Peek(5)
-	if err != nil {
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() && len(head) == 0 {
-			return portProbe{http: true, pending: true} // accepted, still working on it
-		}
-		return portProbe{}
-	}
-	if string(head) != "HTTP/" {
-		return portProbe{}
-	}
-	res, err := http.ReadResponse(br, nil)
-	if err != nil {
-		return portProbe{http: true}
-	}
-	defer res.Body.Close()
-	if !strings.Contains(res.Header.Get("Content-Type"), "html") {
-		return portProbe{http: true}
-	}
-	body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-	return portProbe{http: true, title: pageTitle(string(body))}
-}
-
-func pageTitle(page string) string {
-	m := titleRe.FindStringSubmatch(page)
-	if m == nil {
-		return ""
-	}
-	t := strings.Join(strings.Fields(html.UnescapeString(m[1])), " ")
-	if r := []rune(t); len(r) > maxPortTitle {
-		t = strings.TrimSpace(string(r[:maxPortTitle])) + "…"
-	}
-	return t
-}
+var portDialer = localport.Dial
 
 // listProcs reads the process table: in-process on Linux (/proc), macOS (the kern.proc sysctl; ps if that fails) and
 // Windows (a Toolhelp snapshot), with ps elsewhere.
 func listProcs(ctx context.Context) (map[int]proc, error) {
-	switch runtime.GOOS {
-	case "linux":
-		return procfsProcs("/proc")
-	case "windows":
-		return winProcs()
-	case "darwin":
-		if procs, err := sysctlProcs(); err == nil {
-			return procs, nil
-		}
-		return psProcs(ctx)
-	default:
-		return psProcs(ctx)
+	procs, err := portscan.ListProcs(ctx, updateProcessArgv)
+	if err != nil {
+		return nil, err
 	}
+	return fromPortscanProcs(procs), nil
 }
 
 // scanListeners finds, for each pane, the listeners of the processes it owns (owned) in procs. On Windows, where Git
@@ -570,10 +468,11 @@ func scanListeners(ctx context.Context, procs map[int]proc, roots map[string][]i
 }
 
 func defaultOSListeners(ctx context.Context, pids []int) ([]listener, error) {
-	if runtime.GOOS == "linux" {
-		return procfsListeners("/proc", pids), nil
+	ls, err := portscan.DefaultOSListeners(ctx, pids)
+	if err != nil {
+		return nil, err
 	}
-	return lsofListeners(ctx, pids)
+	return fromPortscanListeners(ls), nil
 }
 
 // owned are the processes under roots, and those on the same terminal as a root (a server started with `&` whose
@@ -583,178 +482,52 @@ func owned(roots []int, procs map[int]proc) map[int]bool {
 }
 
 func ownedWithIndex(roots []int, procs map[int]proc, children map[int][]int, byTTY map[string][]int) map[int]bool {
-	ttys := map[string]bool{}
-	out := map[int]bool{}
-	var walk func(int)
-	walk = func(pid int) {
-		if out[pid] {
-			return
-		}
-		out[pid] = true
-		for _, c := range children[pid] {
-			walk(c)
-		}
-	}
-	for _, r := range roots {
-		if _, ok := procs[r]; !ok {
-			continue
-		}
-		if t := procs[r].tty; t != "" {
-			ttys[t] = true
-		}
-		walk(r)
-	}
-	if byTTY != nil {
-		for t := range ttys {
-			for _, pid := range byTTY[t] {
-				walk(pid)
-			}
-		}
-	} else if len(ttys) > 0 {
-		for pid, p := range procs {
-			if p.tty != "" && ttys[p.tty] {
-				walk(pid)
-			}
-		}
-	}
-	return out
+	return portscan.OwnedWithIndex(roots, toPortscanProcs(procs), children, byTTY)
 }
 
 // psProcs lists processes with ps: "pid ppid tty comm" (macOS when its sysctl fails, other Unix systems).
 func psProcs(ctx context.Context) (map[int]proc, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "ps", "-Ao", "pid=,ppid=,tty=,comm=").Output()
+	procs, err := portscan.PsProcs(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("ps: %w", err)
+		return nil, err
 	}
-	return parsePs(string(out)), nil
+	return fromPortscanProcs(procs), nil
 }
 
 func parsePs(out string) map[int]proc {
-	procs := map[int]proc{}
-	for line := range strings.SplitSeq(out, "\n") {
-		f := strings.Fields(line)
-		if len(f) < 3 {
-			continue
-		}
-		pid, err1 := strconv.Atoi(f[0])
-		ppid, err2 := strconv.Atoi(f[1])
-		if err1 != nil || err2 != nil {
-			continue
-		}
-		tty := f[2]
-		if tty == "??" || tty == "?" || tty == "-" {
-			tty = ""
-		}
-		cmd := ""
-		if len(f) > 3 {
-			cmd = filepath.Base(strings.Join(f[3:], " "))
-		}
-		procs[pid] = proc{ppid: ppid, tty: tty, cmd: cmd}
-	}
-	return procs
+	return fromPortscanProcs(portscan.ParsePs(out))
 }
 
 // lsofListeners: the TCP listeners of pids (macOS), from `lsof -Fpcn`: "p<pid>", "c<command>", "n<addr>:<port>".
 func lsofListeners(ctx context.Context, pids []int) ([]listener, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	list := make([]string, len(pids))
-	for i, p := range pids {
-		list[i] = strconv.Itoa(p)
+	ls, err := portscan.LsofListeners(ctx, pids)
+	if err != nil {
+		return nil, err
 	}
-	out, err := exec.CommandContext(ctx, "lsof", "-a", "-p", strings.Join(list, ","), "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn").Output()
-	// lsof exits 1 when one of the pids has nothing to list: none listens, or one is gone or a zombie (ps saw it, a
-	// short-lived command has exited since) while it still prints what the others have. Its complaints go to
-	// stderr, so stdout is the listing either way.
-	var ee *exec.ExitError
-	if err != nil && (ctx.Err() != nil || !errors.As(err, &ee) || ee.ExitCode() != 1) {
-		return nil, fmt.Errorf("lsof: %w", err)
-	}
-	return parseLsof(string(out)), nil
+	return fromPortscanListeners(ls), nil
 }
 
 func parseLsof(out string) []listener {
-	var ls []listener
-	pid, cmd := 0, ""
-	for line := range strings.SplitSeq(out, "\n") {
-		if line == "" {
-			continue
-		}
-		v := line[1:]
-		switch line[0] {
-		case 'p':
-			pid, _ = strconv.Atoi(v)
-			cmd = ""
-		case 'c':
-			cmd = v
-		case 'n':
-			i := strings.LastIndexByte(v, ':')
-			if i < 0 {
-				continue
-			}
-			port, err := strconv.Atoi(v[i+1:])
-			if err != nil || port <= 0 {
-				continue
-			}
-			ls = append(ls, listener{pid: pid, port: port, addr: strings.Trim(v[:i], "[]"), cmd: cmd})
-		}
-	}
-	return ls
+	return fromPortscanListeners(portscan.ParseLsof(out))
 }
 
 func parseStat(b []byte) (proc, bool) {
-	ppid, tty, cmd, ok := nodekit.ParseProcStat(b)
+	ppid, tty, cmd, ok := portscan.ParseProcStat(b)
 	return proc{ppid: ppid, tty: tty, cmd: cmd}, ok
 }
 
 // procfsListeners: the TCP listeners of pids (Linux): the sockets in /proc/net/tcp{,6} in state LISTEN, matched by
 // inode to the pids' file descriptors.
 func procfsListeners(root string, pids []int) []listener {
-	socks := map[uint64]listener{}
-	for _, f := range []string{"net/tcp", "net/tcp6"} {
-		b, err := os.ReadFile(filepath.Join(root, f))
-		if err == nil {
-			for ino, l := range parseProcNet(string(b)) {
-				socks[ino] = l
-			}
-		}
-	}
-	if len(socks) == 0 {
-		return nil
-	}
-	var ls []listener
-	for _, pid := range pids {
-		dir := filepath.Join(root, strconv.Itoa(pid), "fd")
-		fds, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, fd := range fds {
-			target, err := os.Readlink(filepath.Join(dir, fd.Name()))
-			if err != nil || !strings.HasPrefix(target, "socket:[") {
-				continue
-			}
-			ino, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]"), 10, 64)
-			if err != nil {
-				continue
-			}
-			if l, ok := socks[ino]; ok {
-				l.pid = pid
-				ls = append(ls, l)
-			}
-		}
-	}
-	slices.SortFunc(ls, func(a, b listener) int { return a.port - b.port })
-	return ls
+	return fromPortscanListeners(portscan.ProcfsListeners(root, pids))
 }
 
 func parseProcNet(data string) map[uint64]listener {
-	out := map[uint64]listener{}
-	nodekit.ParseProcNetListen(data, func(ino uint64, port int, addr string) {
-		out[ino] = listener{port: port, addr: addr}
-	})
+	in := portscan.ParseProcNet(data)
+	out := make(map[uint64]listener, len(in))
+	for ino, l := range in {
+		out[ino] = listener{port: l.Port(), addr: l.Addr()}
+	}
 	return out
 }
 
@@ -797,9 +570,16 @@ func (n *Node) portDial(ctx context.Context, params json.RawMessage) (any, error
 		}
 	}
 	if link {
-		relay := n.screenLinks().Open(p.Pair, c) // the session owns Screen Sharing's connection from here
-		n.streams.Start(p.ID, relay)
-		return map[string]any{"link": 1}, nil
+		// The hub can disable sessions while the TCP dial is in flight.
+		n.linksMu.Lock()
+		links := n.screenLinks()
+		if links != nil {
+			relay := links.Open(p.Pair, c)
+			n.linksMu.Unlock()
+			n.streams.Start(p.ID, relay)
+			return map[string]any{"link": 1}, nil
+		}
+		n.linksMu.Unlock()
 	}
 	if tcp, ok := c.(streams.HalfCloseConn); ok && p.StreamVersion == devicewire.PortStreamHalfCloseV1 {
 		n.streams.StartHalfClose(p.ID, tcp, true)
@@ -813,7 +593,7 @@ func (n *Node) portDial(ctx context.Context, params json.RawMessage) (any, error
 // its current video channel. Nothing is dialed or started; the relay must send the session's token first. session_gone
 // when there is no such session (or no live video in it): the phone starts over.
 func (n *Node) reattachScreen(id, pair string, video bool) (any, error) {
-	s := n.screenLinks().Get(pair)
+	s := n.screenSession(pair)
 	if s == nil || (video && !s.HasVideo()) {
 		return nil, &rpc.Error{Code: "session_gone", Message: "no live screen session for this pair"}
 	}
@@ -841,16 +621,16 @@ func (n *Node) portProbeRPC(ctx context.Context, params json.RawMessage) (any, e
 	if l, ok := n.listedPort(p.Port); ok {
 		addr = l.Addr
 	}
-	pr := probePort(ctx, p.Port, addr)
-	if !pr.http && pr.title == "" {
+	pr := localport.Probe(ctx, p.Port, addr)
+	if !pr.HTTP() && pr.Title() == "" {
 		// Not HTTP, or nothing there: tell them apart by connecting.
 		dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		c, err := dialPort(dctx, p.Port, addr)
+		c, err := localport.Dial(dctx, p.Port, addr)
 		cancel()
 		if err != nil {
 			return map[string]any{"port": p.Port, "listening": false}, nil
 		}
 		_ = c.Close()
 	}
-	return map[string]any{"port": p.Port, "listening": true, "http": pr.http, "title": pr.title}, nil
+	return map[string]any{"port": p.Port, "listening": true, "http": pr.HTTP(), "title": pr.Title()}, nil
 }

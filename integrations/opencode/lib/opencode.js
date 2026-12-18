@@ -20,9 +20,10 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, resolve } from 'node:path'
+import { DB_MISSING, DB_READ_ERROR, isDbNotFoundError } from './db.js'
 import { createRuntime, interactionId, light, page, RpcError, snippet } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
-import { contextTokens, fromRow, hydrateSessionParts, imageOf, lastText, liveText, loadBackgroundShells, loadBlobImage, messageItems, permissionCard, promptWithContext, visibleUserText } from './map.js'
+import { contextTokens, fromRow, hydrateSessionParts, imageOf, isProcessAlive, lastText, liveText, loadBackgroundShells, loadBlobImage, messageItems, permissionCard, probeOpencodePtyPipes, promptWithContext, visibleUserText } from './map.js'
 import { createMcpProxy, extractShellGates, matchShellGate } from './mcp.js'
 import { isMemoryWritePath } from './memory-write.js'
 import { buildLauncher, normalizeModels, PERSONA_EFFORTS, resolveModel } from './models.js'
@@ -49,6 +50,10 @@ const SUPERVISION_ERROR_CODE = 'assistant_supervision_runtime'
  * @property {(path: string) => import('node:net').Socket} [connect] - tests.
  * @property {number} [pid]
  * @property {() => number} [now]
+ * @property {number} [startedAt] - process start epoch ms for reconciling pre-restart running jobs.
+ * @property {string} [ptyDir] - opencode-pty state directory for live pipe probing.
+ * @property {() => Promise<{ available: boolean, complete: boolean, liveDaemons: number, pipes: Map<string, any> }>} [probePtyPipes]
+ * @property {(pid: number) => boolean | null} [isPidAlive]
  */
 
 /**
@@ -61,6 +66,13 @@ export function createOpencodeHost(deps, options = {}) {
   const log = deps.log ?? (() => {})
   const now = deps.now ?? Date.now
   const home = options.home ?? homedir()
+  const isPidAlive = typeof deps.isPidAlive === 'function' ? deps.isPidAlive : isProcessAlive
+  const probePtyPipes = typeof deps.probePtyPipes === 'function'
+    ? deps.probePtyPipes
+    : (typeof deps.ptyDir === 'string' && deps.ptyDir ? () => probeOpencodePtyPipes(deps.ptyDir, { isPidAlive }) : undefined)
+  const hostStartedAt = typeof deps.startedAt === 'number' && Number.isFinite(deps.startedAt) && deps.startedAt > 0
+    ? deps.startedAt
+    : (!deps.now && typeof process.uptime === 'function' ? Math.round(Date.now() - process.uptime() * 1000) : 0)
   const listDays = options.listDays ?? 7
   const maxSessions = options.maxSessions ?? 80
   const launcherName = options.launcher === undefined ? 'opencode' : String(options.launcher).trim()
@@ -88,6 +100,7 @@ export function createOpencodeHost(deps, options = {}) {
   let stopped = false
   let db
   let dbFailedAt = 0
+  let dbMissing = false
   let listCache = { at: 0, rows: [] }
   let modelsAt = 0
 
@@ -201,8 +214,10 @@ export function createOpencodeHost(deps, options = {}) {
     try {
       db = await deps.openDb()
       dbFailedAt = 0
+      dbMissing = false
     } catch (err) {
       dbFailedAt = now()
+      dbMissing = isDbNotFoundError(err)
       log(`persona: opencode database: ${err.message}`)
     }
     return db ?? null
@@ -257,10 +272,10 @@ export function createOpencodeHost(deps, options = {}) {
     return jobsPresent
   }
 
-  /** Rows of a query; [] when the database is not there or the query failed (logged). */
-  async function rows(sql, ...params) {
+  /** Rows of a query; throws DB_MISSING when there is no database, DB_READ_ERROR when it could not be read (logged). */
+  async function rowsStrict(sql, ...params) {
     const d = await database()
-    if (!d) return []
+    if (!d) throw dbMissing ? DB_MISSING : DB_READ_ERROR
     try {
       return d.all(sql, ...params)
     } catch (err) {
@@ -272,9 +287,12 @@ export function createOpencodeHost(deps, options = {}) {
         jobsFor = undefined
         jobsPresent = false
       }
-      return []
+      throw DB_READ_ERROR
     }
   }
+
+  /** Rows of a query; [] when the database is not there or the query failed. */
+  const rows = (sql, ...params) => rowsStrict(sql, ...params).catch(() => [])
 
   /** The root of a session: a subagent's session answers for the session that started it. */
   async function rootOf(id) {
@@ -348,18 +366,35 @@ export function createOpencodeHost(deps, options = {}) {
     return out
   }
 
-  /** The newest root sessions in the database, kept for LIST_CACHE ms. */
+  /**
+   * The newest root sessions in the database, read at most every LIST_CACHE ms unless the cache was invalidated
+   * (at = 0). A failed read keeps the last rows that were read and waits as long as a good one; a missing database has none.
+   */
   async function recentRoots() {
     if (now() - listCache.at < LIST_CACHE) return listCache.rows
-    const list = await rows(
-      `select id, title, directory, time_updated, time_idle, ${await busyColumn()} model from session_v2 where parent_id is null and time_archived is null order by time_updated desc limit ?`, ROOTS)
+    let list = []
+    try {
+      list = await rowsStrict(
+        `select id, title, directory, time_updated, time_idle, ${await busyColumn()} model from session_v2 where parent_id is null and time_archived is null order by time_updated desc limit ?`, ROOTS)
+    } catch (err) {
+      if (err === DB_READ_ERROR) list = listCache.rows
+      else if (err !== DB_MISSING) throw err
+    }
     listCache = { at: now(), rows: list }
     return list
   }
 
+  const bgShellOptions = {
+    hasPartTable: hasSessionPartTable,
+    checkMessages: true,
+    isPidAlive,
+    probePtyPipes,
+    sessionProcess: () => (hostStartedAt > 0 ? { alive: true, startedAt: hostStartedAt } : null),
+  }
+
   async function sessionRow(r, bgMap) {
     const [m] = await rows('select max(seq) as seq from session_message where session_id = ?', r.id)
-    const rev = m?.seq ?? 0
+    const rev = m ? m.seq ?? 0 : derived.get(r.id)?.rev ?? 0 // max() always gives a row: none is a failed read
     const d = await derive(r.id, rev)
     const s = sessions.get(r.id)
     const created = createdSessions.get(r.id)
@@ -409,7 +444,7 @@ export function createOpencodeHost(deps, options = {}) {
     }
     const mode = s?.mode || assistants.get(r.id)?.mode || created?.mode
     if (mode && mode !== 'default') row.permission_mode = mode
-    const bg = bgMap !== undefined ? bgMap.get(r.id) : (await loadBackgroundShells(rows, [r.id], hasJobTable, now())).get(r.id)
+    const bg = bgMap !== undefined ? bgMap.get(r.id) : (await loadBackgroundShells(rows, [r.id], hasJobTable, now(), bgShellOptions)).get(r.id)
     if (bg?.running.length) row.background = bg.running
     if (bg?.ended.length) row.background_ended = bg.ended
     return row
@@ -472,7 +507,7 @@ export function createOpencodeHost(deps, options = {}) {
       })
     }
     const candidates = [...recent, ...extra]
-    const bgMap = await loadBackgroundShells(rows, candidates.map((r) => r.id), hasJobTable, now())
+    const bgMap = await loadBackgroundShells(rows, candidates.map((r) => r.id), hasJobTable, now(), bgShellOptions)
     const picked = rt.recent(candidates, {
       days: listDays,
       max: maxSessions,
@@ -540,7 +575,7 @@ export function createOpencodeHost(deps, options = {}) {
         jobsPresent = false
       }
       complete = false
-      for (const r of listCache.rows) {
+      for (const r of dbMissing ? [] : listCache.rows) {
         if (!r?.id || seenIds.has(r.id)) continue
         seenIds.add(r.id)
         out.push(historyRowFromRoot(r))
@@ -1354,7 +1389,7 @@ export function createOpencodeHost(deps, options = {}) {
     }
     roots.delete(id)
     derived.delete(id)
-    listCache.at = 0
+    listCache = { at: 0, rows: listCache.rows.filter((r) => r.id !== id) } // a failed read keeps the rows: not this one
     rt.streamEnd(id)
     rt.sessionsChanged()
   }

@@ -11,8 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/sessionusage"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/tokenuse/usageparse"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -33,14 +35,14 @@ func agentUsage(f *transcript.File, items []proto.Item) {
 	dir := ""
 	for i := range items {
 		t := items[i].Task
-		if t == nil || t.Kind != "agent" && t.Kind != "workflow" || !transcript.AgentTerminal(t.Status) || !agentFileID(t.TaskID) {
+		if t == nil || t.Kind != "agent" && t.Kind != "workflow" || !transcript.AgentTerminal(t.Status) || !sessionusage.AgentFileID(t.TaskID) {
 			continue
 		}
 		if dir == "" {
 			if f == nil {
 				return
 			}
-			if dir = subagentsDirOf(f.Where()); dir == "" {
+			if dir = sessionusage.SubagentsDirOf(f.Where()); dir == "" {
 				return
 			}
 		}
@@ -50,21 +52,6 @@ func agentUsage(f *transcript.File, items []proto.Item) {
 			items[i].Usage = subagentUsage(dir, t.TaskID)
 		}
 	}
-}
-
-// agentFileID says whether id can name a subagent's file (agent-<id>.jsonl) in its directory.
-func agentFileID(id string) bool { return id != "" && !strings.ContainsAny(id, "/.\\") }
-
-// subagentsDirOf is the directory of the subagents of the Claude Code transcript at path: <session>/subagents for a
-// session's, the one it is in for a subagent's own (its nested ones are beside it). "" for a Codex rollout.
-func subagentsDirOf(path string) string {
-	if !strings.HasSuffix(path, ".jsonl") || strings.HasPrefix(filepath.Base(path), "rollout-") {
-		return ""
-	}
-	if dir := filepath.Dir(path); filepath.Base(dir) == "subagents" {
-		return dir
-	}
-	return filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
 }
 
 // subagentUsage is what subagent id of dir and each of its nested subagents used, each under its own id and counted
@@ -326,7 +313,7 @@ func agentFileUsage(path string) []proto.TokenUsage {
 	n, _ := f.ReadAt(buf[:min(st.Size(), int64(len(buf)))], 0)
 	head := buf[:n]
 	if e.info == nil || !os.SameFile(e.info, st) || st.Size() <= e.size || !bytes.HasPrefix(head, e.head) {
-		e.info, e.size, e.off, e.head, e.started, e.parser, e.sum = nil, 0, 0, e.head[:0], false, tokenuse.ClaudeParser(), nil
+		e.info, e.size, e.off, e.head, e.started, e.parser, e.sum = nil, 0, 0, e.head[:0], false, usageparse.ClaudeParser(), nil
 	}
 	e.off += eachLine(io.NewSectionReader(f, e.off, st.Size()-e.off), e.line)
 	e.head = append(e.head[:0], head[:min(int64(len(head)), e.off)]...)
@@ -334,8 +321,7 @@ func agentFileUsage(path string) []proto.TokenUsage {
 	return slices.Clone(e.sum)
 }
 
-// line counts one line of the transcript: each request once, at the most its lines say (tokenuse.ClaudeParser, the
-// usage meter's rules).
+// line counts one transcript line: each request once, at the most its lines say (usageparse.ClaudeParser, the meter's rules).
 func (e *agentUsageEntry) line(line []byte) {
 	switch lineKind(line) {
 	case 'u':

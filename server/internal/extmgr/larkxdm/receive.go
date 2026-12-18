@@ -27,8 +27,11 @@ func parseConfig(raw json.RawMessage) config {
 		OwnerNote     string        `json:"guest_dm_owner_note"`
 		VisitorRules  []visitorRule `json:"guest_dm_visitor_rules"`
 		ReadOnlyTools bool          `json:"guest_dm_readonly_tools"`
+		FullSession   bool          `json:"guest_dm_full_session"`
 		Review        string        `json:"guest_dm_review"`
 		ReviewError   string        `json:"guest_dm_on_review_error"`
+		ReviewPrompt  string        `json:"guest_dm_review_prompt"`
+		HoldNotice    string        `json:"guest_dm_hold_notice"`
 		Hourly        int           `json:"guest_dm_per_sender_hourly"`
 		Daily         int           `json:"guest_dm_per_sender_daily"`
 		QuestionMax   int           `json:"guest_dm_question_max_chars"`
@@ -41,8 +44,9 @@ func parseConfig(raw json.RawMessage) config {
 	c := config{enabled: in.Enabled, mode: in.Mode, senders: map[string]bool{}, chats: map[string]bool{},
 		projects: in.Projects, topics: in.Topics, memory: in.Memory, mainSummaries: in.MainSummaries,
 		ownerNote: in.OwnerNote, visitorRules: normalizeVisitorRules(in.VisitorRules),
-		readonlyTools: in.ReadOnlyTools,
-		review:        in.Review, reviewError: in.ReviewError, hourly: in.Hourly, daily: in.Daily,
+		readonlyTools: in.ReadOnlyTools, fullSession: in.FullSession,
+		review: in.Review, reviewError: in.ReviewError, reviewPrompt: strings.TrimSpace(in.ReviewPrompt),
+		holdNotice: strings.TrimSpace(in.HoldNotice), hourly: in.Hourly, daily: in.Daily,
 		questionMax: in.QuestionMax, answerMax: in.AnswerMax, idleHours: in.IdleHours}
 	for _, id := range in.Senders {
 		if id = strings.TrimSpace(id); id != "" {
@@ -269,10 +273,10 @@ func (s *Service) Receive(ctx context.Context, h Host, raw json.RawMessage) (boo
 		ChatID: assistantwire.LarkxDMRequestChatID(m.ChatID), SenderID: assistantwire.LarkxDMSenderID(m.Guest.SenderID),
 		Question: strings.TrimSpace(m.Text), Mode: cfg.mode,
 		MemoryFiles: cfg.memory, MainSummaries: cfg.mainSummaries, OwnerNote: cfg.ownerNote,
-		VisitorRules: visitorRules, ReadOnlyTools: cfg.readonlyTools,
+		VisitorRules: visitorRules, ReadOnlyTools: cfg.readonlyTools, FullSession: cfg.fullSession,
 		Review:        cfg.review,
-		OnReviewError: cfg.reviewError, MaxAnswer: cfg.answerMax, IdleHours: cfg.idleHours,
-		ExpiresAt: expiresAt,
+		OnReviewError: cfg.reviewError, ReviewPrompt: cfg.reviewPrompt, HoldNotice: cfg.holdNotice,
+		MaxAnswer: cfg.answerMax, IdleHours: cfg.idleHours, ExpiresAt: expiresAt,
 	}
 	// An exact-pair workspace grant upgrades the turn to the native research guest with bounded read tools.
 	if wh, ok := h.(WorkspaceHost); ok {

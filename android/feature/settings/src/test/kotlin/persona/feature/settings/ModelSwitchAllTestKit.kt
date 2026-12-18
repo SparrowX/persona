@@ -1,5 +1,6 @@
 package persona.feature.settings
 
+import kotlinx.coroutines.CompletableDeferred
 import persona.core.contracts.api.*
 import persona.core.contracts.generated.*
 
@@ -12,6 +13,8 @@ internal class SwitchAllFakeHub(var revision: String = "rev-1") : ModelConfigura
         if (request.expectedRevision != revision) ModelSwitchAllOutcome.Conflict
         else ModelSwitchAllOutcome.Done(switchResult(request.dryRun))
     }
+    var switchStarted: CompletableDeferred<Unit>? = null
+    var switchGate: CompletableDeferred<Unit>? = null
     var restoreAnswer: ModelRestoreOutcome = ModelRestoreOutcome.Restored
     /** Null: an older hub without direction pins or conversation picks (Unsupported). */
     var pins: MutableList<ModelDirectionPin>? = null
@@ -67,9 +70,15 @@ internal class SwitchAllFakeHub(var revision: String = "rev-1") : ModelConfigura
     override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft) = ModelPurposeSave.Conflict
     override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?): ProviderModels? = null
     var balancedSourcesSupported: Boolean = true
-    override suspend fun switchSources() = switchSourcesFixture.copy(balanced = balancedSourcesSupported)
+    var backgroundOptInSupported: Boolean? = true
+    override suspend fun switchSources() = switchSourcesFixture.copy(
+        balanced = balancedSourcesSupported,
+        backgroundOptIn = backgroundOptInSupported,
+    )
     override suspend fun switchAll(request: ModelSwitchAllRequest): ModelSwitchAllOutcome {
         requests += request
+        switchStarted?.complete(Unit)
+        switchGate?.await()
         return switchAnswer(request)
     }
     override suspend fun restoreOverrides(receipt: ModelOverrideUndoReceipt): ModelRestoreOutcome {
@@ -86,7 +95,7 @@ internal val switchSourcesFixture = ModelSwitchSources(listOf(
         health = ModelSwitchSourceHealth.Limited, healthNote = "Quota 12% left", models = listOf(ModelSwitchSourceModel(ModelSwitchModelID("codex-model")))),
     ModelSwitchSource("api.fixture", "Fixture API", ModelSwitchSourceGroup.API, health = ModelSwitchSourceHealth.Down,
         models = listOf(ModelSwitchSourceModel(ModelSwitchModelID("api-model")))),
-), balanced = true)
+), balanced = true, backgroundOptIn = true)
 
 internal fun switchResult(dryRun: Boolean) = ModelSwitchAllResult(
     dryRun = dryRun, applied = !dryRun, revision = "rev-after",
@@ -98,7 +107,7 @@ internal fun switchResult(dryRun: Boolean) = ModelSwitchAllResult(
             ModelSwitchBinding("launcher.codex", "Codex", "codex-model", "xhigh"), ModelSwitchBinding("launcher.claude", "Claude Code", "claude-default", "high")),
     ),
     skipped = listOf(ModelSwitchSkipped(ModelSwitchTargetKind.Default, ModelSwitchTargetID("kb"), "Lightweight background processing default",
-        ModelSwitchSkipCode.AlreadyMatches, "Already uses this model.")),
+        ModelSwitchSkipCode.BackgroundKept, "Kept unchanged by default: frequent background processing calls can trigger rate limits or risk controls on sign-in subscription launchers. Turn on \"Also switch background processing models\" to include it.")),
     conversations = emptyList(),
     undoReceipt = if (dryRun) null else ModelOverrideUndoReceipt("receipt-1"),
 )

@@ -43,7 +43,21 @@ const (
 	todoPlacesRoute = "GET /api/v1/todos/places"
 )
 
-func (h *Hub) todoManagersHave(managers []string, capability string) bool {
+// Each merged feature needs every contributing manager to name it.
+func (h *Hub) todoViewFeatures() []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	managers := h.listManagers(ctx)
+	var features []string
+	for _, feature := range []string{featureTodoView, featureTodoPlaces, assistantwire.CapabilityTodoUsage} {
+		if h.managersHave(managers, feature) {
+			features = append(features, feature)
+		}
+	}
+	return features
+}
+
+func (h *Hub) managersHave(managers []string, capability string) bool {
 	for _, id := range managers {
 		if h.archiveManagerHas(id, capability) != http.StatusOK {
 			return false
@@ -52,61 +66,29 @@ func (h *Hub) todoManagersHave(managers []string, capability string) bool {
 	return true
 }
 
-// A merged list can offer each feature only while every contributing manager is connected and names it.
-// Check the same set of managers for the view, places and usage.
-func (h *Hub) todoViewFeatures() []string {
+func (h *Hub) allManagersFeature(capability string) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	managers := h.listManagers(ctx)
-	features := []string{}
-	if h.todoManagersHave(managers, featureTodoView) {
-		features = append(features, featureTodoView)
+	if h.managersHave(h.listManagers(ctx), capability) {
+		return []string{capability}
 	}
-	if h.todoManagersHave(managers, featureTodoPlaces) {
-		features = append(features, featureTodoPlaces)
-	}
-	if h.todoManagersHave(managers, assistantwire.CapabilityTodoUsage) {
-		features = append(features, assistantwire.CapabilityTodoUsage)
-	}
-	return features
+	return nil
 }
 
 // todoRevisionFeatures promises the cheap merged read only when every manager has it. Otherwise the web sends no extra
 // probe at all and keeps the original full-list refresh throughout a rolling upgrade.
-func (h *Hub) todoRevisionFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoRevision) {
-		return nil
-	}
-	return []string{featureTodoRevision}
-}
+func (h *Hub) todoRevisionFeatures() []string { return h.allManagersFeature(featureTodoRevision) }
 
 func (h *Hub) todoListNotesFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoListNotes) {
-		return nil
-	}
-	return []string{assistantwire.CapabilityTodoListNotes}
+	return h.allManagersFeature(assistantwire.CapabilityTodoListNotes)
 }
 
 func (h *Hub) todoRelatedConversationFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoRelatedConversation) {
-		return nil
-	}
-	return []string{assistantwire.CapabilityTodoRelatedConversation}
+	return h.allManagersFeature(assistantwire.CapabilityTodoRelatedConversation)
 }
 
 func (h *Hub) todoDecisionLaterFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoDecisionLater) {
-		return nil
-	}
-	return []string{assistantwire.CapabilityTodoDecisionLater}
+	return h.allManagersFeature(assistantwire.CapabilityTodoDecisionLater)
 }
 
 // A manager can downgrade after hello. Pass its rejection through so the client retries the complete fleet.
@@ -131,38 +113,17 @@ func writeUnsupportedTodoNotes(w http.ResponseWriter, answers []listAnswer) bool
 // todoAsksFeatures is todo_asks while every manager whose to-dos the list merges is connected and names it, as
 // todoViewFeatures lists the view's: an answer goes to the manager that holds the to-do, and a client that answers
 // through the route before every manager has it would get 404 for the others' asks.
-func (h *Hub) todoAsksFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoAsks) {
-		return nil
-	}
-	return []string{featureTodoAsks}
-}
+func (h *Hub) todoAsksFeatures() []string { return h.allManagersFeature(featureTodoAsks) }
 
 // todoTimelineFeatures is todo_timeline while every manager whose to-dos the list merges is connected and names it, as
 // todoViewFeatures has todo_view: a hub-wide feature cannot promise a to-do's history for part of the list, so an older
 // or offline manager hides it until it is ready, and clients draw no conversation, results or recap until then.
-func (h *Hub) todoTimelineFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoTimeline) {
-		return nil
-	}
-	return []string{featureTodoTimeline}
-}
+func (h *Hub) todoTimelineFeatures() []string { return h.allManagersFeature(featureTodoTimeline) }
 
 // todoImageFeatures is todo_images only while every manager whose to-dos the list merges is connected and names it.
 // An older manager would ignore the additive images field and create an image-less to-do, so the Web offers no picker
 // in that case. It does not gate reading metadata or bytes that a capable manager already stored.
-func (h *Hub) todoImageFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if !h.todoManagersHave(h.listManagers(ctx), assistantwire.CapabilityTodoImages) {
-		return nil
-	}
-	return []string{featureTodoImages}
-}
+func (h *Hub) todoImageFeatures() []string { return h.allManagersFeature(featureTodoImages) }
 
 // todoListSums are the members of a merged to-dos list the hub adds up over its answers (mergeList, before the list's
 // validator is taken): counts, closed cursors and the optional todos_v2 boards and shared blockers.

@@ -319,7 +319,7 @@ func (s *Service) requestTaskResult(ctx context.Context, id, resultID string) (*
 }
 
 func (s *Service) taskResultRoutes() {
-	s.handle("POST /api/v1/todos/{id}/send-result", func(w http.ResponseWriter, r *http.Request) {
+	taskRoutesOf(s).HandleWave0S1("POST /api/v1/todos/{id}/send-result", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-tasks.result_owner_only"))
 			return
@@ -331,8 +331,7 @@ func (s *Service) taskResultRoutes() {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-tasks.result_id_required"))
 			return
 		}
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(r.Context(), w) {
 			return
 		}
 		out, err := s.requestTaskResult(r.Context(), r.PathValue("id"), in.ResultID)

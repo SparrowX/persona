@@ -35,7 +35,6 @@ import (
 
 const (
 	groupCalls        = 4                  // call allowances per batch (tools and a possible correction)
-	groupNewMax       = 3                  // new events the prompt suggests for one batch; also sizes the output budget
 	groupOpenMax      = 10                 // open events the events tool lists, independently of done events
 	groupDoneMax      = 6                  // recent done events the events tool lists, independently of open events
 	groupDoneFor      = 3 * 24 * time.Hour // how long a done event is still listed; keep whole days so DoneDays matches
@@ -166,18 +165,17 @@ func (s *Service) relateBatch(ctx context.Context, c assistantwire.InboxSource, 
 		return
 	}
 	events := s.groupEventsWithVisibility(c.ID, t.Thread, "", fullCfg.Visibility)
-	var plan *groupPlan
-	var why string
-	scoped := s.externalGroupingConfigured(ctx, c, t)
+	plan, why := (*groupPlan)(nil), "grouping by the model is switched off in Settings › Models"
+	scoped, off := s.externalGroupingConfigured(ctx, c, t), s.models().PurposeDisabled(ctx, assistantwire.PurposeInboxTriageGroup)
 	if scoped {
 		why = "scoped external routing uses structural grouping"
-	} else {
+	} else if !off {
 		plan, why = s.askGroup(ctx, c, t, events)
 	}
 	if plan == nil {
 		var err error
 		plan, err = s.fallbackGroup(ctx, c, t, events)
-		if scoped && errors.Is(err, errNoFallback) {
+		if (scoped || off) && errors.Is(err, errNoFallback) { // no model to wait for: the batch is one event
 			plan = &groupPlan{events: []plannedEvent{{messages: t.Group.New, title: t.Title}}}
 			err = nil
 		}
@@ -191,7 +189,7 @@ func (s *Service) relateBatch(ctx context.Context, c assistantwire.InboxSource, 
 		}
 	}
 	s.noteGroupWhy(c.ID, why)
-	s.writeGroup(ctx, c, t, plan)
+	s.inbox.pace.Related(c.ID, t.Thread, t.Last, !s.writeGroup(ctx, c, t, plan) && why == "") // the model read t once its events are written
 }
 
 // errNoFallback: the connector has no group.fallback (it answered an unknown method).
@@ -312,7 +310,7 @@ func (s *Service) askGroup(ctx context.Context, c assistantwire.InboxSource, t c
 	}
 	hello := s.hello(ctx)
 	system := prompts.RenderInboxGroup(prompts.InboxGroup{Owner: hello.Owner, MetaDescription: strings.TrimSpace(c.MetaDescription),
-		Rules: rules, MaxCalls: groupCalls, NewMax: groupNewMax, OpenMax: groupOpenMax, DoneMax: groupDoneMax,
+		Rules: rules, MaxCalls: groupCalls, NewMax: inboxreconcile.GroupNewMax, OpenMax: groupOpenMax, DoneMax: groupDoneMax,
 		DoneDays: int(groupDoneFor / (24 * time.Hour)), Language: answerLanguage(hello.Locale)})
 	seen := map[string]groupEvent{} // every event the model was shown: the only ones its answer may name
 	for _, e := range events {
@@ -322,8 +320,8 @@ func (s *Service) askGroup(ctx context.Context, c assistantwire.InboxSource, t c
 	if t.Kind == KindDM || t.Kind == KindBot { // a person or a bot on the other side: the batch's lines don't say which
 		in.Kind = s.inbox.kindWords(c.ID, t.Kind)
 	}
-	budget := groupOutputBudget(len(t.Group.New), len(events))
-	model := s.models().PurposeModelFor(purposeTriage, "inbox_group")
+	budget := inboxreconcile.GroupOutputBudget(len(t.Group.New), len(events))
+	model := s.models().PurposeModelFor(assistantwire.PurposeInboxTriageGroup, "inbox_group")
 	retried := false
 	for {
 		in.Left = groupCalls - len(in.Calls)
@@ -371,12 +369,6 @@ func (s *Service) askGroup(ctx context.Context, c assistantwire.InboxSource, t c
 		result := s.groupTool(ctx, c.ID, t.Thread, out.Tool, out.Args, seen)
 		in.Calls = append(in.Calls, prompts.InboxGroupCall{Tool: out.Tool, Args: inboxreconcile.ArgsText(out.Args), Result: result})
 	}
-}
-
-// groupOutputBudget sizes every grouping response from the batch's messages and candidate events, within the model's
-// usual 1024-token floor and a 4096-token ceiling.
-func groupOutputBudget(fresh, candidates int) int {
-	return max(1024, min(4096, 256+48*fresh+160*min(fresh, candidates+groupNewMax)))
 }
 
 // groupTool runs one tool for the model: events here, the conversation's through the connector (at the hub). A
@@ -506,8 +498,8 @@ func (s *Service) fallbackGroup(ctx context.Context, c assistantwire.InboxSource
 // writeGroup writes each event of the plan and keeps it: through the connector when it keeps the events' meta (w; an
 // event that failed is tried again, alone), else composed here from the batch, without meta. An existing event takes
 // the append with its current meta whether it is open or done; only one that no longer exists gets a new event that
-// continues it instead.
-func (s *Service) writeGroup(ctx context.Context, c assistantwire.InboxSource, t connector.InboxThing, plan *groupPlan) {
+// continues it instead. It says whether an event could not be written (the model's word on it is lost).
+func (s *Service) writeGroup(ctx context.Context, c assistantwire.InboxSource, t connector.InboxThing, plan *groupPlan) (failed bool) {
 	twinDisabled := !s.inboxConfig(ctx).Agent.Enabled // read before taking b.mu below
 	b := &s.inbox
 	b.mu.Lock()
@@ -535,6 +527,7 @@ func (s *Service) writeGroup(ctx context.Context, c assistantwire.InboxSource, t
 		}
 		if err != nil {
 			s.logf("inbox: %s: batch %s: writing %s: %v", c.ID, t.Group.Batch, inboxreconcile.OrNewEvent(a.Event), err)
+			failed = true
 			continue
 		}
 		e.continues = a.Continues // a done event's follow-up continues it (above)
@@ -584,6 +577,7 @@ func (s *Service) writeGroup(ctx context.Context, c assistantwire.InboxSource, t
 	if len(saved) > 0 {
 		s.handInbox(ctx) // a new "Needs you" may be the AI twin's
 	}
+	return failed
 }
 
 // appendEvent is one group.append (at the hub), tried groupAttempts times; an answer without an id is a failure. The
@@ -641,7 +635,7 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	it := b.items[thing.ID]
-	if it != nil && it.Last == thing.Last {
+	if it != nil && it.holdsLast(thing.Last) {
 		return nil
 	}
 	wasDone := it != nil && it.DoneAt != nil
@@ -810,8 +804,7 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 	if it.GroupSummaryPending {
 		it.TriagedAt, it.TriageRev, it.RuleOf = triagedAt, triageRev, it.Last
 	}
-	b.items[it.ID] = it
-	delete(b.listMemo.kept, it.ID) // saved after the batch's other appends (writeGroup): listed as it is meanwhile
+	b.publishItem(it.ID, it) // listed before the batch finishes saving
 	return it
 }
 

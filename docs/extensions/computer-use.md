@@ -105,12 +105,14 @@ In these cases tools still attempt the call, returning Cua Driver's original err
 
 The assistant's two tools (descriptions in `server/internal/prompts/mcp/computer/`):
 
-- **`computer_state {machine, app?, pid?, window_id?, query?, screenshot?}`**
-  - With `app`: `list_windows` for the app's windows. With one process, `cua.getApp(app)` in `run_script` finds its frontmost window (Cua Driver's own lookup); with several, the manager chooses (below). Then `get_window_state`: accessibility tree (markdown) plus screenshot.
+- **`computer_state {machine, app?, pid?, window_id?, query?, screenshot?, diff?, zoom_region?}`**
+  - On a node announcing `computer_inspect_v1` (`nodeproto.ComputerInspect`, non-LCU), the manager merges window disambiguation, state capture, and optional visual diff/zoom into a single `computer.inspect` RPC (built-in `cua`/`inspect`). If the node omits the capability or returns `unknown method`, the manager falls back to the legacy 2–3 hop `computer.call` flow below.
+  - With `app` (legacy fallback): `list_windows` for the app's windows. With one process, `cua.getApp(app)` in `run_script` finds its frontmost window (Cua Driver's own lookup); with several, the manager chooses (below). Then `get_window_state`: accessibility tree (markdown) plus screenshot.
   - With `pid` or `window_id`: that process's best window, or that window.
   - Without any: `get_accessibility_tree` (on-screen Apps and windows) plus `get_desktop_state` (full-screen screenshot).
-- **`computer_run {machine, steps | script, app?, pid?, window_id?, observe?, timeout_ms?}`**
-  - `steps` → `run_steps`: a sequence of actions, finding targets by role and name or `element_token`; stops on the first failure. `pid` / `window_id` (or the process chosen of an app with several) go to `run_steps` as the default window of steps that name none.
+  - With `diff: true`: the node compares pixels against the session's previous frame (64×64 Tile Diff in `node/nodekit/screenshot_diff.go`). An unchanged screen omits the image (`unchanged: true`, appended `[visual: unchanged]`); a localized change crops and encodes only the padded `dirty_rect` (`[visual: dirty_rect=(x,y,w,h) full=WxH]`). A `zoom_region: {x, y, width, height}` request takes precedence over diff and returns a PNG crop clipped to the screenshot. An empty intersection returns the full image. Zoom does not update the comparison frame.
+- **`computer_run {machine, steps | script, app?, pid?, window_id?, observe?, observe_diff?, timeout_ms?}`**
+  - `steps` → `run_steps`: a sequence of actions, finding targets by role and name or `element_token`; stops on the first failure. `pid` / `window_id` (or the process chosen of an app with several) go to `run_steps` as the default window of steps that name none. Passing `observe_diff: true` forwards top-level `diff: true` on `computer.call` to compare any screenshot the driver returns with the last observation. A first frame, a resize or a large change returns a full image.
   - `script` → `run_script`: JS with loops and conditions, up to 120 seconds. Not with `pid` / `window_id`.
 - **An app with several processes (#7591)** (`extmgr/computer_window.go`): two processes can share an app's name and
   bundle id (the user's browser and another copy of it with its own profile). Cua Driver's own lookup takes whichever it
@@ -154,7 +156,12 @@ The assistant's two tools (descriptions in `server/internal/prompts/mcp/computer
     comes 5 minutes or more after that restart with no word from the owner since. That call is taken for an
     idled-out session.
   - The node takes `start_session` only for the call's own label and with no other arguments.
-- **Why not keep a `cua-driver mcp` child resident on the node**: a session name already preserves tokens. One `call` per invocation is stateless: node restarts, hub redeployments and two concurrent chats don't affect it. It costs one extra process per call (tens of milliseconds), negligible next to Cua Driver operations (about 0.3 seconds per click, 1.3 seconds to find a window).
+- **Resident `cua-driver mcp` pool and daemon health cache (`node/nodekit/cua_mcp.go`, `node/computer.go`)**:
+  - Instead of spawning `cua-driver status` + `cua-driver call` on every step and round-tripping PNGs through temp files, the node caches daemon liveness for a short TTL (invalidated immediately on any failure) and reuses a resident `cua-driver mcp` stdio JSON-RPC client per binary (auto-initializing, recovering on crash, and reaping after idle timeout).
+  - Older `cua-driver` binaries that lack `mcp` or fail `initialize` fall back automatically to stateless `cua-driver call --screenshot-out-file`, retaining the old transport. After a disconnect, only read-only tools can be replayed. Secret fills always use the one-shot transport.
+- **Visual deltas, ROI zoom, and backward compatibility (`node/nodekit/screenshot_diff.go`, `extmgr/computer.go`)**:
+  - `proto.ComputerResult` adds `omitempty` fields (`unchanged`, `dirty_rect`, `full_width`, `full_height`, `pid`, `window_id`, `ambiguous`). When absent, hub output is byte-for-byte identical to previous releases.
+  - When `diff: true` / `observe_diff: true` or `zoom_region` is used, `computerResult` omits the image on `unchanged: true` (appending `[visual: unchanged]`) or attaches the cropped ROI image with `[visual: dirty_rect=(x,y,w,h) full=WxH]`, keeping assistant turns append-only for prompt prefix/KV-cache efficiency.
 
 **Arguments and tools**:
 - Arguments go to `cua-driver call` through stdin: no length limit, and absent from process listings.
@@ -339,6 +346,31 @@ Only through the hub tunnel, no new externally exposed port:
 - **Tests**: `meter.test.ts`, `probes.test.ts`, `ScreenView.stats.test.tsx`, and in a real browser against the mock's
   moving box (`MOCK_COMPUTER=ready MOCK_SCREEN=fake MOCK_SCREEN_ANIMATE=1`) `node web/e2e/screen-stats.mjs <web URL>`:
   off by default, measured numbers in light and dark, kept per Mac, no round-trip line while the hub's health is refused.
+
+#### Clipboard, browser shortcuts and the tab title on the web (#34991)
+
+- **Clipboard** (`clipboard.ts`): noVNC 1.7 already speaks both directions on the wire, ServerCutText / ClientCutText
+  and the Extended Clipboard pseudo-encoding (`0xC0A1E5CE`, UTF-8), and the hub and node relay those bytes unchanged.
+  Before #34991 the page never listened to noVNC's `clipboard` event and never called `clipboardPasteFrom`, so nothing
+  crossed. Now, only while the user is in control (noVNC drops both view only), and with no control of its own:
+  - Remote → here: each text the remote copies goes to this clipboard through the Async Clipboard API. A browser that
+    refuses for want of a recent gesture (Safari) gets it on the next click or key press on the screen, within 30 s; any
+    later, something copied here since could be overwritten.
+  - Here → remote: Ctrl+V or Cmd+V on the screen is kept from noVNC (which would cancel it) and focus moves to a hidden
+    box for that key press, so the browser's own paste lands there. Its `paste` event carries the text with no
+    permission and no prompt in any browser. Where none comes, the Async Clipboard read is tried. The text goes over,
+    the page waits 120 ms for an Extended Clipboard server to fetch it, then presses V on the remote, whose modifier
+    already went down. Text the remote already holds is not sent again. Coming back to the window, or taking control,
+    sends what changed only where reading needs no prompt (`clipboard-read` granted).
+- **Browser shortcuts**: noVNC stops every key it can, so Tab, Ctrl+L and Ctrl+F reach the remote. A browser never
+  gives a page Ctrl/Cmd+T, W, N, Ctrl+Tab or Ctrl+Shift+T: those still work on this browser's own tabs. Full screen
+  with the Keyboard Lock API (Chromium) and sending them from a menu wait on the screen page's UI-governance audit (a
+  manual clipboard panel too), as no new control lands on this standalone page before it.
+- **Tab title** (`title.ts`): the page sets `document.title` to the computer's name and the kind of screen,
+  "Studio Desktop · Screen (VNC)", with the state after it while not live (Connecting, Sign-in needed, Disconnected). A
+  page an app embeds or a chat's side panel shows keeps its title. The computer's page and its terminal spaces name the
+  computer in the App's tab title too (`onMachineTitle`).
+- **Tests**: `clipboard.test.ts`, `title.test.ts`, `ScreenView.clipboard.test.tsx`.
 
 ### Native client in the App (#1343, `apple/Modules/ScreenShare/`, the `screen-share` module)
 
@@ -1489,13 +1521,19 @@ Flags used:
     - **scripts** don't run while System Settings is on the screen, because what a script will click can't be checked beforehand. Steps can be used instead;
     - **anything that can't be placed** (a pixel point in no known window, a tool whose target isn't known) is refused. Browser page tools, the clipboard and the agent cursor go.
   - **Not checked**: windows that can't be read stop the call ("could not be read", nothing done). A script whose apps can't all be read is refused (they were asked about every time before): it could open one under a computed name. The model is told to name them literally.
-  - Steps naming no app (they act on whatever has the focus) run one `run_steps` call at a time, each checked just before it runs, so a prompt that an earlier step brought up stops the rest. The answer lists each step's own answer (`one_by_one`).
+  - Steps naming no app (they act on whatever has the focus) normally run one `run_steps` call at a time, each checked just before it runs, so a prompt that an earlier step brought up stops the rest. The answer lists each step's own answer (`one_by_one`).
+  - **Bound observations and actions.** The manager can send a sequence of scroll or cursor movements and an optional final click or text edit together if every action uses a token from the same snapshot. It checks the window list for this request and rechecks after an approval wait. Coordinates, inherited focus, keyboard shortcuts, different snapshots, unreadable windows and a listed protected window disable this shortcut. A token identifies a snapshot, and the driver still resolves it. Screen state can change during a call.
+  - **Input checks** (`server/internal/protectedapps/input_guard.go`). The manager checks before asking for approval and before dispatch. The node checks direct driver calls at its existing hook. These checks look for disguised app names, suspicious input assembled across calls, and paste risks when a copy source or content is known. They do not monitor the system clipboard. Approved secret references keep their existing ticket path.
+  - Input history uses the machine and full conversation identity internally. The driver still sees the short session label. Direct calls share history only within a named driver session. Process and window targets use the checked app and window lists. A bare row belongs to its window. A snapshot token with no proven owner stays unresolved because probing the target window could invalidate the token.
+  - If the destination of a line reset is unclear, the guard checks subsequent input both with and without the previous line. It keeps up to eight distinct histories per session. If another reset would exceed that limit, specify the target window and try again.
+  - Modified paste shortcuts use the same observed clipboard risk checks. The URL lookalike check examines HTTP(S) hostnames only. In plain text assignments, quote the entire `op://vault/item/field` reference with matching single or double quotes if a name contains spaces. An unquoted value ends at whitespace. This exception covers only the reference and never authorizes a fill. Structured fills still require their provider and ticket checks.
+  - This is a heuristic, with possible false positives and missed inputs. It cannot predict script effects or see actions outside the hooks. A process tracks up to 512 sessions, expires inactive input on access after ten minutes, and retains recent terminal or unresolved input fragments in memory. A declined card does not advance history. History describes approved attempts, including ones that may later fail at the driver. Do not log input or clipboard contents.
   - LCU: a native-app question about one of them is declined without a card (`lcuconfirm.NativeApp`). App-less steps already fail there.
   Each refusal tells the model which case applies and what can still be done: only the protected app is off limits, for example "System Settings is on top where this would click; act by `element_token`, or ask the user to move it out of the way or close it". When an app is named or aimed at, the model is told the user does that themselves, on the Mac or through the live screen, and not to retry. The hub log says which rule refused it and the app's name, and nothing else of the call.
   - **The Agents' own Cua Driver** (#4349, `server/internal/node/cua_gate.go`): in the sessions Persona starts on a Mac, a PreToolUse hook on Cua Driver's MCP tools (`mcp__<server>__<tool>`, any server name with "cua" in it) and on Bash commands that run `cua-driver call` applies the same check on the computer, at once, with no card. Reads pass without a look. A script whose apps can't be read is denied, and so is a `cua-driver call` whose arguments aren't in the command, or one the gate can't follow (a heredoc, a subshell). `cua-driver` counts only where it is the program run (after variable assignments, `env` / `sudo` and the like, or inside `sh -c`), so a `grep` or a commit message that mentions it is no call.
   - **Not covered**:
     - what a script does with a window it finds once it is running;
-    - a window that comes up partway through steps that each name their app: those run as one batch, checked before it starts (steps naming no app are checked one by one);
+    - a window that appears during a batch. The manager checks before dispatch, including for the token sequences described above;
     - the sessions the user starts themselves (Persona's global hooks only report, `docs/integrations/claude-integration.md` "Global report-only hooks");
     - Codex Agents' own MCP tools;
     - any other program a shell can use to drive the screen.

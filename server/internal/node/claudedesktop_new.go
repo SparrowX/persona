@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // A new session in Claude's desktop app, started from the phone (docs/integrations/claude-integration.md "New sessions
@@ -208,9 +209,9 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams) (*pr
 	s := &proto.Session{SessionID: id, Cwd: dir, Title: title, Agent: "claude", Status: proto.StatusIdle,
 		Model: model, Effort: p.Effort, StartedByPersona: true, SourceKind: proto.SourceClaudeDesktop,
 		Capabilities: claudeDesktopCapabilities(claudeDesktopOpens), UpdatedAt: time.Now().UTC()}
-	backend := backendLaunchFrom(ctx)
+	backend := localws.LaunchFrom(ctx)
 	if backend != nil {
-		if err := backend.beforeDispatch(id); err != nil {
+		if err := backend.BeforeDispatch(id); err != nil {
 			return nil, err
 		}
 	}
@@ -223,7 +224,7 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams) (*pr
 	n.state.put(id, sessionState{Launcher: claudeDesktopLauncher, Cwd: dir, StartedAt: s.UpdatedAt,
 		DesktopImportPlan: plan, PlanThen: planThenOf(p.PermissionMode, p.PlanThen)})
 	if backend != nil {
-		if err := backend.executor.recordLaunchSession(id); err != nil {
+		if err := backend.RecordLaunchSession(id); err != nil {
 			return nil, err
 		}
 	}
@@ -267,16 +268,16 @@ func (n *Node) ensureDesktopImport(ctx context.Context, id string) error {
 		return refusal("desktop_scope_unavailable", "This node cannot import the desktop session.", nil)
 	}
 	index := readClaudeDesktopIndex(n.home)
-	if !index.named[id] && (index.deleted[id] || index.deletedFromEntry[id]) {
+	if !index.Named[id] && (index.Deleted[id] || index.DeletedFromEntry[id]) {
 		return refusal("desktop_session_unavailable", "The desktop session was deleted; create a new session in the desktop app.", nil)
 	}
-	if visible, known := index.visible[id]; known && !visible {
+	if visible, known := index.Visible[id]; known && !visible {
 		return refusal("desktop_session_unavailable", "The desktop session was archived or replaced; open its current session in the desktop app.", nil)
 	}
-	if len(index.earlier[id]) > 0 {
+	if len(index.Earlier[id]) > 0 {
 		return refusal("desktop_session_unavailable", "The desktop session was replaced; open its current session in the desktop app.", nil)
 	}
-	if index.about[id].local != "" {
+	if index.About[id].Local != "" {
 		return nil
 	}
 	if state, _ := n.state.get(id); state.DesktopImportPlan {
@@ -316,17 +317,17 @@ func (n *Node) resumeDesktopSession(ctx context.Context, p runtimeStartParams) (
 		return nil, err
 	}
 	state, known := n.state.get(p.Resume)
-	about := readClaudeDesktopIndex(n.home).about[p.Resume]
-	if (!known || state.Launcher != claudeDesktopLauncher) && about.local == "" {
+	about := readClaudeDesktopIndex(n.home).About[p.Resume]
+	if (!known || state.Launcher != claudeDesktopLauncher) && about.Local == "" {
 		return nil, refusal("desktop_session_unknown", "The requested session is not a known Claude desktop session.", nil)
 	}
-	s := &proto.Session{SessionID: p.Resume, Cwd: cmp.Or(about.cwd, state.Cwd), Title: about.title, Agent: "claude",
+	s := &proto.Session{SessionID: p.Resume, Cwd: cmp.Or(about.Cwd, state.Cwd), Title: about.Title, Agent: "claude",
 		Status: proto.StatusIdle, Model: model, Effort: p.Effort, StartedByPersona: known, SourceKind: proto.SourceClaudeDesktop,
 		Capabilities: claudeDesktopCapabilities(claudeDesktopOpens), UpdatedAt: time.Now().UTC()}
 	if err := n.checkClaudeDesktopProject(p.DesktopProjectID, s.Cwd); err != nil {
 		return nil, err
 	}
-	if known && state.Launcher == claudeDesktopLauncher && about.local == "" {
+	if known && state.Launcher == claudeDesktopLauncher && about.Local == "" {
 		// A failed seed can leave its transcript before newDesktopSession stamps the requested import mode.
 		if p.PermissionMode == proto.ModePlan {
 			n.state.update(p.Resume, func(s *sessionState) bool {
@@ -396,7 +397,7 @@ func (n *Node) checkClaudeDesktopProject(projectID, cwd string) error {
 func (n *Node) awaitDesktopImport(ctx context.Context, id string) bool {
 	deadline := time.Now().Add(desktopImportWait)
 	for {
-		if readClaudeDesktopIndex(n.home).about[id].local != "" {
+		if readClaudeDesktopIndex(n.home).About[id].Local != "" {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -532,11 +533,11 @@ func (n *Node) desktopStartDir(dir string) (string, error) {
 // in the app's sidebar.
 func (n *Node) desktopScratchDir() string {
 	count := map[string]int{}
-	for _, a := range readClaudeDesktopIndex(n.home).about {
-		if a.cwd == "" {
+	for _, a := range readClaudeDesktopIndex(n.home).About {
+		if a.Cwd == "" {
 			continue
 		}
-		count[filepath.Dir(a.cwd)]++ // the scratch folder's own sessions count for the folder it is in
+		count[filepath.Dir(a.Cwd)]++ // the scratch folder's own sessions count for the folder it is in
 	}
 	best := ""
 	for dir, c := range count {

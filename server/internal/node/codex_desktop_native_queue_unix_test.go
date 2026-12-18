@@ -444,7 +444,7 @@ func TestCodexDesktopHeldDeliveryFailureReplacesQueuedSuccess(t *testing.T) {
 			thread := codexDesktopQueue.thread(src)
 			thread.held = []codexDesktopMessage{{text: "held", clientID: clientID}, {text: "also held", clientID: secondID}}
 			thread.waiting = true
-			if err := n.sends.once(clientID, func() error { return nil }); err != nil {
+			if err := n.execution().Deliveries().Once(clientID, func() error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			err := n.deliverHeldCodexDesktop(thread)
@@ -452,7 +452,7 @@ func TestCodexDesktopHeldDeliveryFailureReplacesQueuedSuccess(t *testing.T) {
 				t.Fatalf("held failure=%v", err)
 			}
 			for _, id := range []string{clientID, secondID} {
-				retryErr := n.sends.once(id, func() error { t.Fatal("held failure lost from original send receipt"); return nil })
+				retryErr := n.execution().Deliveries().Once(id, func() error { t.Fatal("held failure lost from original send receipt"); return nil })
 				if retryErr == nil || maybeDelivered(retryErr) == timeout {
 					t.Fatalf("held receipt for %s: %v", id, retryErr)
 				}
@@ -609,6 +609,29 @@ func TestCodexDesktopNativeQueueCapabilitiesAndControls(t *testing.T) {
 	caps := row.Capabilities
 	if caps == nil || !caps.Read || !caps.Send || caps.Interrupt || caps.Model != nil || caps.Takeover != nil || len(row.Efforts) != 0 || row.ReadOnlyReason != "" {
 		t.Fatalf("queue-only row advertised wrong capabilities: %+v, efforts=%v, reason=%q", caps, row.Efforts, row.ReadOnlyReason)
+	}
+
+	// An interrupted turn pauses Codex's native queue auto-drain (#34268): hide Send and refuse before enqueueing.
+	appendLines(t, path, event("turn_aborted"))
+	wantPaused := i18n.T(i18n.Default, codexDesktopQueuePausedKey)
+	if row = appChatRow(t, n); row.Capabilities.Send || row.ReadOnlyReason != wantPaused {
+		t.Fatalf("interrupted queue-only row = send:%v reason:%q, want false %q", row.Capabilities.Send, row.ReadOnlyReason, wantPaused)
+	}
+	if err := n.sendCodexDesktop(context.Background(), src, "blocked follow-up", nil); refusalCode(err) != "codex_read_only" || err.Error() != wantPaused {
+		t.Fatalf("interrupted send = %v, want paused refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "requests")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("interrupted send should not invoke queue CLI, stat err=%v", err)
+	}
+	prevLastTurn := codexHistoryLastTurn
+	codexHistoryLastTurn = func(_ context.Context, _ codexSource) (string, string, bool) { return "t1", "interrupted", true }
+	if err := n.sendCodexDesktop(context.Background(), codexSource{home: home, thread: appChat}, "rolloutless", nil); refusalCode(err) != "codex_read_only" || err.Error() != wantPaused {
+		t.Fatalf("rolloutless interrupted send = %v, want paused refusal", err)
+	}
+	codexHistoryLastTurn = prevLastTurn
+	appendLines(t, path, event("task_started"))
+	if row = appChatRow(t, n); !row.Capabilities.Send || row.ReadOnlyReason != "" {
+		t.Fatalf("resumed queue-only row = send:%v reason:%q, want true empty", row.Capabilities.Send, row.ReadOnlyReason)
 	}
 
 	// Bus-only controls still refuse cleanly with delivered: none.

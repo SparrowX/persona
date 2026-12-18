@@ -111,6 +111,8 @@ data class ChatChromeBindings(
     val onArchivedRestored: ((SessionKey) -> Unit)? = null,
     /** Skill catalog queries scoped to this conversation's hub group; null when unavailable. */
     val skillCatalog: persona.core.contracts.api.SkillCatalogApi? = null,
+    /** Read-only Live Swarm Board API scoped to this conversation's hub group; null when unavailable. */
+    val swarmBoard: persona.core.contracts.api.SwarmBoardApi? = null,
     /** Mentionable Assistant directions projected from the loaded snapshot for this manager; empty outside Assistant chats. */
     val directionMentions: List<DirectionMention> = emptyList(),
     /** Home-space terminal panes API for Put in terminal on shell code blocks; null when unavailable. */
@@ -119,6 +121,11 @@ data class ChatChromeBindings(
     val onOpenHomeTerminal: ((machineId: String?, terminalId: String?) -> Unit)? = null,
     /** Opens an Agent session's terminal (for blocked decision rounds and terminal recovery); null when unavailable. */
     val onOpenTerminal: ((SessionKey) -> Unit)? = null,
+    /**
+     * Ask in a direction conversation (#33365): prefill [quote] into [targetSessionId]'s composer without sending and
+     * open that assistant chat. The app resolves the session's machine and navigation; null when unavailable.
+     */
+    val onAskDecisionInChat: ((targetSessionId: String, quote: String) -> Unit)? = null,
 )
 
 /** Where a branch made by "Branch to new chat" opens: an assistant's branch is an assistant conversation, an agent's an agent chat. */

@@ -256,7 +256,7 @@ func (s *Service) inboxTwinChangedCall(ctx context.Context, change assistantwire
 	b.cfgMu.Lock()
 	inboxautoagent.ApplyTwinChanged(&b.cfg.Agent, change)
 	cfg := b.cfg.Agent
-	b.cfgAt = time.Time{}
+	b.cfgAt, b.cfgEpoch = time.Time{}, b.cfgEpoch+1
 	b.cfgMu.Unlock()
 	if err := s.inboxReady(ctx); err != nil {
 		return assistantwire.InboxAck{}, err
@@ -515,7 +515,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 		previousState, previousStarted, previousAttempts := it.Agent.State, it.Agent.StartedAt, it.Agent.Attempts
 		previousRetry, previousTurn := it.Agent.RetryAfter, it.Agent.ProcessingTurn
 		it.Agent.State, it.Agent.StartedAt, it.Agent.Attempts, it.Agent.RetryAfter, it.Agent.DebounceUntil = AgentRunning, &now, it.Agent.Attempts+1, nil, time.Time{}
-		delete(b.listMemo.kept, it.ID) // saved once the start returns: listed as running meanwhile (inbox_list_memo.go)
+		b.listMemo.forget(it.ID) // saved once the start returns: listed as running meanwhile (inbox_list_memo.go)
 		turn := rand.Text()
 		it.Agent.ProcessingTurn = turn
 		jobs = append(jobs, job{it: it, turn: turn, previousTurn: previousTurn, previousState: previousState,
@@ -900,8 +900,8 @@ func tryReuseInboxChatSession(
 			}
 			prev.Agent.MachineID, prev.Agent.SessionID, prev.Agent.ProcessingTurn, prev.Agent.Pending, prev.Agent.Wake, prev.Agent.TurnRetries = "", "", "", nil, false, 0
 			it.Agent.MachineID, it.Agent.SessionID, it.Agent.TurnRetries = cand.MachineID(), cand.SessionID(), 0
-			delete(b.listMemo.kept, prev.ID)
-			delete(b.listMemo.kept, it.ID)
+			b.listMemo.forget(prev.ID)
+			b.listMemo.forget(it.ID)
 			b.hardBrakes.Unsuppress(cand.MachineID(), cand.SessionID())
 			prevItem = prev
 			b.mu.Unlock()
@@ -923,7 +923,7 @@ func tryReuseInboxChatSession(
 			if it.Agent != nil && it.Agent.SessionID == sid && it.Agent.ProcessingTurn == turn {
 				it.Agent.MachineID, it.Agent.SessionID = "", ""
 				it.Agent.Lost = append(it.Agent.Lost, sid)
-				delete(b.listMemo.kept, it.ID)
+				b.listMemo.forget(it.ID)
 			}
 			return false
 		},

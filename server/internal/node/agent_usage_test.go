@@ -210,24 +210,6 @@ func TestSubagentUsageNestedCycle(t *testing.T) {
 	}
 }
 
-func TestSubagentsDirOf(t *testing.T) {
-	for path, want := range map[string]string{
-		"/h/.claude/projects/-w/s1.jsonl":                    "/h/.claude/projects/-w/s1/subagents",
-		"/h/.claude/projects/-w/s1/subagents/agent-a1.jsonl": "/h/.claude/projects/-w/s1/subagents",
-		"/h/.codex/sessions/2026/11/12/rollout-2026-x.jsonl": "",
-		"/h/somewhere/history.json":                          "",
-	} {
-		if got := subagentsDirOf(path); got != want {
-			t.Errorf("%s: %q, want %q", path, got, want)
-		}
-	}
-	for id, ok := range map[string]bool{"a1b2": true, "areview-77550c8cb6361a57": true, "": false, "../x": false, "a/b": false} {
-		if agentFileID(id) != ok {
-			t.Errorf("agentFileID(%q) = %v", id, !ok)
-		}
-	}
-}
-
 // A team's in-process teammate is left out: its spawn result (which the transcript reads as completed) carries none,
 // and a subagent's usage does not walk into a teammate it launched (or what that teammate launched).
 func TestAgentUsageLeavesTeammatesOut(t *testing.T) {

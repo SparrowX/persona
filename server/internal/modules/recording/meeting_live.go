@@ -169,7 +169,7 @@ func (s *Recordings) meetingEngine(w http.ResponseWriter, r *http.Request) recor
 }
 
 func (s *Recordings) writeMeetingOpenError(w http.ResponseWriter, err error) {
-	if s.h.KBOff(err) {
+	if errors.Is(err, kbwire.ErrKBOff) {
 		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeKBDisabled, errKBRouteOff)
 	} else {
 		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeKBUnavailable, errKBRouteNotOpen)
@@ -222,6 +222,8 @@ func writeMeetingError(w http.ResponseWriter, err error) {
 		apierr.WriteCode(w, http.StatusConflict, codeHubTranscribes, i18n.Err("assistant-meeting.hub_transcribes"))
 	case errors.Is(err, recordingwire.ErrNotHub):
 		apierr.WriteCode(w, http.StatusConflict, codeNotHub, i18n.Err("assistant-meeting.not_hub"))
+	case errors.Is(err, recordingwire.ErrNoDayAudio):
+		apierr.WriteCode(w, http.StatusNotFound, codeNoDayAudio, err)
 	case errors.Is(err, recordingwire.ErrTranscriptionFinal):
 		apierr.WriteCode(w, http.StatusConflict, codeTranscriptionFinal, i18n.Err("assistant-meeting.transcription_final"))
 	case errors.Is(err, recordingwire.ErrAudioFull):
@@ -533,7 +535,7 @@ func (s *Recordings) liveView(ctx context.Context, l recordingwire.Live, rec rec
 // as it is now (false when there is none); main says it is the main chat.
 func (s *Recordings) meetingAttendee(ctx context.Context, rec recordingwire.Recording) (ref recordingwire.SessionRef, main, ok bool) {
 	if a := rec.AttendingSession; a != nil {
-		return *a, s.isMainOn(ctx, a.MachineID, a.SessionID), true
+		return *a, s.h.IsMainOn(ctx, a.MachineID, a.SessionID), true
 	}
 	set := s.settings(ctx)
 	if set.Main == "" || set.MachineID == "" {

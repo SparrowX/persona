@@ -57,9 +57,9 @@ var foldMetaNames = map[string]bool{
 // extension-provided) tool.
 var foldGroupVocabulary = []string{
 	"agents", "tasks", "todo", "knowledge", "conversations", "schedule", "inbox", "mail", "lark", "github",
-	"imessage", "files", "repositories", "resources", "a2a", "spaces", "phone", "health", "computer", "machines",
-	"meeting", "subscriptions", "voice", "places", "decisions", "settings", "workspace", "dispatch", "orca",
-	"assistant", "other",
+	"imessage", "files", "repositories", "resources", "a2a", "spaces", "phone", "health", "browser", "computer",
+	"machines", "meeting", "subscriptions", "voice", "places", "decisions", "settings", "workspace", "dispatch",
+	"orca", "assistant", "other",
 }
 
 // foldGroup assigns a deterministic navigation group to a folded tool name. It is a pure name classification for
@@ -110,7 +110,9 @@ func foldGroup(name string) string {
 		return "health"
 	case strings.HasPrefix(name, "cloud_") || strings.HasPrefix(name, "machine"):
 		return "machines"
-	case strings.HasPrefix(name, "computer_") || strings.HasPrefix(name, "browser_") || name == "home_terminal_read":
+	case strings.HasPrefix(name, "browser_"):
+		return "browser"
+	case strings.HasPrefix(name, "computer_") || name == "home_terminal_read":
 		return "computer"
 	case strings.HasPrefix(name, "space_"):
 		return "spaces"
@@ -128,7 +130,7 @@ func foldGroup(name string) string {
 	case name == "file_transfer" || name == "web_publish":
 		return "files"
 	case name == "report_to_supervisor" || name == "supervision_finish" || name == "interaction_answer" ||
-		name == "ask_user" || name == "ask_user_withdraw" || name == "notify_user" || name == "ask_escalate" ||
+		name == "propose_external_actions" || name == "ask_user" || name == "ask_user_withdraw" || name == "notify_user" || name == "ask_escalate" ||
 		name == "bot_group_reply" || name == "expand_event":
 		return "assistant"
 	case name == "search_knowledge" || name == "list_agents" || name == "send_to_agent" ||
@@ -142,21 +144,41 @@ func foldGroup(name string) string {
 // foldState is the per-list in-process search snapshot. It is rebuilt on every successful tools/list and never sent
 // to a client; the advertised tool slice in toolSnapshot stays the small core+meta list.
 type foldState struct {
-	entries []toolfold.Entry
-	byName  map[string]toolfold.Entry
+	readHints []string
+	entries   []toolfold.Entry
+	byName    map[string]toolfold.Entry
 	// core names are the non-deferred tools advertised directly in this snapshot; a meta call naming one is refused
 	// so clients keep calling core tools by their own names (the client-side per-name rule is not bypassed).
 	core map[string]bool
 }
 
-func newFoldState(entries []toolfold.Entry, core map[string]bool) *foldState {
+func newFoldState(entries []toolfold.Entry, core map[string]bool, hints ...string) *foldState {
 	byName := make(map[string]toolfold.Entry, len(entries))
 	for _, e := range entries {
 		if _, exists := byName[e.Name()]; !exists {
 			byName[e.Name()] = e // first occurrence wins; the reply is already visibility-filtered
 		}
 	}
-	return &foldState{entries: entries, byName: byName, core: core}
+	return &foldState{readHints: hints, entries: entries, byName: byName, core: core}
+}
+
+func hasFoldedGroup(st *foldState, group string) bool {
+	if st == nil {
+		return false
+	}
+	for _, e := range st.entries {
+		if e.Group() == group {
+			return true
+		}
+	}
+	return false
+}
+
+func assistantFoldedGroupHint(st *foldState) string {
+	if !isAssistant() || !hasFoldedGroup(st, "browser") {
+		return ""
+	}
+	return ` Browser tools ("browser" group) are available on any ready Mac via persona_tools_search.`
 }
 
 // foldMetaTool builds one advertised meta-tool definition from its prompt file (the single source of the
@@ -198,6 +220,7 @@ func initializeInstructions(ctx context.Context, base, client string) string {
 	} else if snap.Fold != nil {
 		base += foldUsageInstruction
 	}
+	base += assistantFoldedGroupHint(snap.Fold)
 	// The isolated Claude Code pilot verified English guidance in initialize.instructions.
 	// Other locales and clients keep the rule beside each tool description.
 	if state, ok := ctx.Value(mcpLanguageKey{}).(*atomic.Pointer[string]); ok && client == "claude-code" && snap.ToolLanguage == "en" {
@@ -389,6 +412,9 @@ func foldCallRoute(ctx context.Context, metaName string, rawArgs json.RawMessage
 	}
 	// ③ The inner name must be in this session's permitted folded set.
 	entry, ok := st.byName[inner]
+	if !ok && slices.Contains(st.readHints, assistantwire.ReadHint(inner)) {
+		return foldRoute{matched: true, answer: toolResult(proto.TextResult("Read-only tool "+inner+" is not granted to this worker. Ask your supervisor for read_scopes on a new task. Do not search local credentials or scripts.", true))}
+	}
 	if !ok {
 		return foldRoute{matched: true, answer: toolResult(proto.TextResult(
 			"Unknown folded tool "+inner+": it is not in this session's permitted folding set. Use persona_tools_search to discover available tools.", true))}

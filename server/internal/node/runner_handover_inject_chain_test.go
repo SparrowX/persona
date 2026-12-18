@@ -43,7 +43,7 @@ func TestVerifyInjectionRollsBackAndRecovers(t *testing.T) {
 		t.Fatal("the synthetic conversation is not runner-hosted")
 	}
 	a.n.mu.Lock()
-	a.n.procs[id] = p
+	a.n.processes.Register(id, "", p)
 	a.n.mu.Unlock()
 	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestVerifyInjectionRollsBackAndRecovers(t *testing.T) {
 	if err := recordHotCommit(dir, "u-fault", "v2", "v1"); err != nil {
 		t.Fatal(err)
 	}
-	recordRunnersOnce(a.n.keeper)
+	recordRunnersOnce(a.n.keeper())
 	exitHot(t, a, "u-fault")
 
 	store := handover.NewStore(runnerHandoverStoreDir(dir))
@@ -100,7 +100,7 @@ func TestVerifyInjectionRollsBackAndRecovers(t *testing.T) {
 	c := residentFixture(t, dir, "v1")
 	adoptOrReclaimRunnersIn(ctx, dir, "v1", func(string, ...any) {})
 	c.n.installRunnerAdoptions()
-	again := c.n.keeper.adopt(c.n)
+	again := c.n.keeper().adopt(c.n)
 	c.n.resumeAssistants(again)
 	if len(again) != 1 || again[0].id != id {
 		t.Fatalf("the restored image adopted %v, want the synthetic conversation %s", again, id)

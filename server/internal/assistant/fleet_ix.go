@@ -13,10 +13,13 @@ import (
 	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/codexq"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/larkfamily"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
@@ -60,8 +63,9 @@ type pending struct {
 	// it ends the interaction unless the hook claims it again in time.
 	orphaned *time.Timer
 	// checkedAt / checking bound transcript reads for a plan answered outside Persona.
-	checkedAt time.Time
-	checking  bool
+	checkedAt  time.Time
+	checking   bool
+	receivedAt time.Time // hub receive time; skew fallback for node-stamped CreatedAt (fleetstate.EffectiveWaitAt)
 	// answeredBy is who resolved it (Resolution.AnsweredBy), so the hub can say the assistant answered, with why
 	// (Resolution.Reason) and its answers then (a question's: never a secret).
 	answeredBy, answeredReason string
@@ -416,22 +420,10 @@ func (s *Service) markTold(ix proto.Interaction) {
 // nodeInteraction is a node's interaction.create: allowed right away when "Always allow in this session" already covers it, else
 // shown and waited for.
 func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (proto.Resolution, error) {
-	// Display-copy and exact-proposal identity are manager-owned. A runtime
-	// cannot redirect its waiter, forge an owner-action proposal or waive expiry.
-	ix.MirrorOf, ix.MirrorMain = "", false
-	ix.TodoID = ""
-	ix.Delegating, ix.Delegate, ix.PushLevel = false, nil, ""
-	ix.ApprovalBatchID, ix.ApprovalItemID = "", ""
-	ix.OwnerProposal, ix.NoExpiry = false, false
-	ix.OwnerApprovalPhrases = nil
-	ix.NoHandBack = false
-	ix.OutwardWrite = ix.OutwardWrite && ix.Kind == proto.IxPermission
-	if ix.Kind != proto.IxPermission {
-		ix.GatedCommand, ix.MessagePreview = nil, nil
-	}
-	ix.DecisionClass, ix.ContextView, ix.ReadOnlyCommand = "", nil, false
-	ix = ix.WithoutQuestionBodies()
-	ix.SenderOptions, ix.DefaultSender = nil, ""
+	// Only native hook claims can reach the capability check. Never store
+	// them on a card or reuse them in another approval flow.
+	loop, write := dispatchcap.NativeClaims(ix)
+	ix = codexq.StripCardFields(ix)
 	outboundvoice.ScrubIngress(&ix)
 	if reservedCard(ix) {
 		return proto.Resolution{}, errReservedCard
@@ -444,7 +436,9 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 		return r, nil
 	}
 	// Session capabilities decide first, including read-only restrictions. Ambiguous commands still ask.
-	if r, decided, err := s.capabilityDecide(ctx, ix); decided || err != nil {
+	request := ix
+	request.LoopPathsVerified, request.WorkspaceWriteVerified = loop, write
+	if r, decided, err := s.capabilityDecide(ctx, request); decided || err != nil {
 		return r, err
 	}
 	inAssistant := s.ixInAssistant(ctx, ix)
@@ -819,7 +813,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		}
 	}
 	nativeCodex, _ := ctx.Value(nativeCodexCardKey{}).(*nativeCodexCard)
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: prepared, seenTTL: seenTTL, deadlineChanged: make(chan struct{}, 1), nativeCodex: nativeCodex}
+	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: prepared, seenTTL: seenTTL, deadlineChanged: make(chan struct{}, 1), nativeCodex: nativeCodex, receivedAt: time.Now().UTC()}
 	if restoredHandoff != nil {
 		p.restoreStandaloneHandoff(*restoredHandoff)
 		ix = p.ix
@@ -840,25 +834,8 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		// claimed on the old card wins instead.
 		replaced = nil
 		var attempt *clarifyAttempt
-		if prepared != nil && prepared.op.Replacement != "" {
-			for _, old := range s.fleet.interactions {
-				if old.prepared != nil && old.prepared.clarified && !old.claimed && !old.prepared.terminal &&
-					old.prepared.op.Replacement == prepared.op.Replacement && old.ix.MachineID == ix.MachineID && old.ix.SessionID == ix.SessionID {
-					if old.prepared.attempt != nil {
-						attempt = old.prepared.attempt
-						break
-					}
-					replaced = old
-					old.claimed = true
-					old.prepared.terminal = true
-					old.prepared.reportStatus = "replaced"
-					old.prepared.outcome = approvalops.Outcome{Text: fmt.Sprintf("Newer approval %s replaced this proposal. Nothing changed; a decision on the fresh card is required.", ix.ID)}
-					old.prepared.result = proto.Resolution{Dismiss: true, Reason: "replaced"}
-					old.resolution = &old.prepared.result
-					stopPreparedTimersLocked(old.prepared)
-					break
-				}
-			}
+		if prepared != nil {
+			replaced, attempt = s.replaceClarifiedProposalLocked(ix, prepared.op.Replacement)
 		}
 		if attempt != nil {
 			s.fleet.mu.Unlock()
@@ -1497,6 +1474,15 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 		s.fleet.mu.Unlock()
 		return fmt.Errorf("interaction %s is %w", id, errNotPending)
 	}
+	if p != nil && p.ix.ToolName == "collab_send" && r.Allow != nil && (!devicewire.IsOwnerAnswer(ctx) ||
+		authorization != nil || r.AnsweredBy != "" || r.Always || r.AlwaysAllow != nil || r.Remembered) {
+		s.fleet.mu.Unlock()
+		return errOutboundOwnerAnswer
+	}
+	if p != nil && !actionbatchhost.Permitted(ctx, p.ix, r) {
+		s.fleet.mu.Unlock()
+		return errOwnerOnlyCard
+	}
 	handoff := p != nil && p.ix.ToolName == proto.SecretHandoffTool
 	if handoff && !proto.SecretHandoffDeclines(r) && (!approver.AllowsHandoff() || authorization != nil) {
 		s.fleet.mu.Unlock()
@@ -1951,16 +1937,15 @@ func (s *Service) pendingCards() ([]proto.Interaction, map[string]bool) {
 }
 
 // visiblePendingCards is the ambient projection, never the authoritative transport inventory.
-func (s *Service) visiblePendingCards() ([]proto.Interaction, map[string]bool) {
+func (s *Service) visiblePendingCards(opts ...inventoryOption) ([]proto.Interaction, map[string]bool) {
 	out, told := s.pendingCards()
-	out = slices.DeleteFunc(out, func(ix proto.Interaction) bool {
-		if !s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
-			return false
-		}
-		delete(told, ix.ID)
-		return true
-	})
-	return out, told
+	receivedAt := map[string]time.Time{}
+	s.fleet.mu.Lock()
+	for id, p := range s.fleet.interactions {
+		receivedAt[id] = p.receivedAt
+	}
+	s.fleet.mu.Unlock()
+	return fleetstate.VisiblePendingCards(out, told, s.supersededCutoffs(opts...), receivedAt, s.canonical, s.directoryHiddenSession)
 }
 
 func (s *Service) visiblePendingInteractions() []proto.Interaction {
@@ -2232,6 +2217,11 @@ func (s *Service) askHub(ctx context.Context, ix proto.Interaction) (proto.Resol
 	if m, ok := s.fleetMachine(ix.MachineID); ok {
 		ix.MachineID = m.ID
 	}
+	// A group turn always needs its own device answer. Do not consume
+	// remembered grants or run the manager's autonomous policy for it.
+	if ix.ToolName == "collab_send" && ix.Private && ix.DecisionClass == proto.DecisionInPerson && ix.SessionID == "" && ix.MachineID == "" {
+		return s.waitInteraction(ctx, s.ownCard(ctx, ix))
+	}
 	if ix.Kind == proto.IxPermission && !ix.OwnerProposal && len(ix.ToolInput) > 0 {
 		if book, ok := newOwnerActionBook(s.store()); ok {
 			granted, err := book.Consume(ctx, ix.MachineID, ix.SessionID, ix.ToolName, ix.ToolInput)
@@ -2307,6 +2297,7 @@ func honest(ix proto.Interaction, r proto.Resolution) proto.Resolution {
 // has a computer terminal to hand back to, a question no more than a permission (#23250), so NoHandBack is always set.
 func (s *Service) ownCard(ctx context.Context, ix proto.Interaction) proto.Interaction {
 	ix = s.resolveInteractionSessionTitle(ctx, ix)
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified = false, false
 	ix.NoHandBack, ix.ReadOnlyCommand = true, false // only a node's shell card carries the manager's read-only proof
 	if ix.Kind != proto.IxPermission {
 		return ix

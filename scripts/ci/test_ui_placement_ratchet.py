@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changed_ratchets
 import ui_placement_parity as parity
 import ui_placement_ratchet as ratchet
-from ui_governance import discovery, policy, registry, slots
+from ui_governance import discovery, pages, policy, registry, slots
 
 ROOT = Path(__file__).resolve().parents[2]
 HOST = "web/src/views/ConversationActions.tsx"
@@ -34,6 +34,12 @@ class GuardTests(unittest.TestCase):
         self.root = Path(temp.name)
         for path in (slots.PATH, registry.PROJECTIONS):
             self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+        # The production page policy lists real per-file pages and directory roots whose source
+        # files do not exist in this synthetic repository (e.g. the HarmonyOS pages seeded by
+        # #34465). This suite exercises the slot/parity/legacy gates, so own an empty neutral
+        # contract here, matching test_changed_ratchets.RepositoryCase, rather than copying the
+        # growing production manifest and tripping its missing-source audit.
+        self.write(pages.PATH, json.dumps({"pages": []}))
         for path in ratchet.parity_paths(ROOT):
             self.write(path, (ROOT / path).read_text(encoding="utf-8"))
         self.write(HOST, "export const view = <PlacementActions ids={ids} />;\n")
@@ -112,17 +118,22 @@ class GuardTests(unittest.TestCase):
         self.write(HOST, "export const view = <><button /><IconButton /></>;")
         self.assertEqual(self.run_guard("--base", base)[0], 0)
         head = self.commit("Add page-local controls")
-        self.assertIn("IconButton", str(changed_ratchets.check(self.root, base, head)[0]))
+        if (ROOT / "web/node_modules/typescript/lib/typescript.js").is_file():
+            self.assertIn("IconButton", str(changed_ratchets.check(self.root, base, head)[0]))
+        else:
+            with self.assertRaisesRegex(changed_ratchets.CheckError, "Missing TypeScript"):
+                changed_ratchets.check(self.root, base, head)
 
-    def test_copy_style_and_module_page_edits_leave_core_placements_unchanged(self):
+    def test_copy_and_style_edits_leave_both_core_and_module_actions_unchanged(self):
         for path in ("web/package-lock.json", discovery.CLASSIFICATION):
             self.write(path, (ROOT / path).read_text(encoding="utf-8"))
         self.write(HOST, '<button className="plain" onClick={openCall}>Call</button>')
         self.git("init", "-qb", "main")
-        base = self.commit("Show a call button")
+        self.write("web/src/modules/voice/Audio.tsx", '<button onClick={selectDevice}>Device</button>')
+        base = self.commit("Show a call button and device picker")
         self.write(HOST, '<button className="accent" onClick={openCall}>Start call</button>')
         self.write("web/src/modules/voice/Audio.tsx", '<button onClick={selectDevice}>Microphone</button>')
-        head = self.commit("Restyle the same action and add a module-local control")
+        head = self.commit("Restyle the same action and edit module copy")
         self.assertEqual(changed_ratchets.check(self.root, base, head)[0], [])
 
     def test_fixture_only_change_checks_the_candidate_not_the_checkout(self):
@@ -507,7 +518,7 @@ class InventoryTests(unittest.TestCase):
     def test_slot_roles_survive_client_specific_adapters(self):
         data = json.loads((ROOT / slots.PATH).read_text(encoding="utf-8"))
         self.assertIn("slots", data)
-        self.assertLessEqual(set(data), {"slots", "migrations"})
+        self.assertLessEqual(set(data), {"slots", "migrations", "retirements"})
         catalog = slots.local()
         self.assertIsNotNone(catalog.web)
         for client in ("apple", "android", "harmony"):

@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexmodel"
 	"github.com/nwverse/persona/server/internal/node/codexrewrite"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/tokenuse/usageparse"
 	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
@@ -39,9 +41,9 @@ func (r *Reader) read(ctx context.Context, s *Session, path, sub, agent string) 
 	if !info.Mode().IsRegular() || r.blocked(s.snapshot.SessionID.String(), path) {
 		return false, nil
 	}
-	parser := tokenuse.ClaudeParser
+	parser := usageparse.ClaudeParser
 	if agent != tokenuse.Claude {
-		parser = func() tokenuse.Parser { return tokenuse.CodexParser(agent) }
+		parser = func() tokenuse.Parser { return usageparse.CodexParser(agent) }
 	}
 	rows, err := r.entry(path).Read(ctx, path, parser)
 	if err != nil {
@@ -53,7 +55,21 @@ func (r *Reader) read(ctx context.Context, s *Session, path, sub, agent string) 
 
 // Rollout reads the newest segment first. Only earlier segments with a matching
 // thread header contribute, including archived and compressed files.
-func (r *Reader) Rollout(ctx context.Context, s *Session, home, path, agent string) error {
+func (r *Reader) Rollout(ctx context.Context, s *Session, path, traexHome string) error {
+	if !strings.HasPrefix(filepath.Base(path), "rollout-") || codexrewrite.RolloutID(path) == "" {
+		return nil
+	}
+	home := codexmodel.HomeOf(path)
+	if dir := filepath.Dir(path); filepath.Base(dir) == "archived_sessions" {
+		home = filepath.Dir(dir)
+	}
+	if home == "" || !r.allowed(home, path) {
+		return nil
+	}
+	agent := tokenuse.Codex
+	if home == traexHome {
+		agent = tokenuse.Traex
+	}
 	thread := r.threadID(home, path)
 	if thread == "" {
 		return nil
@@ -79,11 +95,27 @@ func (r *Reader) Rollout(ctx context.Context, s *Session, home, path, agent stri
 	return nil
 }
 
+// AgentFileID says whether id can name a subagent's file (agent-<id>.jsonl) in its directory.
+func AgentFileID(id string) bool { return id != "" && !strings.ContainsAny(id, "/.\\") }
+
+// SubagentsDirOf is the directory of the subagents of the Claude Code transcript at path: <session>/subagents for a
+// session's, the one it is in for a subagent's own (its nested ones are beside it). "" for a Codex rollout.
+func SubagentsDirOf(path string) string {
+	if !strings.HasSuffix(path, ".jsonl") || strings.HasPrefix(filepath.Base(path), "rollout-") {
+		return ""
+	}
+	if dir := filepath.Dir(path); filepath.Base(dir) == "subagents" {
+		return dir
+	}
+	return filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
+}
+
 // Claude keeps workflow subagent IDs distinct from ordinary subagent IDs.
-func (r *Reader) Claude(ctx context.Context, s *Session, path, dir string) error {
+func (r *Reader) Claude(ctx context.Context, s *Session, path string) error {
 	if ok, err := r.read(ctx, s, path, "", tokenuse.Claude); err != nil || !ok {
 		return err
 	}
+	dir := SubagentsDirOf(path)
 	for _, pattern := range []string{filepath.Join(dir, "agent-*.jsonl"), filepath.Join(dir, "workflows", "*", "agent-*.jsonl")} {
 		files, _ := filepath.Glob(pattern)
 		for _, file := range files {

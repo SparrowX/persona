@@ -9,7 +9,11 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexlivetools"
 )
+
+const backChunk = codexlivetools.BackChunk
 
 type midScanShrinkReader struct {
 	upper  []byte
@@ -29,7 +33,7 @@ func (r *midScanShrinkReader) ReadAt(p []byte, off int64) (int, error) {
 	return n, io.EOF
 }
 
-// linesBackWant is what EachLineBack must give for data[lo:hi]: its complete lines shorter than maxLine (with their
+// linesBackWant is what BackwardLines must give for data[lo:hi]: its complete lines shorter than maxLine (with their
 // newline), trimmed, the last one first, and where the complete lines end.
 func linesBackWant(data []byte, lo, hi int64, maxLine int) ([]string, int64) {
 	part := data[lo:hi]
@@ -73,7 +77,7 @@ func TestEachLineBack(t *testing.T) {
 		maxLine := backChunk + rng.IntN(backChunk)
 		want, wantEnd := linesBackWant(data, lo, hi, maxLine)
 		var got []string
-		end := EachLineBack(bytes.NewReader(data), lo, hi, maxLine, func(line []byte) bool {
+		end := codexlivetools.BackwardLines(bytes.NewReader(data), lo, hi, maxLine, func(line []byte) bool {
 			got = append(got, string(line))
 			return true
 		})
@@ -91,14 +95,14 @@ func TestEachLineBack(t *testing.T) {
 func TestEachLineBackStops(t *testing.T) {
 	data := []byte("one\ntwo\nthree\nfour\npartial")
 	var got []string
-	end := EachLineBack(bytes.NewReader(data), 0, int64(len(data)), MaxLine, func(line []byte) bool {
+	end := codexlivetools.BackwardLines(bytes.NewReader(data), 0, int64(len(data)), MaxLine, func(line []byte) bool {
 		got = append(got, string(line))
 		return string(line) != "three"
 	})
 	if end != int64(len(data)-len("partial")) || !slices.Equal(got, []string{"four", "three"}) {
 		t.Fatalf("end %d, lines %q", end, got)
 	}
-	if end := EachLineBack(bytes.NewReader(data), 0, 3, MaxLine, func([]byte) bool { t.Fatal("a line without its newline"); return true }); end != 0 {
+	if end := codexlivetools.BackwardLines(bytes.NewReader(data), 0, 3, MaxLine, func([]byte) bool { t.Fatal("a line without its newline"); return true }); end != 0 {
 		t.Fatalf("no complete line: end %d", end)
 	}
 }
@@ -106,11 +110,11 @@ func TestEachLineBackStops(t *testing.T) {
 func TestEachLineBackShortReadAt(t *testing.T) {
 	// Prime backBufs with stale lines from a larger file, then scan a shorter file with stale hi.
 	stale := []byte("alpha\nstale-secret-line-1\nstale-secret-line-2\nstale-secret-line-3\n")
-	EachLineBack(bytes.NewReader(stale), 0, int64(len(stale)), MaxLine, func([]byte) bool { return true })
+	codexlivetools.BackwardLines(bytes.NewReader(stale), 0, int64(len(stale)), MaxLine, func([]byte) bool { return true })
 
 	short := []byte("real-one\nreal-two\npart")
 	var got []string
-	end := EachLineBack(bytes.NewReader(short), 0, int64(len(stale)), MaxLine, func(line []byte) bool {
+	end := codexlivetools.BackwardLines(bytes.NewReader(short), 0, int64(len(stale)), MaxLine, func(line []byte) bool {
 		got = append(got, string(line))
 		return true
 	})
@@ -122,7 +126,7 @@ func TestEachLineBackShortReadAt(t *testing.T) {
 	// File shrinks across chunk boundaries (hi > actualSize across multiple backChunk blocks).
 	multi := []byte("first\nsecond\n")
 	got = nil
-	end = EachLineBack(bytes.NewReader(multi), 0, int64(2*backChunk+128), MaxLine, func(line []byte) bool {
+	end = codexlivetools.BackwardLines(bytes.NewReader(multi), 0, int64(2*backChunk+128), MaxLine, func(line []byte) bool {
 		got = append(got, string(line))
 		return true
 	})
@@ -139,7 +143,7 @@ func TestEachLineBackShortReadAt(t *testing.T) {
 		upper0: backChunk,
 	}
 	got = nil
-	end = EachLineBack(shrinking, 0, int64(2*backChunk), MaxLine, func(line []byte) bool {
+	end = codexlivetools.BackwardLines(shrinking, 0, int64(2*backChunk), MaxLine, func(line []byte) bool {
 		got = append(got, string(line))
 		return true
 	})

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/conversationtopics/topicprogress"
 	"github.com/nwverse/persona/server/internal/assistant/filetransfer"
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/isolatedreview"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
@@ -297,28 +297,12 @@ func (p briefInboxPort) FollowingSignals(ctx context.Context) []modapi.BriefInbo
 	return toBriefInboxSignals(p.s.followingInboxItems(ctx))
 }
 
-func (p briefInboxPort) SourceSyncFacts(ctx context.Context, now time.Time, lang string) []string {
-	return p.s.sourceSyncFacts(ctx, now, i18n.Lang(lang), true)
+func toBriefInboxSignals(items []InboxItem) []modapi.BriefInboxSignal {
+	return inboxread.BriefSignals(followingViews(items))
 }
 
-func toBriefInboxSignals(items []InboxItem) []modapi.BriefInboxSignal {
-	out := make([]modapi.BriefInboxSignal, len(items))
-	for i, it := range items {
-		sig := modapi.BriefInboxSignal{ID: it.ID, Title: it.Title, Now: it.Now, Open: it.open()}
-		if it.Handling != nil && it.Handling.Since != nil {
-			t := *it.Handling.Since
-			sig.WaitingSince = &t
-		}
-		if it.Follow != nil {
-			sig.Who, sig.Next = it.Follow.Who, it.Follow.Next
-			if it.Follow.CheckAt != nil {
-				t := *it.Follow.CheckAt
-				sig.CheckAt = &t
-			}
-		}
-		out[i] = sig
-	}
-	return out
+func (p briefInboxPort) SourceSyncFacts(ctx context.Context, now time.Time, lang string) []string {
+	return p.s.sourceSyncFacts(ctx, now, i18n.Lang(lang), true)
 }
 
 // ---- Briefing deferred questions ----
@@ -353,7 +337,7 @@ func (h secondOpinionHost) IsolatedSpace(ctx context.Context, machine, session s
 	space, ok := h.s.selfSpace(ctx, session)
 	_, guest, err := h.s.guestOf(ctx, machine, session)
 	p := h.s.trackPolicy(ctx, space)
-	return ok && space != "" && err == nil && !guest && h.s.sameMachine(machine, h.s.settings(ctx).MachineID) && p.NoKBWrite && p.ConfirmOutbound
+	return ok && space != "" && err == nil && !guest && h.s.spaceMachineAllowed(ctx, h.s.settings(ctx), machine, session) && p.NoKBWrite && p.ConfirmOutbound
 }
 func (h secondOpinionHost) OwnerTurn(ctx context.Context, machine, session string) bool {
 	return h.s.verifiedOwnerRequestTurn(ctx, machine, session)
@@ -565,7 +549,7 @@ func (p briefDeliveryPort) SendFallback(ctx context.Context, req modapi.BriefFal
 		Subtitle:  req.Device.Name,
 		SessionID: req.Run.SessionID,
 		Title:     req.Label,
-		Body:      plain,
+		Body:      plain, ScheduledBriefing: true, // the briefing itself: not silenced as a P2 finished turn
 	}, r.ObservePush(receipt, func(ctx context.Context, res NotifyResult, err error) {
 		entry.held, entry.heldReason = res.Held, res.Reason
 		if err != nil {
@@ -635,15 +619,8 @@ func (h webPublishHost) GuestOf(ctx context.Context, machine, session string) ([
 	if machine != "" || session == "" {
 		return h.viewsHost.GuestOf(ctx, machine, session)
 	}
-	h.s.guests.mu.Lock()
-	defer h.s.guests.mu.Unlock()
-	if err := h.s.guestsLocked(ctx); err != nil {
-		return nil, false, err
-	}
-	if g := h.s.guests.m[session]; g != nil {
-		return slices.Clone(g.Tools), true, nil
-	}
-	return nil, false, nil
+	// An empty machine names a session globally; the resident book keys guests by session id alone.
+	return h.s.meetingSession().GuestTools(ctx, session)
 }
 
 func (h webPublishHost) ConversationOrigin(ctx context.Context, machine, session string) (string, string, string, string, bool, error) {
@@ -767,7 +744,7 @@ func (h webPublishHost) RoutineConversation(ctx context.Context, machine, sessio
 			return true, nil
 		}
 	}
-	_, isTask := h.s.originTaskRef(ctx, "", session)
+	_, isTask, _ := h.s.originTaskRefChecked(ctx, "", session)
 	return isTask, nil
 }
 

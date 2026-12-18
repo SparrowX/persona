@@ -93,16 +93,19 @@ func (hostSK) RetargetFormerMainTask(_ context.Context, t *Task, _ *ScheduleRun)
 }
 
 // PrepareWorkoutRun leaves ordinary tasks alone. This host has no workout reports or training chats.
-func (hostSK) PrepareWorkoutRun(_ context.Context, t Task) (Task, WorkoutRouting) {
+func (hostSK) PrepareWorkoutRun(_ context.Context, t Task) (Task, WorkoutRouting, error) {
 	if t.WorkoutID != "" {
 		panic("hostSK: no answer for the workout of task " + t.ID)
 	}
-	return t, WorkoutRouting{}
+	return t, WorkoutRouting{}, nil
 }
 
 // modelsHostSK is modelsHostST with the schedule's tasks, as the root's modelsHost (models_wire.go) answers
 // TaskViews: tagsModelHost's none would leave each task's model purpose unreadable.
 type modelsHostSK struct{ *modelsHostST }
+
+// PhysicalDeviceLayer is absent in this lightweight fixture, as DeviceLayer is on modelsHostST.
+func (h *modelsHostSK) PhysicalDeviceLayer() models.DeviceLayer { return nil }
 
 // TaskViews is the schedule's own.
 func (h *modelsHostSK) TaskViews(ctx context.Context) []assistantwire.TaskView {

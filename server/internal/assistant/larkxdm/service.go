@@ -27,7 +27,7 @@ type Store interface {
 	PutSetting(ctx context.Context, key string, v any) error
 }
 
-// Host is the narrow assistant surface the guest component needs. It exposes no owner conversation or tool access.
+// Host is the narrow assistant surface the guest component needs.
 type Host interface {
 	Store() Store
 	MachineID(ctx context.Context) string
@@ -38,14 +38,15 @@ type Host interface {
 	Lang(ctx context.Context) i18n.Lang
 	Logf(format string, args ...any)
 	NewSessionID() string
-	StartGuest(ctx context.Context, machine, id, key, prompt string) error
-	// StartResearchGuest starts a native research session with the reply tool plus granted read tools and the
-	// dedicated larkx.guest model purpose.
-	StartResearchGuest(ctx context.Context, machine, id, key, prompt string, tools []string, purpose string) error
+	// StartGuest starts either an isolated visitor guest (fullSession=false) or an opt-in ordinary Persona
+	// conversation (fullSession=true), returning the runtime session id.
+	StartGuest(ctx context.Context, machine, id, key, prompt string, tools []string, purpose string, fullSession bool) (string, error)
 	SendOnce(ctx context.Context, machine, session, text, clientMessageID string) error
 	KnowsSession(ctx context.Context, key, requestSession, session string) bool
 	Audit(ctx context.Context, action, reason string, turn assistantwire.LarkxDMGuestTurn, session string)
-	SendAnswer(ctx context.Context, chatID, requestID, text string) error
+	// SendAnswer delivers one text piece to the visitor. class is SendClassAnswer for the reviewed draft or
+	// SendClassHoldNotice for the one-time "held for owner" placeholder; the host maps it to distinct idempotent refs.
+	SendAnswer(ctx context.Context, chatID, requestID, text, class string) error
 	RaiseDecision(ctx context.Context, req assistantwire.OutsideDecisionRequest) (string, error)
 	WithdrawDecision(ctx context.Context, id string) error
 	ReviewModel(ctx context.Context, system, question, answer string) (action, reason string, err error)

@@ -192,14 +192,18 @@ export interface EngineLeg {
 export interface SessionCapabilities {
   takeover?: { running: boolean; can_resume: boolean; reason?: string };
   claude_takeover?: { running: boolean; can_resume: boolean; reason?: string };
+  /** Unified takeover mechanism hint when advertised by a newer hub/driver (proto.DriverTakeoverKind). */
+  takeover_kind?: DriverTakeoverKind;
   read?: boolean;
   send?: boolean;
   interrupt?: boolean;
   queue_edit?: boolean;
   queue_send_now?: boolean;
   approve?: boolean;
-  /** This session can receive replies to its native Codex async questions. */
+  /** This session can receive replies to its native async questions. */
   answer_questions?: boolean;
+  /** Native async question capability hint; absent falls back to descriptor/legacy Codex predicate. */
+  native_async_question?: boolean;
   terminal?: boolean;
   attach?: boolean;
   /** Whether the runtime explicitly supports session model changes. */
@@ -493,6 +497,8 @@ export interface Session {
   queued?: string[];
   /** Zero-based positions in queued that may already have been delivered. Review or withdraw only. */
   queued_unconfirmed?: number[];
+  /** Recent client_msg_ids removed from a session's native queue without entering the transcript (#32509). */
+  withdrawn_queued_ids?: string[];
   /** In a Persona chat, the last this many of `queued` came from other conversations: the assistant delivers them when
    *  the turn ends, and the strip's actions leave them alone (#4342). */
   queued_relayed?: number;
@@ -525,6 +531,8 @@ export interface Session {
   is_subagent?: boolean;
   /** Introduced by an agent or Persona manager rather than opened directly by the user. */
   agent_introduced?: boolean;
+  /** Manager decision for the selective Unread list only. */
+  background_unread?: boolean;
   /** The listed session this child folds under (an Agent another Agent started: a Codex subagent, an Agent a Paseo Agent
    *  created, or an A2A subagent), set by the hub's manager (docs/protocol/protocol.md "Session hierarchy", #5120): the
    *  web never lists or counts it on its own, and draws it under that session. */
@@ -569,6 +577,8 @@ export interface Session {
    *  worker, set once that has lasted ten minutes, omitted otherwise). The state is still Working: a hint, not a state. */
   background_stalled_since?: string;
   rev?: number;
+  /** Live clear boundary when the hub/session row carries it; used to fence stale cached history. */
+  clear_floor_seq?: number;
   suggestion?: string;
   /** The suggestion names a command, a path, a link, a secret-looking string or a risky action (#4644): it is filled
    *  in, never sent with one tap. An older hub never sends it. */
@@ -626,6 +636,8 @@ export interface Session {
   pending_input?: boolean;
   /** Optional server-owned Conversation Topics rollup (#18847 Phase 2); omitted when no board exists or unavailable. */
   topic_summary?: ConversationTopicSummary;
+  /** Optional driver capability descriptor attached by a newer hub; omitted on older hubs. */
+  driver?: DriverDescriptorWire;
 }
 
 /** Lightweight Conversation Topics rollup attached to an assistant conversation row when a durable board exists
@@ -1476,6 +1488,139 @@ export interface Launcher {
   /** A Persona-managed provider pi on this computer can use too (docs/integrations/pi.md "Persona's model providers");
    *  absent for every other launcher and from an older hub. */
   pi?: boolean;
+  /** Optional driver capability descriptor for this launcher's family (proto.Launcher.Driver); omitted by older hubs. */
+  driver?: DriverDescriptorWire;
+}
+
+/** Closed canonical driver families on the descriptor wire (proto.DriverFamily); unknown values degrade cleanly. */
+export type DriverFamily = "" | "claude" | "codex" | "agy" | "traex" | (string & {});
+
+/** Closed driver mechanism vocabulary (proto.DriverProtocol); unknown values degrade cleanly. */
+export type DriverProtocol = "" | "cli" | "app-server" | "acp" | (string & {});
+
+/** Closed Persona permission-mode vocabulary on the descriptor wire (proto.DriverPermissionMode). */
+export type DriverPermissionMode = "" | "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions" | (string & {});
+
+/** Closed effort-level union advertised by built-in drivers (proto.DriverEffortLevel). */
+export type DriverEffortLevel = "" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | (string & {});
+
+export type DriverIconKind = "builtin" | "extension" | "url" | (string & {});
+
+export interface DriverIconWire {
+  kind?: DriverIconKind;
+  key?: string;
+  path?: string;
+}
+
+export interface DriverBrandWire {
+  accent?: string;
+  glyph?: string;
+}
+
+export interface DriverModeMappingWire {
+  permission?: Record<string, string>;
+  effort?: Record<string, string>;
+}
+
+export interface DriverUsesWire {
+  interactive_session?: boolean;
+  hosted_assistant?: boolean;
+  model_invocation?: boolean;
+  model_discovery?: boolean;
+  health_probe?: boolean;
+  terminal_pane?: boolean;
+  resume_session?: boolean;
+}
+
+export interface DriverDispatchWire {
+  native_inbox?: boolean;
+  native_review?: boolean;
+  companion?: boolean;
+  headless?: boolean;
+  needs_assistant_backend?: boolean;
+  chat_modes?: boolean;
+}
+
+export interface DriverRuntimeWire {
+  wire_protocols?: string[];
+  effort_via?: string;
+  live_switch?: string[];
+  resume_across_channel?: boolean;
+  model_families?: string[];
+  managed?: boolean;
+}
+
+export interface DriverBehaviorsWire {
+  first_message_direct_start?: boolean;
+  rewind?: boolean;
+  fork?: boolean;
+  run_here?: boolean;
+  terminal_claim?: boolean;
+  transcript_kinds?: string[];
+  history?: boolean;
+  checkpoint?: boolean;
+  assistant?: boolean;
+  model_run?: boolean;
+  model_catalog?: boolean;
+  usage_reader?: boolean;
+  hook_install?: boolean;
+}
+
+export type DriverTakeoverKind = "claude" | "codex" | "driver" | (string & {});
+
+export interface DriverTakeoverWire {
+  supported?: boolean;
+  kind?: DriverTakeoverKind;
+}
+
+export type DriverAttestation = "none" | "pid-lineage" | "verified-companion" | "sandbox-relay" | (string & {});
+
+export interface DriverOriginWire {
+  inbox_policy?: boolean;
+  attestation?: DriverAttestation;
+}
+
+export type DriverPackageKind = "builtin" | "extension" | (string & {});
+
+export interface DriverPackageWire {
+  kind?: DriverPackageKind;
+  name?: string;
+  version?: string;
+  path?: string;
+}
+
+/** Optional wire projection of an agent driver's capability descriptor (proto.DriverDescriptorWire). */
+export interface DriverDescriptorWire {
+  version?: number;
+  family?: DriverFamily;
+  protocol?: DriverProtocol;
+  ext_id?: string;
+  runtime_id?: string;
+
+  display_name?: string;
+  aliases?: string[];
+  icon?: DriverIconWire;
+  brand?: DriverBrandWire;
+  search_terms?: string[];
+
+  permission_modes?: DriverPermissionMode[];
+  refuses_start_permission_modes?: boolean;
+  chat_permission_modes?: DriverPermissionMode[];
+  inbox_permission_modes?: DriverPermissionMode[];
+  effort_levels?: DriverEffortLevel[];
+  default_effort?: DriverEffortLevel;
+  allow_auto_effort?: boolean;
+  mode_mapping?: DriverModeMappingWire;
+
+  uses?: DriverUsesWire;
+  dispatch?: DriverDispatchWire;
+  runtime?: DriverRuntimeWire;
+  behaviors?: DriverBehaviorsWire;
+
+  takeover?: DriverTakeoverWire;
+  origin_attestation?: DriverOriginWire;
+  guest_isolation?: boolean;
+  package?: DriverPackageWire;
 }
 
 /** A launcher's health record on one computer (#1643). */
@@ -1558,6 +1703,13 @@ export interface FormerMain {
 /** The hub returns null until a choice is saved. Older hubs omit unsupported fields. */
 export type UILabChoice = boolean | null;
 
+/** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
+export interface GitHubAuthStatus {
+  state: "ready" | "missing" | "error";
+  reason?: string;
+  checked_at?: string;
+}
+
 export interface AssistantInfo extends TodoReadMetadata {
   /** Omitted by older hubs; zero is an authoritative empty list. */
   sidebar?: { unarchived_chat_count: number } | null;
@@ -1629,8 +1781,6 @@ export interface AssistantInfo extends TodoReadMetadata {
   /** The background supervisor's conversation (#4927, lib/background-supervisor.ts): its session id once the hub made
    *  it; absent before that and from an older hub. Read-only. */
   background_supervisor?: string;
-  /** Compatibility signal for managers using the unified to-do projection. */
-  todos_v2?: boolean;
   /** Task Kernel Labs toggle (#19908). On by default and absent from older hubs. */
   tasks_kernel?: boolean;
   /** Auto-clear unseen badges for autonomously completed to-dos under todos_v2 (#16098, #16111); defaults to "all_autonomous". */
@@ -1645,8 +1795,6 @@ export interface AssistantInfo extends TodoReadMetadata {
   todos_v2_quiet_hours?: string;
   /** Digest batching window in minutes (0, 30, 60, or 120) for non-urgent notifications under todos_v2 (#16433). */
   todos_v2_digest_window_minutes?: TodosV2DigestWindowMinutes;
-  /** Older managers may not support editing channel routes. */
-  integrations_v2?: boolean;
   /** Experimental chat timeline highlights Labs toggle (#18813, #18863); off by default and absent from older hubs. */
   timeline_highlights?: boolean;
   /** Experimental collaboration roles and compact handoffs (#26447); off by default and absent from older managers. */
@@ -1678,6 +1826,10 @@ export interface AssistantInfo extends TodoReadMetadata {
   rpg_role_icons?: UILabChoice;
   /** Additive receipts for Labs experiments. Older managers omit the field. */
   labs_seen?: string[];
+  /** Active code-delivery closeout rule; absent from older hubs and before the profile loads. */
+  delivery_gate?: string;
+  /** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
+  github_auth_status?: GitHubAuthStatus;
   conversations: Session[];
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/usagezst"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // Token usage backfill (docs/server/machines.md "Backfill", #9484): the hub keeps the token usage history from the
@@ -365,7 +366,7 @@ func (m *usageMeter) scanSlice(ctx context.Context, f usagePath, start, end time
 		return 0, ctx.Err()
 	}
 	defer fh.Close()
-	off, probed := startOffsetFrom(f.path, f.st.Size(), start, backfillSmall)
+	off, probed := usagezst.StartOffsetFrom(f.path, f.st.Size(), start, backfillSmall)
 	if lim != nil {
 		if err := lim.wait(ctx, int(probed)); err != nil { // the search's reads count against the rate too
 			return 0, err
@@ -374,7 +375,7 @@ func (m *usageMeter) scanSlice(ctx context.Context, f usagePath, start, end time
 	uf := m.newFile(f, off)
 	r := &limitedReader{ctx: ctx, r: io.NewSectionReader(fh, off, f.st.Size()-off), lim: lim}
 	past := 0
-	read = off + eachLineAt(r, func(line []byte, _, _ int64) bool {
+	read = off + usagemeterlocal.ScanLines(r, func(line []byte, _, _ int64) bool {
 		if ts := firstTime(line); !ts.IsZero() {
 			if ts.Before(end) {
 				past = 0
@@ -426,7 +427,7 @@ func (m *usageMeter) scanZstSlice(ctx context.Context, n *Node, f *backfillFile,
 		ctx, f.path, f.st.Size(), usageOpen,
 		func(r io.Reader) io.Reader { return &limitedReader{ctx: ctx, r: r, lim: lim} },
 		func(r io.Reader, fn func([]byte) bool) int64 {
-			return eachLineAt(r, func(line []byte, _, _ int64) bool { return fn(line) })
+			return usagemeterlocal.ScanLines(r, func(line []byte, _, _ int64) bool { return fn(line) })
 		},
 		func(line []byte) (tokenuse.Record, bool) { return ensure().parser.Line(line) },
 		func(rec tokenuse.Record) { m.add(ensure(), rec, start) },

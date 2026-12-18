@@ -23,7 +23,7 @@ import { OpencodeAcpClient, opencodeCliMajorOf, privateAcpArgs } from './acp.js'
 import { createAssistantWorkers } from './assistant-workers.js'
 import { isMemoryWritePath } from './memory-write.js'
 import { createSupervisionStore, policyEnvironment, policyFingerprint, supportsSystemPrompt } from './supervision.js'
-import { defaultDbPath, openReadOnly } from './db.js'
+import { DB_MISSING, DB_READ_ERROR, defaultDbPath, defaultPtyDir, isDbNotFoundError, openReadOnly } from './db.js'
 import {
   COMPACT_NOTICE,
   acpPermissionCard,
@@ -34,10 +34,12 @@ import {
   hydrateSessionParts,
   imageOf,
   isCompactCommand,
+  isProcessAlive,
   lastText,
   loadBackgroundShells,
   loadBlobImage,
   messageItems,
+  probeOpencodePtyPipes,
   promptWithContext,
   toolInput,
   toolName,
@@ -191,6 +193,12 @@ export function createOpencodeCompanion(options = {}) {
   const displayName = typeof options.displayName === 'string' && options.displayName.trim() ? options.displayName.trim() : label
   const assistantEnabled = options.assistant !== false
   const openDb = options.openDb || (() => openReadOnly(options.dbPath || defaultDbPath(env, home)))
+  const ptyEnv = options.env || (options.home ? {} : process.env)
+  const ptyDir = options.ptyDir ?? defaultPtyDir(ptyEnv, home)
+  const isPidAlive = typeof options.isPidAlive === 'function' ? options.isPidAlive : isProcessAlive
+  const probePtyPipes = typeof options.probePtyPipes === 'function'
+    ? options.probePtyPipes
+    : (ptyDir ? () => probeOpencodePtyPipes(ptyDir, { isPidAlive }) : undefined)
   const discoverModelsFn = options.discoverModels || (() => discoverCliModels({ bin, env }))
 
   const explicitDefaultModel = typeof options.model === 'string' && options.model.trim()
@@ -223,7 +231,7 @@ export function createOpencodeCompanion(options = {}) {
   let assistantWorkers
   let assistantReaper
   const acpEnv = buildAcpEnv(env)
-  const acpOptions = { bin, args: options.args, cwd: home, env: acpEnv, log, cliMajor: options.cliMajor || (() => opencodeCliMajorOf(bin, acpEnv)) }
+  const acpOptions = { bin, args: options.args, cwd: home, env: acpEnv, log, now, cliMajor: options.cliMajor || (() => opencodeCliMajorOf(bin, acpEnv)) }
   const policyStore = options.policyStore || createSupervisionStore({ home, bin, env: acpOptions.env, directory: options.policyDir })
   let supervisionReady = null
   let nativesError = null
@@ -267,7 +275,16 @@ export function createOpencodeCompanion(options = {}) {
           session.abort?.abort()
           for (const ask of session.asks) ask.abort()
           rt.sessionsChanged(0)
+        } else if (!stopped) {
+          listCache.at = 0
+          rt.sessionsChanged(0)
         }
+      }
+    })
+    else client.on('process', (pid) => {
+      if (!pid && !stopped) {
+        listCache.at = 0
+        rt.sessionsChanged(0)
       }
     })
     return client
@@ -414,6 +431,10 @@ export function createOpencodeCompanion(options = {}) {
       session.loadedGeneration = 0
       session.mcpRoute?.release()
       session.mcpRoute = null
+      if (!stopped) {
+        listCache.at = 0
+        rt.sessionsChanged(0)
+      }
     },
   })
 
@@ -684,13 +705,6 @@ export function createOpencodeCompanion(options = {}) {
   let partsPresent = false
   let jobsFor
   let jobsPresent = false
-
-  const DB_READ_ERROR = Symbol('db_read_error')
-  const DB_MISSING = Symbol('db_missing')
-
-  function isDbNotFoundError(err) {
-    return err?.code === 'ENOENT' || /^opencode database not found:/i.test(String(err?.message))
-  }
 
   function dbUnavailableError() {
     return new RpcError('OpenCode database is temporarily unavailable; try again shortly', 'busy', { delivered: 'none', retryable: true })
@@ -1312,14 +1326,23 @@ export function createOpencodeCompanion(options = {}) {
     return row
   }
 
+  /**
+   * The newest root sessions on disk, read at most every LIST_CACHE ms unless the cache was invalidated (at = 0). A
+   * failed read keeps the last rows that were read and waits as long as a good one; a missing database has none.
+   */
   async function dbRows() {
     if (now() - listCache.at < LIST_CACHE) return listCache.rows
-    const kind = await detectSchema()
     let rows = []
-    if (kind === 'v2') {
-      rows = await queryRows('select id, title, directory, time_updated, model from session_v2 where parent_id is null and time_archived is null order by time_updated desc limit ?', ROOTS)
-    } else if (kind === 'v1') {
-      rows = await queryRows('select id, title, directory, time_updated, model from session where parent_id is null and time_archived is null order by time_updated desc limit ?', ROOTS)
+    try {
+      const kind = await detectSchema(true)
+      if (kind === 'v2') {
+        rows = await queryRowsStrict('select id, title, directory, time_updated, model from session_v2 where parent_id is null and time_archived is null order by time_updated desc limit ?', ROOTS)
+      } else if (kind === 'v1') {
+        rows = await queryRowsStrict('select id, title, directory, time_updated, model from session where parent_id is null and time_archived is null order by time_updated desc limit ?', ROOTS)
+      }
+    } catch (err) {
+      if (err === DB_READ_ERROR) rows = listCache.rows
+      else if (err !== DB_MISSING) throw err
     }
     listCache = { at: now(), rows }
     return rows
@@ -1359,6 +1382,22 @@ export function createOpencodeCompanion(options = {}) {
       rows.map((r) => live.get(r.session_id)?.native || r.session_id),
       hasJobTable,
       now(),
+      {
+        hasPartTable: () => hasSessionPartTable(false),
+        checkMessages: true,
+        isPidAlive,
+        probePtyPipes,
+        includeRunning: (nativeId) => {
+          const id = ownerOf(nativeId)
+          return live.has(id) && !closedSessions.has(id)
+        },
+        sessionProcess: (nativeId) => {
+          const s = live.get(ownerOf(nativeId))
+          if (!s || closedSessions.has(s.id)) return { alive: false, startedAt: 0 }
+          const acp = s.assistant ? s.worker?.acp : sharedAcp
+          return { alive: Boolean(acp?.pid), startedAt: Number(acp?.startedAt) || 0 }
+        },
+      },
     )
     for (const r of rows) {
       const bg = bgMap.get(live.get(r.session_id)?.native || r.session_id)
@@ -1444,15 +1483,16 @@ export function createOpencodeCompanion(options = {}) {
   async function listHistory(params) {
     const rows = []
     const seenIds = new Set()
+    const absorbed = policyStore.absorbed()
     let complete = true
     try {
       const d = await database()
       if (!d) {
-        // No readable opencode.db (missing file, no sqlite binding or a repeated open failure): the only history this
-        // companion can know is the ACP sessions it drives in memory. The disk catalog is not proven complete.
+        if (!dbMissing) throw new Error('opencode database unavailable')
+        // No opencode.db: the only history this companion can know is the ACP sessions it drives in memory. The disk
+        // catalog is not proven complete.
         complete = false
       } else {
-        const absorbed = policyStore.absorbed()
         for (const r of historyDbRows(d)) {
           if (!r?.id || seenIds.has(r.id) || absorbed.has(r.id) || checkSessions.has(r.id)) continue
           seenIds.add(r.id)
@@ -1465,7 +1505,7 @@ export function createOpencodeCompanion(options = {}) {
       complete = false
       // Degrade to the last capped live catalog rather than answering an empty source.
       for (const r of listCache.rows) {
-        if (!r?.id || seenIds.has(r.id) || checkSessions.has(r.id)) continue
+        if (!r?.id || seenIds.has(r.id) || absorbed.has(r.id) || checkSessions.has(r.id)) continue
         seenIds.add(r.id)
         rows.push(historyRowFromDb(r))
       }

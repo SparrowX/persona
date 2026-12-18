@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/node/usagezst"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -144,8 +145,8 @@ func (f *File) line(line []byte) {
 		digest := sha256.Sum256([]byte(r.Key))
 		row.ID = base64.RawURLEncoding.EncodeToString(digest[:16])
 	}
-	if !r.Time.IsZero() {
-		row.Day = r.Time.UTC().Format("2006-01-02")
+	if r.TimeNanos != 0 {
+		row.Day = time.Unix(0, r.TimeNanos).UTC().Format("2006-01-02")
 	}
 	f.rows = append(f.rows, row)
 }

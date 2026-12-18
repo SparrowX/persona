@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolfold"
@@ -332,6 +333,26 @@ func TestFoldGroupVocabularyAlignedWithPrompt(t *testing.T) {
 	}
 	if foldGroup("phone_reminders_create") != "phone" || foldGroup("todo_create") != "todo" || foldGroup("a2a_send") != "a2a" {
 		t.Fatal("prefix grouping regressed")
+	}
+	if foldGroup("browser_run") != "browser" || foldGroup("browser_look") != "browser" {
+		t.Fatal("browser tools must group under browser")
+	}
+}
+
+func TestAssistantFoldedGroupHintForBrowser(t *testing.T) {
+	browserFold := newFoldState([]toolfold.Entry{toolfold.NewEntry("browser_run", "browser", "run", []byte(`{"type":"object"}`))}, nil)
+	computerFold := newFoldState([]toolfold.Entry{toolfold.NewEntry("computer_state", "computer", "state", []byte(`{"type":"object"}`))}, nil)
+
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	if got := assistantFoldedGroupHint(browserFold); !strings.Contains(got, `"browser"`) || !strings.Contains(got, "persona_tools_search") {
+		t.Fatalf("assistant with folded browser tool = %q, want browser discovery hint", got)
+	}
+	if got := assistantFoldedGroupHint(computerFold); got != "" {
+		t.Fatalf("assistant without folded browser tool = %q, want empty", got)
+	}
+	t.Setenv("PERSONA_ASSISTANT", "0")
+	if got := assistantFoldedGroupHint(browserFold); got != "" {
+		t.Fatalf("non-assistant leaked browser hint: %q", got)
 	}
 }
 
@@ -831,6 +852,21 @@ func TestFoldCallRejections(t *testing.T) {
 		}
 		if len(rec.callRequests()) != 0 {
 			t.Fatal("unknown name must not reach the node")
+		}
+	})
+	t.Run("page outside the permitted set is refused before the node", func(t *testing.T) {
+		rec := installFoldRecorder(t, body, nil)
+		res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool,
+			map[string]any{"name": "page", "arguments": map[string]any{"action": "get", "id": "pg_0000000000000001"}}))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		text, isError := foldResultText(t, res)
+		if !isError || !strings.Contains(text, "Unknown folded tool page") {
+			t.Fatalf("missing page must be an Unknown folded tool error, got isError=%v text=%q", isError, text)
+		}
+		if len(rec.callRequests()) != 0 {
+			t.Fatal("page outside the permitted set must not reach the node")
 		}
 	})
 	t.Run("meta recursion is rejected", func(t *testing.T) {
@@ -1366,5 +1402,24 @@ func TestFoldingMainFixtureByteReduction(t *testing.T) {
 	const minReduction = 0.8818
 	if cut < minReduction {
 		t.Fatalf("Main fixture byte reduction %.2f%% is below the required %.2f%% (OFF=%d ON=%d)", cut*100, minReduction*100, offBytes, onBytes)
+	}
+}
+
+func TestFoldUngrantableReadHint(t *testing.T) {
+	body := foldReplyBody(t, "r", true, foldMainLikeTools())
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil {
+		t.Fatal(err)
+	}
+	obj["read_hints"] = []string{assistantwire.ReadHint("docs_find")}
+	body, _ = json.Marshal(obj)
+	rec := installFoldRecorder(t, body, nil)
+	res, rerr := handle(t.Context(), "test", foldCallRequest(t, foldCallTool, map[string]any{"name": "docs_find"}))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	text, failed := foldResultText(t, res)
+	if !failed || !strings.Contains(text, "read_scopes") || len(rec.callRequests()) != 0 {
+		t.Fatalf("hint: %s", text)
 	}
 }

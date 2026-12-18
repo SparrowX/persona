@@ -6,7 +6,8 @@
 // ExtensionChart stay registered for the idle preload (#3614) and Rollup keeps ExtensionChart out of the admin chunk
 // with zero impact on IDLE_TIER_BUDGET.
 import { createContext, Suspense } from "react";
-import { assistantCardSummary, cardTooLarge, openTarget, type AssistantBlock, type OpenTarget } from "../lib/assistant-blocks";
+import { openTarget, type OpenTarget } from "../lib/assistant-card-actions";
+import { assistantCardSummary, cardTooLarge, type AssistantBlock } from "../lib/assistant-card-text";
 import type { AssistantView } from "../lib/extension-wire";
 import { openTask } from "../lib/handoff";
 import { lazyPage } from "../lib/lazy-page";
@@ -60,7 +61,7 @@ export function AssistantCard(props: AssistantCardProps) {
 }
 
 /** A live card of the feed (kind view): the newest version the hub sent, drawn in place. `pinned`: the conversation's
- *  progress summary in the Summary entry's tray (#25535, views/assistant/AssistantTrayContents.tsx), whose header and
+ *  progress summary in the Summary entry's tray (#25535, views/shell/overlays/AssistantTrayContents.tsx), whose header and
  *  status line say the title and the status, so the first page leaves them out, drawn in the pinned look
  *  (views/extensions/pinned-look.ts). */
 export function LiveCard(props: { conversation: string; id: string; first?: AssistantView; pinned?: boolean }) {
@@ -90,6 +91,12 @@ export function openTargetOf(target: string, manager?: string) {
       return;
     case "file":
       openPanel({ kind: "file", mid: to.mid, path: to.path });
+      return;
+    case "terminal":
+      navigate({ name: "machine", mid: to.mid, subview: "terminal" });
+      return;
+    case "ext-terminal":
+      navigate({ name: "ext-terminal", extension: to.extension, target: to.target });
       return;
     default:
       toast(t("ui-assistantcard.cannot_open"), "error");

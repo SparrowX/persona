@@ -47,7 +47,7 @@ const { setToken } = await import("../../lib/api");
 const { clearFeedCache, feedCacheScope, writeFeedCache, writeMemoryPage } = await import("../../lib/feed-cache");
 const { jumpWhenOpen } = await import("../../lib/forward");
 const { t } = await import("../../i18n");
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { resetStalePullsForTests } = await import("./useTranscript");
 const { loadPages } = await import("../../lib/lazy-page");
 await loadPages();
@@ -511,5 +511,132 @@ describe("reading a cached tail while the newest page arrives", () => {
     expect(earlierReads()).toHaveLength(1);
     expect(target()?.getBoundingClientRect().top).toBe(-450);
     expect(returnButton()).toBeUndefined();
+  });
+});
+
+describe("cache freshness pill", () => {
+  const UPDATED = "2026-01-02T03:04:05Z";
+
+  it("shows a non-blocking updating pill for a stale cached page until the tail read settles", async () => {
+    await connectHub([question, search, found, reply]);
+    const scope = feedCacheScope()!;
+    expect(writeFeedCache(scope, {
+      machineID: MID, sessionID: SID, items: [question, reply], hasMore: true, history: "h1", rev: 99, updatedAt: Date.parse(UPDATED),
+    })).toBe(true);
+    hub.hold("/items");
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} />));
+    await settle(100);
+    expect(shown().map((m) => m.text)).toEqual([question.text, reply.text]);
+    const pill = host.querySelector('[data-testid="chat-cache-updating"]');
+    expect(pill).not.toBeNull();
+    expect(pill?.getAttribute("role")).toBe("status");
+    expect(pill?.textContent).toContain(t("chat-chatview.updating"));
+    await act(async () => hub.release("/items"));
+    await settle();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await settle();
+    expect(host.querySelector('[data-testid="chat-cache-updating"]')).toBeNull();
+  });
+
+  it("keeps a fresh cached page silent at 0ms", async () => {
+    await connectHub([question, reply]);
+    const scope = feedCacheScope()!;
+    expect(writeFeedCache(scope, {
+      machineID: MID, sessionID: SID, items: [question, reply], hasMore: false, history: "h1", rev: 100, updatedAt: Date.parse(UPDATED),
+    })).toBe(true);
+    hub.hold("/items");
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} />));
+    await settle(100);
+    expect(shown().map((m) => m.text)).toEqual([question.text, reply.text]);
+    expect(host.querySelector('[data-testid="chat-cache-updating"]')).toBeNull();
+    await act(async () => hub.release("/items"));
+    await settle();
+  });
+});
+
+describe("cache updating pill offsets", () => {
+  const UPDATED = "2026-01-02T03:04:05Z";
+  const stalePage = () => {
+    const scope = feedCacheScope()!;
+    expect(writeFeedCache(scope, {
+      machineID: MID, sessionID: SID, items: [question, reply], hasMore: true, history: "h1", rev: 99, updatedAt: Date.parse(UPDATED),
+    })).toBe(true);
+    return scope;
+  };
+  const updating = () => host.querySelector('[data-testid="chat-cache-updating"]');
+
+  it("sits at top-3 alone and moves to top-14 below a visible not-live pill", async () => {
+    await connectHub([question, search, found, reply]);
+    const scope = stalePage();
+    hub.hold("/items");
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} />));
+    await settle(100);
+    expect(updating()?.classList.contains("top-3")).toBe(true);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} refreshError="offline" />));
+    await settle();
+    expect(host.querySelector('[data-testid="chat-not-live"]')).not.toBeNull();
+    expect(updating()?.classList.contains("top-14")).toBe(true);
+    expect(updating()?.classList.contains("top-3")).toBe(false);
+    await act(async () => hub.release("/items"));
+    await settle();
+  });
+
+  it("moves to top-16 below the reading-position pill and top-28 when a not-live pill is stacked above it", async () => {
+    await connectHub([question, search, found, reply]);
+    const scope = stalePage();
+    history.replaceState({ chatPlace: { end: false, line: `seg:${question.id}`, offset: -450 } }, "");
+    hub.hold("/items");
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} />));
+    await settle(100);
+    expect(host.textContent).toContain(t("chat-chatview.return_to_reading_position"));
+    expect(updating()?.classList.contains("top-16")).toBe(true);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} refreshError="offline" />));
+    await settle();
+    expect(host.querySelector('[data-testid="chat-not-live"]')).not.toBeNull();
+    expect(host.textContent).toContain(t("chat-chatview.return_to_reading_position"));
+    expect(updating()?.classList.contains("top-28")).toBe(true);
+    await act(async () => hub.release("/items"));
+    await settle();
+  });
+
+  it("moves to top-28 when a search return pill and a not-live pill are stacked above it", async () => {
+    await connectHub([question, search, found, reply]);
+    store.upsertSession({ machine_id: MID, session_id: SID, title: "Chat", cwd: "/w", status: "idle", state: "idle" } as never);
+    const scope = stalePage();
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    hub.hold("/items");
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} refreshError="offline" topCenter={<span>Assistant</span>} />));
+    await settle(100);
+    const trigger = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.search_menu")}"]`)
+      ?? host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`)!;
+    expect(trigger).not.toBeNull();
+    await act(async () => trigger.click());
+    await settle();
+    const searchItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes(t("chat-chatview.search_menu")));
+    expect(searchItem).toBeTruthy();
+    await act(async () => { searchItem!.click(); await import("./ChatSearch"); });
+    await settle();
+    const input = document.querySelector<HTMLInputElement>("[data-chat-search] input")!;
+    expect(input).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "cloud");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    await settle();
+    const hit = [...document.querySelectorAll<HTMLButtonElement>("[data-chat-search] button")].find((button) => button.textContent?.includes("cloud credits"));
+    expect(hit).toBeTruthy();
+    await act(async () => { hit!.click(); await vi.dynamicImportSettled(); });
+    await settle();
+    expect(host.querySelector("[data-search-return]")).not.toBeNull();
+    expect(host.querySelector('[data-testid="chat-not-live"]')).not.toBeNull();
+    expect(updating()?.classList.contains("top-28")).toBe(true);
+    await act(async () => hub.release("/items"));
+    await settle();
   });
 });

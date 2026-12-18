@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
@@ -24,10 +25,12 @@ import (
 // fake base for the language and the time zone, and a record of everything else the tools asked of it, in order.
 type fakeHost struct {
 	*platformtest.FakeBase
-	e        *kb.Engine
-	kbErr    error
-	outward  bool
-	checkErr error
+	e           *kb.Engine
+	kbErr       error
+	outward     bool
+	checkErr    error
+	retireFacts CallerFacts
+	retireErr   error
 
 	mu    sync.Mutex
 	asked []string
@@ -41,7 +44,8 @@ func newHost(t *testing.T) *fakeHost {
 	}
 	b := platformtest.NewBase(t)
 	b.SetLocation(time.FixedZone("UTC+8", 8*3600))
-	return &fakeHost{FakeBase: b, e: &kb.Engine{Store: st, EarlierMeetingsInAnswers: true}}
+	return &fakeHost{FakeBase: b, e: &kb.Engine{Store: st, EarlierMeetingsInAnswers: true},
+		retireFacts: CallerFacts{conversation: "main", isMain: true}}
 }
 
 func (h *fakeHost) note(s string) {
@@ -68,6 +72,13 @@ func (h *fakeHost) OutwardReader(context.Context) bool { return h.outward }
 func (h *fakeHost) CheckWrite(_ context.Context, args json.RawMessage) error {
 	h.note("check " + string(args))
 	return h.checkErr
+}
+
+func (h *fakeHost) RetireCallerFacts(context.Context) (CallerFacts, error) {
+	if h.retireErr != nil {
+		return CallerFacts{}, h.retireErr
+	}
+	return h.retireFacts, nil
 }
 
 func (h *fakeHost) MinutesActionLines(_ context.Context, id string, m *kb.Minutes) string {
@@ -133,10 +144,10 @@ func TestKBListRecordingsNewestFirst(t *testing.T) {
 	want := "- rec-new · Just now <|0>  2026-12-01 15:30 10min mac minutes-pending\n" +
 		"- rec-day · The day <|0>  2026-12-01 13:30 0min iphone all-day recap-ready\n" +
 		"- rec-ready · Weekly <|0>  2026-12-01 11:30 60min iphone minutes transcript-expired\n"
-	if got != want {
+	if stripRecordingInfo(t, got) != want || !strings.Contains(got, `"body_state":"not_found"`) || !strings.Contains(got, `"minutes":{"body_state":"pending_sync"}`) {
 		t.Fatalf("kb_list recordings:\n%s\nwant:\n%s", got, want)
 	}
-	if got := h.tool(t, context.Background(), "kb_list", `{"kind":"recordings"}`); got != want+"- rec-old · Old one <|0>  2026-12-01 09:30 2min watch minutes-failed\n" {
+	if got := h.tool(t, context.Background(), "kb_list", `{"kind":"recordings"}`); stripRecordingInfo(t, got) != want+"- rec-old · Old one <|0>  2026-12-01 09:30 2min watch minutes-failed\n" {
 		t.Fatalf("kb_list recordings, all of them:\n%s", got)
 	}
 	if asked := h.Asked(); !slices.Equal(asked, slices.Repeat([]string{"rank  0"}, 7)) {
@@ -176,8 +187,9 @@ func TestKBListRanksAndStamps(t *testing.T) {
 		}
 	}
 	got = h.tool(t, ctx, "kb_list", `{"kind":"events"}`)
-	want = "- ev-launch · Launch review <|0>  2026-12-04 04:00 https://example.org/launch\n" +
-		"- ev-undated · Someday <|0>  \n"
+	eventInfo := ` {"body_state":"","body_bytes":0,"stale":false,"metadata_only":false}`
+	want = "- ev-launch · Launch review <|0>  2026-12-04 04:00 https://example.org/launch" + eventInfo + "\n" +
+		"- ev-undated · Someday <|0>  " + eventInfo + "\n"
 	if got != want {
 		t.Fatalf("kb_list events:\n%q\nwant:\n%q", got, want)
 	}
@@ -192,7 +204,7 @@ func TestKBListRanksAndStamps(t *testing.T) {
 	if err := h.e.Store.PutItem(&kb.Item{Kind: kb.KindMeeting, ID: "mt-retro", Title: "Retro", At: when}); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.tool(t, ctx, "kb_list", `{"kind":"meetings"}`); got != "- mt-retro · Retro <|0>  2026-12-04 04:00\n" {
+	if got := h.tool(t, ctx, "kb_list", `{"kind":"meetings"}`); got != "- mt-retro · Retro <|0>  2026-12-04 04:00"+strings.Replace(eventInfo, "false}", "true}", 1)+"\n" {
 		t.Fatalf("kb_list meetings: %q", got)
 	}
 }
@@ -264,10 +276,10 @@ func TestKBSearch(t *testing.T) {
 	if got := h.tool(t, ctx, "kb_search", `{"query":"HealthTokenSecret","messages":false}`); !strings.Contains(got, "wearable-weekly") {
 		t.Fatalf("the owner's search: %q", got)
 	}
-	if got := h.tool(t, ctx, "kb_search", `{"query":"nothing-matches-this","messages":false}`); got != i18n.T(i18n.Default, "assistant-kb_tools.search_empty", i18n.Args{"query": "nothing-matches-this"}) {
+	if got := h.tool(t, ctx, "kb_search", `{"query":"nothing-matches-this","messages":false}`); searchBody(got) != i18n.T(i18n.Default, "assistant-kb_tools.search_empty", i18n.Args{"query": "nothing-matches-this"}) {
 		t.Fatalf("an empty search: %q", got)
 	}
-	if got := h.tool(t, ctx, "kb_search", `{"query":"  "}`); got != i18n.T(i18n.Default, "assistant-kb_tools.search_empty_no_query") {
+	if got := h.tool(t, ctx, "kb_search", `{"query":"  "}`); searchBody(got) != i18n.T(i18n.Default, "assistant-kb_tools.search_empty_no_query") {
 		t.Fatalf("a search for nothing: %q", got)
 	}
 	if _, err := New(h).Tool(ctx, "kb_search", json.RawMessage(`{"query":"x","kind":"files"}`)); err == nil ||
@@ -282,7 +294,7 @@ func TestKBSearch(t *testing.T) {
 		t.Fatalf("an outward reader's search of a document it may read: %q", got)
 	}
 	h.SetHello(assistantwire.Hello{Locale: "en"})
-	if got := h.tool(t, ctx, "kb_search", `{"query":"nothing-matches-this","messages":false}`); got != i18n.T("en", "assistant-kb_tools.search_empty", i18n.Args{"query": "nothing-matches-this"}) {
+	if got := h.tool(t, ctx, "kb_search", `{"query":"nothing-matches-this","messages":false}`); searchBody(got) != i18n.T("en", "assistant-kb_tools.search_empty", i18n.Args{"query": "nothing-matches-this"}) {
 		t.Fatalf("an empty search in English: %q", got)
 	}
 	if asked := h.Asked(); len(asked) != 0 {
@@ -308,18 +320,18 @@ func TestKBGetNamesTheRecordingsAtAnItem(t *testing.T) {
 	want := "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n" +
 		"- rec-private · Sync, private 2026-12-02 11:00 1min mac\n" +
 		"- rec-public · Sync, public 2026-12-02 10:00 30min iphone minutes\n"
-	if got := c.recordingsAt(ctx, h.e, kb.KindEvent, "ev-sync"); got != want {
+	if got := c.recordingsAt(ctx, h.e, kb.KindEvent, "ev-sync"); stripRecordingInfo(t, got) != want {
 		t.Fatalf("recordings at the item:\n%q\nwant:\n%q", got, want)
 	}
 	room := "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n" +
 		"- rec-public · Sync, public 2026-12-02 10:00 30min iphone minutes\n"
-	if got := c.recordingsAt(meetingtools.WithRoomScope(ctx), h.e, kb.KindEvent, "ev-sync"); got != room {
+	if got := c.recordingsAt(meetingtools.WithRoomScope(ctx), h.e, kb.KindEvent, "ev-sync"); stripRecordingInfo(t, got) != room {
 		t.Fatalf("recordings at the item under a room's scope:\n%q\nwant:\n%q", got, room)
 	}
 	if got := c.recordingsAt(ctx, h.e, kb.KindEvent, "ev-none"); got != "" {
 		t.Fatalf("recordings at an item with none: %q", got)
 	}
-	if got := h.tool(t, ctx, "kb_get", `{"kind":"events","id":"ev-sync"}`); !strings.Contains(got, "Weekly sync") || !strings.Contains(got, want) {
+	if got := h.tool(t, ctx, "kb_get", `{"kind":"events","id":"ev-sync"}`); !strings.Contains(got, "Weekly sync") || !strings.Contains(stripRecordingInfo(t, got), want) {
 		t.Fatalf("kb_get of the item:\n%s", got)
 	}
 	if asked := h.Asked(); len(asked) != 0 {
@@ -374,7 +386,7 @@ func TestKBUnderARoomScope(t *testing.T) {
 		t.Fatalf("the owner's search: %q", got)
 	}
 	room := meetingtools.WithRoomScope(ctx)
-	if got := h.tool(t, room, "kb_list", `{"kind":"recordings"}`); got != "- rec-public · Public <|0>  2026-12-02 10:00 1min mac\n" {
+	if got := h.tool(t, room, "kb_list", `{"kind":"recordings"}`); stripRecordingInfo(t, got) != "- rec-public · Public <|0>  2026-12-02 10:00 1min mac\n" {
 		t.Fatalf("a room's recordings: %q", got)
 	}
 	if got := h.tool(t, room, "kb_list", `{"kind":"projects"}`); got != i18n.T(i18n.Default, "assistant-kb_tools.list_empty") {
@@ -441,6 +453,55 @@ func TestKBUpdate(t *testing.T) {
 	}
 	if asked := r.Asked(); len(asked) != 0 {
 		t.Fatalf("a read-only knowledge base asked %q", asked)
+	}
+}
+
+// TestKBUpdateProjectNoteRoundTrip was sunk from the assistant root package to keep the root test-line ratchet
+// shrinking: it exercises the kb_update/kb_get tool contract, which lives here.
+func TestKBUpdateProjectNoteRoundTrip(t *testing.T) {
+	h := newHost(t)
+	ctx := context.Background()
+	args := `{"kind":"projects","id":"Project note","note":"  First line\n second line  ","project_kind":"invalid","status":"invalid","projects":["other"],"importance":"invalid","relevance":101,"chats":["missing"]}`
+	if got := h.tool(t, ctx, "kb_update", args); got != "Saved projects/project-note.\nNot saved: projects (projects entries do not use projects)." {
+		t.Fatalf("update: %q", got)
+	}
+	out := h.tool(t, ctx, "kb_get", `{"kind":"projects","id":"Project note"}`)
+	if !strings.Contains(out, `"note": "First line second line"`) {
+		t.Fatalf("get note: %q", out)
+	}
+	if !strings.Contains(out, "\"locked_fields\": [\n    \"note\"\n  ]") || strings.Contains(out, `"locked": true`) {
+		t.Fatalf("get locks: %q", out)
+	}
+}
+
+// TestKBUpdateRemovesOneLink was sunk from the assistant root package to keep the root test-line ratchet shrinking:
+// kb_update takes a wrong person/chat off a project for good and keeps the lists open to the pipeline (#10333).
+func TestKBUpdateRemovesOneLink(t *testing.T) {
+	h := newHost(t)
+	ctx := context.Background()
+	if err := h.e.Store.PutPerson(&kb.Person{ID: "alice", Name: "alice", Projects: []string{"billing-migration"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.Store.PutChat(&kb.Chat{ID: "team-chat", Name: "team-chat", Kind: "group", Projects: []string{"billing-migration"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.Store.PutProject(&kb.Project{Slug: "billing-migration", Name: "billing-migration", Status: "active",
+		People: []string{"alice"}, Chats: []string{"team-chat"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.tool(t, ctx, "kb_update", `{"kind":"projects","id":"billing-migration","remove_people":["alice"],"remove_chats":["team-chat"]}`); got != "Saved projects/billing-migration." {
+		t.Fatalf("update: %q", got)
+	}
+	p, _ := h.e.Store.Project("billing-migration")
+	if len(p.People)+len(p.Chats)+len(p.LockedFields) != 0 || len(p.Excluded["people"]) != 1 || len(p.Excluded["chats"]) != 1 {
+		t.Fatalf("after removal people=%v chats=%v locked=%v excluded=%v", p.People, p.Chats, p.LockedFields, p.Excluded)
+	}
+	p.People, p.Chats = []string{"alice", "bob"}, []string{"team-chat", "new-chat"}
+	if err := h.e.Store.PutProject(p); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ = h.e.Store.Project("billing-migration"); strings.Join(p.People, ",") != "bob" || strings.Join(p.Chats, ",") != "new-chat" {
+		t.Fatalf("pipeline after removal people=%v chats=%v", p.People, p.Chats)
 	}
 }
 
@@ -525,14 +586,14 @@ func TestKBSearchPrivateProfileForAnOutwardReader(t *testing.T) {
 				t.Errorf("an outward reader's kb_search %s lost %q:\n%s", args, w, out)
 			}
 		}
-		if strings.Count(out, "\n") != 2 {
+		if strings.Count(out, "\n")-1 != 2 {
 			t.Errorf("the private lines took up kb_search %s's limit:\n%s", args, out)
 		}
 	}
 }
 
-// kb_search reads the chats' messages unless it is told not to, and answers with at most 40 lines when it is given
-// no limit, and with at most 200 whatever limit it is given.
+// The per-chat cap uses the effective page size, including the default
+// and maximum. Messages stay enabled by default in mixed and scoped searches.
 func TestKBSearchMessagesAndLimits(t *testing.T) {
 	h := newHost(t)
 	ctx := context.Background()
@@ -552,19 +613,19 @@ func TestKBSearchMessagesAndLimits(t *testing.T) {
 		args string
 		want int
 	}{
-		{`{"query":"RolloutToken"}`, 40},
+		{`{"query":"RolloutToken"}`, 5},
 		{`{"query":"RolloutToken","messages":true,"limit":3}`, 3},
-		{`{"query":"RolloutToken","limit":500}`, 200},
-		{`{"query":"RolloutToken","kind":"chats"}`, 40},
-		{`{"query":"RolloutToken","kind":"chats","limit":500}`, 200},
+		{`{"query":"RolloutToken","limit":500}`, 25},
+		{`{"query":"RolloutToken","kind":"chats"}`, 5},
+		{`{"query":"RolloutToken","kind":"chats","limit":500}`, 25},
 	} {
 		out := h.tool(t, ctx, "kb_search", tc.args)
-		if n, m := strings.Count(out, "\n"), strings.Count(out, "chats/lark-f1/messages/"); n != tc.want || m != tc.want {
+		if n, m := strings.Count(out, "\n")-1, strings.Count(out, "chats/lark-f1/messages/"); n != tc.want || m != tc.want {
 			t.Errorf("kb_search %s: %d lines, %d of them messages, want %d:\n%s", tc.args, n, m, tc.want, out)
 		}
 	}
 	for _, args := range []string{`{"query":"RolloutToken","messages":false}`, `{"query":"RolloutToken","kind":"chats","messages":false}`} {
-		if got := h.tool(t, ctx, "kb_search", args); got != i18n.T(i18n.Default, "assistant-kb_tools.search_empty", i18n.Args{"query": "RolloutToken"}) {
+		if got := h.tool(t, ctx, "kb_search", args); searchBody(got) != i18n.T(i18n.Default, "assistant-kb_tools.search_empty", i18n.Args{"query": "RolloutToken"}) {
 			t.Errorf("kb_search %s: %q", args, got)
 		}
 	}
@@ -588,8 +649,12 @@ func TestKBProjectReview(t *testing.T) {
 	}
 	h.tool(t, ctx, "kb_update", `{"kind":"projects","id":"garden","summary":"Owner summary","log":"Newer evidence"}`)
 	h.SetHello(assistantwire.Hello{Locale: "ja"})
-	for _, name := range []string{"kb_list", "kb_get"} {
-		out := h.tool(t, ctx, name, `{"kind":"projects","id":"garden"}`)
+	lite := h.tool(t, ctx, "kb_list", `{"kind":"projects"}`)
+	if !strings.Contains(lite, `"needs_review":true`) || !strings.Contains(lite, i18n.T("ja", "assistant-kb_tools.needs_review")) || strings.Contains(lite, "review_reason") {
+		t.Fatal(lite)
+	}
+	for name, args := range map[string]string{"kb_list": `{"kind":"projects","include_provenance":true}`, "kb_get": `{"kind":"projects","id":"garden"}`} {
+		out := h.tool(t, ctx, name, args)
 		for _, want := range []string{i18n.T("ja", "assistant-kb_tools.needs_review"), `"needs_review":true`, `"review_reason":"summary_edited"`} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s is missing %s:\n%s", name, want, out)
@@ -634,5 +699,116 @@ func TestKBUpdateLinksAndMerges(t *testing.T) {
 	}
 	if got := h.tool(t, ctx, "kb_update", `{"kind":"projects","id":"seeds","unmerge":true}`); got != "Unmerged projects/seeds." {
 		t.Fatalf("unmerge said %q", got)
+	}
+}
+
+func searchBody(out string) string { _, body, _ := strings.Cut(out, "\n"); return body }
+
+func stripRecordingInfo(t *testing.T, s string) string {
+	t.Helper()
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "- rec-") {
+			continue
+		}
+		prefix, info, ok := strings.Cut(line, " {")
+		if !ok || !json.Valid([]byte("{"+info)) || !strings.Contains(info, `"minutes":{"body_state":`) || !strings.Contains(info, `"paused":`) || !strings.Contains(info, `"partial":`) || !strings.Contains(info, `"materials_truncated":`) || !strings.Contains(info, `"gaps":`) {
+			t.Fatalf("missing recording info: %q", line)
+		}
+		lines[i] = prefix
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestRecordingScopeHidesMeetingLinks(t *testing.T) {
+	h := newHost(t)
+	ctx := context.Background()
+	for _, id := range []string{"restricted-one", "restricted-two"} {
+		if err := h.e.Store.PutItem(&kb.Item{Kind: kb.KindMeeting, ID: id, Title: "Calendar", BodyState: "denied_permission"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := kb.Recording{ID: "99999999-9999-4999-8999-999999999999", Name: "Public", Kind: kb.RecordingMeeting, StartedAt: time.Now(), Complete: true, MinutesState: kb.MinutesReady,
+		Meeting:         &recordingwire.MeetingRef{Kind: kb.KindMeeting, ID: "restricted-one"},
+		ImportedMeeting: &recordingwire.MeetingRef{Kind: kb.KindMeeting, ID: "restricted-two"},
+		Items:           []string{"meetings/restricted-one", "meetings/restricted-two"}}
+	putRecording(t, h.e.Store, r, `{"private":false}`)
+	if err := os.WriteFile(h.e.Store.Path(kb.KindRecording, string(r.ID), "minutes.json"), []byte(`{"markdown":"Summary","partial":true,"materials_truncated":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	list := h.tool(t, ctx, "kb_list", `{"kind":"recordings"}`)
+	if !strings.Contains(list, `"partial":true`) || !strings.Contains(list, `"materials_truncated":true`) {
+		t.Fatal(list)
+	}
+	const args = `{"kind":"recordings","id":"99999999-9999-4999-8999-999999999999"}`
+	owner := h.tool(t, ctx, "kb_get", args)
+	head, _, _ := strings.Cut(owner, "\n")
+	if !strings.HasPrefix(head, "{") || !strings.Contains(head, `"meeting":`) || !strings.Contains(head, `"imported_meeting":`) || !strings.Contains(head, "restricted-one") || !strings.Contains(head, "restricted-two") {
+		t.Fatal(head)
+	}
+	for _, reader := range []context.Context{meetingtools.WithRoomScope(ctx), ctx} {
+		h.outward = reader == ctx
+		for _, section := range []string{"all", "compact", "meta", "messages", "summary"} {
+			in := fmt.Sprintf(`{"kind":"recordings","id":"99999999-9999-4999-8999-999999999999","section":%q}`, section)
+			out := h.tool(t, reader, "kb_get", in)
+			if !strings.HasPrefix(out, "{") || strings.Contains(out, "restricted-") || strings.Contains(out, "denied_permission") || strings.Contains(out, `"imported_meeting":`) || strings.Contains(out, `"meeting":`) {
+				t.Fatalf("section %s: %s", section, out)
+			}
+		}
+	}
+}
+
+func TestKBListNavigationBudget(t *testing.T) {
+	h := newHost(t)
+	ctx := context.Background()
+	long := strings.Repeat("é\n🚀\r\n", 100)
+	var links []string
+	for i := range 60 {
+		links = append(links, fmt.Sprintf("https://example.org/source/%d", i))
+	}
+	for i := range 80 {
+		p := &kb.Project{Slug: fmt.Sprintf("entry-%02d", i), Name: "Title " + long, OneLine: "Brief " + long, SourceURLs: links, Tagging: kb.Tagging{Relevance: 80}}
+		if err := h.e.Store.PutProject(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, locale := range []string{"en", "zh-Hans", "ja"} {
+		h.SetHello(assistantwire.Hello{Locale: locale})
+		got := h.tool(t, ctx, "kb_list", `{"kind":"projects","limit":80}`)
+		rows := strings.SplitAfter(got, "\n")
+		if len(rows) != 81 || rows[80] != "" || len(got) > 24000 || !utf8.ValidString(got) {
+			t.Fatalf("rows=%d bytes=%d", len(rows)-1, len(got))
+		}
+		maxBytes := 0
+		for i, row := range rows[:80] {
+			maxBytes = max(maxBytes, len(row))
+			if len(row) > 300 || !strings.Contains(row, "Title") || !strings.Contains(row, "<|80>") || !strings.Contains(row, "Brief") || !strings.Contains(row, `"needs_review":`) || strings.Contains(row, "freshness") || strings.Contains(row, "sources") || strings.Contains(row, "example.org") {
+				t.Fatalf("row %d: %d bytes %q", i, len(row), row)
+			}
+			if !strings.Contains(got, fmt.Sprintf("- entry-%02d · ", i)) {
+				t.Fatalf("missing entry %d", i)
+			}
+		}
+		t.Logf("%s: 80 rows, %d bytes, longest %d", locale, len(got), maxBytes)
+	}
+	out := h.tool(t, ctx, "kb_list", `{"kind":"projects","limit":1,"include_provenance":true}`)
+	if !strings.Contains(out, `"freshness":`) || !strings.Contains(out, `"sources":`) || !strings.Contains(out, links[59]) {
+		t.Fatal(out)
+	}
+}
+
+func TestKBListLongFieldsKeepStatus(t *testing.T) {
+	long := strings.Repeat("🚀\r\n", 300)
+	for _, kind := range []string{kb.KindProject, kb.KindDoc, kb.KindRecording, kb.KindMeeting, kb.KindChat, kb.KindPerson, kb.KindTopic, kb.KindEvent} {
+		var b strings.Builder
+		entry := kb.Entry{Kind: kind, ID: long, Name: long, OneLine: long, Extra: long, Tags: []string{long}, BodyState: "pending_sync"}
+		writeListRow(&b, "en", entry, long, "", false)
+		row := b.String()
+		if len(row) > 300 || !utf8.ValidString(row) || strings.Count(row, "\n") != 1 || strings.Contains(row, "\r") {
+			t.Fatal(kind, len(row), row)
+		}
+		if kind == kb.KindDoc && !strings.Contains(row, `"body_state":"pending_sync"`) {
+			t.Fatal(row)
+		}
 	}
 }

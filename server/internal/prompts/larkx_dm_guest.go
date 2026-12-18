@@ -38,8 +38,30 @@ func RenderLarkxDMGuestTurn(d LarkxDMGuestTurn) string {
 	return render("assistant/larkx_dm_guest_turn", d)
 }
 
-// LarkxDMReview is the cheap model's output-boundary review prompt.
-type LarkxDMReview struct{ Language string }
+// LarkxDMFullTurn is one visitor turn routed into an opt-in ordinary Persona conversation.
+type LarkxDMFullTurn struct {
+	Owner     string
+	Language  string
+	Max       int
+	RequestID string
+	Question  string
+	Empty     bool
+	OwnerNote string
+}
+
+// RenderLarkxDMFullTurn renders one full-session visitor turn.
+func RenderLarkxDMFullTurn(d LarkxDMFullTurn) string {
+	return render("assistant/larkx_dm_full_turn", d)
+}
+
+// LarkxDMReview is the cheap model's output-boundary review prompt. OwnerNote is the owner's configured answer
+// boundary for this visitor (or the per-visitor rules); CustomPrompt is the owner's supplementary review guidance.
+// Both are owner-authored data rendered through the context escaper; neither can remove the built-in safety floor.
+type LarkxDMReview struct {
+	Language     string
+	OwnerNote    string
+	CustomPrompt string
+}
 
 // RenderLarkxDMReview renders the strict-JSON review instruction.
 func RenderLarkxDMReview(d LarkxDMReview) string {

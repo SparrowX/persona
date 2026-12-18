@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/managerconf"
+	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
@@ -65,8 +66,10 @@ type Config struct {
 		Notes                         *string                     `json:"notes"`
 		Machine                       *string                     `json:"machine"`
 		Launcher                      *string                     `json:"launcher"`
-		MemoryDreaming                bool                        `json:"memory_dreaming"`
+		MemoryDreaming                *bool                       `json:"memory_dreaming"`
 		OutboundVoiceGate             proto.OutboundVoiceGateMode `json:"outbound_voice_gate"`
+		OutboundComposeMode           string                      `json:"outbound_compose_mode"`
+		OutboundDocBriefMode          string                      `json:"outbound_doc_brief_mode"`
 		CompleteAgentlessTodos        bool                        `json:"complete_agentless_todos"`
 		AutoApproveReversibleSettings bool                        `json:"auto_approve_reversible_settings"`
 		InternalFleetAutonomy         bool                        `json:"internal_fleet_autonomy"`
@@ -105,6 +108,8 @@ type Config struct {
 		// ProjectsExistingOnly: when true, automatic compression only attaches activity to existing projects and never
 		// creates new projects on the fly (#21812).
 		ProjectsExistingOnly bool `json:"projects_existing_only,omitempty"`
+		// AliasExpand enables .lexicon.json alias OR groups in kb_search; default false.
+		AliasExpand bool `json:"alias_expand,omitempty"`
 	} `json:"kb"`
 	AI *aiwire.Config `json:"ai"`
 	// Inbox: of it the hello carried the models and the AI twin's machine, each replaced only when it is there (the
@@ -184,6 +189,18 @@ func Read(file string, maxSupervisionBatchMinutes int) (Config, error) {
 		if a.OutboundVoiceGate != "" && !a.OutboundVoiceGate.Valid() {
 			return c, fmt.Errorf("assistant.outbound_voice_gate must be off, advisory or strict")
 		}
+		a.OutboundComposeMode = strings.TrimSpace(a.OutboundComposeMode)
+		if a.OutboundComposeMode != "" {
+			if _, ok := outboundcompose.ParseMode(a.OutboundComposeMode); !ok {
+				return c, fmt.Errorf("assistant.outbound_compose_mode must be off, shadow or enforce")
+			}
+		}
+		a.OutboundDocBriefMode = strings.TrimSpace(a.OutboundDocBriefMode)
+		if a.OutboundDocBriefMode != "" {
+			if _, ok := outboundcompose.ParseMode(a.OutboundDocBriefMode); !ok {
+				return c, fmt.Errorf("assistant.outbound_doc_brief_mode must be off, shadow or enforce")
+			}
+		}
 		if a.SupervisionBatchMinutes != nil {
 			if minutes := *a.SupervisionBatchMinutes; minutes < 0 || minutes > maxSupervisionBatchMinutes {
 				return c, fmt.Errorf("assistant.supervision_batch_minutes must be between 0 and %d", maxSupervisionBatchMinutes)
@@ -220,8 +237,10 @@ func (c Config) Over(h assistantwire.Hello) assistantwire.Hello {
 	h.Assistant.AutoApproveReversibleSettings = c.Assistant != nil && c.Assistant.AutoApproveReversibleSettings
 	h.Assistant.InternalFleetAutonomy = c.Assistant != nil && c.Assistant.InternalFleetAutonomy
 	if a := c.Assistant; a != nil {
-		h.Assistant.MemoryDreaming = a.MemoryDreaming
+		h.Assistant.MemoryDreaming = a.MemoryDreaming != nil && *a.MemoryDreaming
 		h.Assistant.OutboundVoiceGate = a.OutboundVoiceGate
+		h.Assistant.OutboundComposeMode = a.OutboundComposeMode
+		h.Assistant.OutboundDocBriefMode = a.OutboundDocBriefMode
 		h.Assistant.CompleteAgentlessTodos = a.CompleteAgentlessTodos
 		if a.SupervisionBatchMinutes != nil {
 			h.Assistant.SupervisionBatchMinutes = a.SupervisionBatchMinutes
@@ -266,7 +285,7 @@ func (c Config) Over(h assistantwire.Hello) assistantwire.Hello {
 	if k := c.KB; k != nil {
 		h.KB = &assistantwire.KBSettings{Off: k.Enabled != nil && !*k.Enabled, ReadOnly: k.ReadOnly, TextDays: k.TextDays,
 			AttachmentDays: k.AttachmentDays, TrashDays: k.TrashDays, SelectDays: k.SelectDays, ExtraDirs: k.ExtraDirs, RemoteFolders: k.RemoteFolders, AttachmentDaysBySource: positiveDays(k.AttachmentDaysBySource), History: k.History,
-			LarkMinutes: k.LarkMinutes, ImportProvider: k.ImportProvider, ProjectsExistingOnly: k.ProjectsExistingOnly}
+			LarkMinutes: k.LarkMinutes, ImportProvider: k.ImportProvider, ProjectsExistingOnly: k.ProjectsExistingOnly, AliasExpand: k.AliasExpand}
 		h.Models.KBAI = k.AI
 	}
 	if c.AI != nil {

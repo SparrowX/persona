@@ -334,14 +334,14 @@ func (n *Node) beginUltracodeProcess(id string, resume, own bool, now time.Time)
 
 func (n *Node) ultracodeHook(req sockRequest, in hookInput) {
 	if req.Resume || in.AgentID != "" || in.HookEventName != "SessionStart" ||
-		(in.Source != "startup" && in.Source != "resume") || !validID(in.SessionID) {
+		(in.Source != "startup" && in.Source != "resume") || !validID(string(in.SessionID)) {
 		return
 	}
 	n.rememberTranscript(in)
-	if n.isAssistantSession(in.SessionID) {
+	if n.isAssistantSession(string(in.SessionID)) {
 		return
 	}
-	n.beginUltracodeProcess(in.SessionID, in.Source == "resume", false, time.Now())
+	n.beginUltracodeProcess(string(in.SessionID), in.Source == "resume", false, time.Now())
 }
 
 // ultracodeRow fills a Claude row's ultracode fields and runs a queued switch once its turn is over. Only a running
@@ -415,7 +415,10 @@ func (n *Node) ultracodeRow(s *proto.Session, pass *codexListPass) {
 // typed the switch already, or put the next try off (backoff), which the list's look from before does not know.
 func (n *Node) retryUltracode(id, pane string) {
 	// Pushed only when the list changed: a switch still waiting (backoff) is not news every few seconds.
-	defer func() { n.publish(n.sessionList(context.Background(), false)) }()
+	defer func() {
+		list, incomplete := n.sessionListWithCompleteness(context.Background(), false)
+		n.publish(list, incomplete)
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	settled := func() {
@@ -644,7 +647,7 @@ func (n *Node) applyUltracode(ctx context.Context, id, pane string) (typed bool,
 		}
 		return true, uncertain(err)
 	}
-	n.typing.typed(pane, cmd)
+	n.execution().Input().Typed(pane, cmd)
 	var value *bool
 	var rejected bool
 	for range 15 {

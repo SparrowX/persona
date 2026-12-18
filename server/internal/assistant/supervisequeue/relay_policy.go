@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -32,6 +33,37 @@ const (
 	FailureLocal
 	FailureRefused
 )
+
+// CodedCarrier is the root package's bus-wrapped coded error; the root
+// implements RelayCode so code extraction can live in this leaf package.
+type CodedCarrier interface{ RelayCode() string }
+
+// ErrorCode returns err's node/hub code: a bus-wrapped coded error, else an
+// rpc.Error; coded is false for a manager-local error with neither.
+func ErrorCode(err error) (string, bool) {
+	var ce CodedCarrier
+	if errors.As(err, &ce) {
+		return ce.RelayCode(), true
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		return re.Code, true
+	}
+	return "", false
+}
+
+// IsConversationBusy reports whether err is the conversation-busy refusal that
+// holds the whole conversation's queue rather than rotating around the gap.
+func IsConversationBusy(err error) bool {
+	code, _ := ErrorCode(err)
+	return code == assistantwire.CodeConversationBusy
+}
+
+// IsSteerTimeout reports whether err is the unsettled-interrupt refusal.
+func IsSteerTimeout(err error) bool {
+	code, _ := ErrorCode(err)
+	return code == CodeSteerTimeout
+}
 
 // Relay queue ranks returned by RelayRankIn / RelayRankInWith (lower goes first).
 const (
@@ -209,11 +241,52 @@ func DeliveryQueuedGap(elapsed, lookGap, maxWait time.Duration) time.Duration {
 	return gap
 }
 
-// HoldForSession keeps supervision out of a stalled context and avoids continuing
-// a request the runtime may still be holding. Recheck on the next session update.
+// HoldForSessionAt keeps supervision out of a stalled context or a conversation stopped on an
+// active usage limit, and avoids continuing a request the runtime may still be holding.
+func HoldForSessionAt(row *proto.Session, supervision, continuation bool, now time.Time) bool {
+	if supervision && row != nil {
+		if row.TurnErrorCode == proto.TurnErrorContextStalled {
+			return true
+		}
+		if row.Status != proto.StatusWorking && row.TurnErrorKind == proto.TurnErrorUsageLimit && row.TurnError != "" {
+			if reset, ok := usagelimit.Reset(*row); ok {
+				return now.Before(reset.Add(usagelimit.ResumeGrace))
+			}
+			return true
+		}
+	}
+	return continuation && row != nil && row.Status == proto.StatusBlocked
+}
+
+// HoldForSession keeps supervision out of a stalled context or an active usage limit and avoids
+// continuing a request the runtime may still be holding. Recheck on the next session update.
 func HoldForSession(row *proto.Session, supervision, continuation bool) bool {
-	return supervision && row.TurnErrorCode == proto.TurnErrorContextStalled ||
-		continuation && row.Status == proto.StatusBlocked
+	return HoldForSessionAt(row, supervision, continuation, time.Now())
+}
+
+// HoldForSessionInto calls HoldForSessionAt and records any known usage-limit recovery delay in held[id].
+// UsageLimitUnknownRecheck bounds how long held supervision waits before re-checking a session stopped on
+// TurnErrorUsageLimit whose reset timestamp is absent or unparseable.
+const UsageLimitUnknownRecheck = 5 * time.Minute
+
+// HoldForSessionInto applies HoldForSessionAt and records the earliest retry wait in held when bounded by a usage
+// limit reset (or UsageLimitUnknownRecheck when the reset timestamp is absent/unparseable).
+func HoldForSessionInto(held map[string]time.Duration, id string, row *proto.Session, supervision, continuation bool, now time.Time) bool {
+	if !HoldForSessionAt(row, supervision, continuation, now) {
+		return false
+	}
+	if supervision && row != nil && row.TurnErrorKind == proto.TurnErrorUsageLimit {
+		wait := UsageLimitUnknownRecheck
+		if reset, ok := usagelimit.Reset(*row); ok {
+			wait = reset.Add(usagelimit.ResumeGrace).Sub(now)
+		}
+		if wait > 0 {
+			if prev := held[id]; prev == 0 || wait < prev {
+				held[id] = wait
+			}
+		}
+	}
+	return true
 }
 
 // DecisionWaiting reports whether a queued relay waits on a decision.

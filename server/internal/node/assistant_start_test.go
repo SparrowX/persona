@@ -39,7 +39,9 @@ func fakeClaudeHomeBash(t *testing.T, script string) {
 	fakeClaudeHomeFiles(t, script)
 	// Only here: the launcher profile probe dates every shell file it reads (assistant_profile_probe.go), and the
 	// zsh fixtures settle only ~/.zshrc, so a fresh ~/.bashrc beside it would read as a profile still being edited.
-	_ = os.WriteFile(filepath.Join(os.Getenv("HOME"), ".bashrc"), nil, 0o600)
+	bashrc := filepath.Join(os.Getenv("HOME"), ".bashrc")
+	_ = os.WriteFile(bashrc, nil, 0o600)
+	settleFile(t, bashrc)
 }
 
 func fakeClaudeHomeFiles(t *testing.T, script string) {
@@ -111,7 +113,7 @@ func TestAssistantSendFailsWhenTheLauncherDoesNotStart(t *testing.T) {
 		t.Fatalf("error: %q", msg)
 	}
 	n.mu.Lock()
-	left := len(n.procs)
+	left := n.processes.Count()
 	n.mu.Unlock()
 	if left != 0 {
 		t.Fatal("the dead process is still kept")
@@ -158,7 +160,7 @@ func TestAssistantSendRestartsForNewInstructions(t *testing.T) {
 	proc := func() *assistantProc {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		return n.procs[id]
+		return n.processes.Session(id)
 	}
 	idle := func(p *assistantProc) {
 		t.Helper()

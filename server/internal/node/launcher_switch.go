@@ -109,6 +109,9 @@ func (n *Node) putPendingSwitch(id string, ps *proto.PendingSwitch) {
 	} else {
 		n.switches().setPending(id, ps)
 	}
+	if ps != nil {
+		n.clearQueuedModelMemory(id)
+	}
 	n.notifySessions()
 }
 
@@ -213,7 +216,7 @@ func (n *Node) launcherModes(ctx context.Context, id, launcher, from, model, mod
 	}
 	// One at a time with the messages: one carrying a switch out writes the record anew, and would drop a pick made
 	// meanwhile; this one waits for it, and is then taken against the launcher the agent runs on by then.
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	own, _ := n.engineOwnLauncher(id, n.liveEngine(id))
 	// Off its launcher (again by then: a switch carried out meanwhile puts it back on), picking that launcher is the
 	// switch back to it, unless a switch to another one waits: that pick cancels it, as it does for an agent on it.
@@ -234,6 +237,7 @@ func (n *Node) launcherModes(ctx context.Context, id, launcher, from, model, mod
 		return model == "" && mode == "" && effort == "", cancelled, nil
 	}
 	before := n.pendingSwitch(id)
+	beforeModel := n.queuedModelOf(id)
 	ps.At = time.Now().UTC()
 	n.putPendingSwitch(id, &ps)
 	unlock()
@@ -243,9 +247,13 @@ func (n *Node) launcherModes(ctx context.Context, id, launcher, from, model, mod
 	}
 	if err := n.setModes(ctx, id, mode, ""); err != nil {
 		// The request did not go through: the switch it recorded goes too, the one before it back.
-		unlock := n.typing.lock(id)
+		unlock := n.execution().Writes().Take(id)
 		if cur := n.pendingSwitch(id); cur != nil && *cur == ps {
 			n.putPendingSwitch(id, before)
+			if beforeModel != nil {
+				n.putQueuedModel(id, beforeModel)
+				n.notifySessionsSoon()
+			}
 		}
 		unlock()
 		return true, false, err
@@ -950,7 +958,7 @@ func (n *Node) liveBackground(path string, since time.Time) int {
 // lets --resume bring back the model the conversation last ran), and the mode a plan goes on in. Not the transcript's
 // model: a gateway may answer under another name than the id it takes.
 func (n *Node) ranExecution(id string, prev sessionState) modelExecution {
-	ex := modelExecution{Source: prev.ModelSource, Model: prev.Model, Fingerprint: prev.ModelFingerprint, PlanThen: prev.PlanThen}
+	ex := modelExecution{Source: prev.ModelSource, Model: prev.Model, Fingerprint: prev.ModelFingerprint, PlanThen: prev.PlanThen, EnforceReadonly: prev.DispatchReadonly}
 	n.mu.Lock()
 	var picked string
 	if m, ok := n.modes[id]; ok && m.Model != nil {
@@ -1014,7 +1022,7 @@ func (n *Node) awaitSwitch(ctx context.Context, id string) {
 	}
 	_ = n.starts.wait(ctx, id)
 	_ = n.switches().wait(ctx, id)
-	n.typing.lock(id)() // the message's turn, whose switch registers only once it is under way
+	n.execution().Writes().Take(id)() // the message's turn, whose switch registers only once it is under way
 }
 
 // resumeTurn is the user's Resume of session id taking its turn: once no switch quits it, starts it again or holds it
@@ -1088,12 +1096,12 @@ func (n *Node) applySwitch(ctx context.Context, id, pane string, ps proto.Pendin
 		return "", false, err // as for any message: nothing done, the switch waits (the assistant's is dropped)
 	}
 	row := proto.Session{SessionID: id, Cwd: plan.cwd, Launcher: ps.Launcher, Agent: "claude", Status: proto.StatusIdle,
-		Starting: true, StartedByPersona: had, UpdatedAt: time.Now().UTC(), WorkspaceID: plan.a.WorkspaceID, PendingSwitch: &ps}
+		Starting: true, StartedByPersona: had, UpdatedAt: time.Now().UTC(), WorkspaceID: plan.a.WorkspaceID, SessionPending: &proto.SessionPending{PendingSwitch: &ps}}
 	if !n.switches().begin(id, row) {
 		n.logf("session %s: switch to launcher %s refused: another one is under way", id, ps.Launcher)
 		return "", false, switchUnderWay() // not typed into a pane that one is quitting and starting again (whether or not it ended since)
 	}
-	var serving *Node
+	var serving switchEndpoint
 	defer func() {
 		// last: what the switch wrote is written by then, here or by the Node serving now (the next connection's),
 		// whose list then shows the row on its launcher again

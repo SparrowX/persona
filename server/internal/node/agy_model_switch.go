@@ -460,7 +460,7 @@ func (n *Node) agyTranscriptModel(id, pane string) string {
 		return runtimeRow.Model
 	}
 	if u, ok := n.agyTranscriptMeta(conversation); ok {
-		return u.model
+		return u.Model()
 	}
 	return ""
 }
@@ -496,7 +496,7 @@ func (n *Node) runAgySwitchCommand(ctx context.Context, pane, cmd, before string
 		}
 		return before, uncertain(err)
 	}
-	n.typing.typed(pane, cmd)
+	n.execution().Input().Typed(pane, cmd)
 	last := before
 	var lastErr error
 	for range 15 {
@@ -595,7 +595,7 @@ func (n *Node) setAgyPaneModes(ctx context.Context, id string, a host.Agent, mod
 		return err
 	}
 
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 
 	live, ok := n.agent(id)
 	if !ok || live.Agent != agyAgent || live.PaneID == "" || live.AgentStatus == proto.StatusOffline || live.AgentStatus == proto.StatusInterrupted {

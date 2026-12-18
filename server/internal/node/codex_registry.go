@@ -18,6 +18,8 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -816,7 +818,7 @@ type codexListPass struct {
 	liveRows         map[string]proto.Session // healthy live Codex pane rows observed on this pass, for stall fallback
 	real             map[string]string        // path → realPath
 	links            map[string]listPathLinks
-	storedNames      map[storedNameKey]storedName // (on-disk parent, typed component) → first result for this pass, including misses (workspaceDiskCaseIn)
+	diskNames        localpath.DiskNames
 	evalPath         func(string) (string, error)
 	stats            map[string]codexStat // exact path → file metadata or lookup error for this pass
 	statPath         func(string) (os.FileInfo, error)
@@ -877,10 +879,8 @@ type codexListPass struct {
 	// so sibling Codex subagents sharing a parent/root and repeated per-row checks do
 	// not re-run transcript lookups for the same id.
 	assistantRoutes map[string]assistantRouteMemo
-	// writerLockDirs caches <home>/thread-writer-locks entry names per home for this pass
-	// (backed by pollDirNames across polling passes) so offline Codex rows with no lock file
-	// do not call os.Open on every 1s pass.
-	writerLockDirs map[string]writerLockDirEntry
+	writerLockDirs  map[string]writerLockDirEntry
+	historyTurns    map[string]map[string]string
 	// writerLocks memoizes codexWriterLockHeldIn per (home, thread) within one pass so
 	// codexResumableIn and codexTakeoverRowIn probe an existing lock file at most once per pass.
 	writerLocks map[codexWriterLockKey]bool
@@ -888,6 +888,8 @@ type codexListPass struct {
 	archivedDB map[string][2]map[string]bool
 	// codexBlocked memoizes codexBlockedIn(id, pass) within one list pass.
 	codexBlocked map[string]bool
+	// runtimeSnap captures unlisted runtime state and initial-list generation atomically with appendSessions.
+	runtimeSnap runtimeListSnapshot
 }
 
 type assistantRouteMemo struct {
@@ -1150,6 +1152,29 @@ func (p *codexListPass) desktopRunning(n *Node, home string) bool {
 	return run
 }
 
+func (p *codexListPass) historyLastTurns(home string) map[string]string {
+	if p == nil {
+		return codexHistoryLastTurnsIn(home, nil)
+	}
+	if p.homeUnavailable(home) {
+		return nil
+	}
+	if p.historyTurns == nil {
+		p.historyTurns = map[string]map[string]string{}
+	}
+	if m, ok := p.historyTurns[home]; ok {
+		return m
+	}
+	var m map[string]string
+	if p.refreshingRollouts(home) {
+		m = codexHistoryLastTurnsCache.Cached(home)
+	} else {
+		m = codexHistoryLastTurnsIn(home, p)
+	}
+	p.historyTurns[home] = m
+	return m
+}
+
 // appState is loadCodexAppState with each home's state looked up once per pass.
 func (p *codexListPass) appState(home string) *codexAppState {
 	if p == nil {
@@ -1325,6 +1350,8 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 	var adopted []adoption
 	desktopAsks := map[string]codexSource{}
 	nativeQueues := map[string]map[string][]string{}
+	nativeQueueIDs := map[string]map[string][]string{}
+	nativeQueueHasDB := map[string]bool{}
 	nativeQueueRead := map[string]bool{}
 	emitUnavailable := func(id string, src codexSource) {
 		last, ok := previous[id]
@@ -1500,6 +1527,9 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 			elsewhere = true
 			s.SourceKind, s.SourceInstanceID, s.Status, s.Attached = "codex_app_server", c.spec.ID, t.status, t.joined
 			s.Capabilities.QueueEdit, s.Capabilities.QueueSendNow = ownerQueueControls(c, t)
+			if !*s.Capabilities.QueueSendNow && c.wire != nil && t.parent == "" && t.turn == "" && t.ended == "" && t.status != proto.StatusWorking && t.status != proto.StatusBlocked && n.codexDesktopQueuePausedIn(src, pass) {
+				s.Capabilities.QueueSendNow = proto.Bool(true)
+			}
 			if t.failure != "" { // turn/completed said it failed: before the rollout read has it
 				reported(t.failure, t.failureKind, m.turnErr).set(&s)
 			}
@@ -1571,9 +1601,15 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 			s.AgentName, s.AgentSurface = "Codex App", transcript.SurfaceDesktop
 			s.Capabilities.QueueEdit, s.Capabilities.QueueSendNow = proto.Bool(false), proto.Bool(false)
 			busUp := pass.desktopBusAvailable(src.home)
-			s.Capabilities.Send = busUp || pass.desktopQueueAvailable(src)
+			queueUp := !busUp && pass.desktopQueueAvailable(src)
+			paused := queueUp && n.codexDesktopQueuePausedIn(src, pass)
+			s.Capabilities.Send = busUp || (queueUp && !paused)
 			elsewhere, desktopViewOnly = s.Capabilities.Send, !s.Capabilities.Send
-			s.ReadOnlyReason = i18n.T(i18n.Default, codexDesktopUnavailableKey)
+			if paused {
+				s.ReadOnlyReason = i18n.T(i18n.Default, codexDesktopQueuePausedKey)
+			} else {
+				s.ReadOnlyReason = i18n.T(i18n.Default, codexDesktopUnavailableKey)
+			}
 			n.placeCodexDesktopIn(&s, src, src.thread, false, pass)
 			if !busUp {
 				// Interrupting a running turn requires the legacy follower bus; native queue delivery only enqueues messages.
@@ -1605,15 +1641,25 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 		}
 		if !nativeQueueRead[src.home] {
 			if !pass.refreshingRollouts(src.home) {
-				nativeQueues[src.home], _ = codexNativeQueueIn(src.home, pass)
+				if texts, cids, hasDB, err := codexNativeQueueItemsIn(src.home, pass); err == nil {
+					nativeQueues[src.home] = texts
+					nativeQueueIDs[src.home] = cids
+					nativeQueueHasDB[src.home] = hasDB
+				}
 			}
 			nativeQueueRead[src.home] = true
 		}
 		if queues := nativeQueues[src.home]; queues != nil {
 			s.Queued = queues[src.thread]
+			if nativeQueueHasDB[src.home] {
+				n.observeCodexQueueSnapshot(id, src.home, src.thread, nativeQueueIDs[src.home][src.thread], codexqueue.SourceSQLite, true)
+			}
 		} else if last, ok := previous[id]; ok {
 			// A transient database failure is not evidence that Codex consumed input.
 			s.Queued = last.Queued
+		}
+		if withdrawn := n.withdrawnQueuedIDs(id); len(withdrawn) > 0 {
+			s.SetWithdrawnQueuedIDs(withdrawn)
 		}
 		if claim.session != "" {
 			if !elsewhere {

@@ -26,9 +26,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/privacy"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
+	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/task/planproposal"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
+	"github.com/nwverse/persona/server/internal/assistant/toolscope"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -47,6 +49,7 @@ func (s *Service) queuedPlanReceipt(t PlanTask) string {
 // planTaskIn is a task as task_plan's arguments have it. Its todo_id is the todo to run on (PlanTask.ReuseTodo); the
 // plan's own todo_id, the todo a started task became, is the hub's to set, and the shallower field wins in JSON.
 type planTaskIn struct {
+	ReadScopes json.RawMessage `json:"read_scopes"`
 	PlanTask
 	taskContractInput
 	TodoID        string   `json:"todo_id"`
@@ -135,9 +138,10 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		a.Tasks = tasks
 	} else {
 		var in struct {
-			Tasks          []planTaskIn `json:"tasks"`
-			Supervisor     string       `json:"supervisor"`
-			PreviewParents bool         `json:"preview_parents"`
+			ReadScopes     json.RawMessage `json:"read_scopes"`
+			Tasks          []planTaskIn    `json:"tasks"`
+			Supervisor     string          `json:"supervisor"`
+			PreviewParents bool            `json:"preview_parents"`
 		}
 		if err := json.Unmarshal(args, &in); err != nil {
 			return "", fmt.Errorf("tasks: %v", err)
@@ -156,6 +160,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			t.PlanTask.ReuseTodo = strings.TrimSpace(t.TodoID)
 			t.PlanTask.Parent = "" // the hub's, set only for a task leader's workers
 			t.PlanTask.Supervisor = lead
+			t.PlanTask.readSelector = toolscope.Select(in.ReadScopes, t.ReadScopes)
 			t.PlanTask.WriteScope = nil
 			if len(t.WritePrefixes) > 0 || len(t.ChangedFiles) > 0 {
 				t.PlanTask.WriteScope = &planWriteScope{WritePrefixes: t.WritePrefixes, ChangedFiles: t.ChangedFiles, ForceParallel: t.ForceParallel}
@@ -176,6 +181,18 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", fmt.Errorf("todos are unavailable: %v", err)
+	}
+	caller := sessionID
+	if scope != nil {
+		caller = scope.agent.SessionID
+	}
+	for i := range a.Tasks {
+		task := &a.Tasks[i]
+		task.DelegatedReadScopes, err = readAccess(s).Grant(ctx, s.canonical(machine), caller, scope == nil, task.readSelector)
+		task.readSelector = nil
+		if err != nil {
+			return "", fmt.Errorf("task %d: %w", i+1, err)
+		}
 	}
 	if previewParents {
 		return s.previewPlanParents(ctx, machine, sessionID, a.Tasks)
@@ -228,6 +245,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		t.StartPermission = ""
 		t.RetryFromAgent, t.RetryFromAllowAll = "", false // a new plan cannot import another retry's provenance
 		t.normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
+		if _, err := s.previewRolePlan(ctx, *t); err != nil {
+			return "", fmt.Errorf("task %d: %w", i+1, err)
+		}
 		t.TodoID, t.TodoWriteSeq, t.StartOpID, t.Error, t.ErrorCode, t.ErrorArgs, t.RetryWith, t.Prerequisites = "", 0, "", "", "", nil, nil, nil
 		t.CoveredBy, t.Skipped = nil, false
 		t.HandoffID, t.HandoffOperationID, t.handoffLauncherSwitch = "", "", false
@@ -327,7 +347,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			return "", fmt.Errorf("task %d: expect_minutes must be zero or a positive number of minutes", i+1)
 		}
 		t.DoneWhen, t.ExpectMinutes = cleanDoneWhen(t.DoneWhen), min(t.ExpectMinutes, 24*60)
-		if t.Due, err = normalizePlanDue(t.Due, time.Now(), s.location(ctx)); err != nil {
+		if t.Due, err = stallpolicy.NormalizeDue(t.Due, time.Now(), s.location(ctx), readToolTime, dayLayout); err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)
 		}
 		t.DueSource = "" // the hub's (plan_due.go)
@@ -373,7 +393,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 				return "", fmt.Errorf("task %d: %w", i+1, err)
 			}
 			t.Attachments, t.Mentioned, t.AttachFrom = atts, s.mentionedAttachments(ctx, machine, sessionID, t.Prompt+"\n\n"+t.Context, atts), ""
-			t.Project = s.archived.projects.Inherited(ctx, convProjectHost{s}, sessionID, t.Project) // #31854
+			t.Project = s.inheritedProject(ctx, sessionID, t.Project) // #31854
 			if t.Project, err = s.todoProject(ctx, t.Project); err != nil {
 				return "", fmt.Errorf("task %d: %w", i+1, err)
 			}
@@ -531,20 +551,14 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 				}
 			}
 		}
+		if mode := dispatchcap.TaskWorkspaceMode(t.Capability, resolved, t.CallerPermission, t.Readonly); mode != "" && !t.preservePermission {
+			t.Permission, t.preservePermission = mode, true
+		}
 		if fitOK {
 			if !t.preservePermission && !dispatchcap.ExplicitCallerPermission(t.CallerPermission) {
-				switch {
-				case t.Readonly:
-					if fit.AllowAll() {
-						t.Permission = "bypassPermissions"
-					}
-				case configuredMode != "" && fit.SupportsPermissionMode(configuredMode):
-					if t.Permission == "" {
-						t.Permission = configuredMode
-					}
-				case fit.AllowAllOver(t.Permission) && s.planCallerCapabilityCeiling(ctx, machine, sessionID) >= dispatchcap.PlanCeilingRank("full"):
-					t.Permission = "bypassPermissions"
-				}
+				t.Permission = dispatchcap.TaskDefault(fit, t.Readonly, t.Permission, configuredMode, func() bool {
+					return s.planCallerCapabilityCeiling(ctx, machine, sessionID) >= dispatchcap.PlanCeilingRank("full")
+				})
 			}
 			// Check the caller's choices before saving a plan for a launcher with limited start options.
 			if takesModes = models.StartTakesModes(fit.Agent); !takesModes {
@@ -733,13 +747,18 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	if replacement == nil {
 		if err := s.savePlan(ctx, p); err != nil {
+			// A cancelled insert may have committed. Only a verified draft can be settled.
+			if scope != nil {
+				s.recordAutomaticStartFailure(ctx, p, nil, err)
+			}
 			return "", err
 		}
 	}
 	showPlan := func(ctx context.Context, plan *TaskPlan) { s.appendPlanFeed(ctx, sessionID, plan, now) }
 	if scope != nil { // no card: a leader's workers start at once, subject to the same standing-revocation gate
-		started, err := s.startPlanWithReleaseOptions(ctx, p.ID, nil, false, &automaticPlanRelease{checkStanding: true}, planStartOptions{})
+		started, err := s.startPlanWithReleaseOptions(ctx, p.ID, nil, false, &automaticPlanRelease{checkStanding: true, worker: true}, planStartOptions{})
 		if err != nil {
+			s.recordAutomaticStartFailure(ctx, p, nil, err)
 			return "", err
 		}
 		var b strings.Builder
@@ -826,11 +845,11 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	started, err := s.startPlanWithReleaseOptions(ctx, p.ID, nil, false, &automaticPlanRelease{replacement: replacement, checkStanding: true}, startOpts)
 	if errors.Is(err, errStandingRequiresCard) {
+		if existing, lerr := s.loadPlan(ctx, p.ID); lerr == nil && existing.State == planOpen {
+			p = existing
+			return waitCard()
+		}
 		if replacement != nil {
-			if existing, lerr := s.loadPlan(ctx, p.ID); lerr == nil && existing.State == planOpen {
-				p = existing
-				return waitCard()
-			}
 			p.ID, p.State, p.CreatedAt, p.UpdatedAt = "plan_"+randomHex(6), planOpen, now, now
 			if serr := s.savePlan(ctx, p); serr != nil {
 				return "", serr
@@ -1041,7 +1060,7 @@ func samePendingWork(pending, release PlanTask) bool {
 		pending.Supervisor == release.Supervisor && pending.Role == release.Role && pending.PartOf == release.PartOf &&
 		pending.Launcher == release.Launcher && pending.Model == release.Model && pending.Tier == release.Tier &&
 		pending.Effort == release.Effort && pending.Speed == release.Speed && reflect.DeepEqual(pending.Ultracode, release.Ultracode) &&
-		reflect.DeepEqual(pending.AgyMode, release.AgyMode) &&
+		reflect.DeepEqual(pending.DelegatedReadScopes, release.DelegatedReadScopes) && reflect.DeepEqual(pending.AgyMode, release.AgyMode) &&
 		slices.Equal(pending.After, release.After) && reflect.DeepEqual(pending.BlockedByPR, release.BlockedByPR) &&
 		reflect.DeepEqual(pending.Workspace, release.Workspace)
 }
@@ -1116,6 +1135,10 @@ func agyRestrictionLabel(origin string, guest bool) string {
 }
 
 func (s *Service) writePlanStartErr(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, planproposal.ErrWorkerRejected) {
+		apierr.WriteBody(w, http.StatusConflict, planproposal.WorkerRejection(s.requestLang(r)))
+		return
+	}
 	var multi *planOverlapConflictsError
 	if errors.As(err, &multi) && len(multi.conflicts) > 0 {
 		first := multi.conflicts[0]

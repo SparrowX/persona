@@ -57,6 +57,18 @@ func (s *Service) supervises(ctx context.Context, id string) bool {
 	return role.IsMain() || role.IsLeader()
 }
 
+// An appointed lead owns new plans for its own space. Without a seat,
+// routine and unsupervised spaces keep the conversation's existing ownership.
+func (s *Service) spacePlanOwner(ctx context.Context, conversation string) string {
+	if slug, known := s.conversationSpace(ctx, conversation); known && slug != "" {
+		p := s.spaceProfile(ctx, slug)
+		if p.SupervisionPolicy == "space_lead" {
+			return p.SupervisorID
+		}
+	}
+	return conversation
+}
+
 // defaultPlanSupervisor assigns a direction lead or live assistant side conversation its own plans, and otherwise uses
 // main. A task leader's workers and active reporting conversations retain their specialized topology.
 func (s *Service) defaultPlanSupervisor(ctx context.Context, conversation, parent string) (string, bool) {
@@ -70,7 +82,7 @@ func (s *Service) defaultPlanSupervisor(ctx context.Context, conversation, paren
 		return "", false
 	}
 	if s.liveSideSupervisor(ctx, conversation) {
-		return conversation, true
+		return s.spacePlanOwner(ctx, conversation), true
 	}
 	main := s.settings(ctx).Main
 	return main, main != ""
@@ -269,7 +281,7 @@ func (s *Service) rehomeQueuedSupervision(ctx context.Context, old string, ids m
 // keep their special target; unmarked legacy tasks retain their compatibility policy. Task
 // leaders' Agent-supervised workers are handled by leaderRoute before this function.
 func (s *Service) digestTo(ctx context.Context, cfg Settings, g superviseSignal) string {
-	if g.Kind == sigLeaderStuck {
+	if g.Kind == sigLeaderStuck || g.Kind == sigLeaderDown || g.Kind == sigDirectionIdle {
 		return cfg.Main
 	}
 	if (g.matterWake() || g.BgJob != nil || g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
@@ -408,15 +420,17 @@ func askedIn(list []prompts.SuperviseEntry) bool {
 }
 
 // escalateToMain tells the main conversation that leader task t needs the user (task_review needs_user from its leader):
-// why, and the option the leader recommends. The user's decision card goes out as for any needs_user.
-func (s *Service) escalateToMain(ctx context.Context, by string, t Todo, round int, why, recommend string) {
+// why, and the option the leader recommends. The user's decision card goes out as for any needs_user. held marks a
+// decision that is still held for the briefing with no phone push or card (#33596), so the digest renders the
+// can-wait variant instead of saying a card was sent.
+func (s *Service) escalateToMain(ctx context.Context, by string, t Todo, round int, why, recommend string, held, heldTimeout bool) {
 	seat, _ := s.activeSupervisor(ctx, by)
 	if s.privateSupervisor(ctx, seat.Space) {
 		why, recommend = sigEscalated, ""
 	} else if seat.IsSpace() {
 		why = "[space:" + seat.Space + "] " + why
 	}
-	s.signal(superviseSignal{Todo: t.ID, Kind: sigEscalated, RaisedBy: by, SpaceSlug: seat.Space, To: s.settings(ctx).Main, Key: fmt.Sprintf("needs_user@%d@%s", round, time.Now().UTC().Format(time.RFC3339Nano)),
+	s.signal(superviseSignal{Todo: t.ID, Kind: sigEscalated, RaisedBy: by, SpaceSlug: seat.Space, To: s.settings(ctx).Main, Held: held, HeldTimeout: heldTimeout, Key: fmt.Sprintf("needs_user@%d@%s", round, time.Now().UTC().Format(time.RFC3339Nano)),
 		Detail: clip(oneLine(why), 200), Ask: clip(oneLine(recommend), 200)})
 }
 

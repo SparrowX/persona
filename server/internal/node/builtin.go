@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/imessagewire"
@@ -27,12 +26,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// builtinPrograms are the built-in programs' ids (node.info's builtin_programs) and the prefix of their old method
-// names that legacyBuiltinCall answers ("" for imessage: its old names, connector.*, have a case of their own in
-// handle, and its methods keep those names over plugin.node.call, as the connector protocol has them; "" for iphone too:
-// it came after builtin_programs, so a node that has it is never asked by an old name).
-var builtinPrograms = map[string]string{"cua": "computer.", "ego": "browser.", "imessage": "", "iphone": ""}
 
 // builtinHandoffs are the built-in program ids an installed package of the same id may take over (#16271). A package
 // of one of these ids is allowed through plugin.node.start and answers calls while it runs; the built-in stays the
@@ -67,7 +60,7 @@ var errNoBuiltinMethod = errors.New("no such method")
 // iphoneBridgeFor returns the active phone-extra bridge; tests may override it.
 var iphoneBridgeFor = iphoneport.Get
 
-// builtinCall answers method of the built-in program id (cua: status, call, install, grant, cancel, clipboard, cursor,
+// builtinCall answers method of the built-in program id (cua: status, call, inspect, install, grant, cancel, clipboard, cursor,
 // nolock, lock; ego: status, install, open, cancel, call, cookies.list, cookies.import, cookies.clear; iphone: status,
 // call, pair, forget, cancel).
 // lcuCaller runs one computer.call on LCU, with the node's elicitations going to Persona's confirmation cards (lcu_mcp.go).
@@ -88,6 +81,11 @@ func builtinCall(ctx context.Context, id, method string, params json.RawMessage,
 				return lcu(ctx, params)
 			}
 			return computerCall(ctx, params)
+		case "inspect":
+			if useLCU(backend) {
+				return nil, errNoBuiltinMethod
+			}
+			return computerInspect(ctx, params)
 		case "install", "grant": // background jobs; their state comes back with status
 			if backend == "lcu" && method == "grant" {
 				return nil, fmt.Errorf("LCU 用 ChatGPT 应用自己的权限，第一次使用时在这台 Mac 上允许，不用单独授权")
@@ -176,24 +174,6 @@ func builtinCall(ctx context.Context, id, method string, params json.RawMessage,
 		}
 	}
 	return nil, errNoBuiltinMethod
-}
-
-// legacyBuiltinCall answers a built-in program's method by its old name (computer.status, browser.call…), for a hub
-// from before builtin_programs; a name it does not have is an unknown method, as it was.
-func legacyBuiltinCall(ctx context.Context, method string, params json.RawMessage, lcu lcuCaller) (any, error) {
-	for id, prefix := range builtinPrograms {
-		if prefix == "" {
-			continue
-		}
-		if short, ok := strings.CutPrefix(method, prefix); ok {
-			out, err := builtinCall(ctx, id, short, params, lcu)
-			if errors.Is(err, errNoBuiltinMethod) {
-				return nil, fmt.Errorf("unknown method %s", method)
-			}
-			return out, err
-		}
-	}
-	return nil, fmt.Errorf("unknown method %s", method)
 }
 
 // callBuiltin is plugin.node.call for a built-in program: its answer as the JSON a program's would be.

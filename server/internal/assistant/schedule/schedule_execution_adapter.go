@@ -179,15 +179,13 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		t.kbDir = knowledgeDir // the hint names where the knowledge base is, not the default
 	}
 	t.WakeText = c.TaskWakeText(ctx, t) // what answered in the chat it waited on (schedule_wake_on.go)
-	t, workout := c.host.PrepareWorkoutRun(ctx, t)
-	if workout.Release != nil {
-		defer workout.Release()
-	}
+	t, workout, err := c.host.PrepareWorkoutRun(ctx, t)
+	defer workout.Release()
 	// Allocate before delivery so even identical consecutive prompts can be distinguished.
 	run.ID = "run_" + randomHex(12)
 	t.promptRunID = run.ID
-	if workout.Err != nil {
-		return taskAttemptResult{task: t, run: run, err: workout.Err}
+	if err != nil {
+		return taskAttemptResult{task: t, run: run, err: err}
 	}
 	isolateScheduledConversation(&t, c.mayBeMainNow(ctx))
 	c.host.RetargetFormerMainTask(ctx, &t, &run)
@@ -198,19 +196,19 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	// context leaves out the live snapshot (schedule_grant.go cleanRound): only such a round may use the grant. Not a
 	// retry: it goes on in the round's conversation, which has its earlier work, and its plans ask.
 	clean := t.SessionID == "" && !retried && t.GrantEligible() && t.LiveGrant(t.RunGrantBasis) != nil
-	if fallback != nil && !workout.Ongoing {
+	if fallback != nil && !workout.UsesOngoingChat() {
 		t.SessionID = ""
 	}
 	if t.SessionID != "" {
-		sourceCwd, sourceOK := c.taskSourceCwd(ctx, t, workout.Ongoing)
-		if workout.Ongoing && !sourceOK {
+		sourceCwd, sourceOK := c.taskSourceCwd(ctx, t, workout.UsesOngoingChat())
+		if workout.UsesOngoingChat() && !sourceOK {
 			return taskAttemptResult{task: t, run: run, err: apierr.ErrOffline}
 		}
 		m, known := c.host.Device(ctx, t.MachineID)
-		if workout.Ongoing && !known {
+		if workout.UsesOngoingChat() && !known {
 			m.ID = t.MachineID // a logical chat can outlive the computer where it started
 		}
-		if sourceOK && (workout.Ongoing || known && m.Online) {
+		if sourceOK && (workout.UsesOngoingChat() || known && m.Online) {
 			// A follow-up the assistant scheduled for itself is a turn of that conversation: it keeps the
 			// conversation's launcher like a message from the phone does. On the task's category launcher (Agents
 			// then) it moved the main conversation onto another one (plain claude, not logged in there) for good (#1518).
@@ -223,7 +221,19 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 			}
 			unsent := err != nil // model preparation has not sent the task's message
 			if err == nil {
-				c.NoteRound(m.ID, t.SessionID, t.ID, t.RunGrantBasis, time.Now(), briefingSnapshot) // before it is sent: its turn may plan at once (schedule_grant.go)
+				// A runtime may accept a follow-up as steering for the owner's turn.
+				// A spent in-memory hold admits a durable wait, not permission to steer.
+				// Recheck after preparation, including retries restored after a restart.
+				if !manual && t.Repeat == RepeatOnce && dispatch.busyDeferrable {
+					if row, ok := c.host.Session(ctx, m.ID, t.SessionID); ok && sessionWorking(row) {
+						if err := dispatch.check(ctx); err != nil {
+							return taskAttemptResult{err: err, handled: true}
+						}
+						dispatch.markBusy(ErrTaskBusy, m.ID, t.SessionID)
+						return taskAttemptResult{err: errScheduledBusyDeferred, handled: true}
+					}
+				}
+				c.noteRunRound(m.ID, t.SessionID, t.ID, t.RunGrantBasis, run.ID, time.Now(), briefingSnapshot) // before sending, so the turn may plan at once
 				c.host.ClearConversationOriginDevice(t.SessionID)
 				dispatch.baseline = c.scheduledRunBaseline(ctx, t.MachineID, t.SessionID)
 				if err = dispatch.check(ctx); err != nil {
@@ -253,7 +263,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 				return taskAttemptResult{sess: proto.Session{MachineID: t.MachineID, SessionID: t.SessionID}, handled: true}
 			}
 			mayReplace := unsent
-			if workout.Ongoing {
+			if workout.UsesOngoingChat() {
 				mayReplace = ongoingWorkoutUnavailable(err, t.SessionID)
 			}
 			if !mayReplace {
@@ -285,11 +295,13 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	c.host.Logf("task %s resolved execution: retried=%t launcher=%q model=%q effort=%q task_model=%t task_effort=%t", t.ID, retried,
 		ex.Launcher, ex.Model, ex.Effort, model.override.Model != "", model.override.Effort != "")
 	here, launcher := ex.MachineID, ex.Launcher
+	t.SpaceTargetWorkdir = ex.SpaceTargetWorkdir
 	ex.LegacyCompatible = legacyExecution && !proto.IsExternalLauncher(launcher)
 	t.PermissionMode = ex.PermissionMode
 	run.Conversation = "new"
-	// With default directories, prepare once per run so the canonical node directory is part of compatibility.
-	if t.Cwd == "" {
+	// Prepare once per run so the canonical node directory is part of compatibility. Space tasks always start in
+	// the Space directory, including when they also carry a separate target work folder.
+	if t.Space != "" || t.Cwd == "" {
 		ex.Cwd, err = c.host.PrepareSpace(ctx, here, t.Space)
 		if err != nil {
 			return taskAttemptResult{task: t, run: run, err: err}
@@ -328,7 +340,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 			err := c.host.Models().FinishModel(ctx, "task."+t.ID, params, assistantwire.ModelBinding{Provider: models.LauncherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort})
 			preparationFailed := err != nil // no task text has been sent while building the model parameters
 			if err == nil {
-				c.NoteRound(m.ID, t.RunSessionID, t.ID, t.RunGrantBasis, time.Now(), briefingSnapshot)
+				c.noteRunRound(m.ID, t.RunSessionID, t.ID, t.RunGrantBasis, run.ID, time.Now(), briefingSnapshot)
 				dispatch.baseline = c.scheduledRunBaseline(ctx, t.RunMachineID, t.RunSessionID)
 				if err = c.resumeOwn(ctx, m.ID, t.RunSessionID, params, t.PromptSelections, dispatch); err != nil {
 					c.EndRound(m.ID, t.RunSessionID, t.ID)
@@ -375,11 +387,9 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	run.MachineID, run.SessionID = sess.MachineID, sess.SessionID
 	c.host.Logf("task %s ran %s after its time (new conversation %s, kept for the next runs)", t.ID, lateness(due, time.Now()), textfmt.Short(sess.SessionID))
 	if fallback == nil {
-		c.AdoptConversation(t.ID, sess.MachineID, sess.SessionID, sess.Launcher, ex)
+		c.AdoptConversation(t.ID, t.Visitor, sess.MachineID, sess.SessionID, sess.Launcher, ex)
 	}
-	if workout.Keep != nil {
-		workout.Keep(assistantwire.SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, run.ConversationReason == "source_unavailable")
-	}
+	workout.Keep(assistantwire.SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, run.ConversationReason == "source_unavailable")
 	c.host.TitleFixed(sess.MachineID, sess.SessionID, time.Now(), t.Label()) // "MMDD | scheduled | task name", the same for every run in it
 	var m *assistantwire.Device
 	if d, ok := c.host.Device(ctx, sess.MachineID); ok {

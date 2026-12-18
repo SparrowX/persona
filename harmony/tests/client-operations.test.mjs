@@ -19,7 +19,7 @@ registerHooks({
     if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation' || context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility') return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
     if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery'].includes(specifier)) {
+      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './TaskRouteCompat', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return {url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true};
       }
@@ -30,7 +30,7 @@ registerHooks({
       if (specifier.startsWith('.')) { const base=new URL(specifier,context.parentURL); return {url:base.href+(existsSync(new URL(base.href+'.ts'))?'.ts':'.ets'),shortCircuit:true}; }
     }
     if (context.parentURL?.endsWith('/DemoRepository.ets') || context.parentURL?.endsWith('/DemoTransport.ets') || context.parentURL?.endsWith('/HubRepository.ets') || context.parentURL?.endsWith('/MutationStore.ets')) {
-      if (['./Wire','./TodoViewWire','./IDsWire','./HubRepository','./InteractionDecision','./MutationStore','./DemoTransport'].includes(specifier)) return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
+      if (['./Wire','./TodoViewWire','./IDsWire','./HubRepository','./InteractionDecision','./MutationStore','./DemoTransport','./TaskRouteCompat'].includes(specifier)) return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
       if (specifier==='../core/StorageOwnership' || specifier==='../core/DemoRichMediaFixtures' || specifier==='../core/ClientLocale' || specifier==='../core/SupervisionFleet') return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
       return {url:'client-boundary:'+specifier,shortCircuit:true};
     }
@@ -41,7 +41,7 @@ registerHooks({
     }
     if((context.parentURL?.endsWith('/SessionArchive.ets') || context.parentURL?.endsWith('/SessionRelations.ets')||context.parentURL?.endsWith('/NavigationContext.ets')||context.parentURL?.endsWith('/ChatDraftStore.ets')||context.parentURL?.endsWith('/Compatibility.ets'))&&specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
     if(context.parentURL?.endsWith('/QuestionWorkspace.ets') && specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
-    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ItemsLoadRecovery' || specifier === '../core/SupervisionFleet')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ItemsLoadRecovery' || specifier === '../core/SupervisionFleet' || specifier === '../core/DriverDescriptor')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if(context.parentURL?.endsWith('/AgentAttention.ets') || context.parentURL?.endsWith('/AgentViews.ets') || context.parentURL?.endsWith('/InteractionDecision.ets')&&specifier.startsWith('.'))return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
     return next(specifier, context);
   },
@@ -1013,7 +1013,9 @@ function heldFixture() {
 
 function heldDeleteView(model, translate = key => key) {
   const source = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets',import.meta.url),'utf8');
-  assert.match(source,/onClick\(\(\) => this\.confirmHeldDelete\(message\)\)\.id\('chat\.held\.cancel\.'/);
+  const hostSource = readFileSync(new URL('../entry/src/main/ets/components/ConversationInteractionHost.ets',import.meta.url),'utf8');
+  assert.match(source,/onCancelHeld:\s*\(target:\s*ChatMessage\):\s*void\s*=>\s*this\.confirmHeldDelete\(target\)/);
+  assert.match(hostSource,/onClick\(\(\) => this\.onCancelHeld\(this\.message\)\)\s*\.id\('chat\.held\.cancel\.'/);
   const method = source.match(/^  private confirmHeldDelete\(message: ChatMessage\): void \{[\s\S]*?^  \}/m);
   assert.ok(method);
   const View = new Function('tr','return '+stripTypeScriptTypes('class HeldView { '+method[0]+' }'))(translate);
@@ -3063,6 +3065,42 @@ test('Codex takeover uses a fresh plan, confirms an active turn, and never sends
   }
 });
 
+test('generic takeover stays fail-closed for descriptor driver kind until the driver transport lands', async () => {
+  const {model} = fixture();
+  const row = model.selected;
+  const calls = [];
+  model.repository.call = async (path, method) => { calls.push([path, method]); return {}; };
+
+  // A descriptor-declared generic driver takeover must not be advertised through
+  // the Codex-only takeOverSession() transport (W7-2 adds the driver route).
+  row.raw = JSON.stringify({
+    agent: 'acme/bot',
+    driver: { family: 'acme/bot', takeover: { supported: true, kind: 'driver' } },
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), false);
+  assert.equal(model.takeoverCanResume(), false);
+  assert.equal(await model.takeOverSession(false, async () => true, () => true), undefined);
+  assert.deepEqual(calls, []);
+
+  // The wired Codex transport remains advertised and usable.
+  row.raw = JSON.stringify({
+    agent: 'codex', source_kind: 'codex_history',
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), true);
+  assert.equal(model.takeoverCanResume(), true);
+
+  // A descriptor explicitly kinded driver but supported via the codex family is
+  // still not routed through the generic Codex offer unless kind is codex.
+  row.raw = JSON.stringify({
+    agent: 'codex',
+    driver: { family: 'codex', takeover: { supported: true, kind: 'driver' } },
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), false);
+});
+
 test('the Codex start catalog exposes a named default and forwards the exact chosen ID', async () => {
   const {HubRepository} = await import('../entry/src/main/ets/models/HubRepository.ets');
   const {SessionModelCatalog} = await import('../entry/src/main/ets/models/Wire.ets');
@@ -3626,4 +3664,24 @@ test('background refresh preserves selected main conversation group and 5-elemen
   const opened = await fresh.openMain();
   assert.equal(opened.group, 'hub-new-25821');
   assert.deepEqual(JSON.parse(opened.key()), ['hub-new-25821', 'conversation', 'personal', 'mac-2', 'conv-fresh']);
+});
+
+test('W1b operationBlocked matches an unresolved /todos journal record against the /tasks action', () => {
+  const model = createClient();
+  model.unresolvedWrites = [
+    { id: 'j-accept', path: '/api/v1/todos/t1/accept?manager=work', method: 'POST', state: 'unknown' },
+    { id: 'j-handoff', path: '/api/v1/todos/t3/handoff', method: 'POST', state: 'pending' },
+    { id: 'j-patch', path: '/api/v1/todos/t4', method: 'PATCH', state: 'unknown' },
+    { id: 'j-session', path: '/api/v1/sessions/m/s/messages', method: 'POST', state: 'pending' }
+  ];
+  assert.equal(model.operationBlocked('/api/v1/tasks/t1/accept?manager=work'), true);
+  assert.equal(model.operationBlocked('/api/v1/tasks/t3/handoffs'), true);
+  assert.equal(model.operationBlocked('/api/v1/tasks/t4'), true);
+  // Canonical /tasks journal blocks the legacy spelling too.
+  model.unresolvedWrites = [{ id: 'j-retry', path: '/api/v1/tasks/t7/retry', method: 'POST', state: 'pending' }];
+  assert.equal(model.operationBlocked('/api/v1/todos/t7/retry'), true);
+  // Unrelated task / non-migrated path is not blocked.
+  assert.equal(model.operationBlocked('/api/v1/tasks/t99/accept'), false);
+  assert.equal(model.operationBlocked('/api/v1/sessions/m/s/other'), false);
+  assert.equal(model.operationBlocked('/api/v1/todos'), false);
 });

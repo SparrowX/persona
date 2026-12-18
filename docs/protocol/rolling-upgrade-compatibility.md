@@ -10,9 +10,12 @@ that would disconnect clients. Web, Android, HarmonyOS, iOS and native macOS all
 The Apple declarations are in [RequestClientMetadata.swift](../../apple/Shared/RequestClientMetadata.swift)
 and [HubCompatibility.swift](../../apple/Mac/Sources/PersonaMacKit/HubCompatibility.swift).
 
-`min_hub_protocol = 1` keeps these clients compatible with an N-1 Hub. The Hub still advertises `Protocol = 1`
-and leaves `MinClientProtocol = 0`, so older clients remain admitted. Raising `MinClientProtocol` to `2` and
-removing the legacy server fields require a separate cutover after real upgrade checks on all five clients.
+`min_hub_protocol = 1` keeps these clients compatible with an N-1 Hub. The Hub still advertises `Protocol = 1`.
+The verified stable bridge `v0.20.0` carries protocol 2 on all five clients; the release that retires the legacy
+server shells therefore sets `MinClientProtocol = 2` and pins `recommended_bridge` to `v0.20.0`. A client that
+declares protocol 1 or omits the declaration is refused with `409 app_too_old`; protocol 2 is admitted. The
+database read/write generation floors and cutover declarations are unchanged and must not be raised in the same
+release.
 
 ## Retirement checks
 
@@ -49,6 +52,13 @@ Once all conditions hold and no consumers remain, remove only the named provider
 Set `state` to `removed`, record the release in `removed_in` and keep the selectors to block reintroduction.
 The guard compares with the merge base and follows Git file renames under the same ID. Keep runtime
 preflight rules separate from this source audit.
+
+The `assistant.todos-v2-boolean`, `assistant.integrations-v2-boolean`, `assistant.settings-v2-boolean`,
+`assistant.expected-todos-v2` and `assistant.expected-integrations-v2` shells are removed in `v0.21.0`
+together with the protocol-2 client floor. The L3 `Settings` fields, the six `todos_v2_*` attention
+preferences and the Node `assistant.prepare` `settings_v2` signal for nodes that have not advertised the
+settings-skill default are retained and recorded in `keep`. The mixed `/api/v1/todos` collection and
+`tasks_kernel` keep their own retirement tracks.
 
 ## Persona chat totals (#26180)
 
@@ -986,6 +996,23 @@ setting key: it is stored in the existing `navigation` record.
 | New iPhone, older manager (no `navigation_tabs`) | The iPhone keeps its pins on the device and says so where they are arranged. It never sends `tabs` then: an older manager answers a `PUT` of only `tabs` with 400 and drops `tabs` from a `PUT` with another field. Once the feature is there, the iPhone sends its pins once if the record has none. |
 | Older iPhone, web, Android or HarmonyOS client, new manager | They never read or send `tabs`. Their `PUT`s carry only the fields they change (`start`, `pages`, `overview`), so they cannot clear the pins. |
 | Any client, manager rolled back | The older manager reads the record without `tabs` and drops it at the next write; a newer iPhone falls back to its own copy, as with an older manager. |
+
+## Node compatibility boundaries (#33387)
+
+These boundaries serve operators who upgrade or restore a computer independently of its hub.
+Keep the fixtures while any supported upgrade, rollback or restore still has the consumer in the middle column.
+
+| Edge | Current consumer and behavior | Exit condition |
+| --- | --- | --- |
+| [Session import](../../server/internal/node/session_state_compat.go) | Restored pre-Postgres computers read `sessions.json` and send ordinary `state.put` events. A failed write keeps the source for retry. A completed upload archives it as `.migrated`. Corrupt input goes to `.corrupt`. | Retire when every supported restore source has hub-backed session state or a separate importer. Never delete old files during startup. |
+| [Built-in RPC names](../../server/internal/node/builtin_compat.go) | Hubs predating `builtin_programs` use `computer.*`, `browser.*` and five `connector.*` calls. The last group keeps its method name and the installed package's live lease takes priority. | Retire direct names when all supported hub versions use `plugin.node.call`, including after rollback. Keep connector names inside its payload. |
+| [MCP registration](../../server/internal/node/hub_capability_snapshot.go) | Older hubs and resumed launchers need the historical server identifier. The last confirmed snapshot seeds restart. A full handshake without `persona_contracts_v1` restores both names. Partial updates preserve the policy. | Drop the alias only after all supported hubs advertise the capability and resumable tool permissions use the canonical namespace. |
+| [Route translation](../../server/internal/node/route_compat.go) | Older managers and single-route writers omit `route_epoch`. Supplied epochs are fenced against the canonical session. External runtimes receive their own session ID without manager lease fields. | Require the epoch only when every supported writer, including single-route calls, supplies it. Keep runtime translation until the runtime contract itself changes. |
+| [Closed task cleanup](../../server/internal/taskworkspace/local/worktree_reclaim.go) | Older managers send `worktree.reclaim` for a registered checkout on its exact task branch. The managed workspace deletion guard still applies. | Remove when all supported managers and outstanding cleanup requests use workspace receipts. |
+
+Regression coverage includes `TestLegacyStateRetryAndWireRoundTrip`, `TestBuiltinProgramsAnswerLikeTheirOldNames`,
+`TestConfigureHubFeaturesNarrowsSharedMCPConfig`, `TestRouteEpochCompatibilityAcrossVersions` and
+`TestNodeRouteEpochFencingOnResumeWakeAndAlias` in the node package.
 
 ## Start-defaults field convergence (#11719)
 

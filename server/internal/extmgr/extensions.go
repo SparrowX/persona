@@ -159,16 +159,17 @@ var extensionIDPattern = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 // hubExtension is one plugin as the hub runs it now.
 type hubExtension struct {
-	recordUpdatedAt  time.Time
-	settingsEpoch    *uint64
-	contributionsMu  sync.Mutex
-	contributions    map[string][]extension.ExportedContribution
-	invalid          invalidations
-	modelChannel     modelChannelDebouncer
-	memChangedWarned atomic.Bool
-	webBundleActions checkLimiter
-	webBundleQueries checkLimiter
-	reviewTickets    sync.Map
+	recordUpdatedAt        time.Time
+	settingsEpoch          *uint64
+	contributionsMu        sync.Mutex
+	contributions          map[string][]extension.ExportedContribution
+	invalid                invalidations
+	modelChannel           modelChannelDebouncer
+	memChangedWarned       atomic.Bool
+	legacyMemoryGeneration atomic.Pointer[uint64]
+	webBundleActions       checkLimiter
+	webBundleQueries       checkLimiter
+	reviewTickets          sync.Map
 
 	id     string
 	kind   string
@@ -323,6 +324,8 @@ type extensions struct {
 	voiceGatewaySent string
 	// voiceVolcSent is the Volcengine upstream the built-in voice extension was last started with (voiceVolcSpec).
 	voiceVolcSent string
+	// voiceDeepSeekSent is the DeepSeek upstream the built-in voice extension was last started with (voiceDeepSeekSpec).
+	voiceDeepSeekSent string
 	// hubRelay is how a relayed manager's extensions reach the hub's API (hub_relay.go).
 	hubRelay hubRelay
 }
@@ -802,8 +805,9 @@ func (ps *extensions) changed(c extension.Change) {
 	ps.notifyModelChannelsLifecycle(ctx, c, p, hp)
 	if vid := ps.voiceUpstreamsID(); vid != "" && c.ID != vid {
 		next, nextVolc := string(ps.voiceGatewaySpec(ctx)), string(ps.voiceVolcSpec(ctx, true))
+		nextDeepSeek := string(ps.voiceDeepSeekSpec(ctx, true))
 		ps.mu.Lock()
-		changedGW := next != ps.voiceGatewaySent || nextVolc != ps.voiceVolcSent
+		changedGW := next != ps.voiceGatewaySent || nextVolc != ps.voiceVolcSent || nextDeepSeek != ps.voiceDeepSeekSent
 		ps.mu.Unlock()
 		if changedGW {
 			// Only the built-in is given the gateway's and Volcengine's upstreams (voiceSpec), also where it stands in
@@ -1046,6 +1050,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		// Wake after the replacement is published, so a catalog refresh sees the new contributions.
 		defer ps.h.widgetsWake(id, nil, true)
 		ps.h.pageDropExtension(id)
+		ps.h.extTerminalDropExtension(id)
 		// Switched off, upgraded (maybe to fewer scopes), uninstalled or reconfigured: its token goes now, and a new
 		// one comes with its next start.
 		ps.h.extTokens.revoke(id, why)
@@ -1660,6 +1665,8 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			return ps.machineUsageSnapshot(ctx, p, hp, settingsEpoch, params)
 		case "machines.pair_link", "machines.status": // machines.pair / machines.read (extension_machines.go)
 			return ps.extensionMachinesCall(ctx, id, method, params)
+		case "machines.exec": // machines.exec with owner approval card (extension_machines_exec.go)
+			return ps.extensionMachinesExecCall(ctx, id, params)
 		case "browser.machines", "browser.run": // browser.run (extension_browser.go)
 			return ps.extensionBrowserCall(ctx, id, method, params)
 		case assistantwire.MethodAssistantEvent: // assistant.events (extension_assistant_event.go)
@@ -1732,6 +1739,14 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		}
 		if event == "ui.page.snapshot" && ps.h != nil && hp.proc != nil {
 			ps.h.pageSnapshot(id, hp.proc, params)
+			return
+		}
+		if event == "terminal.frame" && ps.h != nil {
+			ps.h.extTerminalFrame(id, params)
+			return
+		}
+		if event == "terminal.closed" && ps.h != nil {
+			ps.h.extTerminalClosed(id, params)
 			return
 		}
 		if event == "api.broadcast" {

@@ -87,6 +87,36 @@ func TestSessionUsageRolloutHistory(t *testing.T) {
 	}
 }
 
+func TestSessionUsageRuntimeAliases(t *testing.T) {
+	n, home := testNode(t)
+	proj := mkdir(t, filepath.Join(home, ".claude", "projects", "-work"))
+	writeUsageLines(t, filepath.Join(proj, usageSession+".jsonl"), `{"type":"user","cwd":"`+filepath.ToSlash(filepath.Join(home, "work"))+`"}`, usageReply("main", "base", `{"input_tokens":3}`))
+	n.runtimes = newRuntimeRegistry()
+	h := n.runtimes.add(nil)
+	h.setTranscripts(map[string]string{"paseo-a1": usageSession, "deadbeef": usageSession, "../escape": usageSession, "bad-target": "../escape"})
+	n.runtimes.setSessions(h, []proto.Session{{SessionID: "paseo-a1"}, {SessionID: "deadbeef"}, {SessionID: "../escape"}, {SessionID: "bad-target"}})
+	for _, id := range []wireids.SessionID{"paseo-a1", "deadbeef"} {
+		t.Run(id.String(), func(t *testing.T) {
+			got := querySessionUsage(t, n, id)
+			if len(got) != 1 || got[0].SessionID != id || !got[0].Found || got[0].Agent != "claude" || len(got[0].Rows) != 1 || got[0].Rows[0].Input != 3 {
+				t.Fatalf("alias usage: %+v", got)
+			}
+		})
+	}
+	if got := querySessionUsage(t, n, "../escape", "bad-target", "paseo-unknown"); len(got) != 3 || got[0].Found || got[1].Found || got[2].Found {
+		t.Errorf("unsafe or unknown aliases: %+v", got)
+	}
+	n.sessionScope = &nodeSessionScope{dir: filepath.Join(home, "outside"), claude: filepath.Join(home, ".claude")}
+	if got := querySessionUsage(t, n, "paseo-a1"); len(got) != 1 || got[0].Found {
+		t.Fatalf("out-of-scope alias: %+v", got)
+	}
+	n.sessionScope = nil
+	n.setBlockedAgentDirs([]string{"~/work"})
+	if got := querySessionUsage(t, n, "paseo-a1", "deadbeef"); len(got) != 2 || got[0].Found || got[1].Found {
+		t.Fatalf("blocked aliases: %+v", got)
+	}
+}
+
 func TestSessionUsageScope(t *testing.T) {
 	n, home := testNode(t)
 	root := filepath.Join(home, ".claude")

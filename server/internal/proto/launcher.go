@@ -121,6 +121,11 @@ type Launcher struct {
 	// (stripped built-in tools, isolated owner setup, strict MCP allowlist, and deterministic teardown) for guest
 	// conversations such as meeting.room (#20011). Set only by the node when attestation requirements hold.
 	GuestIsolation bool `json:"guest_isolation,omitempty"`
+	// Driver is the optional driver capability descriptor for this launcher's family (brand, aliases, modes,
+	// efforts, affordances and takeover). It is an additive, read-only hint: an older node omits it and an older
+	// client ignores it; a newer client falls back to its built-in brand table and generic rendering for an
+	// unknown family. It grants no execution authority.
+	Driver *DriverDescriptorWire `json:"driver,omitempty"`
 }
 
 // LauncherShellKind is what defines a launcher in the login shell's startup files.
@@ -302,6 +307,8 @@ type ModelPrice struct {
 
 // AgentModel is one model of the list: Claude Code's initialize, Codex's model/list.
 type AgentModel struct {
+	// OwnedBy is the upstream's reported model owner for display only.
+	OwnedBy       string `json:"owned_by,omitempty"`
 	ID            string `json:"id"` // what --model takes (Claude's aliases too: opus, sonnet…)
 	Name          string `json:"name"`
 	Description   string `json:"description,omitempty"`
@@ -480,8 +487,10 @@ const (
 
 // ProviderModel is one model a provider's gateway serves (cindy's ProviderRuntimeModelConfig, the Anthropic part).
 type ProviderModel struct {
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
+	// OwnedBy is the upstream's reported model owner for display only.
+	OwnedBy string `json:"owned_by,omitempty"`
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
 	// ContextWindow in tokens; 0 is unknown (Claude Code then assumes 200K).
 	ContextWindow int `json:"context_window,omitempty"`
 	// MaxOutputTokens: the longest reply the gateway says the model writes; 0 is unknown.

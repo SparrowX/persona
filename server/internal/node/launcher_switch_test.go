@@ -188,7 +188,7 @@ func TestLauncherSwitchIsPendingUntilCancelled(t *testing.T) {
 		t.Fatalf("picking a launcher drove the terminal: %q", got)
 	}
 	row := rowOf(t, n, sidA)
-	if ps := row.PendingSwitch; ps == nil || ps.Launcher != "work" || ps.Model != "opus" || ps.Effort != "high" || ps.At.IsZero() {
+	if ps := row.PendingSwitchValue(); ps == nil || ps.Launcher != "work" || ps.Model != "opus" || ps.Effort != "high" || ps.At.IsZero() {
 		t.Fatalf("row's pending switch = %+v", ps)
 	}
 	if row.Launcher != "claude" {
@@ -209,7 +209,7 @@ func TestLauncherSwitchIsPendingUntilCancelled(t *testing.T) {
 	if ps := n.pendingSwitch(sidA); ps != nil {
 		t.Fatalf("its own launcher left the switch pending: %+v", ps)
 	}
-	if rowOf(t, n, sidA).PendingSwitch != nil {
+	if rowOf(t, n, sidA).PendingSwitchValue() != nil {
 		t.Error("the row still shows the cancelled switch")
 	}
 	if puts := persisted(); puts[len(puts)-1].PendingSwitch != nil {
@@ -281,7 +281,7 @@ func TestLauncherSwitchOfAnUnrecordedSession(t *testing.T) {
 	if _, recorded := n.state.get(sidA); recorded {
 		t.Fatal("a switch made a record for a session Persona did not start")
 	}
-	if ps := rowOf(t, n, sidA).PendingSwitch; ps == nil || ps.Launcher != "work" {
+	if ps := rowOf(t, n, sidA).PendingSwitchValue(); ps == nil || ps.Launcher != "work" {
 		t.Fatalf("row's pending switch = %+v", ps)
 	}
 	if err := pick(t, n, map[string]any{"launcher": "gw", "from": "gw"}); err != nil {
@@ -343,7 +343,7 @@ func TestLauncherSwitchRefusals(t *testing.T) {
 		}, map[string]any{"launcher": "work"}, proto.CodeSwitchUnsupported},
 		{"an assistant conversation", func(t *testing.T, n *Node, f *fakeHerdr, home, cwd string) {
 			n.mu.Lock()
-			n.procs[sidA] = &assistantProc{}
+			n.processes.Register(sidA, "", &assistantProc{})
 			n.mu.Unlock()
 		}, map[string]any{"launcher": "work"}, proto.CodeSwitchUnsupported},
 		{"a folder that is not the conversation's", func(t *testing.T, n *Node, f *fakeHerdr, home, cwd string) {
@@ -949,7 +949,7 @@ func TestCdThen(t *testing.T) {
 // out holds the session's typing lock (stopping the agent it starts then would leave the switch for nothing).
 func TestStopRefusedAtOnceDuringASwitch(t *testing.T) {
 	n, _, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	unlock := n.typing.lock(sidA) // the message carrying the switch out
+	unlock := n.execution().Writes().Take(sidA) // the message carrying the switch out
 	defer unlock()
 	done := n.markSwitching(sidA)
 	defer done()
@@ -972,11 +972,11 @@ func TestStopRefusedAtOnceDuringASwitch(t *testing.T) {
 func TestAnOldSwitchIsNotShownAsWaiting(t *testing.T) {
 	n, _, _, _, _ := switchNode(t, proto.StatusIdle, nil)
 	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now().Add(-25 * time.Hour)})
-	if ps := rowOf(t, n, sidA).PendingSwitch; ps != nil {
+	if ps := rowOf(t, n, sidA).PendingSwitchValue(); ps != nil {
 		t.Errorf("row shows %+v", ps)
 	}
 	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now()})
-	if ps := rowOf(t, n, sidA).PendingSwitch; ps == nil {
+	if ps := rowOf(t, n, sidA).PendingSwitchValue(); ps == nil {
 		t.Error("a fresh switch is not shown")
 	}
 }

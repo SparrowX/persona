@@ -82,6 +82,15 @@ type Chat struct {
 	CompressFailReason string    `json:"compress_fail_reason,omitempty"`
 	CompressBackoffRev int       `json:"compress_backoff_rev,omitempty"`
 
+	// CompressMore: the last compression stopped short of the pending messages (compress_window.go), so the next goes
+	// on at once, with the messages written before CompressUntil: the backlog there was when the first of those
+	// compressions began. What came after waits for the pacing (pacing.go), as any news does. CompressRaced: Pending
+	// when the last one lost a race with messages archived while it ran (0: it did not), so the next waits for the
+	// chat to go quiet or for chat_min_lines more, not for the next round.
+	CompressMore  bool      `json:"compress_more,omitempty"`
+	CompressUntil time.Time `json:"compress_until,omitzero"`
+	CompressRaced int       `json:"compress_raced,omitempty"`
+
 	// State is where the conversation stands at its source (kbwire.ChatOpen, ChatMerged, ChatClosed; "" none
 	// reported) and StateAt since when, as Ingest last recorded them (#9427): the source's fact, never the model's.
 	State     string    `json:"state,omitempty"`
@@ -96,6 +105,8 @@ type Chat struct {
 	// CommunicationStyle is an optional, bounded note describing how the owner writes in this conversation
 	// (cold-start fallback when fewer than 3 pure human historical samples exist).
 	CommunicationStyle string `json:"communication_style,omitempty"`
+	// SummaryOrigin records whether summary.md was last written by an automated agent ("agent") or manually by a human ("human").
+	SummaryOrigin string `json:"summary_origin,omitempty"`
 }
 
 // Ended reports whether the conversation has ended at its source (a pull request merged or closed, an issue closed).
@@ -148,8 +159,19 @@ type Project struct {
 	Parent string `json:"parent,omitempty"`
 	// Milestones: the user's milestone flags on it (project_tree.go).
 	Milestones []Milestone `json:"milestones,omitempty"`
-	Created    time.Time   `json:"created"`
-	Updated    time.Time   `json:"updated"`
+	// SummaryOrigin records whether summary.md was last written by an automated agent ("agent") or manually by a human ("human").
+	SummaryOrigin string    `json:"summary_origin,omitempty"`
+	Created       time.Time `json:"created"`
+	Updated       time.Time `json:"updated"`
+	// RewrittenAt: when the model last rewrote its summary (commitProject). The rewrite cooldown counts from it
+	// (pacing.go); it is in the file, so a restart does not start the cooldown over.
+	RewrittenAt time.Time `json:"rewritten_at,omitempty"`
+	// RefreshAsked: the owner or the assistant asked for a rewrite (kb_update refresh): the next round rewrites it
+	// whatever the cooldown, and the rewrite clears it.
+	RefreshAsked bool `json:"refresh_asked,omitempty"`
+	// raised: the marks this copy raised itself (markDirty, askRewrite), not the ones it was read with. Only these outlast
+	// a rewrite that cleared the marks after the copy was read (putEntity).
+	raised struct{ dirty, refresh bool }
 	Tagging
 }
 
@@ -223,22 +245,27 @@ type Item struct {
 	Signals  []string  `json:"signals,omitempty"` // kbwire.Signal*: why it concerns the owner, as the source told
 	// The fields below come only from sources that know them (the Lark user sync); kbwire.Item says what each means.
 	// An item without a CanonicalKey is collected exactly as before them (CollectItems).
-	CanonicalKey string             `json:"canonical_key,omitempty"`
-	Aliases      []string           `json:"aliases,omitempty"`
-	Revision     int64              `json:"revision,omitempty"`
-	BodyHash     string             `json:"body_hash,omitempty"`
-	Content      string             `json:"content,omitempty"`
-	Summary      string             `json:"summary,omitempty"`
-	Category     string             `json:"category,omitempty"`
-	Sensitive    bool               `json:"sensitive,omitempty"`
-	ModifiedAt   time.Time          `json:"modified_at,omitzero"`
-	Writer       *kbwire.DocWriter  `json:"writer,omitempty"`
-	Sources      []kbwire.SourceRef `json:"sources,omitempty"`
+	CanonicalKey        string             `json:"canonical_key,omitempty"`
+	Aliases             []string           `json:"aliases,omitempty"`
+	Revision            int64              `json:"revision,omitempty"`
+	BodyHash            string             `json:"body_hash,omitempty"`
+	BodyState           string             `json:"body_state,omitempty"`
+	BodyBytes           int                `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time          `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time          `json:"body_source_updated_at,omitzero"`
+	Content             string             `json:"content,omitempty"`
+	Summary             string             `json:"summary,omitempty"`
+	Category            string             `json:"category,omitempty"`
+	Sensitive           bool               `json:"sensitive,omitempty"`
+	ModifiedAt          time.Time          `json:"modified_at,omitzero"`
+	Writer              *kbwire.DocWriter  `json:"writer,omitempty"`
+	Sources             []kbwire.SourceRef `json:"sources,omitempty"`
 	Tagging
 }
 
 // Store reads and writes the data dir. Writes of one entity are serialized; files are replaced atomically.
 type Store struct {
+	prompt   atomic.Pointer[promptSnapshot]
 	readOnly bool
 	Dir      string
 	meta     metaCache // decoded chats' and projects' meta.json (meta_cache.go)
@@ -263,6 +290,8 @@ type Store struct {
 	dedupeMu sync.Mutex // projects/.dedupe.json's read-modify-write (dedupe.go)
 	// agentPlaced: which projects each placed Agent session works for (agent_projects.go), with its own mutex.
 	agentPlaced agentPlacements
+	// relations: the file-first knowledge graph ledger (relations.go), with its own leaf lock.
+	relations relationCache
 	// topicMu: a topic's points.json read-modify-write (the distill and merge steps, forgetting a source) and the
 	// sources' distill marks (topic_distill.go). Acquire before metaMu.
 	topicMu sync.Mutex
@@ -595,6 +624,7 @@ func (s *Store) Item(kind, id string) (*Item, bool) {
 	if !ok || err != nil {
 		return nil, false
 	}
+	it.normalizeBody()
 	it.Persisted = true
 	return &it, true
 }
@@ -610,11 +640,13 @@ func (s *Store) ItemStrict(kind, id string) (*Item, bool, error) {
 	if err != nil || !ok {
 		return nil, false, err
 	}
+	it.normalizeBody()
 	it.Persisted = true
 	return &it, true, nil
 }
 
 func (s *Store) PutItem(it *Item) error {
+	it.normalizeBody()
 	return s.putEntity(it.Kind, it.ID, it, &it.Tagging, false)
 }
 

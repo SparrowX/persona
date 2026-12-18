@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/usagezst/zsttest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/tokenuse/usageparse"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -47,7 +48,7 @@ func TestSessionUsageIncrementalAndConcurrent(t *testing.T) {
 		t.Helper()
 		p := proto.SessionUsageParams{SessionIDs: []wireids.SessionID{"one"}}
 		out, err := Collect(t.Context(), p, func(id string, s *Session) error {
-			rows, err := cache.Read(t.Context(), path, tokenuse.ClaudeParser)
+			rows, err := cache.Read(t.Context(), path, usageparse.ClaudeParser)
 			if err == nil {
 				s.Add(tokenuse.Claude, "", rows)
 			}
@@ -92,7 +93,7 @@ func TestSessionUsageIncrementalAndConcurrent(t *testing.T) {
 
 func TestSessionUsageCorruptArchive(t *testing.T) {
 	var cache File
-	parser := func() tokenuse.Parser { return tokenuse.CodexParser(tokenuse.Codex) }
+	parser := func() tokenuse.Parser { return usageparse.CodexParser(tokenuse.Codex) }
 	path := filepath.Join(t.TempDir(), "rollout.jsonl.zst")
 	record := `{"timestamp":"2026-11-12T08:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10},"total_token_usage":{"total_tokens":10}}}}` + "\n"
 	valid := zsttest.Encode(t, record)
@@ -118,7 +119,7 @@ func TestSessionUsageRolloutLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cache File
-	if rows, err := cache.Read(t.Context(), path, func() tokenuse.Parser { return tokenuse.CodexParser(tokenuse.Codex) }); !errors.Is(err, usagezst.ErrLimitExceeded) || rows != nil {
+	if rows, err := cache.Read(t.Context(), path, func() tokenuse.Parser { return usageparse.CodexParser(tokenuse.Codex) }); !errors.Is(err, usagezst.ErrLimitExceeded) || rows != nil {
 		t.Fatalf("published a truncated archive: %+v, %v", rows, err)
 	}
 }
@@ -128,12 +129,12 @@ func TestSessionUsageRewriteAfterUnchangedHeader(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "session.jsonl")
 	header := strings.Repeat("h", 512)
 	writeUsageLines(t, file, header, usageReply("old", "model", `{"input_tokens":13}`))
-	if r, err := cache.Read(t.Context(), file, tokenuse.ClaudeParser); err != nil || len(r) != 1 || r[0].Input != 13 {
+	if r, err := cache.Read(t.Context(), file, usageparse.ClaudeParser); err != nil || len(r) != 1 || r[0].Input != 13 {
 		t.Fatalf("initial: %+v, %v", r, err)
 	}
 	// Same inode, larger file, same prefix. Resuming at the old offset would keep the superseded request.
 	writeUsageLines(t, file, header, usageReply("new", "model", `{"input_tokens":42}`), usageReply("end", "model", `{"output_tokens":3}`))
-	got, err := cache.Read(t.Context(), file, tokenuse.ClaudeParser)
+	got, err := cache.Read(t.Context(), file, usageparse.ClaudeParser)
 	if err != nil || len(got) != 2 || got[0].Input != 42 || got[1].Output != 3 {
 		t.Fatalf("rewrite: %+v, %v", got, err)
 	}
@@ -163,5 +164,23 @@ func TestSessionUsagePartialReadNeverReplacesASnapshot(t *testing.T) {
 	if err != nil || visits != 3 || len(out) != 2 || out[0].SessionID != "missing" || out[0].Found ||
 		out[1].SessionID != "empty" || !out[1].Found || len(out[1].Rows) != 0 {
 		t.Fatalf("visits=%d, sessions=%+v, err=%v", visits, out, err)
+	}
+}
+
+func TestSubagentsDirOf(t *testing.T) {
+	for path, want := range map[string]string{
+		"/h/.claude/projects/-w/s1.jsonl":                    "/h/.claude/projects/-w/s1/subagents",
+		"/h/.claude/projects/-w/s1/subagents/agent-a1.jsonl": "/h/.claude/projects/-w/s1/subagents",
+		"/h/.codex/sessions/2026/11/12/rollout-2026-x.jsonl": "",
+		"/h/somewhere/history.json":                          "",
+	} {
+		if got := SubagentsDirOf(path); got != want {
+			t.Errorf("%s: %q, want %q", path, got, want)
+		}
+	}
+	for id, ok := range map[string]bool{"a1b2": true, "areview-77550c8cb6361a57": true, "": false, "../x": false, "a/b": false} {
+		if AgentFileID(id) != ok {
+			t.Errorf("AgentFileID(%q) = %v", id, !ok)
+		}
 	}
 }

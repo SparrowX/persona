@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
+	larkgate "github.com/nwverse/persona/server/internal/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -16,6 +17,9 @@ func newDownloadPolicyTestNode(t *testing.T, policy proto.CommandGatePolicy, mod
 	t.Helper()
 	home := t.TempDir()
 	work := filepath.Join(home, "work")
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +79,7 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 		for _, mode := range []string{proto.ModeDefault, proto.ModeBypass} {
 			n, fh, home, work := newDownloadPolicyTestNode(t, proto.CommandGatePolicy{AllowLocalDownloadPaths: true}, mode)
 			tmpSubdir := t.TempDir()
+			_ = os.Chmod(tmpSubdir, 0o700)
 			existingRegular := filepath.Join(tmpSubdir, "existing.png")
 			if err := os.WriteFile(existingRegular, []byte("ok"), 0o600); err != nil {
 				t.Fatal(err)
@@ -254,7 +259,7 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 
 		// 2. origin:inbox session -> DENY (Hard Redline 3)
 		nInbox, fhInbox, _, workInbox := newDownloadPolicyTestNode(t, proto.CommandGatePolicy{AllowLocalDownloadPaths: true}, proto.ModeDefault)
-		nInbox.procs[testThread].origin = originInbox
+		nInbox.processes.Session(testThread).origin = originInbox
 		res, err = nInbox.larkCheckOutcome(context.Background(), testThread, workInbox, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || res.decision != "deny" || len(fhInbox.interactions()) != 0 {
@@ -287,7 +292,9 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 		cmd := dl + " --output " + tmpTarget
 
 		nDeny, fhDeny, _, workDeny := newDownloadPolicyTestNode(t, proto.CommandGatePolicy{AllowLocalDownloadPaths: true}, proto.ModeBypass)
-		nDeny.larkCfg.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-resources-download", Action: "deny"}}
+		nDeny.editPolicy(func(c *proto.AssistantLark) {
+			c.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-resources-download", Action: "deny"}}
+		})
 		res, err := nDeny.larkCheckOutcome(context.Background(), testThread, workDeny, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || res.decision != "deny" || len(fhDeny.interactions()) != 0 {
@@ -295,7 +302,9 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 		}
 
 		nConfirm, fhConfirm, _, workConfirm := newDownloadPolicyTestNode(t, proto.CommandGatePolicy{AllowLocalDownloadPaths: true}, proto.ModeDefault)
-		nConfirm.larkCfg.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-resources-download", Action: "confirm"}}
+		nConfirm.editPolicy(func(c *proto.AssistantLark) {
+			c.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-resources-download", Action: "confirm"}}
+		})
 		res, err = nConfirm.larkCheckOutcome(context.Background(), testThread, workConfirm, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || res.decision == "allow" || len(fhConfirm.interactions()) != 1 {
@@ -313,8 +322,8 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 		if _, err := n.invalidateAssistantLark(context.Background(), buswire.None{}); err != nil {
 			t.Fatal(err)
 		}
-		if !n.larkCfg.Policy.IsZero() {
-			t.Fatalf("invalidated cache did not zero Policy: %+v", n.larkCfg.Policy)
+		if !n.policyConfig().Policy.IsZero() {
+			t.Fatalf("invalidated cache did not zero Policy: %+v", n.policyConfig().Policy)
 		}
 		res, err := n.larkCheckOutcome(context.Background(), testThread, work, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
@@ -345,9 +354,9 @@ func TestLarkDownloadTargetHardening(t *testing.T) {
 		if err := os.Symlink(realTmp, linkTmp); err != nil {
 			t.Fatal(err)
 		}
-		origRoots := downloadSharedTempRoots
-		downloadSharedTempRoots = []string{"/private/var/tmp", "/private/tmp", "/var/tmp"}
-		t.Cleanup(func() { downloadSharedTempRoots = origRoots })
+		origRoots := larkgate.DownloadSharedTempRoots
+		larkgate.DownloadSharedTempRoots = []string{"/private/var/tmp", "/private/tmp", "/var/tmp"}
+		t.Cleanup(func() { larkgate.DownloadSharedTempRoots = origRoots })
 		t.Setenv("TMPDIR", linkTmp+string(os.PathSeparator))
 
 		if got := sharedTempRootOf(filepath.Join(linkTmp, "sub", "out.png")); got != linkTmp {
@@ -405,9 +414,9 @@ func TestLarkDownloadTargetHardening(t *testing.T) {
 		}
 
 		// Simulate home outside any temp root (like real $HOME on Linux/macOS).
-		origRoots := downloadSharedTempRoots
-		downloadSharedTempRoots = []string{"/private/var/tmp", "/private/tmp", "/var/tmp"}
-		t.Cleanup(func() { downloadSharedTempRoots = origRoots })
+		origRoots := larkgate.DownloadSharedTempRoots
+		larkgate.DownloadSharedTempRoots = []string{"/private/var/tmp", "/private/tmp", "/var/tmp"}
+		t.Cleanup(func() { larkgate.DownloadSharedTempRoots = origRoots })
 		otherTmp := filepath.Join(base, "other-tmp")
 		if err := os.MkdirAll(otherTmp, 0o700); err != nil {
 			t.Fatal(err)
@@ -477,12 +486,12 @@ func TestLarkDownloadTargetHardening(t *testing.T) {
 			}
 		}
 
-		origRoots := downloadSharedTempRoots
-		downloadSharedTempRoots = []string{"/private/var/tmp", "/private/tmp", "/var/tmp"}
-		t.Cleanup(func() { downloadSharedTempRoots = origRoots })
+		origRoots := larkgate.DownloadSharedTempRoots
+		larkgate.DownloadSharedTempRoots = []string{"/private/var/tmp", "/private/tmp", "/var/tmp"}
+		t.Cleanup(func() { larkgate.DownloadSharedTempRoots = origRoots })
 		t.Setenv("TMPDIR", fakeTmp)
 
-		opts := larkDownloadOpts{relaxedPath: true, cwd: work, home: home}
+		opts := larkDownloadOpts{RelaxedPath: true, Cwd: work, Home: home}
 		for _, tc := range []struct {
 			name string
 			out  string
@@ -577,7 +586,7 @@ func TestLarkDownloadTargetHardening(t *testing.T) {
 		}
 		otherOwnerOf := func(info os.FileInfo, p string) fileOwner {
 			if samePath(p, otherTmpDir) {
-				return fileOwner{uid: uid + 1, ok: true}
+				return fileOwner{UID: uid + 1, OK: true}
 			}
 			return fileInfoSys(info, p)
 		}
@@ -602,7 +611,7 @@ func TestLarkDownloadTargetHardening(t *testing.T) {
 		}
 		fileOwnedByOther := func(info os.FileInfo, p string) fileOwner {
 			if samePath(p, existing) {
-				return fileOwner{uid: uid + 1, ok: true}
+				return fileOwner{UID: uid + 1, OK: true}
 			}
 			return fileInfoSys(info, p)
 		}

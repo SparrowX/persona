@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ func RenderKBGetTool(
 	minutesActions func(id string, m *kb.Minutes) string,
 	recapActions func(id string, rc *kb.DayRecap) string,
 	recordingsAt func(kind, id string) string,
+	priority ...[]string,
 ) (string, error) {
 	section, recentChars, err := KBGetRecentChars(section, recentCharsArg)
 	if err != nil {
@@ -48,6 +50,9 @@ func RenderKBGetTool(
 	}
 	d, err := e.Get(kind, resolved, recentChars)
 	if err != nil {
+		if errors.Is(err, kb.ErrNotFound) {
+			hint = appendEntitySuggestions(e, kind, id, hint, outward, allowEntity)
+		}
 		if hint != "" {
 			return "", fmt.Errorf("%s/%s: %w (%s)", kind, id, err, hint)
 		}
@@ -55,13 +60,16 @@ func RenderKBGetTool(
 	}
 	var plan *recordingPlan
 	if kind == kb.KindRecording {
+		if outward {
+			d = restrictedRecording(d)
+		}
 		plan, err = prepareRecordingPlan(e, d, from, to, windowActive, section, limit, offset, recentChars, recentCharsArg != nil)
 		if err != nil {
 			return "", fmt.Errorf("%s/%s: %w", kind, id, err)
 		}
 	}
 	var review strings.Builder
-	WriteProjectReview(&review, lang, d.ProjectMode, d.Freshness, d.Sources, false)
+	WriteProjectReview(&review, lang, d.ProjectMode, d.Freshness, d.Sources)
 	render := kbGetRender{
 		e:              e,
 		kind:           kind,
@@ -76,6 +84,7 @@ func RenderKBGetTool(
 		minutesActions: minutesActions,
 		recapActions:   recapActions,
 		recordingsAt:   recordingsAt,
+		priority:       priority,
 	}
 	out, info := render.run(maxBytes)
 	if plan == nil || !plan.indexAllowed() || (!plan.recentClipped && !info.transcriptCut()) {
@@ -193,6 +202,32 @@ func effectiveKBGetMaxBytes(maxBytes int) int {
 	return min(max(maxBytes, MinKBGetMaxBytes), MaxKBGetMaxBytes)
 }
 
+func appendEntitySuggestions(e *kb.Engine, kind, query, hint string, outward bool, allowEntity func(string) bool) string {
+	candidates := e.EntityCandidates(query, kind, 3)
+	parts := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		if outward && candidate.Kind() != kind {
+			continue
+		}
+		if candidate.Kind() == kind && allowEntity != nil && !allowEntity(candidate.ID()) {
+			continue
+		}
+		ref := candidate.Kind() + "/" + candidate.ID()
+		if strings.Contains(hint, ref) || candidate.Kind() == kind && strings.Contains(hint, candidate.ID()) {
+			continue
+		}
+		parts = append(parts, ref)
+	}
+	if len(parts) == 0 {
+		return hint
+	}
+	suggestion := "did you mean: " + strings.Join(parts, ", ")
+	if hint == "" {
+		return suggestion
+	}
+	return hint + "; " + suggestion
+}
+
 type kbGetRender struct {
 	e              *kb.Engine
 	kind           string
@@ -207,6 +242,7 @@ type kbGetRender struct {
 	minutesActions func(id string, m *kb.Minutes) string
 	recapActions   func(id string, rc *kb.DayRecap) string
 	recordingsAt   func(kind, id string) string
+	priority       [][]string
 }
 
 type kbGetRenderInfo struct {
@@ -232,7 +268,7 @@ func (r kbGetRender) run(maxBytes int) (string, kbGetRenderInfo) {
 		displayPath = ""
 	}
 	if r.kind == kb.KindRecording && (r.section == "" || r.section == "all") && r.limit == 0 && r.offset == 0 {
-		raw := renderKBGetFullRaw(r.e, r.kind, d, 0, 0, r.loc, r.lang, r.review, r.minutesActions, r.recapActions, r.recordingsAt)
+		raw := renderKBGetFullRaw(r.e, r.kind, d, 0, 0, r.loc, r.lang, r.review, r.minutesActions, r.recapActions, r.recordingsAt, r.hideLocalPath, r.priority...)
 		if r.hideLocalPath {
 			raw = stripKBGetPathHeader(raw, d.Path)
 		}
@@ -241,7 +277,7 @@ func (r kbGetRender) run(maxBytes int) (string, kbGetRenderInfo) {
 		return out, kbGetRenderInfo{raw: raw, transcriptStart: start, fit: fit}
 	}
 	if r.section == "messages" && r.limit == 0 && r.offset == 0 && r.kind == kb.KindRecording {
-		raw := renderKBGetMessages(r.kind, d, 0, 0, r.loc)
+		raw := RecordingInfo(r.e, d, r.hideLocalPath) + "\n" + renderKBGetMessages(r.kind, d, 0, 0, r.loc)
 		if r.hideLocalPath {
 			raw = stripKBGetPathHeader(raw, d.Path)
 		}
@@ -261,7 +297,7 @@ func (r kbGetRender) run(maxBytes int) (string, kbGetRenderInfo) {
 		}
 		return out, kbGetRenderInfo{raw: raw, transcriptStart: start, fit: fit}
 	}
-	out := renderKBGetBoundedWithPath(r.e, r.kind, d, r.section, r.limit, maxBytes, r.offset, r.loc, r.lang, r.review, r.minutesActions, r.recapActions, r.recordingsAt, r.hideLocalPath)
+	out := renderKBGetBoundedWithPath(r.e, r.kind, d, r.section, r.limit, maxBytes, r.offset, r.loc, r.lang, r.review, r.minutesActions, r.recapActions, r.recordingsAt, r.hideLocalPath, r.priority...)
 	return out, kbGetRenderInfo{}
 }
 

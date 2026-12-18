@@ -1,6 +1,8 @@
 package models
 
 import (
+	"cmp"
+	"context"
 	"slices"
 	"strings"
 
@@ -87,6 +89,33 @@ var DevWorkTokens = []string{
 	"design", "architect", "architecture", "research", "implement",
 	"implementation", "core", "feature", "refactor", "review",
 	"investigate", "investigation", "fix", "bug",
+}
+
+// IsRunbookOpsTask reports whether a task is explicitly scoped to mechanical
+// runbook/ops execution: its tier/description wins when a tier is named,
+// otherwise its title/why text. Read-only tasks and ordinary engineering,
+// debugging, design or research work return false so Codex stays a last resort.
+func IsRunbookOpsTask(tier, tierDesc string, readonly bool, title, why string) bool {
+	if strings.TrimSpace(tier) != "" {
+		return IsRunbookOpsTier(tier, tierDesc)
+	}
+	return !readonly && IsRunbookOpsTaskText(title, why)
+}
+
+// IsRunbookOpsTaskText reports whether a task's title/why text explicitly
+// describes mechanical runbook/ops execution, returning false for ordinary
+// development, debugging, design or research work.
+func IsRunbookOpsTaskText(title, why string) bool {
+	combined := strings.ToLower(strings.TrimSpace(title + " " + why))
+	if combined == "" {
+		return false
+	}
+	if ContainsWordToken(combined, DevWorkTokens) ||
+		ContainsAnySubstring(combined, "开发", "研发", "编码", "排查", "调试", "设计", "架构", "研究") { // i18n-ignore
+		return false
+	}
+	return ContainsWordToken(combined, RunbookOpsTokens) ||
+		ContainsAnySubstring(combined, "运维", "部署", "照手册", "按手册", "手册执行", "巡检", "值守") // i18n-ignore
 }
 
 // IsRunbookOpsTier reports whether a tier's name or description explicitly scopes it
@@ -189,4 +218,45 @@ func SelectReplacementCandidates[T any](items []T, key func(T) (name, agent stri
 		}
 	}
 	return out
+}
+
+// MachineFallbackCandidates orders the owner's preferred and configured launchers
+// before compatible launchers discovered on the destination.
+func (c *Component) MachineFallbackCandidates(ctx context.Context, machine, preferred, configured string, alternatives []string) []string {
+	var candidates []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || proto.IsExternalLauncher(name) || slices.Contains(candidates, name) {
+			return
+		}
+		candidates = append(candidates, name)
+	}
+	add(preferred)
+	add(configured)
+	add(c.host.LauncherNow(ctx))
+	for _, fb := range alternatives {
+		add(fb)
+	}
+	type discoveredFallback struct {
+		name  string
+		agent string
+	}
+	var discovered []discoveredFallback
+	if list, known := c.LaunchersHere(ctx, machine); known {
+		agentOf := c.CandidateAgentLookup(ctx, machine, list, known)
+		for _, l := range list {
+			if l.Source != proto.ExternalLauncherSource && !l.IsAgyProfile() {
+				discovered = append(discovered, discoveredFallback{name: l.Name, agent: cmp.Or(l.Agent, agentOf(l.Name))})
+			}
+		}
+	}
+	discovered = append(discovered, discoveredFallback{name: "claude", agent: "claude"})
+	SortReplacementOrder(discovered, func(d discoveredFallback) (string, string) {
+		return d.name, d.agent
+	})
+	for _, d := range discovered {
+		add(d.name)
+	}
+
+	return candidates
 }

@@ -170,9 +170,9 @@ export function placeFailed(lines: ChatLine[], list: OutboxEntry[], historyFrom?
   return { before, rest };
 }
 
-/** While the transcript has not anchored its first page (`loadingChat` / `holdUnanchoredFeed`), restored failed
- *  messages belong to history, not to what the page is showing: hold them until the window is anchored. Sends on their
- *  way and failures from this page stay, so sending and a fresh refusal still show at once. */
+/** While the transcript has not anchored its first page (in either chat mode, even when a live send hides the loading
+ *  indicator), restored failed messages belong to history, not to what the page is showing: hold them until the window
+ *  is anchored. Sends on their way and failures from this page stay, so sending and a fresh refusal still show at once. */
 export function outboxWhileLoading(list: OutboxEntry[]): OutboxEntry[] {
   return list.filter((e) => e.state !== "failed" || !e.restored);
 }
@@ -785,9 +785,9 @@ export function startOutboxRechecks(): () => void {
 }
 
 /** Shows an accepted Inbox turn until its manager confirms delivery. */
-export function notePendingHandoff(mid: string, sid: string, id: string, text: string, inboxItemId: string) {
+export function notePendingHandoff(mid: string, sid: string, id: string, text: string, inboxItemId: string, images?: OutboxImage[]) {
   const key = outboxKey(mid, sid);
-  write(key, [...list(key), { id, text, images: [], inboxItemId, at: Date.now(), state: "sending" }]);
+  write(key, [...list(key), { id, text, images: images ?? [], inboxItemId, at: Date.now(), state: "sending" }]);
   return (sent: boolean) => {
     if (sent) update(key, id, { state: "sent", acceptedAt: Date.now() });
     else write(key, list(key).filter((entry) => entry.id !== id));

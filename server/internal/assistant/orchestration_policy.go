@@ -13,6 +13,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -178,6 +179,12 @@ func (s *Service) callerRestrictions(ctx context.Context, canon, session string)
 		autonomy.IsExternalDataTurnContext(ctx) || s.autonomyEngine().HasExternalDataTurn(canon, session, time.Now())
 	return callerRestrictions{guest: isGuest, waking: waking, external: extOrigin, tainted: extDataTurn,
 		failed: guestErr != nil || meetingErr != nil || inboxErr != nil}
+}
+
+// ownerTurnCaller: the owner's own conversation (extensionDiscoveryCaller) with none of callerRestrictions on it: all
+// extension_discover asks; meetings.OwnerOnly asks the turn too (a verified owner turn, not a background or unattended round).
+func (s *Service) ownerTurnCaller(ctx context.Context, machine, session string) bool {
+	return s.extensionDiscoveryCaller(ctx, machine, session) && s.callerRestrictions(ctx, s.canonical(machine), session) == callerRestrictions{}
 }
 
 // autonomyOriginRole: session on machine is, as the origin book noted at its start (never a backfill's guess, no
@@ -372,16 +379,16 @@ func (s *Service) autonomyCaptureHooks() autonomy.CaptureHooks {
 
 func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 	return autonomy.NewRollbackHooks(
-		func(ctx context.Context, mutate func([]byte) ([]byte, error)) error {
-			if _, err := s.updateSettings(ctx, func(v *Settings) error {
+		func(ctx context.Context, edit autonomy.ProfileRollback) error {
+			if _, err := s.updateSettingsSave(ctx, func(v *Settings) error {
 				var next Settings
-				if err := autonomy.MutateJSONStruct(*v, mutate, &next); err != nil {
+				if err := autonomy.MutateJSONStruct(*v, edit.Mutate, &next); err != nil {
 					return err
 				}
 				next.attentionDigest = v.attentionDigest
 				*v = next
 				return nil
-			}); err != nil {
+			}, autonomy.SaveProfileRollback[storedSettings](edit)); err != nil {
 				return err
 			}
 			s.settingsChanged(ctx)
@@ -434,7 +441,7 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 		func(ctx context.Context, action, taskID string, beforeRaw json.RawMessage, expectedAfterDigest string) error {
 			return s.schedule().RollbackTask(ctx, action, taskID, beforeRaw, expectedAfterDigest)
 		},
-	).WithExtensionConfig(s.ext)
+	).WithExtensionConfig(s.ext).WithLayout(s.layoutSetting(), &s.tasks.trustMu)
 }
 
 // setOrchestrationPolicy is assistant.orchestration_policy's persona_settings write. A write of the retired model_led
@@ -574,9 +581,7 @@ func reworkEscalationOnOff(l i18n.Lang, on bool) string {
 
 // coveredByTaskOn reports whether the opt-in covered-by relation (#31238) is enabled. Nil/false keeps the historical
 // follow-up and internal-date-park behavior exactly.
-func coveredByTaskOn(v Settings) bool {
-	return v.CoveredByTask != nil && *v.CoveredByTask
-}
+func coveredByTaskOn(v Settings) bool { return v.on(featurechannel.FeatureCoveredByTask()) }
 
 func (s *Service) verifiedOwnerRequestTurn(ctx context.Context, machine, session string) bool {
 	if machine == "" || session == "" || ctx.Value(asideCallerKey{}) != nil || isOutwardReader(ctx) ||

@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -106,6 +107,10 @@ fun MainCockpitWindow(
     controller: SpatialAppController,
     modifier: Modifier = Modifier,
 ) {
+    DisposableEffect(controller) {
+        controller.setMainCockpitSwarmVisible(true)
+        onDispose { controller.setMainCockpitSwarmVisible(false) }
+    }
     val state by controller.state.collectAsState()
     CockpitContent(
         state = state,
@@ -131,6 +136,52 @@ private fun CockpitContent(
             onRetry = { key, id -> controller.retryPendingPhoto(context, key, id) },
         )
     }
+    val starredActions = remember(controller) {
+        StarredMessageActions(
+            onToggleStar = controller::toggleMessageStar,
+            onUnstarSnapshot = controller::unstarSnapshot,
+            onRefreshList = controller::refreshStarredList,
+            onRetryError = controller::retryStarredMutationOrRefresh,
+            onOpenSnapshot = controller::openStarredSnapshot,
+        )
+    }
+    val terminalPaneCallbacks = remember(controller) {
+        TerminalPaneCallbacks(
+            onRefreshPanes = controller::refreshMachineTerminalPanes,
+            onOpenHomeShell = { machineId -> controller.openMachineHomeShell(machineId) },
+            onOpenPane = { machineId, pane, hostKind -> controller.openTerminalPaneItem(machineId, pane, hostKind) },
+            onOpenNewTab = { machineId, wsId, hostKind -> controller.openNewTerminalTab(machineId, wsId, hostKind) },
+            onSplitPane = { machineId, pane, dir, hostKind -> controller.splitTerminalPane(machineId, pane, dir, hostKind) },
+            onRenameTab = { machineId, tabId, label, hostKind -> controller.renameTerminalTab(machineId, tabId, label, hostKind) },
+            onClosePane = { machineId, pane, terminal, hostKind -> controller.closeTerminalPane(machineId, pane, terminal, hostKind) },
+            onCloseTab = { machineId, tabId, hostKind, terms -> controller.closeTerminalTab(machineId, tabId, hostKind, terms) },
+            onPreviewCloseFinished = controller::previewCloseFinishedPanes,
+            onConfirmCloseFinished = controller::confirmCloseFinishedPanes,
+            onDismissFinishedPreview = controller::dismissCloseFinishedPreview,
+            onDismissError = controller::dismissTerminalPanesError,
+            onTakeOverTerminal = { key -> val _ = controller.takeOverTerminal(key) },
+        )
+    }
+    val swarmBoardActions = remember(controller) {
+        SwarmBoardActions(
+            onProbeSummary = { session, hubGen ->
+                controller.probeSwarmSummary(session, expectedHubGen = hubGen)
+            },
+            onOpenBoard = { session, hubGen ->
+                controller.openSwarmBoard(session, expectedHubGen = hubGen)
+            },
+            onCloseBoard = controller::closeSwarmBoard,
+            onRefreshBoard = controller::refreshSwarmBoard,
+            onSelectMemberFilter = controller::selectSwarmMemberFilter,
+            onSelectThreadFilter = controller::selectSwarmThreadFilter,
+            onToggleOnlyNew = controller::toggleSwarmOnlyNew,
+            onToggleGoalExpanded = controller::toggleSwarmGoalExpanded,
+            onOpenMemberSession = { member, openGen ->
+                val _ = controller.openSwarmMemberSession(member, expectedOpenGeneration = openGen)
+            },
+            onVisibilityChanged = controller::reconcileSwarmBoardVisibility,
+        )
+    }
     val followPoints = remember(isRtl) {
         setOf(ViewPoint.Front, if (isRtl) ViewPoint.Right else ViewPoint.Left)
     }
@@ -138,6 +189,7 @@ private fun CockpitContent(
     val activeSlot = when {
         state.settingsOpen -> MainContentSlot.Settings
         state.workspaceMode == WorkspaceMode.Unpaired -> MainContentSlot.Connect
+        state.subwindowMode is SubwindowMode.TerminalPane -> MainContentSlot.Session
         state.primaryDestination == PrimaryDestination.Agents && state.subwindowMode is SubwindowMode.AgentInspector -> MainContentSlot.Session
         state.primaryDestination == PrimaryDestination.Assistant && state.activeWebDestination != null ->
             MainContentSlot.WebParity
@@ -145,9 +197,12 @@ private fun CockpitContent(
         else -> MainContentSlot.Agents
     }
 
-    val terminalFocused = activeSlot == MainContentSlot.Session &&
-        (state.subwindowMode as? SubwindowMode.AgentInspector)?.tab == SubwindowTab.Terminal
+    val terminalFocused = activeSlot == MainContentSlot.Session && (
+        (state.subwindowMode as? SubwindowMode.AgentInspector)?.tab == SubwindowTab.Terminal ||
+            state.subwindowMode is SubwindowMode.TerminalPane
+        )
     val canDismissLayer = state.quickSwitcherOpen ||
+        persona.spacepro.state.SpatialSwarmBoardModel.isOpenInMainCockpit(state) ||
         state.subwindowMode != SubwindowMode.None ||
         state.settingsOpen ||
         state.activeWebDestination != null
@@ -216,11 +271,12 @@ private fun CockpitContent(
                 true
             },
     ) {
+        val reduceMotion = LocalSpatialReduceMotion.current
         Row(modifier = cockpitSemantics.fillMaxSize()) {
             AnimatedVisibility(
                 visible = state.workspaceMode != WorkspaceMode.Unpaired && !state.sidebarCollapsed,
-                enter = fadeIn(tween(180)) + expandHorizontally(tween(220)),
-                exit = fadeOut(tween(150)) + shrinkHorizontally(tween(200)),
+                enter = SpatialMotion.sidebarEnter(reduceMotion),
+                exit = SpatialMotion.sidebarExit(reduceMotion),
             ) {
                 CockpitContextPane(
                     state = state,
@@ -255,7 +311,11 @@ private fun CockpitContent(
                 val photoNoticeText = state.photoNotice?.let { stringResource(photoFailureTextRes(it)) }
                 val receiptNoticeText = state.approvalReceipt?.let { formatApprovalReceipt(it) }
                 val notice = state.bannerNotice?.let { localizedNotice(it) } ?: photoNoticeText ?: receiptNoticeText
-                AnimatedVisibility(visible = notice != null) {
+                AnimatedVisibility(
+                    visible = notice != null,
+                    enter = SpatialMotion.revealEnter(reduceMotion),
+                    exit = SpatialMotion.revealExit(reduceMotion),
+                ) {
                     notice?.let {
                         NoticeStrip(notice = it, onDismiss = controller::dismissBannerNotice)
                     }
@@ -283,8 +343,17 @@ private fun CockpitContent(
                     ) { slot ->
                         when (slot) {
                             MainContentSlot.Session -> {
-                                val mode = state.subwindowMode as? SubwindowMode.AgentInspector
-                                if (mode != null) CockpitDetail(state, controller, mode, photoActions, onClose = controller::closeSubwindow)
+                                val mode = state.subwindowMode
+                                if (mode is SubwindowMode.AgentInspector || mode is SubwindowMode.TerminalPane) {
+                                    CockpitDetail(
+                                        state = state,
+                                        controller = controller,
+                                        mode = mode,
+                                        photoActions = photoActions,
+                                        terminalPaneCallbacks = terminalPaneCallbacks,
+                                        onClose = controller::closeSubwindow,
+                                    )
+                                }
                             }
                             MainContentSlot.Connect -> ConnectionWelcome(
                                 state = state,
@@ -367,6 +436,22 @@ private fun CockpitContent(
                                             controller.openHubWebDestination(null)
                                             controller.startQuickAgentSession(machineId = machineId)
                                         },
+                                        onSelectKnowledgeKind = controller::selectKnowledgeKind,
+                                        onRefreshKnowledge = controller::refreshKnowledge,
+                                        onKnowledgeSearchChange = controller::updateKnowledgeSearch,
+                                        onOpenKnowledgeEntry = controller::openKnowledgeEntry,
+                                        onCloseKnowledgeEntry = controller::closeKnowledgeEntry,
+                                        onLoadInboxThread = controller::loadInboxThread,
+                                        onReplyInboxItem = controller::replyToInboxItem,
+                                        onLoadInboxDoneHistory = controller::loadInboxDoneHistory,
+                                        onAnswerTodoAsk = controller::answerTodoAsk,
+                                        onStartTodoPlan = controller::startTodoPlan,
+                                        onDismissTodoPlan = controller::dismissTodoPlan,
+                                        onAcceptTodoDelivery = controller::acceptTodoDelivery,
+                                        onRequestSecondOpinion = { targetKey, req ->
+                                            controller.requestSecondOpinion(targetKey, req)
+                                        },
+                                        terminalPaneCallbacks = terminalPaneCallbacks,
                                     )
                                 } else {
                                     HubParityWebPane(
@@ -397,6 +482,19 @@ private fun CockpitContent(
                                 onRetryItems = controller::retrySessionItems,
                                 onLoadChatImage = controller::loadChatImage,
                                 photoActions = photoActions,
+                                savedPromptActions = remember(controller) {
+                                    SavedPromptActions(
+                                        onRefresh = controller::refreshSavedPrompts,
+                                        onSave = controller::saveSavedPrompt,
+                                        onDelete = { id, expectedName, expectedText ->
+                                            controller.deleteSavedPrompt(id, expectedName, expectedText)
+                                        },
+                                        onMove = controller::moveSavedPrompt,
+                                    )
+                                },
+                                starredActions = starredActions,
+                                swarmBoardActions = swarmBoardActions,
+                                onClearHighlightedMessage = controller::clearHighlightedMessage,
                             )
 
                             MainContentSlot.Agents -> AgentsPane(
@@ -410,6 +508,8 @@ private fun CockpitContent(
                                     controller.startQuickAgentSession(machineId, launcher.agentType, launcherName = launcher.name)
                                 },
                                 onOpenConnectionSettings = controller::openManualPairingSettings,
+                                onRefreshArchivedSessions = { controller.refreshArchivedAgentSessions() },
+                                onRestoreArchivedSession = controller::restoreArchivedAgentSession,
                             )
                         }
                     }
@@ -490,13 +590,14 @@ private fun CockpitContent(
 
         AnimatedVisibility(
             visibleState = switcher,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(120)),
+            enter = SpatialMotion.fadeEnter(reduceMotion, durationMillis = 150),
+            exit = SpatialMotion.fadeExit(reduceMotion, durationMillis = 120),
         ) {
             SpatialQuickSwitcherOverlay(
                 state = state,
                 savedWorkspace = state.savedWorkspace,
                 onDismiss = controller::closeQuickSwitcher,
+                onSearchChats = controller::searchAssistantChats,
                 onSelect = { target ->
                     controller.closeQuickSwitcher()
                     when (target) {
@@ -507,6 +608,13 @@ private fun CockpitContent(
                             controller.selectPrimaryDestination(PrimaryDestination.Assistant)
                             controller.selectAssistantSession(target.session.key)
                         }
+                        is QuickSwitchTarget.RemoteChatHit -> {
+                            controller.openAssistantSearchResult(
+                                sessionKey = target.sessionKey,
+                                title = target.title,
+                                updatedAt = target.updatedAt,
+                            )
+                        }
                         is QuickSwitchTarget.AgentSession -> {
                             controller.openAgentInSubwindow(target.session.key, SubwindowTab.Chat)
                         }
@@ -516,6 +624,9 @@ private fun CockpitContent(
                         }
                         is QuickSwitchTarget.RemoteScreen -> {
                             controller.openRemoteScreenWindow(context, target.machine)
+                        }
+                        is QuickSwitchTarget.StarredMessage -> {
+                            controller.openStarredSnapshot(target.snapshot)
                         }
                     }
                 },
@@ -530,6 +641,7 @@ private fun CockpitDetail(
     controller: SpatialAppController,
     mode: SubwindowMode,
     photoActions: PhotoComposerActions,
+    terminalPaneCallbacks: TerminalPaneCallbacks = TerminalPaneCallbacks(),
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -553,6 +665,16 @@ private fun CockpitDetail(
         onSendQuickPrompt = controller::sendQuickPrompt,
         onToggleToolGroup = controller::toggleToolGroupExpanded,
         photoActions = photoActions,
+        starredActions = remember(controller) {
+            StarredMessageActions(
+                onToggleStar = controller::toggleMessageStar,
+                onUnstarSnapshot = controller::unstarSnapshot,
+                onRefreshList = controller::refreshStarredList,
+                onRetryError = controller::retryStarredMutationOrRefresh,
+                onOpenSnapshot = controller::openStarredSnapshot,
+            )
+        },
+        onClearHighlightedMessage = controller::clearHighlightedMessage,
         onMarkPlanRead = controller::markPlanReviewed,
         onResolveInteraction = controller::resolveInteraction,
         onRetryItems = controller::retrySessionItems,
@@ -561,6 +683,58 @@ private fun CockpitDetail(
         onRefreshSessionReview = controller::refreshSessionReview,
         onStartSessionReview = controller::startSessionReview,
         onCloseSessionReviewPicker = controller::closeSessionReviewPicker,
+        onRefreshSessionFiles = controller::refreshSessionFiles,
+        onToggleSessionFileDiff = controller::toggleSessionFileDiff,
+        agentLifecycleActions = remember(controller) {
+            AgentLifecycleActions(
+                onTogglePin = controller::toggleAgentPin,
+                onToggleMute = controller::toggleAgentMute,
+                onRename = controller::renameAgentSession,
+                onFork = controller::forkAgentSession,
+                onArchive = controller::archiveAgentSession,
+                onCloseSession = controller::closeAgentSession,
+                onDeleteSession = controller::deleteAgentSession,
+                onRefreshArchived = { controller.refreshArchivedAgentSessions() },
+                onRestoreArchived = controller::restoreArchivedAgentSession,
+                onRefreshSnapshot = controller::verifyUncertainAgentSession,
+                onDismissError = controller::dismissAgentLifecycleError,
+            )
+        },
+        agentModeActions = remember(controller) {
+            AgentModeActions(
+                onPrepare = controller::prepareAgentModes,
+                onSetPermissionMode = controller::setAgentPermissionMode,
+                onSetModelAndEffort = controller::setAgentModelAndEffort,
+                onSetEffortOnly = controller::setAgentEffortOnly,
+                onSetSpeedTier = controller::setAgentSpeedTier,
+                onSetUltracode = controller::setAgentUltracode,
+                onDismissUltracodeLost = controller::dismissAgentUltracodeLost,
+                onAttachSession = controller::attachAgentSession,
+                onVerifyUncertain = controller::verifyUncertainAgentMode,
+                onDismissError = controller::dismissAgentModeError,
+            )
+        },
+        terminalPaneCallbacks = terminalPaneCallbacks,
+        swarmBoardActions = remember(controller) {
+            SwarmBoardActions(
+                onProbeSummary = { session, hubGen ->
+                    controller.probeSwarmSummary(session, expectedHubGen = hubGen)
+                },
+                onOpenBoard = { session, hubGen ->
+                    controller.openSwarmBoard(session, expectedHubGen = hubGen)
+                },
+                onCloseBoard = controller::closeSwarmBoard,
+                onRefreshBoard = controller::refreshSwarmBoard,
+                onSelectMemberFilter = controller::selectSwarmMemberFilter,
+                onSelectThreadFilter = controller::selectSwarmThreadFilter,
+                onToggleOnlyNew = controller::toggleSwarmOnlyNew,
+                onToggleGoalExpanded = controller::toggleSwarmGoalExpanded,
+                onOpenMemberSession = { member, openGen ->
+                    val _ = controller.openSwarmMemberSession(member, expectedOpenGeneration = openGen)
+                },
+                onVisibilityChanged = controller::reconcileSwarmBoardVisibility,
+            )
+        },
     )
 }
 
@@ -1134,12 +1308,13 @@ private fun VisionNeedsYouOrnament(
 
     if (!mounted) return
 
+    val reduceMotion = LocalSpatialReduceMotion.current
     Toolbar(followViewpoints = followPoints) {
         AnimatedVisibility(
             modifier = modifier,
             visible = visible,
-            enter = SpatialMotion.OrnamentEnter,
-            exit = SpatialMotion.OrnamentExit,
+            enter = SpatialMotion.ornamentEnter(reduceMotion),
+            exit = SpatialMotion.ornamentExit(reduceMotion),
         ) {
             Row(
                 modifier = Modifier

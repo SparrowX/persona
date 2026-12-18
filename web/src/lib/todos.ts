@@ -1,4 +1,5 @@
 import type { TodoGoalReview } from "./criterion-evidence-wire";
+import type { DeliveryVerification } from "./delivery-verification";
 import { formatDate, t } from "../i18n";
 import { currentHeaders, noteItemManager, stampedHeaders } from "./manager-choice";
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
@@ -260,6 +261,8 @@ export interface Todo {
   other_prs?: PRFacts[];
   /** How far its finished work went out; short of live, where it is held and who can unhold it (docs/assistant/todos.md "Delivery"). */
   delivery?: TodoDelivery;
+  /** Task-level delivery closeout override; when present it wins over the assistant-wide setting. */
+  delivery_gate?: string;
   /** The hub's latest automatic completion check of its work, while still current (#3180, docs/assistant/todos.md
    *  "Automatic completion"); unset before one, after a reopen or a new turn, and from hubs without it. */
   check?: TodoCheck;
@@ -356,6 +359,9 @@ export function orphanedLine(todo: Pick<Todo, "orphaned" | "done_at">): { lead: 
 export interface TodoAsk extends TodoDecisionAsk {
   /** An expired ask_user's original form. Answer it on the to-do, not its expired interaction. */
   questions?: Question[];
+  /** The conversation whose ask_user card expired into this todo (#1617); homes it in that conversation's Needs-you
+   *  tray without making it an origin task. Absent on every other ask. */
+  ask_conversation?: string;
   /** Sanitized visual evidence supplied with a needs_user decision. */
   visual_evidence?: {
     screenshots?: {
@@ -440,6 +446,7 @@ export interface TodoCheck {
   reason?: string;
   at: string;
   work_since?: string;
+  delivery_verification?: DeliveryVerification;
 }
 
 /** Why a stopped task is still open, from its completion check (#3180): the reason ("" when the judge gave none) while
@@ -877,7 +884,7 @@ export function interruptedAgent(s?: Session): boolean {
 /** The hub's own word on a turn that had no output at all (#10187): `no_output` (the model service answered nothing) or
  *  `stopped` (Persona's Stop interrupted it with its conversation). Not a model API error: its turn_error is a sentence
  *  in the user's language, said as it is. */
-const SILENT_TURN_KINDS: ReadonlySet<string> = new Set(["no_output", "stopped"]);
+const SILENT_TURN_KINDS: ReadonlySet<string> = new Set(["no_output", "stopped", "user_stopped"]);
 
 /** Why the model service cut the agent off (#1516), in words, and whether "Continue" can help (a login or a bad request is
  *  not fixed by going on); undefined when it was not cut off. A turn with no output says the hub's sentence for it. */
@@ -1309,11 +1316,21 @@ export async function deleteTodo(id: string, manager?: string): Promise<void> {
 }
 
 export async function linkAgentToTodo(todoId: string, mid: string, sid: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/agents/${enc(mid)}/${enc(sid)}`, { method: "PUT" });
+  const id = enc(todoId);
+  // Dynamic import keeps the route-negotiation helper (and its protocol-match tables) out of the first-screen graph:
+  // this binding runs only from link/unlink dialogs and menus, never at startup.
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/agents/${enc(mid)}/${enc(sid)}`, `/todos/${id}/agents/${enc(mid)}/${enc(sid)}`, {
+    method: "PUT", headers: taskOwnerHeaders(id),
+  });
 }
 
 export async function unlinkAgentFromTodo(todoId: string, mid: string, sid: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/agents/${enc(mid)}/${enc(sid)}`, { method: "DELETE" });
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/agents/${enc(mid)}/${enc(sid)}`, `/todos/${id}/agents/${enc(mid)}/${enc(sid)}`, {
+    method: "DELETE", headers: taskOwnerHeaders(id),
+  });
 }
 
 export async function linkSpaceToTodo(
@@ -1321,13 +1338,21 @@ export async function linkSpaceToTodo(
   mid: string,
   space: string,
 ): Promise<{ ok: boolean; linked: number }> {
-  return await api<{ ok: boolean; linked: number }>(`/todos/${enc(todoId)}/spaces/${enc(mid)}/${enc(space)}`, {
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  return await apiTaskTwin<{ ok: boolean; linked: number }>(`/tasks/${id}/spaces/${enc(mid)}/${enc(space)}`, `/todos/${id}/spaces/${enc(mid)}/${enc(space)}`, {
     method: "PUT",
+    headers: taskOwnerHeaders(id),
   });
 }
 
 export async function unlinkSpaceFromTodo(todoId: string, mid: string, space: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/spaces/${enc(mid)}/${enc(space)}`, { method: "DELETE" });
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/spaces/${enc(mid)}/${enc(space)}`, `/todos/${id}/spaces/${enc(mid)}/${enc(space)}`, {
+    method: "DELETE",
+    headers: taskOwnerHeaders(id),
+  });
 }
 
 /**

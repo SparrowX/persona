@@ -3,10 +3,51 @@ package assistantwire
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+// DispatchMessageID is a caller-supplied idempotency key for a dispatched start.
+type DispatchMessageID string
+
+// DispatchStartArgs is the dispatch_start tool's input. PlacementConstraints narrows automatic
+// machine selection; an explicit Machine already names its target.
+type DispatchStartArgs struct {
+	Machine              string                `json:"machine"`
+	Cwd                  string                `json:"cwd"`
+	Prompt               string                `json:"prompt"`
+	Launcher             string                `json:"launcher"`
+	Runtime              string                `json:"runtime"`
+	Channel              string                `json:"channel"`
+	Model                string                `json:"model"`
+	Effort               string                `json:"effort"`
+	Speed                string                `json:"speed"`
+	Capability           string                `json:"capability"`
+	Tier                 string                `json:"tier"`
+	PlacementConstraints *PlacementConstraints `json:"placement_constraints"`
+	MessageID            DispatchMessageID     `json:"message_id"`
+	Worktree             struct {
+		Branch string `json:"branch"`
+	} `json:"worktree"`
+}
+
+// Normalize trims the identifiers and free-text fields used by auto placement and launch resolution.
+func (a *DispatchStartArgs) Normalize() {
+	a.Machine = strings.TrimSpace(a.Machine)
+	a.Cwd = strings.TrimSpace(a.Cwd)
+	a.Prompt = strings.TrimSpace(a.Prompt)
+	a.Launcher = strings.TrimSpace(a.Launcher)
+	a.Runtime = strings.TrimSpace(a.Runtime)
+	a.Channel = strings.TrimSpace(a.Channel)
+	a.Model = strings.TrimSpace(a.Model)
+	a.Effort = strings.TrimSpace(a.Effort)
+	a.Speed = strings.TrimSpace(a.Speed)
+	a.Capability = strings.TrimSpace(a.Capability)
+	a.Tier = strings.TrimSpace(a.Tier)
+	a.Worktree.Branch = strings.TrimSpace(a.Worktree.Branch)
+}
 
 // LaunchDraftInput is the wire-level draft input passed from any dispatch entry point into launchadapt.
 type LaunchDraftInput struct {
@@ -94,6 +135,7 @@ const (
 	LaunchNoticePairSwitchedReadonly   LaunchNoticeKind = "pair_switched_readonly"
 	LaunchNoticePairSwitchedSignedOut  LaunchNoticeKind = "pair_switched_signed_out"
 	LaunchNoticePairSwitchedUnhealthy  LaunchNoticeKind = "pair_switched_unhealthy"
+	LaunchNoticePairUsedUnhealthy      LaunchNoticeKind = "pair_used_unhealthy"
 	LaunchNoticeLauncherSwapped        LaunchNoticeKind = "launcher_swapped"
 	LaunchNoticeNote                   LaunchNoticeKind = "note"
 )
@@ -121,35 +163,36 @@ type LaunchSourcesWire struct {
 
 // ResolvedLaunchWire is the single persisted and preflight-reused snapshot of launch.ResolvedLaunch.
 type ResolvedLaunchWire struct {
-	Machine           wireids.MachineID  `json:"machine_id"`
-	Runtime           string             `json:"runtime"`
-	Agent             string             `json:"agent,omitempty"`
-	Channel           string             `json:"channel"`
-	Model             string             `json:"model,omitempty"`
-	Effort            string             `json:"effort,omitempty"`
-	WireModel         string             `json:"wire_model,omitempty"`
-	WireEffort        string             `json:"wire_effort,omitempty"`
-	Folded            bool               `json:"folded,omitempty"`
-	Tier              proto.EdgeTier     `json:"tier,omitempty"`
-	Speed             string             `json:"speed,omitempty"`
-	Host              string             `json:"host,omitempty"`
-	Workdir           string             `json:"workdir,omitempty"`
-	Branch            string             `json:"branch,omitempty"`
-	Capability        string             `json:"capability"`
-	Outbound          string             `json:"outbound"`
-	PlanThen          string             `json:"plan_then,omitempty"`
-	LegacyLauncher    string             `json:"legacy_launcher,omitempty"`
-	LegacyMode        string             `json:"legacy_mode"`
-	ConfiguredMode    string             `json:"configured_mode,omitempty"`
-	ParentMachine     wireids.MachineID  `json:"parent_machine,omitempty"`
-	ParentSession     wireids.SessionID  `json:"parent_session,omitempty"`
-	Todo              string             `json:"todo_id,omitempty"`
-	Preset            string             `json:"preset,omitempty"`
-	RequestedPreset   string             `json:"requested_preset,omitempty"`
-	PresetDisplayName string             `json:"preset_display_name,omitempty"`
-	ActualModel       string             `json:"actual_model,omitempty"`
-	Sources           LaunchSourcesWire  `json:"sources"`
-	Notices           []LaunchNoticeWire `json:"notices,omitempty"`
+	DelegatedReadScopes *DelegatedReadScopes `json:"delegated_read_scopes,omitempty"`
+	Machine             wireids.MachineID    `json:"machine_id"`
+	Runtime             string               `json:"runtime"`
+	Agent               string               `json:"agent,omitempty"`
+	Channel             string               `json:"channel"`
+	Model               string               `json:"model,omitempty"`
+	Effort              string               `json:"effort,omitempty"`
+	WireModel           string               `json:"wire_model,omitempty"`
+	WireEffort          string               `json:"wire_effort,omitempty"`
+	Folded              bool                 `json:"folded,omitempty"`
+	Tier                proto.EdgeTier       `json:"tier,omitempty"`
+	Speed               string               `json:"speed,omitempty"`
+	Host                string               `json:"host,omitempty"`
+	Workdir             string               `json:"workdir,omitempty"`
+	Branch              string               `json:"branch,omitempty"`
+	Capability          string               `json:"capability"`
+	Outbound            string               `json:"outbound"`
+	PlanThen            string               `json:"plan_then,omitempty"`
+	LegacyLauncher      string               `json:"legacy_launcher,omitempty"`
+	LegacyMode          string               `json:"legacy_mode"`
+	ConfiguredMode      string               `json:"configured_mode,omitempty"`
+	ParentMachine       wireids.MachineID    `json:"parent_machine,omitempty"`
+	ParentSession       wireids.SessionID    `json:"parent_session,omitempty"`
+	Todo                string               `json:"todo_id,omitempty"`
+	Preset              string               `json:"preset,omitempty"`
+	RequestedPreset     string               `json:"requested_preset,omitempty"`
+	PresetDisplayName   string               `json:"preset_display_name,omitempty"`
+	ActualModel         string               `json:"actual_model,omitempty"`
+	Sources             LaunchSourcesWire    `json:"sources"`
+	Notices             []LaunchNoticeWire   `json:"notices,omitempty"`
 }
 
 // TaskCardBody carries a task wake or the launch binding recorded before its session exists.
@@ -430,9 +473,10 @@ type LaunchPairCatalogInput struct {
 
 // LaunchMachineFlagInput carries a per-machine channel or pair health flag into launchadapt.
 type LaunchMachineFlagInput struct {
-	Machine string `json:"machine"`
-	Runtime string `json:"runtime,omitempty"`
-	Channel string `json:"channel"`
+	Machine    string `json:"machine"`
+	Runtime    string `json:"runtime,omitempty"`
+	Channel    string `json:"channel"`
+	Deferrable bool   `json:"deferrable,omitempty"`
 }
 
 // LaunchFactsSnapshot carries all hub-gathered execution declarations and health facts into launchadapt.
@@ -453,6 +497,7 @@ type LaunchFactsSnapshot struct {
 	EffectiveHost             string                    `json:"effective_host,omitempty"`
 	DeferNoModeExplicitEffort bool                      `json:"defer_no_mode_explicit_effort,omitempty"`
 	RequireCompatibleEffort   bool                      `json:"require_compatible_effort,omitempty"`
+	DeferUnhealthyRefusal     bool                      `json:"defer_unhealthy_refusal,omitempty"`
 }
 
 // LaunchResolveInput carries everything launchadapt.ResolveDraft needs to run launch.Resolve and wire the result.

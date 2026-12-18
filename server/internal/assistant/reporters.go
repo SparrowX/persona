@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convinturn"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -478,32 +479,20 @@ func (s *Service) dropQueuedTool(conversation, tool string) int {
 // dropQueued takes the queued messages drop picks off conversation's relay queue (one going in right now stays) and
 // says how many went.
 func (s *Service) dropQueued(conversation string, drop func(relayMsg) bool) int {
-	return len(s.takeQueued(conversation, false, drop))
+	return len(s.takeQueued(conversation, false, false, drop))
 }
 
-func (s *Service) takeQueued(conversation string, durable bool, drop func(relayMsg) bool) []relayMsg {
+func (s *Service) takeQueued(conversation string, durable, reserve bool, drop func(relayMsg) bool) []relayMsg {
 	b := &s.relays
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !s.relayLocked(context.Background()) {
 		return nil
 	}
-	// A durable batch cannot overtake a head owned by the turn-end drain.
-	if durable && b.draining[conversation] {
-		return nil
-	}
 	q := b.st.Queue[conversation]
-	kept := make([]relayMsg, 0, len(q))
-	var taken []relayMsg
-	for i, m := range q {
-		if i == 0 && b.draining[conversation] || !drop(m) {
-			kept = append(kept, m)
-		} else {
-			taken = append(taken, m)
-		}
-	}
-	if len(taken) == 0 {
-		return nil
+	taken, kept := convinturn.Select(q, b.draining[conversation], durable, drop)
+	if reserve || len(taken) == 0 {
+		return taken
 	}
 	if len(kept) == 0 {
 		delete(b.st.Queue, conversation)
@@ -560,7 +549,7 @@ func (s *Service) restoreQueued(conversation string, msgs []relayMsg) bool {
 // UserStopped: the user stopped a conversation's turn in an app. A reporting one is stopped with what it handed out,
 // as the plugin's /stop does (the plugin sees it in GET /api/v1/assistant/reporters and says so in Feishu).
 func (s *Service) UserStopped(ctx context.Context, r SessionRef) {
-	s.retireTodoWork([2]string{r.MachineID, r.SessionID})
+	s.retireTodoWork(false, [2]string{r.MachineID, r.SessionID})
 	if _, ok := s.reporterOf(ctx, r.SessionID); !ok {
 		return
 	}

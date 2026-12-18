@@ -82,9 +82,17 @@ type LarkxDMGuestTurn struct {
 	// VisitorRules is the exact sender+chat visitor-specific rules text. It wins over OwnerNote when non-empty.
 	VisitorRules string `json:"visitor_rules,omitempty"`
 	// ReadOnlyTools opens the curated standard read-only hub tool tier (KB/task/todo/agent reads).
-	ReadOnlyTools     bool     `json:"readonly_tools,omitempty"`
-	Review            string   `json:"review,omitempty"`
-	OnReviewError     string   `json:"on_review_error,omitempty"`
+	ReadOnlyTools bool `json:"readonly_tools,omitempty"`
+	// FullSession opens or reuses an ordinary Persona conversation instead of an isolated guest process.
+	FullSession   bool   `json:"full_session,omitempty"`
+	Review        string `json:"review,omitempty"`
+	OnReviewError string `json:"on_review_error,omitempty"`
+	// ReviewPrompt is the owner's optional supplementary guidance for the review model. Empty keeps the built-in
+	// prompt; it can refine business boundaries but never removes the hard safety floor.
+	ReviewPrompt string `json:"review_prompt,omitempty"`
+	// HoldNotice is the owner's optional custom one-line notice sent to the visitor when a draft is held. Empty uses
+	// the localized built-in notice.
+	HoldNotice        string   `json:"hold_notice,omitempty"`
 	MaxAnswer         int      `json:"max_answer,omitempty"`
 	IdleHours         int      `json:"idle_hours,omitempty"`
 	WorkspaceRevision string   `json:"workspace_revision,omitempty"`

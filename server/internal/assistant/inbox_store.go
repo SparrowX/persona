@@ -80,8 +80,7 @@ func (s *Service) inboxItemIsGroup(ctx context.Context, id string) (bool, error)
 	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	it := b.items[id]
-	return it != nil && (it.Kind == KindGroup || it.Kind == KindMention || it.Lark != nil && it.Lark.IsGroup), nil
+	return b.isGroupLocked(id), nil
 }
 
 // inboxUp is inboxReady for a route: false when it answered 503 inbox_unavailable.
@@ -129,7 +128,7 @@ func (s *Service) loadInbox(ctx context.Context) bool {
 			continue // newer in memory than in the database
 		}
 		b.stored(it)
-		b.items[it.ID] = it
+		b.publishItem(it.ID, it)
 	}
 	return true
 }
@@ -197,6 +196,12 @@ func (s *Service) saveInboxUndo(ctx context.Context, changed []*InboxItem, undo 
 // (inbox_list_memo.go): first, before waiting for another save, so a GET meanwhile lists what memory holds; as the rows
 // are taken; and after finish, which may undo a change.
 func (s *Service) saveInboxPrepared(ctx context.Context, changed []*InboxItem, prepare func(*InboxItem) *InboxItem, finish func(map[string]bool)) map[string]bool {
+	return s.saveInboxRows(ctx, changed, nil, prepare, finish)
+}
+
+func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxItem, prepare func(*InboxItem) *InboxItem, finish func(map[string]bool)) map[string]bool {
+	visible := len(changed)
+	changed = append(changed, silent...)
 	b := &s.inbox
 	_, post := ctx.Value(inboxPostConversation{}).([2]string)
 	if len(changed) == 0 {
@@ -232,12 +237,12 @@ func (s *Service) saveInboxPrepared(ctx context.Context, changed []*InboxItem, p
 		if post {
 			row.arrived(now) // the staged post, never the previously committed row
 		}
-		if !it.externalChecking && len(it.externalMoves) != 0 {
+		if i < visible && !it.externalChecking && len(it.externalMoves) != 0 {
 			events[it.ID] = slices.Clone(it.externalMoves)
 		}
 		raw, _ := json.Marshal(row)
 		rows = append(rows, db.InboxRow{ID: row.ID, Data: raw, UpdatedAt: row.UpdatedAt, DoneAt: row.DoneAt})
-		if i < 50 { // a first round's hundreds: the plugin reads the inbox if it wants them all
+		if i < min(visible, 50) { // a first round's hundreds: the plugin reads the inbox if it wants them all
 			told = append(told, assistantwire.InboxChangedItem{ID: it.ID, Source: it.Source, Kind: it.Kind, Title: it.Title})
 		}
 	}
@@ -266,12 +271,16 @@ func (s *Service) saveInboxPrepared(ctx context.Context, changed []*InboxItem, p
 		b.mu.Unlock()
 	}
 	b.saving.Unlock()
-	flushInboxHardBrakes(ctx, s, changed, failed)
+	if visible > 0 {
+		flushInboxHardBrakes(ctx, s, changed[:visible], failed)
+	}
 	if len(failed) > 0 {
 		// What was not stored is not announced: the apps would otherwise drop items the database still holds open.
 		told = slices.DeleteFunc(told, func(i assistantwire.InboxChangedItem) bool { return failed[i.ID] })
 	}
-	s.inboxChanged(ctx, told)
+	if visible > 0 {
+		s.inboxChanged(ctx, told)
+	}
 	if len(events) > 0 {
 		s.wakeExternalInbox()
 	}
@@ -380,17 +389,24 @@ func (s *Service) tellInboxNeedsYou() {
 	hub := s.currentHub()
 	go func() {
 		for {
-			n := 0
+			n, unread, handoffs := 0, 0, false
 			b.mu.Lock()
 			cutoff := time.Now().Add(-inboxKeepDone)
 			duplicates := b.larkDuplicates(cutoff, b.listedDoneCut(cutoff, true), true)
 			for _, it := range b.items {
-				if !duplicates.hidden[it.ID] && it.status() == StatusAction {
+				if duplicates.hidden[it.ID] {
+					continue
+				}
+				handoffs = handoffs || (len(it.Handoffs) > 0 && it.open())
+				if it.status() == StatusAction {
 					n++
+					if !it.Read {
+						unread++
+					}
 				}
 			}
 			b.mu.Unlock()
-			_ = hub.Tell(assistantwire.EventInboxNeedsYou, assistantwire.InboxNeedsYou{Count: n}) // an error: not connected, told at the handshake
+			_ = hub.Tell(assistantwire.EventInboxNeedsYou, assistantwire.InboxNeedsYou{Count: n, Unread: &unread, HasOpenHandoffs: &handoffs}) // an error: not connected, told at the handshake
 			b.needsYouMu.Lock()
 			if !b.needsYou.again {
 				b.needsYou.telling = false

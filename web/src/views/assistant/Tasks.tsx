@@ -78,11 +78,12 @@ import {} from "../../lib/compatibility";
 import { reportBoundary } from "../../lib/error-hook";
 import { reloadCardChunk } from "../../lib/card-chunk-reload";
 import { isChunkError } from "../PageBoundary";
-import { interactionAskLine, useInbox } from "../../lib/inbox";
+import { interactionAskLine, useInbox, useInboxRoster } from "../../lib/inbox";
 import { conversationWrapUps } from "../../lib/handoff-card";
 import { useScope } from "../../lib/current-assistant";
 import { answeredLookup, answeredSessions } from "./answered-lookup";
 import { lazyPage } from "../../lib/lazy-page";
+import type { RootOverlay } from "../shell/root-overlays";
 const AssistantPlanCard = lazyPage(() => import("./AssistantPlanCard").then((m) => m.PlanCardView));
 const PlanHandoffs = lazyPage(() => import("./HandoffGroup").then((m) => m.PlanHandoffs));
 const LoadedTodayCard = lazyPage(() => import("./TodayCard").then((m) => m.TodayCardView));
@@ -614,14 +615,16 @@ const EMPTY_CARDS: TaskCardMetadata[] = [];
 const NO_ASKS: Interaction[] = [];
 const NO_DECISIONS: readonly DecisionCard[] = [];
 const LazyDecisionDock = lazyPage(() => import("./DecisionPager").then((module) => module.DecisionDock));
-const LazyAssistantTray = lazyPage(() => import("./AssistantTrayContents").then((module) => module.AssistantTrayContents));
+const LazyAssistantTray: RootOverlay<"core/shell.assistant-tray"> =
+  lazyPage(() => import("../shell/overlays/AssistantTrayContents").then((module) => module.AssistantTrayContents));
 
 export const AssistantActionBar = memo(function AssistantActionBar({ conversation, ownAsks = NO_ASKS, turnAsks = NO_ASKS,
-  taskDecisions = NO_DECISIONS, turnItems, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false, decisionScroll, jump, replying, onDecisionCardShownChange }: {
+  taskDecisions = NO_DECISIONS, turnItems, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false, decisionScroll, jump, replying, onDecisionCardShownChange, onTrayOpenChange }: {
   conversation: string; ownAsks?: Interaction[]; turnAsks?: readonly Interaction[]; taskDecisions?: readonly DecisionCard[]; focusDecision?: string; inCall?: boolean;
   turnItems?: readonly Item[]; openDecisionSource?: (card: DecisionCard, target?: string) => void; sourceOpen?: boolean;
   decisionScroll?: React.RefObject<DecisionScroll | null>; jump?: ReactNode; replying?: boolean;
   onDecisionCardShownChange?: (shown: boolean) => void;
+  onTrayOpenChange?: (open: boolean) => void;
 }) {
   const [tray, setTrayNow] = useState<AssistantTray | null>(null);
   const publicPlacements = usePublicUIPlacements();
@@ -741,7 +744,9 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   // the Inbox items handed to this conversation that still want a write-back (#24989): the same list the Wrap up
   // chips drew over the composer, now the Wrap up entry's own, so the capsule row is the one row of entries
   const scope = useScope("installed");
-  const wrapUp = useInbox((s) => conversationWrapUps(s.items, s.history, scope, conversation));
+  const wrapUpShown = directWaiting && trayAllowed("wrapup");
+  useInboxRoster(scope.id, wrapUpShown ? "handoffs" : undefined);
+  const wrapUp = useInbox((s) => wrapUpShown ? conversationWrapUps(s.items, s.history, scope, conversation) : [], false);
   const counts: Record<AssistantTray, number> = { needs: direct?.count ?? (countedOwnAsks.length + badgeOf(waiting)), verify: entries.verify.length, running: runningCount ?? 0, parked: parkedCount, review: badgeOf(entries.review), finished: finishedCount ?? entries.finished.filter((item) => item.fresh).length, wrapup: wrapUp.length, summary: summaryCount(summary) };
   const openOwn = (id: string, keepBar = false) => {
     setTray(null);
@@ -810,6 +815,9 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     ? trayPlacements.capsuleOrder.filter((key) => eligible.has(key))
     : [];
   const activeTray = tray && trayAllowed(tray) ? tray : null;
+  useLayoutEffect(() => {
+    onTrayOpenChange?.(Boolean(activeTray));
+  }, [activeTray, onTrayOpenChange]);
   useCloseOnBack(Boolean(activeTray) && !inCall, clearTray, narrow);
   const trayPanel = activeTray && (
     <Suspense fallback={<Loading />}>
@@ -897,10 +905,12 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
           open tray is the selected capsule. The scroller pads by a capsule's touch area beyond it (6 px, #24551) and
           takes it back, as the dock's did for the focus ring, so a large font scrolls sideways instead of clipping
           either. Those 6 px stand out of this bar: the box over the composer (ChatView's data-chat-dock-above) keeps
-          as much at its bottom, or it scrolls by the difference (#31584); change the two together. */}
+          as much at its bottom, or it scrolls by the difference (#31584); change the two together. Sideways it pads and
+          takes back 4 px (-mx-1 px-1) so the first and last capsule's focus ring and shadow are not clipped; that fits
+          inside the dock box's own -m-1 p-1, so the dock gains no horizontal overflow (#32047). */}
       {showCapsuleRow && (
         <div className="flex shrink-0 items-center gap-2">
-          <div ref={entriesRow} className="scrollbar-none -my-1.5 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1.5">
+          <div ref={entriesRow} className="scrollbar-none -mx-1 -my-1.5 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overflow-y-hidden px-1 py-1.5">
             <span ref={setEntrySlot} className="contents" />
             {capsules}
           </div>

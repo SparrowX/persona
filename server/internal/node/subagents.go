@@ -13,8 +13,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexlivetools"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // Subagents: Claude Code keeps each agent a session launches in <transcript dir>/<session>/subagents/
@@ -285,13 +287,13 @@ func (e *edgeMemo) current(st os.FileInfo, everyChange bool) bool {
 func (e *edgeMemo) read(f *os.File, size int64) {
 	lo := e.off
 	var refs edgeRefs
-	hi := lo + eachLineAt(io.NewSectionReader(f, lo, size-lo), func(line []byte, at, n int64) bool {
+	hi := lo + usagemeterlocal.ScanLines(io.NewSectionReader(f, lo, size-lo), func(line []byte, at, n int64) bool {
 		e.scanLine(line, lineRef{lo + at, n}, &refs)
 		return true
 	})
 	e.off = hi
 	if refs.tool.size > 0 {
-		withLineAt(f, refs.tool.at, refs.tool.size, func(line []byte) {
+		usagemeterlocal.WithLineAt(f, refs.tool.at, refs.tool.size, func(line []byte) {
 			meta := transcript.Meta{Sidechain: true}
 			items := transcript.ParseLine(0, line, &meta)
 			for i := len(items) - 1; i >= 0; i-- {
@@ -305,21 +307,21 @@ func (e *edgeMemo) read(f *os.File, size int64) {
 	}
 	if refs.text.size > 0 {
 		found := false
-		withLineAt(f, refs.text.at, refs.text.size, func(line []byte) { found = e.lastText(line) })
+		usagemeterlocal.WithLineAt(f, refs.text.at, refs.text.size, func(line []byte) { found = e.lastText(line) })
 		if !found { // its text was thinking, or only botmux's sentinel: the words before it
-			eachLineBack(f, lo, refs.text.at, usageMaxLine, func(line []byte) bool { return !e.lastText(line) })
+			codexlivetools.BackwardLines(f, lo, refs.text.at, usageMaxLine, func(line []byte) bool { return !e.lastText(line) })
 		}
 	}
 	if refs.exchange.size > 0 {
 		found := false
-		withLineAt(f, refs.exchange.at, refs.exchange.size, func(line []byte) { found = e.exchangeTime(line) })
+		usagemeterlocal.WithLineAt(f, refs.exchange.at, refs.exchange.size, func(line []byte) { found = e.exchangeTime(line) })
 		if !found { // a nested message's mark: the exchange before it
-			eachLineBack(f, lo, refs.exchange.at, usageMaxLine, func(line []byte) bool { return !e.exchangeTime(line) })
+			codexlivetools.BackwardLines(f, lo, refs.exchange.at, usageMaxLine, func(line []byte) bool { return !e.exchangeTime(line) })
 		}
 	}
 	if refs.reply {
 		var gotTokens, gotModel bool
-		eachLineBack(f, lo, hi, usageMaxLine, func(line []byte) bool {
+		codexlivetools.BackwardLines(f, lo, hi, usageMaxLine, func(line []byte) bool {
 			var row edgeRow
 			if lineKind(line) != 'a' || json.Unmarshal(line, &row) != nil || row.Type != "assistant" || row.Message == nil {
 				return true

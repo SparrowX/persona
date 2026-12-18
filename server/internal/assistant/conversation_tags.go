@@ -27,10 +27,16 @@ func (s *Service) tagEditor() convtags.Editor[storedSettings] {
 	return convtags.NewEditor[storedSettings](tagsHost{s, s}, &s.prefs.change, &s.tags)
 }
 
-// Organize chats (convorganize, #32854) reads the assistant as the apps get it, leaves the registry's supervisors
-// out and runs on Sorting's model.
+// Organize chats (convorganize, #32854) reads the assistant as GET /api/v1/assistant answers it, group membership
+// included (#33538), leaves the registry's supervisors out and runs on Sorting's model.
 func (h tagsHost) Snapshot(ctx context.Context) ([]byte, []string, error) {
-	raw, err := json.Marshal(h.s.view(ctx, false))
+	cfg, members, ok := h.s.settingsAndMembership(ctx)
+	if !ok {
+		return nil, nil, errors.New("read conversation groups and members")
+	}
+	v := h.s.viewWithSettings(ctx, h.s.effective(ctx, cfg), false)
+	members.Apply(v.Conversations, v.Manager, h.s.sameMachine)
+	raw, err := json.Marshal(v)
 	return raw, h.s.supervisors(ctx).ActiveIDs(ctx), err
 }
 func (h tagsHost) Model(ctx context.Context) (*ai.Client, error) {
@@ -219,4 +225,22 @@ func (h convProjectHost) Conversation(ctx context.Context, id string) (string, [
 	}
 	machine := h.s.directionMachineNow(ctx, id)
 	return machine, words, h.s.conversationAvailable(ctx, machine, id)
+}
+
+// A space default applies only after an explicit or conversation project.
+// A stale default must not prevent an otherwise valid task from being created.
+func (s *Service) inheritedProject(ctx context.Context, id, given string) string {
+	h := convProjectHost{s}
+	if v := s.archived.projects.Inherited(ctx, h, id, given); v != "" {
+		return v
+	}
+	slug, known := s.conversationSpace(ctx, id)
+	if known && slug != "" {
+		for _, project := range s.spaceProfile(ctx, slug).Projects {
+			if v, err := convproject.Resolve(ctx, h, project); err == nil {
+				return v
+			}
+		}
+	}
+	return ""
 }
