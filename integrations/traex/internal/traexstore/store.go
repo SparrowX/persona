@@ -8,13 +8,18 @@
 package traexstore
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"hash"
+	"hash/crc32"
+	"hash/fnv"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	codexhistory "github.com/nwverse/persona/integrations/codex-sdk-go/history"
@@ -26,7 +31,7 @@ import (
 )
 
 // MaxItems bounds a single full read so a huge transcript cannot flood one
-// frame; callers page with AfterSeq/Limit.
+// frame; callers page with the PageParams cursors.
 const MaxItems = 2000
 
 // Session is one discovered TRAE conversation.
@@ -44,7 +49,8 @@ type Session struct {
 	ActiveWriter bool
 }
 
-// ReadOptions controls a transcript read.
+// ReadOptions controls a transcript read. The richer PageParams drives
+// session.items; ReadOptions is the legacy AfterSeq/Limit subset.
 type ReadOptions struct {
 	// AfterSeq returns only items with seq > AfterSeq.
 	AfterSeq int64
@@ -52,21 +58,57 @@ type ReadOptions struct {
 	Limit int
 }
 
+// Ownership reports whether a canonical rollout/thread id was started or
+// taken over by this Persona driver. The driver backs it with its persisted
+// identity registry; a nil hook means every disk session is native.
+type Ownership func(canonicalID string) bool
+
 // Store reads one TRAE home. It is safe for concurrent use; every scan opens
 // and closes files independently.
 type Store struct {
 	home string
+
+	ownershipMu sync.RWMutex
+	ownership   Ownership
+
+	cacheMu sync.Mutex
+	cache   map[string]metaCacheEntry
+}
+
+type metaCacheEntry struct {
+	size  int64
+	modNS int64
+	sum   rolloutSummary
 }
 
 // New opens a store rooted at home.
-func New(home string) *Store { return &Store{home: home} }
+func New(home string) *Store {
+	return &Store{home: home, cache: map[string]metaCacheEntry{}}
+}
 
 // Home returns the configured home.
 func (s *Store) Home() string { return s.home }
 
+// SetOwnership installs the driver's persisted ownership lookup. It may be
+// called before the first scan and is safe to call once at construction.
+func (s *Store) SetOwnership(fn Ownership) {
+	s.ownershipMu.Lock()
+	s.ownership = fn
+	s.ownershipMu.Unlock()
+}
+
+func (s *Store) isOwned(id string) bool {
+	s.ownershipMu.RLock()
+	fn := s.ownership
+	s.ownershipMu.RUnlock()
+	return fn != nil && fn(id)
+}
+
 // Scan discovers every rollout-backed conversation and enriches it from the
-// history index and writer locks. Rows are sorted by session id for stable
-// output.
+// history index and writer locks. Rows are sorted newest active time first,
+// ties broken by session id ascending. Compressed .jsonl.zst rollouts are not
+// exposed because this module keeps a zero-third-party dependency budget and
+// cannot decompress zstd.
 func (s *Store) Scan() ([]Session, error) {
 	files, err := codexpaths.FindRollouts(s.home)
 	if err != nil {
@@ -80,7 +122,12 @@ func (s *Store) Scan() ([]Session, error) {
 	owners := traexhome.WriterOwners(s.home)
 
 	byID := map[string]*Session{}
+	liveFiles := make(map[string]struct{}, len(files))
 	for _, f := range files {
+		if isCompressedRollout(f) {
+			continue
+		}
+		liveFiles[f] = struct{}{}
 		id := codexpaths.RolloutID(f)
 		if id == "" {
 			continue
@@ -100,23 +147,21 @@ func (s *Store) Scan() ([]Session, error) {
 			Size:      st.Size(),
 			UpdatedAt: st.ModTime().UTC(),
 		}
-		if meta, err := firstMeta(f); err == nil && meta != nil {
-			if meta.Cwd != "" {
-				sess.CWD = meta.Cwd
-			}
-			if !meta.Timestamp.IsZero() {
-				sess.StartedAt = meta.Timestamp.UTC()
-			}
+		sum := s.summary(f, st)
+		if sum.CWD != "" {
+			sess.CWD = sum.CWD
+		}
+		if !sum.StartedAt.IsZero() {
+			sess.StartedAt = sum.StartedAt
+		}
+		if strings.TrimSpace(sum.LastText) != "" {
+			sess.LastText = clip(sum.LastText, 400)
 		}
 		if name, ok := names[id]; ok && name.ThreadName != "" {
 			sess.Title = name.ThreadName
 			if !name.UpdatedAt.IsZero() && name.UpdatedAt.After(sess.UpdatedAt) {
 				sess.UpdatedAt = name.UpdatedAt.UTC()
 			}
-		}
-		// The rollout's final assistant text is the preferred preview.
-		if text, err := lastAssistantText(f); err == nil && strings.TrimSpace(text) != "" {
-			sess.LastText = clip(text, 400)
 		}
 		if p, ok := prompts[id]; ok {
 			if sess.Title == "" && p.First != "" {
@@ -134,6 +179,7 @@ func (s *Store) Scan() ([]Session, error) {
 		}
 		byID[id] = sess
 	}
+	s.pruneCache(liveFiles)
 
 	out := make([]Session, 0, len(byID))
 	for _, sess := range byID {
@@ -142,8 +188,60 @@ func (s *Store) Scan() ([]Session, error) {
 		}
 		out = append(out, *sess)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
 	return out, nil
+}
+
+// summary returns the cached rollout metadata/preview for a file, re-extracting
+// only when (path, size, mtime) changed. The cache avoids the watcher's two
+// full reads of every unchanged rollout on each tick.
+func (s *Store) summary(path string, fi os.FileInfo) rolloutSummary {
+	size := fi.Size()
+	modNS := fi.ModTime().UnixNano()
+
+	s.cacheMu.Lock()
+	if e, ok := s.cache[path]; ok && e.size == size && e.modNS == modNS {
+		sum := e.sum
+		s.cacheMu.Unlock()
+		return sum
+	}
+	s.cacheMu.Unlock()
+
+	sum, err := extractSummary(path)
+	if err != nil {
+		// A transient read error leaves the cache untouched; the next scan
+		// retries. The prefix is still usable when extractSummary returned one.
+		if sum.CWD == "" && sum.LastText == "" {
+			return rolloutSummary{}
+		}
+	}
+
+	s.cacheMu.Lock()
+	s.cache[path] = metaCacheEntry{size: size, modNS: modNS, sum: sum}
+	s.cacheMu.Unlock()
+	return sum
+}
+
+func (s *Store) pruneCache(liveFiles map[string]struct{}) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	for path := range s.cache {
+		if _, ok := liveFiles[path]; !ok {
+			delete(s.cache, path)
+		}
+	}
+}
+
+// isCompressedRollout reports whether a rollout is zstd-compressed. The module
+// keeps no zstd dependency, so such files are never advertised as readable
+// plain JSONL sessions.
+func isCompressedRollout(path string) bool {
+	return strings.HasSuffix(strings.ToLower(path), ".zst")
 }
 
 // Rows projects discovered sessions onto runtime.sock SessionRows.
@@ -152,6 +250,13 @@ func (s *Store) Rows() ([]runtimesdk.SessionRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.RowsFrom(sessions), nil
+}
+
+// RowsFrom projects an already-scanned session list onto rows using the
+// ownership hook. It is the single field mapping shared by Store.Rows and the
+// driver's periodic snapshot so the two projections cannot drift.
+func (s *Store) RowsFrom(sessions []Session) []runtimesdk.SessionRow {
 	rows := make([]runtimesdk.SessionRow, 0, len(sessions))
 	for _, sess := range sessions {
 		status := "offline"
@@ -172,21 +277,23 @@ func (s *Store) Rows() ([]runtimesdk.SessionRow, error) {
 			Rev:              sess.Size,
 			Launcher:         "traex",
 			Starting:         false,
-			StartedByPersona: true,
+			StartedByPersona: s.isOwned(sess.ID),
 		})
 	}
-	return rows, nil
+	return rows
 }
 
 // ReadItems reads the transcript items for one session id. It resolves the
 // rollout path through the scan so callers only need the canonical thread id.
+// The read is prefix-tolerant: a half-written tail line or a single bad line
+// does not discard the valid items already decoded.
 func (s *Store) ReadItems(sessionID string, opts ReadOptions) ([]runtimesdk.SessionItem, int64, error) {
 	path, err := s.PathFor(sessionID)
 	if err != nil {
 		return nil, 0, err
 	}
-	events, err := rollout.ReadAll(path)
-	if err != nil {
+	events, err := readEventsTolerant(path)
+	if err != nil && len(events) == 0 {
 		return nil, 0, err
 	}
 	items := eventsToItems(events)
@@ -209,6 +316,187 @@ func (s *Store) ReadItems(sessionID string, opts ReadOptions) ([]runtimesdk.Sess
 		filtered = filtered[:limit]
 	}
 	return filtered, toSeq, nil
+}
+
+// ReadPage reads one sliced session.items window plus a stable history token.
+// It is the full paging implementation backing session.items/session.read.
+func (s *Store) ReadPage(sessionID string, p PageParams) (Page, string, error) {
+	path, err := s.PathFor(sessionID)
+	if err != nil {
+		return Page{}, "", err
+	}
+	events, err := readEventsTolerant(path)
+	if err != nil && len(events) == 0 {
+		return Page{}, "", err
+	}
+	items := eventsToItems(events)
+	page := pageItems(items, p)
+	return page, HistoryToken(path), nil
+}
+
+// HistoryToken returns a stable source-generation identity for a canonical
+// rollout file.
+//
+// A pure append keeps the same token: the hub's incremental sync must not
+// restart from seq 0 on every new line. A real source-generation rewrite — an
+// in-place edit, a truncation/shortening or an atomic replacement (new inode)
+// — bumps the generation suffix even when the item count is unchanged, so the
+// hub and node drop cached rows and renumber from the source tip (see
+// docs/protocol/protocol.md "source-generation rewrite" and
+// docs/lessons/transcript.md). The generation memory is per process and keyed
+// by absolute path, mirroring the long-lived transcript file identity in
+// server/internal/transcript.
+func HistoryToken(path string) string {
+	return historyTokens.token(path)
+}
+
+// historyTokenRegistry remembers the last observed identity of each rollout
+// path so a pure append is distinguishable from a rewrite. It is safe for
+// concurrent use.
+type historyTokenRegistry struct {
+	mu    sync.Mutex
+	seens map[string]*historyGeneration
+}
+
+type historyGeneration struct {
+	ino       uint64
+	size      int64  // bytes actually hashed; paired with prefixCRC from the same read
+	prefixCRC uint32 // CRC32-IEEE of the whole hashed snapshot at the last observation
+	gen       int64
+}
+
+var historyTokens = &historyTokenRegistry{seens: map[string]*historyGeneration{}}
+
+func (r *historyTokenRegistry) token(path string) string {
+	base := fnv.New64a()
+	_, _ = base.Write([]byte(path))
+	pathPart := base.Sum64()
+	pathToken := fmt.Sprintf("traex-hist-%016x", pathPart)
+
+	r.mu.Lock()
+	prev := r.seens[path]
+	var prevCopy historyGeneration
+	hasPrev := prev != nil
+	if hasPrev {
+		prevCopy = *prev
+	}
+	r.mu.Unlock()
+
+	f, err := os.Open(path)
+	if err != nil {
+		// A missing/unreadable file still gets a deterministic path identity;
+		// callers surface the read error separately.
+		return pathToken
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return pathToken
+	}
+	ino := fileInode(st)
+
+	// The streamed byte count is the exact number of bytes wholeCRC covers, so
+	// the stored size and CRC describe one snapshot even when an active file
+	// grows between Stat and the streaming read (docs/lessons/transcript.md:
+	// active session files grow while being read).
+	wholeCRC, knownPrefixCRC, firstCRC, hashed := hashHistoryFile(f, prevCopy.size, hasPrev)
+
+	rewritten := false
+	if hasPrev {
+		switch {
+		case hashed < prevCopy.size:
+			// Truncation/shortening below the previously observed tip.
+			rewritten = true
+		case prevCopy.ino != 0 && ino != 0 && ino != prevCopy.ino:
+			// Atomic replace (write temp + rename).
+			rewritten = true
+		case hashed >= prevCopy.size && prevCopy.prefixCRC != 0 &&
+			knownPrefixCRC != prevCopy.prefixCRC:
+			// Any byte inside the previously observed prefix changed: an
+			// in-place edit or a growing rewrite that keeps the same inode
+			// and head record. A genuine append leaves that prefix untouched.
+			rewritten = true
+		}
+	}
+
+	r.mu.Lock()
+	cur := r.seens[path]
+	if cur == nil {
+		cur = &historyGeneration{}
+		r.seens[path] = cur
+	}
+	if rewritten {
+		cur.gen++
+	}
+	cur.ino = ino
+	cur.size = hashed
+	cur.prefixCRC = wholeCRC
+	gen := cur.gen
+	r.mu.Unlock()
+
+	// The body hash is the first record's CRC (the canonical firstHash), so a
+	// pure append leaves every token component stable; gen carries rewrites.
+	return fmt.Sprintf("traex-hist-%016x.%x.%08x.r%d", pathPart, ino, firstCRC, gen)
+}
+
+// hashHistoryFile streams the rollout once. It returns the CRC of the whole
+// current file, the CRC of the first prevSize bytes as read now (when a
+// previous generation exists, used to detect a mutated prefix after a grow),
+// the CRC of the first newline-terminated record for the stable token body,
+// and the exact number of bytes streamed (the byte count wholeCRC covers). The
+// caller pairs that count with wholeCRC rather than an earlier Stat size so an
+// active file that grows during the read cannot leave size and CRC from
+// different snapshots.
+func hashHistoryFile(f *os.File, prevSize int64, hasPrev bool) (wholeCRC, knownPrefixCRC, firstCRC uint32, hashed int64) {
+	wholeHash := crc32.NewIEEE()
+	firstHash := crc32.NewIEEE()
+	var prefixHash hash.Hash32
+	if hasPrev && prevSize > 0 {
+		prefixHash = crc32.NewIEEE()
+	}
+	buf := make([]byte, 64*1024)
+	var total int64
+	firstDone := false
+	var firstLine []byte
+	for {
+		n, err := f.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			wholeHash.Write(chunk)
+			if prefixHash != nil && total < prevSize {
+				limit := int64(n)
+				if remain := prevSize - total; remain < limit {
+					limit = remain
+				}
+				prefixHash.Write(chunk[:limit])
+			}
+			if !firstDone {
+				if i := bytes.IndexByte(chunk, '\n'); i >= 0 {
+					firstHash.Write(chunk[:i])
+					firstDone = true
+				} else {
+					firstLine = append(firstLine, chunk...)
+					if len(firstLine) > 1<<20 {
+						firstHash.Write(firstLine)
+						firstDone = true
+					}
+				}
+			}
+			total += int64(n)
+		}
+		if err != nil {
+			break
+		}
+	}
+	wholeCRC = wholeHash.Sum32()
+	if prefixHash != nil {
+		knownPrefixCRC = prefixHash.Sum32()
+	}
+	if !firstDone && len(firstLine) > 0 {
+		firstHash.Write(firstLine)
+	}
+	firstCRC = firstHash.Sum32()
+	return wholeCRC, knownPrefixCRC, firstCRC, total
 }
 
 // Tail reads events appended after byte offset and returns their items plus
@@ -287,7 +575,7 @@ func (s *Store) CurrentCursor(sessionID string) (offset int64, seq int64, err er
 // PathFor resolves a session id to its canonical rollout path.
 func (s *Store) PathFor(sessionID string) (string, error) {
 	if !codexpaths.IsUUID(sessionID) {
-		return "", fmt.Errorf("traexstore: invalid session id %q", sessionID)
+		return "", ErrSessionNotFound
 	}
 	files, err := codexpaths.FindRollouts(s.home)
 	if err != nil {
@@ -296,6 +584,9 @@ func (s *Store) PathFor(sessionID string) (string, error) {
 	var match string
 	var matchSize int64
 	for _, f := range files {
+		if isCompressedRollout(f) {
+			continue
+		}
 		if codexpaths.RolloutID(f) != sessionID {
 			continue
 		}
@@ -313,7 +604,7 @@ func (s *Store) PathFor(sessionID string) (string, error) {
 	return match, nil
 }
 
-// ErrSessionNotFound is returned when no rollout backs the requested id.
+// ErrSessionNotFound is returned when no readable rollout backs the requested id.
 var ErrSessionNotFound = errors.New("traexstore: session not found")
 
 type promptIndex struct {
@@ -360,38 +651,6 @@ func (s *Store) threadIndex() map[string]codexhistory.ThreadIndex {
 		}
 	}
 	return out
-}
-
-func firstMeta(path string) (*rollout.SessionMeta, error) {
-	events, err := rollout.ReadAll(path)
-	if err != nil {
-		return nil, err
-	}
-	for _, ev := range events {
-		if ev.Session != nil {
-			return ev.Session, nil
-		}
-	}
-	return nil, nil
-}
-
-func lastAssistantText(path string) (string, error) {
-	events, err := rollout.ReadAll(path)
-	if err != nil {
-		return "", err
-	}
-	var last string
-	for _, ev := range events {
-		if ev.Item != nil && (ev.Item.Role == "assistant" || ev.PayloadType == rollout.PayloadAgentMessage) {
-			if t := ev.Item.TextContent(); strings.TrimSpace(t) != "" {
-				last = t
-			}
-		}
-		if ev.Message != nil && ev.Message.Type == rollout.PayloadAgentMessage && ev.Message.Message != "" {
-			last = ev.Message.Message
-		}
-	}
-	return last, nil
 }
 
 func formatTime(t time.Time) string {

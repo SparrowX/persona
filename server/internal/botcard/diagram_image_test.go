@@ -16,6 +16,11 @@ func seamNum(v float64) *wire.BindableNumber {
 	return &r
 }
 
+func seamExprNum() *wire.BindableNumber {
+	r := wire.BindableNumber(json.RawMessage(`{"$expr":["add",1,2]}`))
+	return &r
+}
+
 func seamDiagram() *wire.Component {
 	return &wire.Component{
 		Type:    wire.ComponentDiagram,
@@ -103,7 +108,7 @@ func TestViewFeishuDiagramHook(t *testing.T) {
 	old := DiagramImageHook
 	DiagramImageHook = nil
 	t.Cleanup(func() { DiagramImageHook = old })
-	if els := ViewFeishuElementsLang(v, "zh-Hans"); len(els) != 0 {
+	if els := ViewFeishuElementsLang(v, "zh-Hans", nil); len(els) != 0 {
 		t.Fatalf("default compiler emitted %d elements for diagram, want 0", len(els))
 	}
 
@@ -112,7 +117,7 @@ func TestViewFeishuDiagramHook(t *testing.T) {
 	DiagramImageHook = func(e *wire.Component) (map[string]any, error) {
 		return DiagramImageElement(context.Background(), e, up)
 	}
-	els := ViewFeishuElementsLang(v, "zh-Hans")
+	els := ViewFeishuElementsLang(v, "zh-Hans", nil)
 	if len(els) != 1 {
 		t.Fatalf("elements = %d, want 1: %#v", len(els), els)
 	}
@@ -125,7 +130,7 @@ func TestViewFeishuDiagramHook(t *testing.T) {
 	DiagramImageHook = func(*wire.Component) (map[string]any, error) {
 		return nil, errors.New("render failed")
 	}
-	if els := ViewFeishuElementsLang(v, "zh-Hans"); len(els) != 0 {
+	if els := ViewFeishuElementsLang(v, "zh-Hans", nil); len(els) != 0 {
 		t.Fatalf("failing hook emitted %d elements, want 0", len(els))
 	}
 }
@@ -156,5 +161,60 @@ func TestViewFeishuDiagramUploaderEntry(t *testing.T) {
 	bad := &fakeDiagramUploader{fail: true}
 	if els := ViewFeishuElementsLangWithDiagramUploader(context.Background(), v, "zh-Hans", bad); len(els) != 0 {
 		t.Fatalf("failing uploader emitted %d elements, want 0", len(els))
+	}
+}
+
+func TestDiagramImageElementRejectsInvalidKey(t *testing.T) {
+	// An uploader that succeeds but returns an empty/malformed key must yield
+	// an explicit error, never (nil, nil) from ImageBlock.
+	up := &fakeDiagramUploader{key: ""}
+	el, err := DiagramImageElement(context.Background(), seamDiagram(), up)
+	if err == nil {
+		t.Fatalf("empty key: element=%#v, want error", el)
+	}
+	if el != nil {
+		t.Fatalf("empty key: element=%#v, want nil", el)
+	}
+}
+
+func TestComponentStaticRejectsExprInsideDiagramNodes(t *testing.T) {
+	literal := seamDiagram()
+	if !componentStatic(literal) {
+		t.Fatal("fully literal diagram must be static")
+	}
+
+	// An $expr buried in a node coordinate must make the diagram non-static so
+	// the Feishu compiler skips it instead of rasterizing a collapsed image.
+	bound := seamDiagram()
+	bound.DiagramNodes[0].X = seamExprNum()
+	if componentStatic(bound) {
+		t.Fatal("diagram with $expr in a node x must not be static")
+	}
+
+	// A nested group child binding is caught recursively.
+	nested := seamDiagram()
+	nested.DiagramNodes = []wire.DiagramNode{{
+		Kind: wire.DiagramNodeKindGroup,
+		Children: []wire.DiagramNode{{
+			Kind: wire.DiagramNodeKindRect, X: seamExprNum(), Y: seamNum(1), W: seamNum(2), H: seamNum(2),
+		}},
+	}}
+	if componentStatic(nested) {
+		t.Fatal("nested $expr binding must make the diagram non-static")
+	}
+}
+
+func TestViewFeishuSkipsExprBoundDiagramBeforeUpload(t *testing.T) {
+	bound := seamDiagram()
+	bound.DiagramNodes[0].X = seamExprNum()
+	v := &wire.View{Sections: []wire.Section{{Items: []wire.Component{*bound}}}}
+
+	up := &fakeDiagramUploader{key: "img_v2_exprkey1234567890ab"}
+	els := ViewFeishuElementsLangWithDiagramUploader(context.Background(), v, "zh-Hans", up)
+	if len(els) != 0 {
+		t.Fatalf("expr-bound diagram emitted %d elements, want 0", len(els))
+	}
+	if up.gotData != nil {
+		t.Fatal("uploader must not be called for a non-static diagram")
 	}
 }

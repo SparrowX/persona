@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,7 @@ type AuditRecord struct {
 	Dir    string          `json:"dir"` // "in" request/notification from client, "answer" response to our request
 	Method string          `json:"method,omitempty"`
 	ID     string          `json:"id,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  *RPCError       `json:"error,omitempty"`
 	At     string          `json:"at"`
@@ -58,10 +60,11 @@ type thread struct {
 }
 
 type turn struct {
-	ID       string
-	ThreadID string
-	cancel   chan struct{}
-	done     chan struct{}
+	ID              string
+	ThreadID        string
+	cancel          chan struct{}
+	done            chan struct{}
+	ignoreInterrupt bool
 }
 
 // ApprovalRecord records one approval round trip.
@@ -161,7 +164,7 @@ func (s *Server) handle(line []byte) error {
 		s.mu.Unlock()
 		return nil
 	}
-	s.audit(AuditRecord{Dir: "in", Method: f.Method, ID: string(f.ID)})
+	s.audit(AuditRecord{Dir: "in", Method: f.Method, ID: string(f.ID), Params: f.Params})
 	switch f.Method {
 	case "initialize":
 		s.reply(f.ID, map[string]any{
@@ -194,6 +197,8 @@ func (s *Server) handle(line []byte) error {
 		s.mu.Unlock()
 		s.reply(f.ID, map[string]any{"thread": map[string]any{"id": t.ID}}, nil)
 	case "thread/close":
+		s.reply(f.ID, map[string]any{}, nil)
+	case "thread/settings/update":
 		s.reply(f.ID, map[string]any{}, nil)
 	case "turn/start":
 		s.handleTurnStart(f)
@@ -228,7 +233,8 @@ func (s *Server) handleTurnStart(f frame) {
 		}
 	}
 	turnID := "turn-" + randomSuffix()
-	t := &turn{ID: turnID, ThreadID: p.ThreadID, cancel: make(chan struct{}), done: make(chan struct{})}
+	t := &turn{ID: turnID, ThreadID: p.ThreadID, cancel: make(chan struct{}), done: make(chan struct{}),
+		ignoreInterrupt: strings.Contains(text, "no-settle")}
 	s.mu.Lock()
 	s.turns[turnID] = t
 	s.mu.Unlock()
@@ -242,9 +248,25 @@ func (s *Server) handleTurnStart(f frame) {
 
 func (s *Server) runTurn(t *turn, text string) {
 	defer close(t.done)
+	// Crash script: a turn whose prompt asks for a hard exit kills the fake
+	// process without a turn/completed so the driver's crash recovery can be
+	// exercised end to end.
+	if strings.Contains(text, "crash-now") {
+		time.Sleep(50 * time.Millisecond)
+		os.Exit(3)
+	}
 	// Approval script: ask the client and wait for its answer.
 	if strings.Contains(text, "approval-please") {
 		s.askApproval(t)
+	}
+
+	// Gate script: pause before emitting any item so a test can place a
+	// rollout predecessor on disk first, deterministically reproducing the
+	// live-before-poll ordering race (P1-3). The test signals via
+	// $TRAE_HOME/ark-gate.ready; the fake advertises readiness with
+	// ark-gate.waiting.
+	if strings.Contains(text, "ark-gate-before-item") {
+		s.waitArkGate(t)
 	}
 
 	if strings.Contains(text, "long-run") {
@@ -260,6 +282,16 @@ func (s *Server) runTurn(t *turn, text string) {
 			return
 		case <-time.After(30 * time.Second):
 		}
+	}
+
+	// no-settle ignores turn/interrupt and never emits turn/completed, letting
+	// the driver's bounded wait report settled:false.
+	if strings.Contains(text, "no-settle") {
+		s.notify("item/agentMessage/delta", map[string]any{
+			"threadId": t.ThreadID, "turnId": t.ID, "delta": "still running",
+		})
+		time.Sleep(30 * time.Second)
+		return
 	}
 
 	reply := "fake answer for: " + text
@@ -281,7 +313,7 @@ func (s *Server) runTurn(t *turn, text string) {
 	})
 	s.notify("item/completed", map[string]any{
 		"threadId": t.ThreadID, "turnId": t.ID,
-		"item": map[string]any{"type": "agentMessage", "id": "item-1", "text": reply, "status": "completed"},
+		"item": map[string]any{"type": "agentMessage", "id": "item-" + t.ID, "text": reply, "status": "completed"},
 	})
 	s.notify("turn/completed", map[string]any{
 		"threadId": t.ThreadID, "turnId": t.ID,
@@ -328,6 +360,35 @@ func (s *Server) recordApproval(f frame) {
 	}
 }
 
+// waitArkGate blocks a scripted turn until the test creates
+// $TRAE_HOME/ark-gate.ready. It first writes ark-gate.waiting so the test can
+// synchronize on the blocked point. A timeout or cancellation releases the
+// turn rather than hanging the suite.
+func (s *Server) waitArkGate(t *turn) {
+	home := os.Getenv("TRAE_HOME")
+	if home == "" {
+		home = os.TempDir()
+	}
+	ready := filepath.Join(home, "ark-gate.ready")
+	waiting := filepath.Join(home, "ark-gate.waiting")
+	_ = os.Remove(ready)
+	_ = os.WriteFile(waiting, []byte("waiting"), 0o644)
+	defer os.Remove(waiting)
+
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-t.cancel:
+			return
+		default:
+		}
+		if _, err := os.Stat(ready); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func (s *Server) handleInterrupt(f frame) {
 	var p struct {
 		ThreadID string `json:"threadId"`
@@ -337,7 +398,7 @@ func (s *Server) handleInterrupt(f frame) {
 	s.mu.Lock()
 	t := s.turns[p.TurnID]
 	s.mu.Unlock()
-	if t != nil {
+	if t != nil && !t.ignoreInterrupt {
 		select {
 		case <-t.cancel:
 		default:
