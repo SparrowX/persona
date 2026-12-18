@@ -375,6 +375,77 @@ func TestCoalescedBatchesAndOwnerScope(t *testing.T) {
 	}
 }
 
+type singleReadStore struct {
+	*platformtest.MemStore
+	reads int
+}
+
+func (s *singleReadStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	s.reads++
+	return s.MemStore.Setting(ctx, key, out)
+}
+
+type batchReadStore struct {
+	*singleReadStore
+	batches int
+}
+
+func (s *batchReadStore) Settings(_ context.Context, keys []string) (map[string]json.RawMessage, error) {
+	s.batches++
+	rows := make(map[string]json.RawMessage)
+	for _, key := range keys {
+		if data, ok := s.Raw(key); ok {
+			rows[key] = data
+		}
+	}
+	return rows, nil
+}
+
+func TestColdSnapshotReads(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		batches, singles int
+	}{
+		{"batch", 1, 0},
+		{"single-key fallback", 0, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, c := newManager(t)
+			h.SetDevices() // Offline reads must come from the durable snapshots.
+			single := &singleReadStore{MemStore: h.MemStore()}
+			bulk := &batchReadStore{singleReadStore: single}
+			if tc.batches > 0 {
+				h.SetStore(bulk)
+			} else {
+				h.SetStore(single)
+			}
+			a, b, missing := sessionKey{"one", "a"}, sessionKey{"two", "a"}, sessionKey{"one", "b"}
+			want := map[sessionKey]int64{a: 3, b: 7}
+			for key, tokens := range want {
+				if err := single.PutSetting(t.Context(), key.setting(), snapshot(key.session, row("request", tokens))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			keys := map[sessionKey]bool{a: true, b: true, missing: true}
+			for range 2 { // The warm read must not hit either store method.
+				got := c.snapshots(t.Context(), keys)
+				if bulk.batches != tc.batches || single.reads != tc.singles {
+					t.Fatalf("Settings calls = %d, Setting calls = %d, want %d and %d", bulk.batches, single.reads, tc.batches, tc.singles)
+				}
+				if len(got) != 3 || got[missing].snapshot.Found {
+					t.Fatalf("unexpected snapshots: %+v", got)
+				}
+				for key, tokens := range want {
+					v := got[key]
+					if !v.stale || !v.snapshot.Found || len(v.snapshot.Rows) != 1 || v.snapshot.Rows[0].Input != tokens {
+						t.Fatalf("%v: %+v", key, v)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestSnapshotStoreRetries(t *testing.T) {
 	h, c := newManager(t)
 	now := time.Now()

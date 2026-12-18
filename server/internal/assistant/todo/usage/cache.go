@@ -193,19 +193,21 @@ func (k sessionKey) setting() string {
 	return fmt.Sprintf("todo_usage.session.v1.%x", sha256.Sum256([]byte(k.machine.String()+"\x00"+k.session.String())))
 }
 
+type batchSettingsReader interface {
+	Settings(context.Context, []string) (map[string]json.RawMessage, error)
+}
+
 func (c *component) load(ctx context.Context, keys []sessionKey, work map[sessionKey]*entry) {
 	store := c.host.Store()
 	if store == nil || len(keys) == 0 {
 		return
 	}
-	if bulk, ok := store.(interface {
-		Settings(context.Context, ...string) (map[string]json.RawMessage, error)
-	}); ok {
+	if bulk, ok := store.(batchSettingsReader); ok {
 		wanted := make(map[string]sessionKey, len(keys))
 		for _, k := range keys {
 			wanted[k.setting()] = k
 		}
-		rows, err := bulk.Settings(ctx, slices.Collect(maps.Keys(wanted))...)
+		rows, err := bulk.Settings(ctx, slices.Collect(maps.Keys(wanted)))
 		if err != nil {
 			c.host.Logf("reading task usage: %v", err)
 			return

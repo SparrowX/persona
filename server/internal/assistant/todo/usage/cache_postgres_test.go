@@ -12,6 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+var _ batchSettingsReader = (*db.DB)(nil)
+
 func TestMain(m *testing.M) { os.Exit(dbtest.Main(m)) }
 
 // Verify the production batch read and write path using a fresh manager after the first store is closed.
