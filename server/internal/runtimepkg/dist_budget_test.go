@@ -746,9 +746,11 @@ func TestDistBudget(t *testing.T) {
 	// state dir (PERSONA_HOME) and commit resume-key migrations atomically only after the whole queue
 	// validates. Exact combined ceiling 532,558 B as measured by CI (Go 1.27); the local Go 1.24
 	// toolchain packs the same tree at 532,504 B, which stays under the ceiling.
+	// Sanitizing pre-execution Antigravity sign-in refusals in integrations/antigravity/lib/runtime.js
+	// (#33481) adds 115 B packed (532,558 B -> 532,673 B, exact measured size with Go 1.27.1).
 	// Journaled supervision relays, rollback-compatible receipts and separate client and relay
-	// send keys (#33163) add 629 B packed (532,558 B -> 533,187 B, exact measured size).
-	const budget = 533_187
+	// send keys (#33163) add 622 B packed (532,673 B -> 533,295 B, exact measured size).
+	const budget = 533_295
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
