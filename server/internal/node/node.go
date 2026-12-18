@@ -44,6 +44,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/screenport"
 	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
@@ -2901,7 +2902,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if !isSyntheticSegmentMsgID(opts.ClientMsgID) {
 			sctx = withClientMsgID(sctx, opts.ClientMsgID) // a runtime's message goes under it (assistant_runtime.go)
 		}
-		sctx = nodekit.WithOnceID(sctx, opts.OnceID)
+		sctx = runtimeextras.WithOnceID(sctx, opts.OnceID)
 		sctx = withSupervisionDelivery(sctx, p.MessageSource)
 		n.setSessionCategories(p.SessionID, p.Categories, p.CategoriesUnknown)
 		sctx, queued := sessionexec.WithQueueReceipt(sctx)
@@ -2939,7 +2940,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}
 			return n.assistantSendResult(id, *queued), err
 		}
-		if dedupKey := nodekit.ResolveAssistantDedupKey(opts.OnceID, opts.ClientMsgID); p.NewSessionID == "" && p.SessionID != "" && dedupKey != "" {
+		if dedupKey := runtimeextras.ResolveAssistantDedupKey(opts.OnceID, opts.ClientMsgID); p.NewSessionID == "" && p.SessionID != "" && dedupKey != "" {
 			var id string
 			cachedQueued, err := n.execution().Deliveries().OnceQueued(dedupKey, func() (sessionexec.QueueReceipt, error) {
 				var err error

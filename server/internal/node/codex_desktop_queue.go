@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionexec"
@@ -123,7 +123,7 @@ func (n *Node) sendOrHoldCodexDesktop(ctx context.Context, src codexSource, m co
 	working, mark := n.codexDesktopTurnState(ctx, src)
 	if len(t.held) > 0 || working || t.recentlyStarted(mark) {
 		// A busy turn can outlive the node receipt cache. Only suppress a retry while its copy is held.
-		m.onceID = nodekit.OnceIDFrom(ctx)
+		m.onceID = runtimeextras.OnceIDFrom(ctx)
 		if m.onceID != "" && slices.ContainsFunc(t.held, func(held codexDesktopMessage) bool { return held.onceID == m.onceID }) {
 			markSendQueued(ctx)
 			return nil

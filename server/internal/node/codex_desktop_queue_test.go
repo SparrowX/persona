@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
@@ -78,7 +78,7 @@ func TestSendCodexDesktopWhileWorkingDeliversOnceAfterTheTurn(t *testing.T) {
 	n := &Node{dir: t.TempDir()}
 	src := codexSource{home: home, thread: "thread-busy", path: path}
 	for range 2 {
-		ctx, queued := sessionexec.WithQueueReceipt(nodekit.WithOnceID(t.Context(), "relay-held"))
+		ctx, queued := sessionexec.WithQueueReceipt(runtimeextras.WithOnceID(t.Context(), "relay-held"))
 		err := n.sendCodexDesktop(ctx, src, "finish the import", nil)
 		if got := n.assistantSendResult("", *queued); err != nil || got["queued"] != true || got["queued_durable"] != nil {
 			t.Fatalf("legacy bus hold must be volatile: %v, %v", got, err)
