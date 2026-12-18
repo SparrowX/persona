@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/sessionusage"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
 	"github.com/nwverse/persona/server/internal/tokenuse/usageparse"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"github.com/nwverse/persona/server/internal/usagemeter/sessionusage"
 )
 
 // A finished subagent's or workflow run's usage on the items that report it (#5426). A sync Agent call's result, a

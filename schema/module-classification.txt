@@ -904,7 +904,6 @@ go server/internal/node/runtimerelay core
 go server/internal/node/screenport core
 go server/internal/node/secgate core
 go server/internal/node/sessionsearch core
-go server/internal/node/sessionusage core
 go server/internal/node/startreceipt core
 go server/internal/node/steerrest core
 go server/internal/node/subagentlife core
@@ -1033,6 +1032,7 @@ go server/internal/updatelayers core
 go server/internal/upgrade core
 go server/internal/usagemeter core
 go server/internal/usagemeter/local core
+go server/internal/usagemeter/sessionusage core
 go server/internal/usagesource core
 go server/internal/visiblewrite core
 go server/internal/voicelint core

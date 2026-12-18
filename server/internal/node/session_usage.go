@@ -5,8 +5,8 @@ import (
 	"context"
 	"sync"
 
-	"github.com/nwverse/persona/server/internal/node/sessionusage"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/usagemeter/sessionusage"
 )
 
 func init() { nodeRPC(proto.MethodSessionUsage, (*Node).sessionUsage) }
