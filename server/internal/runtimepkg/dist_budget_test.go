@@ -742,9 +742,13 @@ func TestDistBudget(t *testing.T) {
 	// Antigravity enforced read-only gates companion sessions via runtime-sdk caps, hello readonly_sandbox,
 	// isolated ACP pool scope, and local write/dispatch guards (#34995). Main measured 529,064 B; this adds
 	// 3,372 B for an exact measured ceiling of 532,436 B.
+	// ARK review follow-up for #34785 (F2/F3): resolve the write-boundary seed through the shared
+	// state dir (PERSONA_HOME) and commit resume-key migrations atomically only after the whole queue
+	// validates. Exact combined ceiling 532,558 B as measured by CI (Go 1.27); the local Go 1.24
+	// toolchain packs the same tree at 532,504 B, which stays under the ceiling.
 	// Journaled supervision relays, rollback-compatible receipts and separate client and relay
-	// send keys (#33163) add 626 B packed (532,436 B -> 533,062 B, exact measured size).
-	const budget = 533_062
+	// send keys (#33163) add 629 B packed (532,558 B -> 533,187 B, exact measured size).
+	const budget = 533_187
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
