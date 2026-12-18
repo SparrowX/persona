@@ -45,6 +45,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/screenport"
 	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
@@ -226,9 +227,8 @@ type Node struct {
 	// mcpWaits are only the local calls that asked for progress updates, by their opaque per-call id.
 	mcpWaitMu sync.Mutex
 	mcpWaits  map[string]*pendingMCPWait
-	// lcu drives amontlabs/lcu for the computer-use plugin when that backend is selected (lcu_mcp.go).
-	lcuMu   sync.Mutex
-	lcuSess *lcuSession
+	// The LCU stdio session and its MCP machinery live in the computer-use module (nodecua); this root keeps only the
+	// peer-bound elicit callback and the lcuComputerCall delegate (lcu_peer.go).
 
 	// claudeStartDir: the CLAUDE_CONFIG_DIR plain `claude` is started with (hub.json machines[].claude_start_dir,
 	// managed.go); "" leaves claude to its default.
@@ -2907,16 +2907,17 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if !isSyntheticSegmentMsgID(opts.ClientMsgID) {
 			sctx = withClientMsgID(sctx, opts.ClientMsgID) // a runtime's message goes under it (assistant_runtime.go)
 		}
+		sctx = runtimeextras.WithOnceID(sctx, opts.OnceID)
 		sctx = withSupervisionDelivery(sctx, p.MessageSource)
 		n.setSessionCategories(p.SessionID, p.Categories, p.CategoriesUnknown)
-		sctx, queued := withSendQueued(sctx)
+		sctx, queued := sessionexec.WithQueueReceipt(sctx)
 		if p.SessionID == "" && p.NewSessionID == "" && p.OpID != "" {
 			existing, finishOp, err := n.beginStartOp(ctx, p.OpID)
 			if err != nil {
 				return nil, err
 			}
 			if existing != nil {
-				return n.assistantSendResult(existing.SessionID, false), nil
+				return n.assistantSendResult(existing.SessionID, sessionexec.QueueReceipt{}), nil
 			}
 			defer func() {
 				var sess *proto.Session
@@ -2944,20 +2945,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}
 			return n.assistantSendResult(id, *queued), err
 		}
-		var once struct {
-			OnceID string `json:"once_id"`
-		}
-		_ = json.Unmarshal(params, &once)
-		if p.NewSessionID == "" && p.SessionID != "" && (once.OnceID != "" || opts.ClientMsgID != "") {
-			// A message its sender may try again under the same once_id or logical client_msg_id (relay_once.go,
-			// logical_calls.go): sent once and receipted so assistant.segment.input can reconcile an in-doubt reply
-			// without tagging relay/internal transcript lines as owner messages.
-			dedupKey := once.OnceID
-			if dedupKey == "" {
-				dedupKey = opts.ClientMsgID
-			}
+		if dedupKey := runtimeextras.ResolveAssistantDedupKey(opts.OnceID, opts.ClientMsgID); p.NewSessionID == "" && p.SessionID != "" && dedupKey != "" {
 			var id string
-			err := n.execution().Deliveries().Once(dedupKey, func() (err error) {
+			cachedQueued, err := n.execution().Deliveries().OnceQueued(dedupKey, func() (sessionexec.QueueReceipt, error) {
+				var err error
 				id, err = send()
 				if err == nil {
 					n.recordSegmentInput(p.SessionID, opts.ClientMsgID)
@@ -2965,18 +2956,18 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 						n.recordSegmentInput(id, opts.ClientMsgID)
 					}
 				}
-				return err
+				return *queued, err
 			})
 			if err == nil {
 				if id == "" {
-					id = p.SessionID // the same message asked again while it went: the conversation it went to
+					id = p.SessionID
 				}
 				n.recordSegmentInput(p.SessionID, opts.ClientMsgID)
 				if id != p.SessionID {
 					n.recordSegmentInput(id, opts.ClientMsgID)
 				}
 			}
-			return round.answer(n.assistantSendResult(id, *queued)), err
+			return round.answer(n.assistantSendResult(id, cachedQueued)), err
 		}
 		if p.NewSessionID == "" || opts.ClientMsgID == "" {
 			id, err := send()

@@ -185,13 +185,13 @@ older deployment paths such as `releases/`, `deps/`, and `hub.json.bak-*` on exi
 | `worktrees/` | [Node and terminal engines](../../server/internal/machineops/probe/storage.go) | No | No | Git worktrees stored under the runtime by a terminal or Node setup. |
 | `guest-meeting/` | [Node meeting guests](../../server/internal/node/assistant_guest.go) | No | No | Node-local work directories for short-lived meeting guests. |
 | `memory-merge/` | [Node memory merge](../../server/internal/node/memory_merge.go) | No | No | Node-local recovery files from Assistant memory merge runs. |
-| `memory-dream/` | [Node memory organization](../../server/internal/node/memory_dream_change.go) | No | No | Node-local receipts and recovery copies for Assistant memory organization. |
+| `memory-dream/` | [Node memory organization](../../server/internal/node/localext/dream_change.go) | No | No | Node-local receipts and recovery copies for Assistant memory organization. |
 | `agy-proxy` | [Node Antigravity bridge](../../server/internal/node/agybridge.go) | No | No | Node-local Antigravity bridge endpoint information. |
 | `agy-hooks.off` | [Node Antigravity hooks](../../server/internal/node/agyhooks.go) | No | No | Local preference to leave Antigravity hooks uninstalled. |
 | `cursor-hooks.off` | [Node Cursor CLI hooks](../../server/internal/agentexec/cursor/cursorhooks.go) | No | No | Local preference to leave Cursor CLI hooks uninstalled. |
 | `traex/` | [Node TraeX runtime](../../server/internal/node/traex_shim.go) | No | No | Files owned by the Node's local TraeX runtime. |
 | `attachments/mail/` | [Node mail tools](../../server/internal/node/mailattachment.go) | No | No | Mail attachments downloaded on the Node can be fetched again. |
-| `browser-downloads/` | [Node browser tool](../../server/internal/node/browser.go) | No | No | Files downloaded by the browser tool live on the Node. |
+| `browser-downloads/` | [Node browser tool](../../server/internal/modules/computer-use/nodebrowser/browser.go) | No | No | Files downloaded by the browser tool live on the Node. |
 | `lark-read/` | [Manager Lark integration](../../server/internal/modules/lark/read.go) | No | No | Files exported locally for Lark reads can be fetched again. |
 | `iphone/` | [Node phone bridge](../../server/internal/modules/phone-extra/iphone/manager.go) | No | No | Phone bridge pairings are owned by the computer running the bridge. |
 | `phone-screen.json` | [Node phone tool](../../server/internal/node/phonescreen.go) | No | No | Node-local phone screen settings belong to that computer. |

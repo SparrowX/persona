@@ -66,6 +66,18 @@ func (d recordingKBDoc) ReadSnapshot(ctx context.Context, id kbdoc.DomainID, par
 	}
 	return d.docs.ReadSnapshot(ctx, id, parts...)
 }
+func (d recordingKBDoc) ReadPart(ctx context.Context, id kbdoc.DomainID, kind kbdoc.DocKind) (kbdoc.DocPart, error) {
+	if d.docs == nil {
+		return kbdoc.DocPart{}, kbdocUnavailable("knowledge base engine is not configured")
+	}
+	return d.docs.ReadPart(ctx, id, kind)
+}
+func (d recordingKBDoc) ReadBook(ctx context.Context, id kbdoc.DomainID, book kbdoc.BookName) (kbdoc.BookPatch, error) {
+	if d.docs == nil {
+		return kbdoc.BookPatch{}, kbdocUnavailable("knowledge base engine is not configured")
+	}
+	return d.docs.ReadBook(ctx, id, book)
+}
 func (d recordingKBDoc) List(ctx context.Context, q kbdoc.ListQuery) (kbdoc.ListPage, error) {
 	if d.docs == nil {
 		return kbdoc.ListPage{}, kbdocUnavailable("knowledge base engine is not configured")
@@ -82,17 +94,9 @@ func (c recordingCore) Recording(id recordingwire.ID) (*Recording, bool) {
 }
 func (c recordingCore) Recordings() []*Recording          { return c.e.Store.Recordings() }
 func (c recordingCore) RecordingName(r *Recording) string { return c.e.recordingName(r) }
-func (c recordingCore) RecordingSnapshot(id recordingwire.ID) (recordingwire.Files, error) {
-	files, err := c.e.Store.recordingSnapshot(string(id))
-	return portFiles(files), err
-}
 func (c recordingCore) RecordSnapshot(id recordingwire.ID) (recordingwire.Files, *Meeting, HubTranscript, error) {
 	files, m, hub, err := c.e.Store.recordSnapshot(string(id))
 	return portFiles(files), m, hub, err
-}
-func (c recordingCore) PhotoWords(p PhotoText, clipped bool) string { return photoWords(p, clipped) }
-func (c recordingCore) ArtifactWords(a ArtifactText, clipped bool) string {
-	return artifactWords(a, clipped)
 }
 func (c recordingCore) Tombstoned(id recordingwire.ID) bool {
 	_, gone := c.e.Store.tombstones()[string(id)]
@@ -105,9 +109,6 @@ func (c recordingCore) Deleted() []recordingwire.ID {
 		out = append(out, recordingwire.ID(id))
 	}
 	return out
-}
-func (c recordingCore) RecordingFile(id recordingwire.ID, f recordingwire.File) ([]byte, error) {
-	return c.e.Store.recordingRead(string(id), string(f))
 }
 func (c recordingCore) RecordingDays() int { return c.e.RecordingDays() }
 func (c recordingCore) TranscriptionReady() bool {
