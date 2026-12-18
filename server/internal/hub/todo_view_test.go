@@ -222,12 +222,13 @@ func TestTodoViewFeaturesWhileEveryManagerNamesThem(t *testing.T) {
 		listed := h.features()
 		for _, feature := range []string{featureTodoView, featureTodoPlaces, usage} {
 			if slices.Contains(listed, feature) != slices.Contains(want, feature) {
-				t.Fatalf("unexpected %s availability: got %v, want %v", feature, listed, want)
+				t.Errorf("unexpected %s availability: got %v, want %v", feature, listed, want)
 			}
 		}
 	}
 	check()
 	todoViewCapabilities(t, a, featureTodoView, featureTodoPlaces, usage)
+	h.keepExtReport(b.id, &extwire.Report{Features: []string{usage}})
 	check()
 	todoViewCapabilities(t, b, featureTodoView)
 	check(featureTodoView)
@@ -293,17 +294,11 @@ func TestTodoDecisionLaterFeatureRequiresCompatibleManagers(t *testing.T) {
 // An extension's report cannot add the To-dos view's features: only the managers' hellos promise them.
 func TestTodoViewFeaturesNotFromAReport(t *testing.T) {
 	h := newTestHub(t)
-	h.keepExtReport(assistantwire.AssistantID, &extwire.Report{Features: []string{featureTodoView, featureTodoPlaces,
-		featureTodoTimeline, "fa"}})
-	features := h.features()
-	if !slices.Contains(features, "fa") {
-		t.Fatalf("the report's own feature is missing: %v", features)
-	}
-	for _, f := range []string{featureTodoView, featureTodoPlaces, featureTodoTimeline} {
-		if slices.Contains(features, f) {
-			t.Errorf("a report added %s", f)
-		}
-	}
+	reserved := []string{featureTodoView, featureTodoPlaces, featureTodoTimeline, assistantwire.CapabilityTodoUsage}
+	h.keepExtReport(assistantwire.AssistantID, &extwire.Report{Features: append(reserved, "fa")})
+	wantFeatures(t, "extension report", h.features(), []string{"fa"}, reserved)
+	helloManager(t, h, assistantwire.AssistantID, assistantwire.CapabilityTodoUsage)
+	wantFeatures(t, "unnegotiated manager feature", h.appendDefaultManagerFeatures(nil), nil, []string{assistantwire.CapabilityTodoUsage})
 }
 
 // The merged counts are the managers' added up field by field and section by section before the validator is taken, so the tag is the hash of exactly the bytes sent; an older manager without counts
