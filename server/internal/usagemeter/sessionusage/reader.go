@@ -110,6 +110,14 @@ func SubagentsDirOf(path string) string {
 	return filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
 }
 
+// ClaudeRoot returns both spellings of the config root of <root>/projects/<project>/<id>.jsonl.
+// A cached main path must pass the current policy before opening its header or listing its subagents.
+func ClaudeRoot(path string, resolve func(string) (string, error)) (string, string) {
+	root := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+	real, _ := resolve(root)
+	return root, real
+}
+
 // Claude keeps workflow subagent IDs distinct from ordinary subagent IDs.
 func (r *Reader) Claude(ctx context.Context, s *Session, path string) error {
 	if ok, err := r.read(ctx, s, path, "", tokenuse.Claude); err != nil || !ok {

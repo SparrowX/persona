@@ -167,6 +167,21 @@ func TestSessionUsagePartialReadNeverReplacesASnapshot(t *testing.T) {
 	}
 }
 
+func TestClaudeRootKeepsBothSpellings(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "profile")
+	path := filepath.Join(root, "projects", "-work", "a.jsonl")
+	real := filepath.Join(t.TempDir(), "automation")
+	dir, resolved := ClaudeRoot(path, func(dir string) (string, error) {
+		if dir != root {
+			t.Fatalf("resolving %q instead of config root %q", dir, root)
+		}
+		return real, nil
+	})
+	if dir != root || resolved != real {
+		t.Fatalf("config root: %q, resolved: %q", dir, resolved)
+	}
+}
+
 func TestSubagentsDirOf(t *testing.T) {
 	for path, want := range map[string]string{
 		"/h/.claude/projects/-w/s1.jsonl":                    "/h/.claude/projects/-w/s1/subagents",

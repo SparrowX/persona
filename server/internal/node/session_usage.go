@@ -28,7 +28,8 @@ func (n *Node) sessionUsage(ctx context.Context, p proto.SessionUsageParams) ([]
 		}
 		target := cmp.Or(transcript, id)
 		path := n.findOwnTranscriptPath(target, pass)
-		if isClaudeTranscript(path, target) && n.scopedTranscriptAllows(path) {
+		if isClaudeTranscript(path, target) && !n.claudeDirBlocked(sessionusage.ClaudeRoot(path, pass.evalSymlinks)) &&
+			n.scopedTranscriptAllows(path) {
 			return reader.Claude(ctx, s, path)
 		}
 		if transcript != "" {

@@ -1,7 +1,6 @@
 package node
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,11 +14,7 @@ const usageSession = "aaaaaaaa-0000-0000-0000-000000012936"
 
 func querySessionUsage(t *testing.T, n *Node, ids ...wireids.SessionID) []proto.SessionUsage {
 	t.Helper()
-	raw, err := json.Marshal(proto.SessionUsageParams{SessionIDs: ids})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err, handled := n.methods().Dispatch(t.Context(), proto.MethodSessionUsage, raw)
+	out, err, handled := n.methods().Dispatch(t.Context(), proto.MethodSessionUsage, mustJSON(proto.SessionUsageParams{SessionIDs: ids}))
 	if err != nil || !handled {
 		t.Fatalf("usage.sessions: handled=%v, err=%v", handled, err)
 	}
@@ -136,11 +131,24 @@ func TestSessionUsageScope(t *testing.T) {
 
 func TestSessionUsageBlockedSubagent(t *testing.T) {
 	n, home := testNode(t)
-	proj := filepath.Join(home, ".claude", "projects", "-work")
+	root := filepath.Join(home, ".automation", "team")
+	n.cdirs = &claudeDirs{known: []string{root}}
+	proj := filepath.Join(root, "projects", "-work")
 	dir := mkdir(t, filepath.Join(proj, usageSession, "subagents"))
 	writeUsageLines(t, filepath.Join(proj, usageSession+".jsonl"), `{"type":"user","cwd":"`+filepath.ToSlash(filepath.Join(home, "work"))+`"}`, usageReply("main", "base", `{"input_tokens":3}`))
 	child := filepath.Join(dir, "agent-hidden.jsonl")
 	writeUsageLines(t, child, `{"type":"user","cwd":"`+filepath.ToSlash(filepath.Join(home, "private"))+`"}`, usageReply("child", "base", `{"input_tokens":20}`))
+	if got := querySessionUsage(t, n, usageSession); len(got) != 1 || len(got[0].Rows) != 2 {
+		t.Fatalf("before blocking config: %+v", got)
+	}
+	n.setBlockedClaudeDirs([]string{"~/.automation/*"})
+	for _, stage := range []string{"cached", "known"} {
+		if got := querySessionUsage(t, n, usageSession); len(got) != 1 || got[0].Found || len(got[0].Rows) != 0 {
+			t.Errorf("%s path under blocked config: %+v", stage, got)
+		}
+		delete(n.pathsAt, usageSession)
+	}
+	n.setBlockedClaudeDirs(nil)
 	checkUsageExclusions(t, n, usageSession, child)
 }
 
