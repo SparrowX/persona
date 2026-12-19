@@ -2966,16 +2966,78 @@ describe("TaskDetailView independent (manager, id) cold read and 5 closed loops"
 describe("Task usage estimates", () => {
   const fixtures = JSON.parse(readFileSync(join(process.cwd(), "../spec/fixtures/task-contracts/usage.json"), "utf8")).cases;
   const fixture = fixtures[0].expected.value;
-  const capability = () => {
+  const capability = (readOnlySession = false) => {
     applyCompleteSessions([{
       machine_id: "machine-1", session_id: "agent-1", title: "Review", cwd: "/", status: "working",
       state: "working", updated_at: "2026-12-01T10:00:00Z",
-    }], [], { features: ["todo_usage_v1", "tasks_contracts_v1"] });
+    }], [], { features: ["todo_usage_v1", "tasks_contracts_v1"], readOnlySession });
     setRoster({
       default: "assistant",
       managers: [{ id: "assistant", name: "Default", online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true }],
     });
   };
+
+  async function openTask(readUsage: (path: string, id: string) => Promise<Response>) {
+    const detail = makeRichDetail({ manager: "assistant", start_error: "", images: [] });
+    const { id, title } = detail.task;
+    vi.stubGlobal("fetch", vi.fn((input: string) => {
+      const { pathname } = new URL(input, location.origin);
+      if (pathname.includes("/usage")) return readUsage(pathname, id);
+      if (pathname.endsWith("/tasks")) return json({ tasks: [detail.task], counts: { open: 1, closed: 0, needs_you: 0 } });
+      return pathname.endsWith("/timeline") ? json({ events: [] }) : json(detail);
+    }));
+    act(() => root.render(<TasksBasicPage selectedId={id} manager="assistant" />));
+    await flush();
+    expect(host.querySelector(`[data-task-row="${id}"]`)).not.toBeNull();
+    expect(host.querySelector('[data-testid="task-title-display"]')?.textContent).toBe(title);
+  }
+
+  it("skips owner-only usage reads and retries in shared task lists and detail", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      capability(true);
+      const readUsage = vi.fn(() => json({}, 403));
+      await openTask(readUsage);
+      act(() => { vi.advanceTimersByTime(60_000); });
+      await flush();
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      await flush();
+      expect(readUsage).not.toHaveBeenCalled();
+      expect(host.textContent).not.toContain(t("task-usage.unavailable"));
+      expect(host.textContent).not.toContain(t("tasks-core.retry"));
+      expect(host.querySelector('[data-testid="task-usage"], [data-testid="task-usage-line"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets the owner retry and refresh usage until the session becomes read-only", async () => {
+    capability();
+    let list = 0, single = 0;
+    await openTask((pathname, id) => {
+      if (pathname.endsWith("/tasks/usage")) {
+        list++;
+        return json({ todos: { [id]: fixture.summary } });
+      }
+      single++;
+      return single === 1 ? json({}, 503) : json({ ...fixture, todo_id: id });
+    });
+    expect(host.querySelector('[data-testid="task-usage-line"]')?.textContent).toContain("$37.20");
+    expect(host.textContent).toContain(t("task-usage.unavailable"));
+    const retry = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === t("tasks-core.retry"));
+    expect(retry).toBeDefined();
+    act(() => retry!.click());
+    await flush();
+    expect(host.querySelector('[data-testid="task-usage-toggle"]')?.textContent).toContain("$37.20");
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await flush();
+    expect([list, single]).toEqual([2, 3]);
+    act(() => capability(true));
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await flush();
+    expect([list, single]).toEqual([2, 3]);
+    expect(host.querySelector('[data-testid="task-usage"], [data-testid="task-usage-line"]')).toBeNull();
+  });
 
   it("shows unavailable and partial usage and omits the line only for unlinked tasks", async () => {
     capability();

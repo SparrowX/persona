@@ -118,8 +118,13 @@ function subscribe({ owner, manager, id }: UsageTarget, listener: Listener) {
   };
 }
 
+// Shared sessions receive the same hub features, but usage reads require owner credentials.
+function useTaskUsageEnabled() {
+  return useStore((s) => !s.readOnlySession && hubHas(s.features, "todo_usage_v1"));
+}
+
 export function useTaskUsageRow({ owner, manager, id }: UsageTarget) {
-  const enabled = useStore((s) => hubHas(s.features, "todo_usage_v1"));
+  const enabled = useTaskUsageEnabled();
   const key = JSON.stringify([owner, manager, id]);
   const [state, set] = useState<{ key: string; value?: TodoUsageSummary }>();
   useEffect(() => {
@@ -129,7 +134,7 @@ export function useTaskUsageRow({ owner, manager, id }: UsageTarget) {
 }
 
 export function useTaskUsageDetail({ owner, manager, id }: UsageTarget) {
-  const enabled = useStore((s) => hubHas(s.features, "todo_usage_v1"));
+  const enabled = useTaskUsageEnabled();
   const key = JSON.stringify([owner, manager, id]);
   const [state, set] = useState<{ key: string; value?: TodoUsageDetail; failed?: boolean }>();
   const [attempt, retry] = useState(0);
