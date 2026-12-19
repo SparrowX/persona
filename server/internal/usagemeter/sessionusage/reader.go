@@ -2,6 +2,7 @@ package sessionusage
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,7 +31,7 @@ func NewReader(entry func(string) *File, blocked func(id, path string) bool, all
 
 // An excluded file (false, nil) is a miss only for the primary transcript.
 // A read error omits the whole answer so the manager keeps its previous snapshot.
-func (r *Reader) read(ctx context.Context, s *Session, path, sub, agent string) (bool, error) {
+func (r *Reader) readable(ctx context.Context, s *Session, path string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -38,8 +39,12 @@ func (r *Reader) read(ctx context.Context, s *Session, path, sub, agent string) 
 	if err != nil {
 		return false, err
 	}
-	if !info.Mode().IsRegular() || r.blocked(s.snapshot.SessionID.String(), path) {
-		return false, nil
+	return info.Mode().IsRegular() && !r.blocked(s.snapshot.SessionID.String(), path), nil
+}
+
+func (r *Reader) read(ctx context.Context, s *Session, path, sub, agent string) (bool, error) {
+	if ok, err := r.readable(ctx, s, path); err != nil || !ok {
+		return false, err
 	}
 	parser := usageparse.ClaudeParser
 	if agent != tokenuse.Claude {
@@ -70,9 +75,20 @@ func (r *Reader) Rollout(ctx context.Context, s *Session, path, traexHome string
 	if home == traexHome {
 		agent = tokenuse.Traex
 	}
-	thread := r.threadID(home, path)
-	if thread == "" {
-		return nil
+	// An incomplete continuation header is a read failure unless the file
+	// would be excluded anyway. Only a known ID can prove a different thread.
+	threadOf := func(file string) (string, error) {
+		if id := r.threadID(home, file); id != "" {
+			return id, nil
+		}
+		if ok, err := r.readable(ctx, s, file); err != nil || !ok {
+			return "", err
+		}
+		return "", errors.New("unknown rollout thread")
+	}
+	thread, err := threadOf(path)
+	if err != nil || thread == "" {
+		return err
 	}
 	if ok, err := r.read(ctx, s, path, "", agent); err != nil || !ok {
 		return err
@@ -85,7 +101,14 @@ func (r *Reader) Rollout(ctx context.Context, s *Session, path, traexHome string
 		}
 	}
 	for _, file := range r.segments[home][codexrewrite.RolloutID(path)] {
-		if file == path || !r.allowed(home, file) || r.threadID(home, file) != thread {
+		if file == path || !r.allowed(home, file) {
+			continue
+		}
+		id, err := threadOf(file)
+		if err != nil {
+			return err
+		}
+		if id != thread {
 			continue
 		}
 		if _, err := r.read(ctx, s, file, "", agent); err != nil {
