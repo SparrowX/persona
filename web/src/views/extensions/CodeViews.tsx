@@ -13,7 +13,8 @@ import { composing } from "../../lib/send-history";
 import { columnAfter, navClick, navigateValues, navKey, type NavIntent } from "../../lib/code-navigate";
 import { currentPlatform, modName } from "../../lib/platform";
 import { useReview } from "./review-context";
-import { initials, rowIcon, toneOf, type UIAction, type UIItem, type UITone } from "../../lib/extension-ui";
+import { rowIcon, toneOf, type UIAction, type UIItem, type UITone } from "../../lib/extension-ui";
+import { initials } from "../../lib/extension-ui-presentation";
 import { imageSrc } from "../../lib/extension-ui-v6";
 import { useSignedURL } from "../../lib/url-sign";
 import { t } from "../../i18n";
@@ -526,7 +527,7 @@ export function CodeView({ item, act, busy, local }: { item: UIItem } & CodeHand
       </div>
       <div
         className={cx("code-hl bg-inset font-mono text-label outline-none", !wrap && "overflow-x-auto")}
-        style={{ lineHeight: `${LH}px` }}
+        style={{ lineHeight: `calc(${LH}px * var(--text-scale, 1))` }}
         tabIndex={nav ? -1 : undefined}
         title={nav ? t("extensions-codeviews.navigate_hint", { mod: modName(platform), alt: mac ? "⌥" : "Alt", back: mac ? "⌘[" : "Ctrl+Alt+←" }) : undefined}
         onClick={(e) => {

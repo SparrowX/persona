@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -42,14 +43,123 @@ func (r LauncherHealth) AgyModelQuota(model string) (*time.Time, bool) {
 
 func (c *Component) FallbackRestoreBlocked(ctx context.Context, machine, launcher, model string) (LauncherHealth, bool) {
 	h, found := c.LauncherHealth(ctx, machine, launcher)
-	if h.AgyQuota() && model != "" {
+	if model != "" && (h.AgyQuota() || !found || !h.Unusable() || (h.Kind == ErrKindUsageLimit && c.IsMultiModelQuotaLauncher(ctx, machine, launcher, h.Agent))) {
 		return c.ModelQuotaUnavailable(ctx, machine, launcher, model)
 	}
 	return h, found && h.Unusable()
 }
 
 func (c *Component) ModelQuotaUnavailable(ctx context.Context, machine, launcher, model string) (LauncherHealth, bool) {
+	return c.modelQuotaUnavailable(ctx, machine, launcher, model, true)
+}
+
+func (c *Component) modelQuotaUnavailable(ctx context.Context, machine, launcher, model string, allowFetch bool) (LauncherHealth, bool) {
 	h, _ := c.LauncherHealth(ctx, machine, launcher)
+	if h.AgyQuota() {
+		return c.agyModelQuotaUnavailableWithFetch(ctx, machine, launcher, model, h, allowFetch)
+	}
+	model = strings.ToLower(strings.TrimSpace(model))
+	if model == "" {
+		return h, false
+	}
+	// Explicit starts have no candidate inventory. Resolve the current account
+	// only when a live limit could apply to the requested model.
+	multiModel := c.IsMultiModelQuotaLauncher(ctx, machine, launcher, h.Agent)
+	aliases := c.LauncherModelAliases(ctx, machine, launcher, model)
+	hOpt := c.recoveryOptForHealth(ctx, h, launcher, model)
+	now := time.Now()
+	if h.Kind == ErrKindUsageLimit && h.QuotaScope == "" && h.Unusable() &&
+		!multiModelUsageIgnored(multiModel, h, model, aliases) {
+		return h, true
+	}
+	book := &c.health
+	book.Mu.Lock()
+	c.HealthLoadLocked(ctx)
+	var limitRows []AccountQuotaLimit
+	for key, limit := range book.QuotaLimits {
+		if key.Machine == machine && limit.Reset.After(now) {
+			limitRows = append(limitRows, limit)
+		}
+	}
+	book.Mu.Unlock()
+	possible := false
+	for _, limit := range limitRows {
+		key := limit.AccountQuotaKey
+		limLauncher := limit.Launcher
+		if limLauncher == "" {
+			limLauncher = key.FallbackLauncher
+		}
+		if key.Scope == "" && key.FallbackLauncher != "" && key.FallbackLauncher != launcher {
+			continue
+		}
+		limMulti := c.IsMultiModelQuotaLauncher(ctx, machine, limLauncher, "")
+		if key.Scope != "" && !c.launchersShareScope(ctx, machine, limLauncher, limMulti, launcher, multiModel) {
+			continue
+		}
+		if quotaRecoveredWith(h, key, limLauncher, limit.At, hOpt) {
+			continue
+		}
+		if key.Model == "" {
+			if (limMulti || multiModel) && !assistantwire.NativeAccountUsageLimitText(limit.Error) {
+				continue
+			}
+			possible = true
+			break
+		}
+		if matchesModelAliases(key.Model, model, aliases) {
+			possible = true
+			break
+		}
+	}
+	if !possible {
+		sessions, _ := c.host.NodeSessionsWhere(machine, func(sess *proto.Session) bool {
+			if sess.Archived || sess.IsDeleted() || sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher) {
+				return false
+			}
+			if sess.TurnErrorKind != proto.TurnErrorUsageLimit || sess.TurnErrorResetsAt == nil || !sess.TurnErrorResetsAt.After(now) {
+				return false
+			}
+			return sess.QuotaScope() != "" || sess.Launcher == launcher
+		})
+		for _, sess := range sessions {
+			sm := c.IsMultiModelQuotaLauncher(ctx, machine, sess.Launcher, sess.Agent)
+			if sess.QuotaScope() != "" && !c.launchersShareScope(ctx, machine, sess.Launcher, sm, launcher, multiModel) {
+				continue
+			}
+			m := sessionQuotaModel(&sess, sm)
+			if m == "" {
+				if !sm || assistantwire.NativeAccountUsageLimitText(sess.TurnError) {
+					possible = true
+					break
+				}
+				continue
+			}
+			if matchesModelAliases(m, model, aliases) {
+				possible = true
+				break
+			}
+		}
+		if !possible {
+			return h, false
+		}
+	}
+	list, _ := c.LaunchersHere(ctx, machine)
+	var scope string
+	for _, l := range list {
+		if l.Name == launcher {
+			scope = l.QuotaScope
+			break
+		}
+	}
+	health, blocked := c.candidateHealth(ctx, machine, launcher, scope, model)
+	return health, blocked && health.Kind == ErrKindUsageLimit
+}
+
+func (c *Component) agyModelQuotaUnavailable(ctx context.Context, machine, launcher, model string, h LauncherHealth) (LauncherHealth, bool) {
+	return c.agyModelQuotaUnavailableWithFetch(ctx, machine, launcher, model, h, true)
+}
+
+func (c *Component) agyModelQuotaUnavailableWithFetch(ctx context.Context, machine, launcher, model string, h LauncherHealth, allowFetch bool) (LauncherHealth, bool) {
 	if _, blocked := h.AgyModelQuota(model); blocked {
 		return h, true
 	}
@@ -57,7 +167,7 @@ func (c *Component) ModelQuotaUnavailable(ctx context.Context, machine, launcher
 		return h, false
 	}
 	rows := c.cachedLauncherModelRows(ctx, machine, launcher)
-	if len(rows) == 0 {
+	if allowFetch && len(rows) == 0 {
 		if res, err := c.AskLauncherModels(ctx, machine, launcher, false); err == nil {
 			rows = res.Models
 		}
@@ -231,6 +341,9 @@ func (s *Component) HealthRoundDelay(now time.Time, interval time.Duration) time
 	book := &s.health
 	book.Mu.Lock()
 	defer book.Mu.Unlock()
+	if len(book.reconnectPending) > 0 {
+		return 0
+	}
 	consider := func(at time.Time) {
 		if wait := at.Sub(now); wait > 0 {
 			delay = min(delay, max(time.Second, wait))

@@ -35,6 +35,14 @@ type joinE2ERecordingHost struct {
 	runCtx context.Context
 	eng    *kb.Engine
 	mux    *http.ServeMux
+	knobs  *recordingwire.Knobs
+}
+
+func newJoinE2ERecordingHost(t *testing.T, runCtx context.Context, mux *http.ServeMux) *joinE2ERecordingHost {
+	return &joinE2ERecordingHost{
+		t: t, runCtx: runCtx, mux: mux,
+		knobs: recordingwire.NewKnobs(map[string]time.Duration{"stopGrace": 150 * time.Millisecond}, nil, nil, nil),
+	}
 }
 
 func (h *joinE2ERecordingHost) Logf(format string, args ...any) { h.t.Logf(format, args...) }
@@ -45,13 +53,7 @@ func (h *joinE2ERecordingHost) RunCtx() context.Context { return h.runCtx }
 func (h *joinE2ERecordingHost) Hello(context.Context) assistantwire.Hello {
 	return assistantwire.Hello{}
 }
-func (h *joinE2ERecordingHost) Event(context.Context, map[string]any) {}
-func (h *joinE2ERecordingHost) Timings() (map[string]time.Duration, map[string][]time.Duration) {
-	return map[string]time.Duration{"stopGrace": 150 * time.Millisecond}, nil
-}
-func (h *joinE2ERecordingHost) FeedClock() (func() time.Time, func(time.Duration, func()) func() bool) {
-	return nil, nil
-}
+func (h *joinE2ERecordingHost) Event(context.Context, map[string]any)     {}
 func (h *joinE2ERecordingHost) Lang(context.Context) i18n.Lang            { return i18n.En }
 func (h *joinE2ERecordingHost) AppLang(context.Context, string) i18n.Lang { return i18n.En }
 func (h *joinE2ERecordingHost) Location(context.Context) *time.Location   { return time.UTC }
@@ -63,30 +65,26 @@ func (h *joinE2ERecordingHost) MainSession(context.Context) (string, string) {
 func (h *joinE2ERecordingHost) AttendeeMachine(context.Context, string) (bool, bool) {
 	return false, false
 }
-func (h *joinE2ERecordingHost) MeetingGlossary(context.Context) []string { return nil }
-func (h *joinE2ERecordingHost) MeetingGuard(context.Context) (time.Duration, time.Duration, bool) {
-	return 0, 0, false
+func (h *joinE2ERecordingHost) MeetingPolicy(context.Context) recordingwire.MeetingPolicy {
+	return recordingwire.MeetingPolicy{}
 }
-func (h *joinE2ERecordingHost) KB(context.Context) (*kb.Engine, error)             { return h.eng, nil }
-func (h *joinE2ERecordingHost) KBOff(error) bool                                   { return false }
+func (h *joinE2ERecordingHost) MeetingStore(context.Context) (recordingwire.MeetingStore, error) {
+	return h.eng, nil
+}
 func (h *joinE2ERecordingHost) KBWake()                                            {}
 func (h *joinE2ERecordingHost) KBReadOnly(context.Context) bool                    { return false }
 func (h *joinE2ERecordingHost) KBConnected() bool                                  { return true }
-func (h *joinE2ERecordingHost) SpeakerTurnsImport() bool                           { return false }
 func (h *joinE2ERecordingHost) Setting(context.Context, string, any) (bool, error) { return false, nil }
 func (h *joinE2ERecordingHost) PutSetting(context.Context, string, any) error      { return nil }
 func (h *joinE2ERecordingHost) Notify(context.Context, assistantwire.Notification) error {
 	return nil
 }
 func (h *joinE2ERecordingHost) NoteCard(context.Context, string, assistantwire.Notification) {}
-func (h *joinE2ERecordingHost) Answered(error) bool                                          { return false }
-func (h *joinE2ERecordingHost) PushRefused(error) bool                                       { return false }
 func (h *joinE2ERecordingHost) ChannelsPushed(string, string, string, string)                {}
 func (h *joinE2ERecordingHost) FeishuPushKeyed(context.Context, string, string, string, string, string) error {
 	return nil
 }
 func (h *joinE2ERecordingHost) MeetingAnswerModel() recordingwire.Model   { return nil }
-func (h *joinE2ERecordingHost) ModelUnavailable(error) bool               { return false }
 func (h *joinE2ERecordingHost) ActionTodo(context.Context, string) string { return "" }
 func (h *joinE2ERecordingHost) TranscriptionReadyAwait() bool             { return false }
 func (h *joinE2ERecordingHost) TranscriptionInfo(context.Context, string) (extwire.TranscriptionInfo, error) {
@@ -104,6 +102,8 @@ type joinE2EMeetings struct {
 	joins     []map[string]any
 	messages  int
 	meetingID string
+	// gate, when set, holds the next join until it is closed; asked is closed once that join arrived.
+	gate, asked chan struct{}
 }
 
 func (m *joinE2EMeetings) handle(w http.ResponseWriter, r *http.Request, body []byte) bool {
@@ -117,6 +117,14 @@ func (m *joinE2EMeetings) handle(w http.ResponseWriter, r *http.Request, body []
 		no, _ := ident["meeting_no"].(string)
 		m.mu.Lock()
 		m.joins = append(m.joins, in)
+		gate, asked := m.gate, m.asked
+		m.gate, m.asked = nil, nil
+		m.mu.Unlock()
+		if gate != nil {
+			close(asked)
+			<-gate
+		}
+		m.mu.Lock()
 		started := m.started[no]
 		m.mu.Unlock()
 		if !started {
@@ -263,15 +271,15 @@ func TestLarkMeetingJoinEndToEndWithPostgresAndKeyRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	recMux := http.NewServeMux()
-	recHost := &joinE2ERecordingHost{t: t, runCtx: runCtx, mux: recMux}
-	layer, ok := recordinghost.New(moduleswitch.Set{}, recHost)
+	recHost := newJoinE2ERecordingHost(t, runCtx, recMux)
+	layer, ok := recordinghost.New(moduleswitch.Set{}, recHost, recHost.knobs)
 	if !ok {
 		t.Skip("the recording module is not in this build")
 	}
 	eng := &kb.Engine{Store: st, Logf: t.Logf, TranscriptionReady: func() bool { return false }, ModelFor: func(string) kb.Model { return nil }}
 	recHost.eng = eng
 	eng.HookRecording(layer.Hook)
-	layer.Routes(func(http.ResponseWriter, *http.Request) *kb.Engine { return eng })
+	layer.Routes(func(http.ResponseWriter, *http.Request) recordingwire.SyncStore { return eng })
 	t.Cleanup(func() {
 		stopRecording()
 		wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -356,8 +364,20 @@ func TestLarkMeetingJoinEndToEndWithPostgresAndKeyRotation(t *testing.T) {
 		t.Fatal("the bot's recording is not in the knowledge base under the waiting join's id")
 	}
 
-	// Another pick waits; the owner cancels it through the real recording route.
-	code, out = second.do(t, "POST", "/api/v1/meetings/lark/join", `{"meeting_no":"987654321"}`)
+	// The meeting the bot is in is stopped through the same route: its recording ends.
+	if code, out := stopRoute(waiting); code != http.StatusOK || out["state"] != "ended" {
+		t.Fatalf("stop of the bot's recording: %d %v", code, out)
+	}
+	if r, found := st.Recording(waiting); !found || !r.Stopped() {
+		t.Fatalf("the bot's recording is not stopped: %+v", r)
+	}
+
+	// Another pick waits once the bot left that meeting (it is in one meeting at a time: until then the pick answers
+	// bot_busy); the owner cancels it through the real recording route.
+	eventually(t, 10*time.Second, "the bot is free for another pick", func() bool {
+		code, out = second.do(t, "POST", "/api/v1/meetings/lark/join", `{"meeting_no":"987654321"}`)
+		return out["reason"] != string(larkmeetingwire.LarkMeetingJoinReasonBotBusy)
+	})
 	if code != http.StatusOK || out["state"] != "waiting" {
 		t.Fatalf("second join: %d %v", code, out)
 	}
@@ -372,14 +392,6 @@ func TestLarkMeetingJoinEndToEndWithPostgresAndKeyRotation(t *testing.T) {
 		if k["recording"] == other {
 			t.Fatalf("the cancelled wait is still kept: %v", k)
 		}
-	}
-
-	// The meeting the bot is in is stopped through the same route: its recording ends.
-	if code, out := stopRoute(waiting); code != http.StatusOK || out["state"] != "ended" {
-		t.Fatalf("stop of the bot's recording: %d %v", code, out)
-	}
-	if r, found := st.Recording(waiting); !found || !r.Stopped() {
-		t.Fatalf("the bot's recording is not stopped: %+v", r)
 	}
 	second.stop()
 }

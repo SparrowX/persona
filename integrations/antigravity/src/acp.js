@@ -1,12 +1,33 @@
+import { hash, randomBytes, randomUUID } from "node:crypto";
 import { acpErrorLog, acpModelId, acpResourceError, isAuthenticationRequired, nativeAuthError } from "./errors.js";
 import { NativeOAuthRecovery, isNativeOAuthChannel, profileIdOf } from "./pool.js";
 import { fileSignInEnv } from "./sign-in.js";
 import{RpcError}from"../../runtime-sdk/index.js";
-import{assistantSearchPaths}from"./compat.js";import{nativeMethodMissing,nativePortOf}from"./probe.js";import{spawn}from"node:child_process";import{EventEmitter}from"node:events";import{createInterface}from"node:readline";import{closeSync,constants,existsSync,fstatSync,lstatSync,mkdirSync,mkdtempSync,openSync,readdirSync,readFileSync,readSync,realpathSync,rmSync,statSync,writeFileSync}from"node:fs";import{tmpdir}from"node:os";import{join,dirname,delimiter,isAbsolute,sep}from"node:path";import{request}from"node:http";const launchPath=(value,cwd)=>value.split(delimiter).map(entry=>isAbsolute(entry)?entry:cwd+sep+entry).join(delimiter),sessionPath=(value,cwd)=>value&&!isAbsolute(value)?cwd+sep+value:value,MCP_PRELOAD_TIMEOUT_MARKER="Failed to preload the session's MCP servers",GOOGLE_UNREACHABLE_MARKER="failed to get load code assist response",GOOGLE_REACHED_MARKER="loadCodeAssist Trace",DEFAULT_MCP_PRELOAD_RETRY_LIMIT=2,DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS=15e3,INBOX_ATTESTED_METHODS=new Set(["session/resume","session/load","session/prompt","session/set_model","session/set_mode","session/set_config_option"]),abortError=signal=>signal?.reason instanceof Error?signal.reason:new RpcError("request cancelled","cancelled",{delivered:"none"}),awaitSignal=(promise,signal)=>{if(!signal)return promise;if(signal.aborted)return Promise.reject(abortError(signal));let onAbort;const aborted=new Promise((_,reject)=>{onAbort=()=>reject(abortError(signal));signal.addEventListener("abort",onAbort,{once:!0})});return Promise.race([promise,aborted]).finally(()=>signal.removeEventListener("abort",onAbort))},formatKillReason=reason=>{const raw=reason instanceof Error?reason.message:typeof reason=="string"?reason:"",clean=raw.replace(/[\r\n]+/g," ").trim();return clean?clean.length>120?`${clean.slice(0,117)}...`:clean:"unknown"};const DIAGNOSTIC_STAGES = new Set([
+import{assistantSearchPaths}from"./compat.js";import{nativeMethodMissing,nativePortOf}from"./probe.js";import{spawn}from"node:child_process";import{EventEmitter}from"node:events";import{createInterface}from"node:readline";import{closeSync,constants,existsSync,fstatSync,lstatSync,mkdirSync,mkdtempSync,openSync,readdirSync,readFileSync,readSync,realpathSync,rmSync,statSync,writeFileSync}from"node:fs";import{tmpdir}from"node:os";import{join,dirname,delimiter,isAbsolute,sep}from"node:path";import{request}from"node:http";const launchPath=(value,cwd)=>value.split(delimiter).map(entry=>isAbsolute(entry)?entry:cwd+sep+entry).join(delimiter),sessionPath=(value,cwd)=>value&&!isAbsolute(value)?cwd+sep+value:value,MCP_PRELOAD_TIMEOUT_MARKER="Failed to preload the session's MCP servers",GOOGLE_UNREACHABLE_MARKER="failed to get load code assist response",GOOGLE_REACHED_MARKER="loadCodeAssist Trace",DEFAULT_MCP_PRELOAD_RETRY_LIMIT=2,DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS=15e3,
+// A cold or heavily loaded mcp-proxy can finish tools/list and write its pid well after the ACP resume returns.
+// Before treating discovery as unconfirmed and deleting the receipt on retry, poll the current receipt for this
+// window; a confirmation there means discovery actually completed and no reconnect is needed. On a loaded box after
+// a blue/green cutover the proxy spawn + tools/list can take several seconds (2026-12-18 30/64-core host), so the
+// window is 2 s rather than the old 500 ms that killed still-starting proxies. The first check is immediate, so the
+// healthy path still costs nothing.
+DEFAULT_MCP_RECEIPT_WAIT_MS=2e3,DEFAULT_MCP_RECEIPT_POLL_MS=25,
+// Once the receipt still does not confirm, space the reconnects out instead of the old 50/100 ms burst that could
+// kill a proxy that was only half-started. The last entry is reused for later attempts; the total budget caps it.
+DEFAULT_MCP_DISCOVERY_BACKOFF_MS=[500,1e3,2e3],
+// A cold worker whose first discovery never confirms is flagged stale too (so it cannot be reused forever), but a
+// worker that genuinely cannot start the tools must not trigger an unbounded replace loop. Each replacement of a
+// cold-failing generation spends one budget token; after the limit the worker is left in place until the cooldown
+// elapses, when one fresh round is allowed. Any successful discovery resets the budget.
+DEFAULT_MCP_COLD_STALE_REPLACE_LIMIT=2,DEFAULT_MCP_COLD_STALE_COOLDOWN_MS=10*60e3,INBOX_ATTESTED_METHODS=new Set(["session/resume","session/load","session/prompt","session/set_model","session/set_mode","session/set_config_option"]),abortError=signal=>signal?.reason instanceof Error?signal.reason:new RpcError("request cancelled","cancelled",{delivered:"none"}),awaitSignal=(promise,signal)=>{if(!signal)return promise;if(signal.aborted)return Promise.reject(abortError(signal));let onAbort;const aborted=new Promise((_,reject)=>{onAbort=()=>reject(abortError(signal));signal.addEventListener("abort",onAbort,{once:!0})});return Promise.race([promise,aborted]).finally(()=>signal.removeEventListener("abort",onAbort))},formatKillReason=reason=>{const raw=reason instanceof Error?reason.message:typeof reason=="string"?reason:"",clean=raw.replace(/[\r\n]+/g," ").trim();return clean?clean.length>120?`${clean.slice(0,117)}...`:clean:"unknown"};const DIAGNOSTIC_STAGES = new Set([
   "session/new", "session/resume", "session/load", "session/set_model", "session/set_mode",
   "session/set_config_option", "session/prompt",
 ]);
-class AgyAcpClient extends EventEmitter{constructor(options={}){super(),this.verifyPersonaMcp=options.verifyPersonaMcp===true,this.beforeStart=options.beforeStart,this.onStartError=options.onStartError,this.startAbort=new AbortController,this.startFlight=null,this.startFlightState=null,this.startFlights=new Set,this.bin=options.bin||"agy",/[/\\]/.test(this.bin)&&!isAbsolute(this.bin)&&(this.bin=process.cwd()+sep+this.bin),this.proxy=options.proxy,this.sandbox=options.sandbox,this.env={...options.env||{}},this.unsetEnv=Array.isArray(options.unsetEnv)?[...options.unsetEnv]:[],this.authMethod=options.authMethod||"",this.channelSpec=options.channelSpec,this.authRecovery=options.authRecovery||new NativeOAuthRecovery,this.authMethods=[],this.promptAttempts=new Set,this.args=options.args||["acp"],this.log=options.log||(()=>{}),this.onPermissionRequest=options.onPermissionRequest||null,this.onElicitationRequest=options.onElicitationRequest||null,this.inbox=options.inbox===!0,this.guest=options.guest===!0,this.attestedProc=null,this.attestedPid=0,this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.nextId=1,this.pending=new Map,this.late=new Map,this.permissionRequests=0,this.loadedSessions=new Map,this.opSeq=0,this.sessionInFlight=new Map,this.newSessionInFlight=0,this.sessionEvictedAt=new Map,this.availableModels=null,this.agentVersion="",this.supportsAdditionalDirectories=!1,this.closed=!1,this.closeError=null,this.initTimeoutMs=options.initTimeoutMs??6e4,this.mcpPreloadRetryLimit=Number.isInteger(options.mcpPreloadRetryLimit)&&options.mcpPreloadRetryLimit>=0?options.mcpPreloadRetryLimit:DEFAULT_MCP_PRELOAD_RETRY_LIMIT,this.mcpPreloadRecoveryBudgetMs=Number.isFinite(options.mcpPreloadRecoveryBudgetMs)&&options.mcpPreloadRecoveryBudgetMs>=0?Math.floor(options.mcpPreloadRecoveryBudgetMs):DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS,this.killGraceMs=options.killGraceMs??3e3,this.dying=new Set,this.killReasons=new WeakMap,this.nativeLogs=new Map,this.launchCwd=process.cwd()}async ensureStarted(timeoutMs = 0, callerSignalOrOpts = null) {
+class AgyAcpClient extends EventEmitter{constructor(options={}){super(),this.verifyPersonaMcp=options.verifyPersonaMcp===true,this.beforeStart=options.beforeStart,this.onStartError=options.onStartError,this.startAbort=new AbortController,this.startFlight=null,this.startFlightState=null,this.startFlights=new Set,this.bin=options.bin||"agy",/[/\\]/.test(this.bin)&&!isAbsolute(this.bin)&&(this.bin=process.cwd()+sep+this.bin),this.proxy=options.proxy,this.sandbox=options.sandbox,this.env={...options.env||{}},this.unsetEnv=Array.isArray(options.unsetEnv)?[...options.unsetEnv]:[],this.authMethod=options.authMethod||"",this.channelSpec=options.channelSpec,this.authRecovery=options.authRecovery||new NativeOAuthRecovery,this.authMethods=[],this.promptAttempts=new Set,this.args=options.args||["acp"],this.log=options.log||(()=>{}),this.onPermissionRequest=options.onPermissionRequest||null,this.onElicitationRequest=options.onElicitationRequest||null,this.inbox=options.inbox===!0,this.guest=options.guest===!0,this.attestedProc=null,this.attestedPid=0,this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.nextId=1,this.pending=new Map,this.late=new Map,this.permissionRequests=0,this.loadedSessions=new Map,this.opSeq=0,this.sessionInFlight=new Map,this.newSessionInFlight=0,this.sessionEvictedAt=new Map,this.availableModels=null,this.agentVersion="",this.supportsAdditionalDirectories=!1,this.closed=!1,this.closeError=null,this.initTimeoutMs=options.initTimeoutMs??6e4,this.mcpPreloadRetryLimit=Number.isInteger(options.mcpPreloadRetryLimit)&&options.mcpPreloadRetryLimit>=0?options.mcpPreloadRetryLimit:DEFAULT_MCP_PRELOAD_RETRY_LIMIT,this.mcpPreloadRecoveryBudgetMs=Number.isFinite(options.mcpPreloadRecoveryBudgetMs)&&options.mcpPreloadRecoveryBudgetMs>=0?Math.floor(options.mcpPreloadRecoveryBudgetMs):DEFAULT_MCP_PRELOAD_RECOVERY_BUDGET_MS,this.mcpReceiptWaitMs=Number.isFinite(options.mcpReceiptWaitMs)&&options.mcpReceiptWaitMs>=0?Math.floor(options.mcpReceiptWaitMs):DEFAULT_MCP_RECEIPT_WAIT_MS,this.mcpReceiptPollMs=Number.isFinite(options.mcpReceiptPollMs)&&options.mcpReceiptPollMs>0?Math.floor(options.mcpReceiptPollMs):DEFAULT_MCP_RECEIPT_POLL_MS,this.mcpDiscoveryBackoffMs=Array.isArray(options.mcpDiscoveryBackoffMs)&&options.mcpDiscoveryBackoffMs.length?options.mcpDiscoveryBackoffMs.map(value=>Number.isFinite(value)&&value>=0?Math.floor(value):0):DEFAULT_MCP_DISCOVERY_BACKOFF_MS,this.mcpColdStaleReplaceLimit=Number.isInteger(options.mcpColdStaleReplaceLimit)&&options.mcpColdStaleReplaceLimit>=0?options.mcpColdStaleReplaceLimit:DEFAULT_MCP_COLD_STALE_REPLACE_LIMIT,this.mcpColdStaleCooldownMs=Number.isFinite(options.mcpColdStaleCooldownMs)&&options.mcpColdStaleCooldownMs>=0?Math.floor(options.mcpColdStaleCooldownMs):DEFAULT_MCP_COLD_STALE_COOLDOWN_MS,this.mcpColdMarkedGenerations=0,this.mcpColdMarkedChild=null,this.mcpColdCooldownUntil=0,this.mcpStale=null,
+// Runtime-owned guard that synchronously replaces this flagged worker before a new session load reuses it. The runtime
+// supplies the authoritative busy/protected/pool checks; returning false means the worker must stay (live turn or
+// protected background work) and the caller keeps the current refusal/retry behaviour.
+this.replaceStaleWorker=typeof options.replaceStaleWorker==="function"?options.replaceStaleWorker:null,
+this.killGraceMs=options.killGraceMs??3e3,this.dying=new Set,this.killReasons=new WeakMap,this.nativeLogs=new Map,this.launchCwd=process.cwd()}async ensureStarted(timeoutMs = 0, callerSignalOrOpts = null) {
   const signal=callerSignalOrOpts&&typeof callerSignalOrOpts==="object"&&"aborted"in callerSignalOrOpts?callerSignalOrOpts:callerSignalOrOpts?.signal??null;
   if(signal?.aborted)throw abortError(signal);
   if(this.proxy&&!this.closed)await awaitSignal(this._checkProxy(),signal);
@@ -125,6 +146,8 @@ async _start(startupSignal) {
     if (startupSignal?.aborted) throw abortError(startupSignal);
   }
   const parent = this.launchCwd, childEnv = this._childEnv();
+  const csrfToken = randomBytes(32).toString("hex");
+  childEnv.ANTIGRAVITY_SERVER_CSRF_TOKEN = csrfToken;
 
   const tmpArg = this.sandbox?.[1];
   const sandboxTmp = tmpArg?.startsWith("TMPDIR=") && tmpArg.slice(7);
@@ -132,7 +155,8 @@ async _start(startupSignal) {
   const directory = mkdtempSync(join(sandboxTmp || tmpdir(), LAUNCH_PREFIX));
   const launchDirectory = isAbsolute(directory) ? directory : parent + sep + directory;
   const nativeLog = join(launchDirectory, "native.log");
-  const paths = { directory: launchDirectory, file: nativeLog, id: launchDirId(launchDirectory) };
+  const paths = { directory: launchDirectory, file: nativeLog, id: launchDirId(launchDirectory), csrfToken };
+  if (this.verifyPersonaMcp) childEnv.PERSONA_AGY_RECEIPT_DIR = launchDirectory;
   trackLaunchDir(paths);
   let child, startedAt = 0;
   try {
@@ -154,7 +178,7 @@ async _start(startupSignal) {
   if (child.pid) {
     try { writeOwnerFile(launchDirectory, process.pid, child.pid); } catch {}
   }
-  this.proc=child,this.startedAt=startedAt,this.nativeLogs.set(child,paths),this.loadedSessions.clear(),child.on("error",err=>{this.log(`agy acp process error: ${err.message}`),this._forget(child,err),(!child.pid||child.exitCode!==null||child.signalCode!==null)&&this._removeNativeLog(child)}),createInterface({input:child.stdout,crlfDelay:1/0}).on("line",line=>{const trimmed=line.trim();if(!trimmed)return;let msg;try{msg=JSON.parse(trimmed)}catch{return}this._onMessage(msg,child)}),child.stderr.on("data",chunk=>{if(this.oauthAuthChildren?.has(child))return;const s=String(chunk).trim();s&&this.log(`agy acp stderr: ${s}`)}),child.stdin.on("error",err=>{this.log(`agy acp stdin error: ${err.message}`),this._forget(child,err)&&this._kill(child,"error")}),child.on("exit",(code,sig)=>{const reason=this.killReasons.get(child)||(code===0&&!sig?"normal":"unexpected");this.log(`agy acp exited (code=${code}, sig=${sig}, reason=${reason})`),this._forget(child,new Error(`agy acp exited (${code??sig})`)),this._removeNativeLog(child)}),child.on("close",()=>{this._removeNativeLog(child)}),child.pid&&this.emit("process",child.pid);const stale=()=>{if(this.closed)throw this.closeError||stoppedError();if(startupSignal?.aborted)throw abortError(startupSignal);if(this.proc!==child)throw new Error("agy acp process changed during startup")};let init;try{init=await this._rawCall("initialize",{protocolVersion:1,clientCapabilities:this.onElicitationRequest?{elicitation:{form:{},url:{}}}:{},clientInfo:{name:"persona",version:"0.1.0"}},this.initTimeoutMs,startupSignal);stale();this.authMethods=Array.isArray(init?.authMethods)?init.authMethods.filter(m=>typeof m?.id==="string").map(m=>({id:m.id})):[];if(this.authMethod&&Array.isArray(init?.authMethods)&&init.authMethods.some(m=>m?.id===this.authMethod))await this._rawCall("authenticate",{methodId:this.authMethod},this.initTimeoutMs,startupSignal);stale()}catch(err){throw this._forget(child,err)&&this._kill(child,startupSignal?.aborted?"start_aborted":"error"),err}return this.agentVersion=init?.agentInfo?.version||"",this.supportsAdditionalDirectories=!!(init?.agentCapabilities?.sessionCapabilities?.additionalDirectories||init?.agentCapabilities?.session_capabilities?.additionalDirectories),this.ready=!0,init}_assertInboxAttested(){if(!this.inbox&&!this.guest)return;if(!this.proc||!this.proc.pid||this.proc!==this.attestedProc||this.proc.pid!==this.attestedPid)throw new RpcError(this.guest?"Guest worker must be attested before loading or resuming a session":"Inbox worker must be attested before loading or resuming a session",this.guest?"guest_policy_error":"inbox_policy_error")}_forget(child,err){if(this.proc!==child)return!1;this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.attestedProc=null,this.attestedPid=0,this.loadedSessions.clear(),this.availableModels=null,this.authMethods=[],this.agentVersion="",this.supportsAdditionalDirectories=!1;const pending=[...this.pending.values()];this.pending.clear();this.late.clear();for(const p of pending)p.reject(err);return this.emit("process",0),!0}_kill(child,reason="unknown"){child&&!this.killReasons.has(child)&&this.killReasons.set(child,formatKillReason(reason));try{child.stdin?.end()}catch{}if(!child.pid||child.exitCode!==null||child.signalCode!==null)return Promise.resolve();const gone=new Promise(resolve=>{const timer=setTimeout(()=>{if(!(child.exitCode!==null||child.signalCode!==null)){const why=this.killReasons.get(child)||"unknown";this.log(`agy acp did not exit ${this.killGraceMs}ms after SIGTERM (reason=${why}), killing it`);try{child.kill("SIGKILL")}catch{}}},this.killGraceMs);timer.unref?.(),child.once("exit",()=>{clearTimeout(timer),resolve()});try{child.kill("SIGTERM")}catch{}});return this.dying.add(gone),gone.then(()=>{this.dying.delete(gone),this.emit("dyingSettled")}),gone}_send(obj){if(this.closed)throw this.closeError||stoppedError();if(!this.proc||!this.proc.stdin.writable)throw new Error("agy acp process is not writable");this.proc.stdin.write(`${JSON.stringify(obj)}
+  this.proc=child,this.startedAt=startedAt,this.nativeLogs.set(child,paths),this.loadedSessions.clear(),child.on("error",err=>{this.log(`agy acp process error: ${err.message}`),this._forget(child,err),(!child.pid||child.exitCode!==null||child.signalCode!==null)&&this._removeNativeLog(child)}),createInterface({input:child.stdout,crlfDelay:1/0}).on("line",line=>{const trimmed=line.trim();if(!trimmed)return;let msg;try{msg=JSON.parse(trimmed)}catch{return}this._onMessage(msg,child)}),child.stderr.on("data",chunk=>{if(this.oauthAuthChildren?.has(child))return;const s=String(chunk).trim();s&&this.log(`agy acp stderr: ${s}`)}),child.stdin.on("error",err=>{this.log(`agy acp stdin error: ${err.message}`),this._forget(child,err)&&this._kill(child,"error")}),child.on("exit",(code,sig)=>{const reason=this.killReasons.get(child)||(code===0&&!sig?"normal":"unexpected");this.log(`agy acp exited (code=${code}, sig=${sig}, reason=${reason})`),this._forget(child,new Error(`agy acp exited (${code??sig})`)),this._removeNativeLog(child)}),child.on("close",()=>{this._removeNativeLog(child)}),child.pid&&this.emit("process",child.pid);const stale=()=>{if(this.closed)throw this.closeError||stoppedError();if(startupSignal?.aborted)throw abortError(startupSignal);if(this.proc!==child)throw new Error("agy acp process changed during startup")};let init;try{init=await this._rawCall("initialize",{protocolVersion:1,clientCapabilities:this.onElicitationRequest?{elicitation:{form:{},url:{}}}:{},clientInfo:{name:"persona",version:"0.1.0"}},this.initTimeoutMs,startupSignal);stale();this.authMethods=Array.isArray(init?.authMethods)?init.authMethods.filter(m=>typeof m?.id==="string").map(m=>({id:m.id})):[];if(this.authMethod&&Array.isArray(init?.authMethods)&&init.authMethods.some(m=>m?.id===this.authMethod))await this._rawCall("authenticate",{methodId:this.authMethod},this.initTimeoutMs,startupSignal);stale()}catch(err){throw this._forget(child,err)&&this._kill(child,startupSignal?.aborted?"start_aborted":"error"),err}return this.agentVersion=init?.agentInfo?.version||"",this.supportsAdditionalDirectories=!!(init?.agentCapabilities?.sessionCapabilities?.additionalDirectories||init?.agentCapabilities?.session_capabilities?.additionalDirectories),this.ready=!0,init}_assertInboxAttested(){if(!this.inbox&&!this.guest)return;if(!this.proc||!this.proc.pid||this.proc!==this.attestedProc||this.proc.pid!==this.attestedPid)throw new RpcError(this.guest?"Guest worker must be attested before loading or resuming a session":"Inbox worker must be attested before loading or resuming a session",this.guest?"guest_policy_error":"inbox_policy_error")}_forget(child,err){if(this.proc!==child)return!1;this.proc=null,this.startedAt=0,this.ready=!1,this.readyPromise=null,this.attestedProc=null,this.attestedPid=0,this.loadedSessions.clear(),this.mcpStale=null,this.availableModels=null,this.authMethods=[],this.agentVersion="",this.supportsAdditionalDirectories=!1;const pending=[...this.pending.values()];this.pending.clear();this.late.clear();for(const p of pending)p.reject(err);return this.emit("process",0),!0}_kill(child,reason="unknown"){child&&!this.killReasons.has(child)&&this.killReasons.set(child,formatKillReason(reason));try{child.stdin?.end()}catch{}if(!child.pid||child.exitCode!==null||child.signalCode!==null)return Promise.resolve();const gone=new Promise(resolve=>{const timer=setTimeout(()=>{if(!(child.exitCode!==null||child.signalCode!==null)){const why=this.killReasons.get(child)||"unknown";this.log(`agy acp did not exit ${this.killGraceMs}ms after SIGTERM (reason=${why}), killing it`);try{child.kill("SIGKILL")}catch{}}},this.killGraceMs);timer.unref?.(),child.once("exit",()=>{clearTimeout(timer),resolve()});try{child.kill("SIGTERM")}catch{}});return this.dying.add(gone),gone.then(()=>{this.dying.delete(gone),this.emit("dyingSettled")}),gone}_send(obj){if(this.closed)throw this.closeError||stoppedError();if(!this.proc||!this.proc.stdin.writable)throw new Error("agy acp process is not writable");this.proc.stdin.write(`${JSON.stringify(obj)}
 `)}_reply(child,obj){try{if(child&&child===this.proc&&child.stdin.writable){child.stdin.write(`${JSON.stringify(obj)}
 `);return}this.log(`agy acp: dropped the answer to request ${obj.id}, the agy process that asked is gone`)}catch(err){this.log(`agy acp: could not answer request ${obj.id}: ${err?.message||err}`)}}_checkProxy(){return this._proxyFlight??=Promise.resolve().then(()=>this.proxy.check()).finally(()=>{this._proxyFlight=null})}_rawCall(method, params, timeoutMs = 60_000, signal, late, onSent) {
   if (signal?.aborted) return Promise.reject(abortError(signal));
@@ -210,7 +234,12 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
       try {
         if (opts?.verifyMcp) {
           const issue = this.mcpPromptIssue(params.sessionId);
-          if (issue) throw this._mcpUnavailable(method, issue);
+          if (issue) {
+            // The prompt gate is the last check before a send. A dead or unreadable proxy pid on an already
+            // loaded warm worker is the same stuck-reconnect condition as the resume recovery (#33248).
+            if ((issue === "discovery_unconfirmed" || issue === "proxy_exited") && this._warmSessionWasLoaded(params.sessionId)) this.mcpStale = issue;
+            throw this._mcpUnavailable(method, issue);
+          }
         }
         const requestParams = opts?.prepareParams?.(params, child) ?? params;
         const result = await this._rawCall(method, requestParams, timeoutMs, opts?.keepPendingOnAbort ? undefined : signal, opts?.late, onSent);
@@ -319,7 +348,7 @@ _restoreLaunchDir(paths, child) {
   this.log(JSON.stringify({ event: "agy_launch_dir", outcome: "recreated" }));
   return true;
 }
-nativeLog(child=this.proc){const file=this.nativeLogs.get(child)?.file;try{return file?readFileSync(file,"utf8"):""}catch{return""}}startNative(child=this.proc){const state=this.nativeLogs.get(child);if(!(!state||this.nativePort(child)))return state.ready??=this.call("session/list",{},2e4).catch(error=>{throw delete state.ready,error})}nativePort(child=this.proc){const state=this.nativeLogs.get(child);if(!state?.port&&state?.file){const port=nativePortOf(this.nativeLog(child));port&&(state.port=port)}return state?.port}async nativeRequest(method,params){(this.inbox||this.guest)&&this._assertInboxAttested(),await this.ensureStarted(),(this.inbox||this.guest)&&this._assertInboxAttested();const child=this.proc,state=this.nativeLogs.get(child),portOf=()=>this.nativePort(child);if(!portOf()){if(!state)throw new Error("Antigravity did not expose its native conversation service");await this.startNative(child)}if(child!==this.proc)throw new Error("Antigravity process changed during the conversation operation");const port=portOf();if(!port||port>65535)throw new Error("Antigravity did not expose its native conversation service");const body=JSON.stringify(params);return new Promise((resolve,reject)=>{const req=request({hostname:"127.0.0.1",port,path:`/exa.language_server_pb.LanguageServerService/${method}`,method:"POST",headers:{"Content-Type":"application/json","Connect-Protocol-Version":"1","Content-Length":Buffer.byteLength(body)}},res=>{const chunks=[];res.on("data",chunk=>chunks.push(chunk)),res.on("error",reject),res.on("end",()=>{if(child!==this.proc)return reject(new Error("Antigravity process changed during the conversation operation"));let value;try{value=JSON.parse(Buffer.concat(chunks).toString("utf8"))}catch(error){return reject(res.statusCode===404?nativeMethodMissing(this.agentVersion,method,404):res.statusCode===200?error:new Error(`Antigravity conversation service returned ${res.statusCode}`))}const obj=value&&typeof value=="object"&&!Array.isArray(value)?value:null;if(res.statusCode!==200)return reject(obj?.code==="unimplemented"?nativeMethodMissing(this.agentVersion,method,res.statusCode):Object.assign(new Error(obj?.message||`Antigravity conversation service returned ${res.statusCode}`),{code:obj?.code}));if(!obj)return reject(new Error("Antigravity conversation service returned a non-object JSON payload"));resolve(obj)})});req.setTimeout(15e3,()=>req.destroy(new Error("Antigravity conversation operation timed out"))),req.on("error",reject),req.end(body)})}_nativeLogOffset(child = this.proc) {
+nativeLog(child=this.proc){const file=this.nativeLogs.get(child)?.file;try{return file?readFileSync(file,"utf8"):""}catch{return""}}startNative(child=this.proc){const state=this.nativeLogs.get(child);if(!(!state||this.nativePort(child)))return state.ready??=this.call("session/list",{},2e4).catch(error=>{throw delete state.ready,error})}nativePort(child=this.proc){const state=this.nativeLogs.get(child);if(!state?.port&&state?.file){const port=nativePortOf(this.nativeLog(child));port&&(state.port=port)}return state?.port}async nativeRequest(method,params){(this.inbox||this.guest)&&this._assertInboxAttested(),await this.ensureStarted(),(this.inbox||this.guest)&&this._assertInboxAttested();const child=this.proc,state=this.nativeLogs.get(child),portOf=()=>this.nativePort(child);if(!portOf()){if(!state)throw new Error("Antigravity did not expose its native conversation service");await this.startNative(child)}if(child!==this.proc)throw new Error("Antigravity process changed during the conversation operation");const port=portOf();if(!port||port>65535)throw new Error("Antigravity did not expose its native conversation service");const body=JSON.stringify(params);return new Promise((resolve,reject)=>{const req=request({hostname:"127.0.0.1",port,path:`/exa.language_server_pb.LanguageServerService/${method}`,method:"POST",headers:{"Content-Type":"application/json","Connect-Protocol-Version":"1","Content-Length":Buffer.byteLength(body),...state?.csrfToken?{"X-Codeium-Csrf-Token":state.csrfToken}:{}}},res=>{const chunks=[];res.on("data",chunk=>chunks.push(chunk)),res.on("error",reject),res.on("end",()=>{if(child!==this.proc)return reject(new Error("Antigravity process changed during the conversation operation"));let value;try{value=JSON.parse(Buffer.concat(chunks).toString("utf8"))}catch(error){return reject(res.statusCode===404?nativeMethodMissing(this.agentVersion,method,404):res.statusCode===200?error:new Error(`Antigravity conversation service returned ${res.statusCode}`))}const obj=value&&typeof value=="object"&&!Array.isArray(value)?value:null;if(res.statusCode!==200)return reject(obj?.code==="unimplemented"?nativeMethodMissing(this.agentVersion,method,res.statusCode):Object.assign(new Error(obj?.message||`Antigravity conversation service returned ${res.statusCode}`),{code:obj?.code}));if(!obj)return reject(new Error("Antigravity conversation service returned a non-object JSON payload"));resolve(obj)})});req.setTimeout(15e3,()=>req.destroy(new Error("Antigravity conversation operation timed out"))),req.on("error",reject),req.end(body)})}_nativeLogOffset(child = this.proc) {
   const file = this.nativeLogs.get(child)?.file;
   if (!file) return -1;
   try {
@@ -411,13 +440,26 @@ _prepareMcp(params, child, probe) {
   let { args, env } = persona;
   if (this.verifyPersonaMcp) {
     const paths = this.nativeLogs.get(child);
-    const receipt = join(paths.directory, `mcp-${this.nextId}`);
+    // agy hashes args and env into the tool server name. Only the basename belongs
+    // in the ACP entry. The proxy inherits its worker's private directory separately.
+    const id = params.sessionId;
+    probe.key ??= this.newReceiptKeys?.get(id) ?? (id ? hash("sha256", id) : randomUUID());
+    const name = "mcp-" + probe.key;
+    const receipt = join(paths.directory, name);
     // A lost start directory is used again only once this client has recreated it: never write into what replaced it.
-    if (this.launchDirLost(child) && !ownsLaunchDir(paths) && !this._restoreLaunchDir(paths, child) || !createReceipt(receipt)) {
+    if (this.launchDirLost(child) && !ownsLaunchDir(paths) && !this._restoreLaunchDir(paths, child)) {
+      throw this._mcpUnavailable("mcp.setup", "receipt_unavailable");
+    }
+    const previous = this.loadedSessions.get(id);
+    removeMcpReceipt(previous?.mcpReceipt);
+    // A history read can finish before this resume is recorded. Its cleanup
+    // must no longer own the path when we create the replacement receipt.
+    if (previous?.inspectOnly) previous.mcpReceipt = undefined;
+    if (!createReceipt(receipt)) {
       throw this._mcpUnavailable("mcp.setup", "receipt_unavailable");
     }
     probe.receipt = receipt;
-    args = [args[0], "--receipt", receipt, ...args.slice(1)];
+    args = [args[0], "--receipt", name, ...args.slice(1)];
   }
   // mcp-proxy.mjs passes a folded tool list through whole for agy 1.5.26 and later, which reports its version here.
   if (this.agentVersion) env = [...env || [], { name: "PERSONA_AGY_VERSION", value: this.agentVersion }];
@@ -437,6 +479,27 @@ async _awaitNativeLog(child, marker, ms, signal) {
     if (signal?.aborted) throw abortError(signal);
   }
 }
+// Polls the receipt the last resume asked the proxy to write. Returns as soon as it carries a live proxy pid;
+// a proxy still mid tools/list under load is given this window instead of having its receipt unlinked by the next
+// resume's _prepareMcp (which kills it via the receipt watch). The first check is immediate, so an already confirmed
+// receipt costs nothing.
+async _awaitMcpReceiptConfirmation(probe, deadline, signal) {
+  const waitMs = Math.max(0, Math.min(this.mcpReceiptWaitMs, deadline - Date.now()));
+  if (!probe.receipt || waitMs <= 0) return false;
+  const until = Date.now() + waitMs;
+  for (;;) {
+    if (!mcpReceiptIssue(probe.receipt)) return true;
+    if (signal?.aborted) throw abortError(signal);
+    const remaining = until - Date.now();
+    if (remaining <= 0) return false;
+    await awaitSignal(new Promise(resolve => setTimeout(resolve, Math.min(this.mcpReceiptPollMs, remaining))), signal);
+  }
+}
+_discoveryBackoffMs(attempt, deadline) {
+  const table = this.mcpDiscoveryBackoffMs;
+  const configured = table[Math.min(attempt - 1, table.length - 1)] ?? 0;
+  return Math.max(0, Math.min(configured, deadline - Date.now()));
+}
 invalidateMcp(sessionId) {
   removeMcpReceipt(this.loadedSessions.get(sessionId)?.mcpReceipt);
 }
@@ -449,7 +512,7 @@ mcpPromptIssue(sessionId) {
   if (!this.guest) return mcpReceiptIssue(loaded.mcpReceipt);
   return undefined;
 }
-async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, timeoutMs, reason }) {
+async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, timeoutMs, reason, previousResult }) {
   const child = probe.child;
   const maxRetries = this.mcpPreloadRetryLimit;
   const deadline = Date.now() + this.mcpPreloadRecoveryBudgetMs;
@@ -459,18 +522,45 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
     sessionId,
     cwd: sessionCwd && existsSync(sessionCwd) ? sessionCwd : process.env.HOME || "/tmp",
   };
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+  // attempt 0 covers the receipt the triggering resume just created; attempts 1..maxRetries cover each retry resume.
+  // Every iteration first gives that attempt's current receipt a short confirmation window before any reconnect.
+  let lastResult = previousResult;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) throw abortError(signal);
+    // The resume RPC can return before a heavily loaded mcp-proxy finishes tools/list and writes its pid into this
+    // attempt's receipt. Poll that receipt first; when it confirms, discovery already succeeded and resending resume
+    // would make _prepareMcp unlink the live receipt and kill the half-started proxy. The last resume's result is
+    // still the valid configuration, so return it without another RPC. This check also runs on the final attempt,
+    // because the last resume's proxy can still confirm late even though no further reconnect follows.
+    if (reason === "discovery_unconfirmed" && await this._awaitMcpReceiptConfirmation(probe, deadline, signal)) {
+      if (!this._sessionSeqValid(sessionId, child, seq)) {
+        reason = "session_changed";
+        break;
+      }
+      this.mcpStale = null;
+      this._resetColdStaleBudget();
+      this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "recovered", attempt, waitedReceipt: true }));
+      return lastResult;
+    }
+    // The final attempt has no following resume. Any wait that only prepares the next reconnect (Google marker or
+    // backoff) would be discarded and could spend the whole remaining budget before the refusal, so stop here.
+    if (attempt === maxRetries) break;
     // A resume retried at once meets the same unreachable Google. Wait for agy's next successful settings fetch, or
-    // for this attempt's even share of what is left of the budget, keeping one share for the last resume itself.
-    if (reason === "google_unreachable") await this._awaitNativeLog(child, GOOGLE_REACHED_MARKER, (deadline - Date.now()) / (maxRetries - attempt + 2), signal);
+    // for this attempt's share of what is left of the budget, keeping one share for the next resume itself.
+    if (reason === "google_unreachable") await this._awaitNativeLog(child, GOOGLE_REACHED_MARKER, (deadline - Date.now()) / (maxRetries - attempt + 1), signal);
+    // Still unconfirmed: back off before reconnecting so a cold proxy gets a fair window instead of the old 50/100 ms
+    // burst that accumulated only ~150 ms and could rip a starting proxy down.
+    if (reason === "discovery_unconfirmed") {
+      const backoff = this._discoveryBackoffMs(attempt + 1, deadline);
+      if (backoff > 0) await awaitSignal(new Promise(resolve => setTimeout(resolve, backoff)), signal);
+    }
     if (!this._sessionSeqValid(sessionId, child, seq)) {
       reason = "session_changed";
       break;
     }
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) break;
-    this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "retrying", reason, attempt }));
+    this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "retrying", reason, attempt: attempt + 1 }));
     let res;
     try {
       res = await this.call("session/resume", resumeParams, Math.min(timeoutMs || remainingMs, remainingMs), {
@@ -489,13 +579,116 @@ async _recoverMcpPreload({ sessionId, params, originMethod, probe, seq, signal, 
       reason = "session_changed";
       break;
     }
+    lastResult = res;
     reason = this._mcpPreloadIssue(probe);
     if (!reason) {
-      this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "recovered", attempt }));
+      this.mcpStale = null;
+      this._resetColdStaleBudget();
+      this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "recovered", attempt: attempt + 1 }));
       return res;
     }
   }
+  // A warm worker can keep agy's live MCP connection, so its proxy never rewrites the replacement receipt and the
+  // pid stays unconfirmed after every bounded resume (#33248). Flag the worker; the runtime replaces it through the
+  // same idle-worker path as a deleted start directory, which leaves busy/protected sessions alone. This send still
+  // refuses; a later send after the worker is idle gets a fresh process and discovery.
+  const pluginsSkipped = reason === "discovery_unconfirmed" && this._pluginsSkippedWhileOffline(child);
+  const pluginsDisabledNow = reason === "discovery_unconfirmed" && this._pluginsCurrentlyDisabled(child);
+  const warm = this._warmSessionWasLoaded(sessionId);
+  if ((reason === "discovery_unconfirmed" || reason === "proxy_exited") && (pluginsSkipped || warm)) {
+    this.mcpStale = reason;
+    this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "worker_marked_stale", reason, ...pluginsSkipped ? { cause: "plugins_skipped_offline" } : {} }));
+  } else if (reason === "discovery_unconfirmed" && pluginsDisabledNow) {
+    // The latest admin-control line still has plugins off (offline or an administrator disabled them). A replacement
+    // process could not start the tools either, so never mark/replace; drop a cold marker an earlier attempt may have
+    // set before the disabled line was observed.
+    if (this.mcpStale === reason) this.mcpStale = null;
+    this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "cold_stale_held", reason, cause: "plugins_disabled" }));
+  } else if (reason === "discovery_unconfirmed" && this.hasLoadedSessions()) {
+    // The pool keys a worker by channel+cwd and reuses it across sessions, so loadedSessions can hold more than one
+    // entry. This failing session is itself still cold (it is recorded only after recovery succeeds), but another
+    // session is already loaded on the same worker. Flagging and replacing the process would drop that healthy
+    // session's live MCP connection; keep the worker unflagged and let this send refuse/retry instead.
+    this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "cold_stale_held", reason, cause: "shared_worker_sessions", loadedSessions: [...this.loadedSessions.values()].filter(s => (s.loadedAt || 0) > 0 && s.inspectOnly !== true).length }));
+  } else if (reason === "discovery_unconfirmed") {
+    if (this._markColdWorkerStale(child)) {
+      // A cold worker right after a cutover or a heavy start can fail every bounded confirmation even though no warm
+      // session was ever recorded in this process (the 2026-12-18 14:56 incident: two sends 9 s apart hit the same
+      // unflagged worker). Flag it for the same idle replacement path, but only within a bounded replacement budget
+      // so a process that genuinely cannot start the tools never triggers an unbounded replace loop.
+      this.mcpStale = reason;
+      this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "worker_marked_stale", reason, cause: "cold_discovery_unconfirmed", coldGenerations: this.mcpColdMarkedGenerations }));
+    } else if (!this.mcpStale) {
+      this.log(JSON.stringify({ event: "agy_mcp_preload", method: originMethod, outcome: "cold_stale_held", reason, cause: "replacement_budget", coldGenerations: this.mcpColdMarkedGenerations, cooldownMs: Math.max(0, this.mcpColdCooldownUntil - Date.now()) }));
+    }
+  }
   throw this._mcpUnavailable(originMethod, reason);
+}
+// Decides whether a cold (never successfully loaded) worker may be flagged for replacement. The budget counts
+// distinct process generations that failed cold discovery: the same bad child failing again (two sends seconds
+// apart, the 2026-12-18 14:56 incident) stays flagged without spending another generation. Once the limit is spent,
+// new generations are left unflagged until the cooldown elapses, which also re-tests an environment that recovered
+// later (e.g. Google reachability restored); a successful discovery resets the whole budget.
+_markColdWorkerStale(child, now = Date.now()) {
+  if (this.mcpColdStaleReplaceLimit <= 0) return false;
+  // The same bad child failing again (two sends seconds apart) keeps its existing marker and spends no new generation.
+  if (this.mcpColdMarkedChild === child) return true;
+  // A fresh child after the generation budget is spent waits out the cooldown before another replacement round.
+  if (this.mcpColdCooldownUntil) {
+    if (now < this.mcpColdCooldownUntil) return false;
+    this.mcpColdCooldownUntil = 0;
+    this.mcpColdMarkedGenerations = 0;
+  }
+  if (this.mcpColdMarkedGenerations >= this.mcpColdStaleReplaceLimit) {
+    this.mcpColdCooldownUntil = now + this.mcpColdStaleCooldownMs;
+    return false;
+  }
+  this.mcpColdMarkedGenerations += 1;
+  this.mcpColdMarkedChild = child;
+  return true;
+}
+_resetColdStaleBudget() {
+  this.mcpColdMarkedGenerations = 0;
+  this.mcpColdMarkedChild = null;
+  this.mcpColdCooldownUntil = 0;
+}
+_warmSessionWasLoaded(sessionId) {
+  const previous = this.loadedSessions.get(sessionId);
+  return !!previous && (previous.loadedAt || 0) > 0 && previous.inspectOnly !== true;
+}
+// agy that cannot reach Google takes plugins as disabled by admin controls and preloads a session's MCP servers without
+// starting any. It does not start them later in the same process, even once Google answers and the controls allow
+// plugins again (1.5.32): every resume then stays unconfirmed. Only a new process starts the tools.
+_pluginsSkippedWhileOffline(child) {
+  const log = this.nativeLog(child);
+  return log.lastIndexOf(PLUGINS_ALLOWED_MARKER) > log.lastIndexOf(PLUGINS_DISABLED_MARKER) && log.includes(PLUGINS_DISABLED_MARKER);
+}
+// True when the newest admin-control line still says plugins are disabled (offline start or an admin switch). A
+// replacement process would inherit the same condition, so cold replacement must stay bounded/skipped here.
+_pluginsCurrentlyDisabled(child) {
+  const log = this.nativeLog(child);
+  return log.lastIndexOf(PLUGINS_DISABLED_MARKER) > log.lastIndexOf(PLUGINS_ALLOWED_MARKER);
+}
+// Runtime staleReason hook: a warm worker whose receipt never confirms is replaced once idle.
+mcpDiscoveryStaleReason() {
+  return this.proc && this.mcpStale ? `Persona MCP discovery stayed unconfirmed after reconnect (${this.mcpStale})` : "";
+}
+// A flagged worker must not be reused by a newly arriving session/load. Let the runtime decide, with its authoritative
+// live-turn and protected-work guards, whether the worker is idle enough to replace now. Returns true when a fresh
+// process was started by the replacement (this client's proc was forgotten); false when the worker is busy/protected
+// or no runtime guard is wired, in which case the caller keeps the bounded recovery/refusal behaviour.
+async replaceStaleBeforeReuse(signal) {
+  if (!this.mcpStale || this.closed || !this.proc || signal?.aborted || typeof this.replaceStaleWorker !== "function") return false;
+  let replaced = false;
+  try {
+    // Race the caller signal like the runtime's busyCall does; the underlying recycle still settles, but an abort
+    // returns to the caller immediately instead of waiting for the old process to exit.
+    replaced = await awaitSignal(Promise.resolve(this.replaceStaleWorker(this)), signal) === true;
+  } catch (error) {
+    if (signal?.aborted) throw abortError(signal);
+    replaced = false;
+  }
+  return replaced;
 }
 async newSession({ cwd, mcpServers = [], additionalDirectories = [] }, { timeoutMs = 3e4, signal, onLateSession } = {}) {
   if (signal?.aborted) throw abortError(signal);
@@ -515,6 +708,9 @@ async newSession({ cwd, mcpServers = [], additionalDirectories = [] }, { timeout
     this.evictSession(id, probe.child, seq) && onLateSession?.(id);
   };
   try {
+    // A worker already flagged stale by an earlier failed preload must not receive this brand-new session. Replace it
+    // synchronously when idle; a busy/protected worker is left alone and the existing recovery/refusal path handles it.
+    await this.replaceStaleBeforeReuse(signal);
     const extraDirs = (Array.isArray(additionalDirectories) ? additionalDirectories.filter(Boolean) : []).map(dir => sessionPath(dir, this.launchCwd));
     const params = { cwd: sessionPath(cwd, this.launchCwd), mcpServers: servers, ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}) };
     const started = Date.now();
@@ -533,9 +729,14 @@ async newSession({ cwd, mcpServers = [], additionalDirectories = [] }, { timeout
     if (id) {
       let configured = res;
       if (servers.length && !this._sessionSeqValid(id, probe.child, seq)) throw this._mcpUnavailable("session/new", "session_changed");
+      // A session created with tools attached gets its id only after the first probe.
+      if (probe.key) (this.newReceiptKeys ??= new Map()).set(id, probe.key);
       const reason = this._mcpPreloadIssue(probe);
       if (reason) {
-        configured = await this._recoverMcpPreload({ sessionId: id, params, originMethod: "session/new", probe, seq, signal, timeoutMs, reason });
+        configured = await this._recoverMcpPreload({ sessionId: id, params, originMethod: "session/new", probe, seq, signal, timeoutMs, reason, previousResult: res });
+      } else {
+        this.mcpStale = null;
+        this._resetColdStaleBudget();
       }
       if (this._recordLoadedSession(id, probe.child, seq, started, {
         mcpKey: JSON.stringify(servers), extraDirsKey: JSON.stringify(extraDirs), mcpReceipt: probe.receipt, acpModel: acpModelId(configured ?? {}),
@@ -559,7 +760,15 @@ async ensureSessionLoaded(sessionId, cwd, mcpServers = [], additionalDirectories
   if (this.inbox || this.guest) this._assertInboxAttested();
   const seq = this._beginSessionOp(sessionId);
   const probe = {};
+  let lock;
   try {
+    // Two overlapping resumes must never use the same discovery confirmation.
+    if (this.verifyPersonaMcp && !this.guest) {
+      const locks = this.mcpLoads ??= new Map();
+      while (locks.has(sessionId)) await awaitSignal(locks.get(sessionId), signal);
+      lock = Promise.withResolvers();
+      locks.set(sessionId, lock.promise);
+    }
     await this.ensureStarted(0, opts);
     if (signal?.aborted) throw abortError(signal);
     if (this.inbox || this.guest) this._assertInboxAttested();
@@ -569,6 +778,12 @@ async ensureSessionLoaded(sessionId, cwd, mcpServers = [], additionalDirectories
     const loaded = this.loadedSessions.get(sessionId);
     if (loaded?.loadedAt > 0 && (!loaded.inspectOnly || inspectOnly) && loaded.extraDirsKey === extraDirsKey &&
         (servers.length ? loaded.mcpKey === mcpKey && (!loaded.mcpReceipt || !mcpReceiptIssue(loaded.mcpReceipt)) : loaded.mcpKey)) return;
+    if (!this._sessionSeqValid(sessionId, this.proc, seq)) return;
+    // A flagged worker must be replaced before a real load resumes it, including callers that do not go through the
+    // runtime's busyCall wrapper. This runs only on a cache miss; inspect-only history reads never own a session and
+    // must not recycle the worker. Busy/protected workers are kept by the runtime guard and the load keeps retrying.
+    if (!inspectOnly) await this.replaceStaleBeforeReuse(signal);
+    if (signal?.aborted) throw abortError(signal);
     if (!this._sessionSeqValid(sessionId, this.proc, seq)) return;
     const started = Date.now(), sessionCwd = sessionPath(cwd, this.launchCwd);
     const params = {
@@ -586,7 +801,10 @@ async ensureSessionLoaded(sessionId, cwd, mcpServers = [], additionalDirectories
     if (servers.length && !this._sessionSeqValid(sessionId, probe.child, seq)) throw this._mcpUnavailable("session/resume", "session_changed");
     const reason = this._mcpPreloadIssue(probe);
     if (reason) {
-      res = await this._recoverMcpPreload({ sessionId, params, originMethod: "session/resume", probe, seq, signal, timeoutMs, reason });
+      res = await this._recoverMcpPreload({ sessionId, params, originMethod: "session/resume", probe, seq, signal, timeoutMs, reason, previousResult: res });
+    } else {
+      this.mcpStale = null;
+      this._resetColdStaleBudget();
     }
     const optionsReset = { appliedModel: undefined, appliedMode: undefined, appliedEffort: undefined, appliedOrch: undefined };
     if (this._recordLoadedSession(sessionId, probe.child, seq, started, {
@@ -600,6 +818,10 @@ async ensureSessionLoaded(sessionId, cwd, mcpServers = [], additionalDirectories
     throw error;
   } finally {
     if (this.loadedSessions.get(sessionId)?.mcpReceipt !== probe.receipt) removeMcpReceipt(probe.receipt);
+    if (lock) {
+      this.mcpLoads.delete(sessionId);
+      lock.resolve();
+    }
     this._endSessionOp(sessionId);
   }
 }
@@ -634,6 +856,9 @@ function createReceipt(path) {
 function removeMcpReceipt(path) {
   if (path) try { rmSync(path, { force: true }); } catch {}
 }
+
+// agy logs its plugin admin controls at start and on every change.
+const PLUGINS_DISABLED_MARKER = "Plugins disabled by admin controls: true", PLUGINS_ALLOWED_MARKER = "Plugins disabled by admin controls: false";
 
 function mcpReceiptIssue(path) {
   let status;

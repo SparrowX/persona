@@ -144,7 +144,7 @@ func (s *Service) leaderProgressReport(ctx context.Context, lead string, p leade
 	if !s.todoEventsOn() {
 		return false, nil
 	}
-	ev := supervisequeue.ProgressEvent(p, s.lang(ctx), lead, seat.Space, s.leaderReportLevel(ctx, assistantwire.LeaderProgress), s.privateSupervisor(ctx, seat.Space))
+	ev := supervisequeue.ProgressEvent(p, s.lang(ctx), lead, seat.Space, s.leaderReportLevel(ctx, assistantwire.LeaderProgress), s.noticePrivate(ctx, seat.Space, lead))
 	s.todoQueue(todoNotice{assistantwire.EventLeaderReport, ev})
 	return true, nil
 }
@@ -376,7 +376,10 @@ func (s *Service) privateSpaceName(ctx context.Context) string {
 }
 
 func (s *Service) privateSeats(ctx context.Context, viewer string) map[string]bool {
-	seats, _ := s.supervisors(ctx).Spaces(ctx)
+	seats, err := s.supervisors(ctx).Spaces(ctx)
+	if err != nil {
+		return nil
+	}
 	hidden := map[string]bool{}
 	for _, seat := range seats {
 		if s.privateSupervisor(ctx, seat.Space) {

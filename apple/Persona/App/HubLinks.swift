@@ -1,7 +1,7 @@
 import Foundation
 import Observation
-#if os(iOS)
 import PersonaModuleAPI
+#if os(iOS)
 import UIKit
 #endif
 import PersonaWire
@@ -31,17 +31,30 @@ final class HubLink: Identifiable {
     @ObservationIgnored let agentsDisplay: AgentsDisplayStore
     /// The last good workspace snapshot for this group's @ menus; replaced, never accumulated, and dropped with the link.
     @ObservationIgnored let workspaceMentions = MentionWorkspaceCache()
-    #if os(iOS)
-    static var placementScope: AppleUIPlacementScope { UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone }
+    /// The group's manager roster as AppModel last read it (`GET /api/v1/managers`), gating task/module routes by the
+    /// target Manager's own advertised capability (#34278); nil before it is read or from a hub without one.
+    @ObservationIgnored var managerRoster: @MainActor () -> ManagerRoster? = { nil }
+    static var placementScope: AppleUIPlacementScope {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone
+        #else
+        // The shared regular-width host uses the existing macos:regular contract.
+        .mac
+        #endif
+    }
 
-    @ObservationIgnored lazy var uiPlacements = UIPlacementReader(
-        scope: Self.placementScope, region: ConversationHeaderPlacement.region,
-        additionalRegions: [MessageFooterPlacement.region, ComposerActionPlacement.region,
-                            MessageProcessBlock.registration(on: Self.placementScope)]
-            + (Self.placementScope == .iPhone ? [PhoneTabPlacement.region] : [])
-            + SecondaryPlacementRegion.registrations(on: Self.placementScope)
-    )
+    @ObservationIgnored lazy var uiPlacements = Self.placementReader(for: Self.placementScope)
     private var placementsCredential: String?
+
+    static func placementReader(for placementScope: AppleUIPlacementScope) -> UIPlacementReader {
+        UIPlacementReader(
+            scope: placementScope, region: ConversationHeaderPlacement.region,
+            additionalRegions: [MessageProcessBlock.registration(on: placementScope)]
+                + (placementScope == .mac ? [] : [MessageFooterPlacement.region, ComposerActionPlacement.region, AgyAccountsPlacement.region])
+                + (placementScope == .iPhone ? [PhoneTabPlacement.region] : [])
+                + SecondaryPlacementRegion.registrations(on: placementScope)
+        )
+    }
 
     var uiPlacementProjection: UIPlacementProjection? {
         placementsCredential == config.token ? uiPlacements.projection : nil
@@ -50,6 +63,31 @@ final class HubLink: Identifiable {
     func uiPlacementProjection(in region: UIPlacementRegionID) -> UIPlacementProjection? {
         guard placementsCredential == config.token else { return nil }
         return uiPlacements.currentProjection(in: region)
+    }
+
+    /// Region-narrow shell placement views so each SwiftUI host observes only the region it draws (P5).
+    var headerShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, header: uiPlacementProjection)
+    }
+
+    var messageShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, messages: uiPlacementProjection(in: MessageFooterPlacement.region.id))
+    }
+
+    var composerShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, composer: uiPlacementProjection(in: ComposerActionPlacement.region.id))
+    }
+
+    var sidebarShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, sidebar: uiPlacementProjection(in: SidebarConversationPlacement.region.id))
+    }
+
+    var phoneTabShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, phoneTabs: uiPlacementProjection(in: PhoneTabPlacement.region.id))
+    }
+
+    var agyAccountsShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, agyAccounts: uiPlacementProjection(in: AgyAccountsPlacement.region.id))
     }
 
     var messageProcessProjection: UIPlacementProjection? {
@@ -81,6 +119,7 @@ final class HubLink: Identifiable {
         return client
     }
 
+    #if os(iOS)
     private(set) var questionReads: ChatQuestionReads?
     @ObservationIgnored private var questionReadPairings: [QuestionReadPairing] = []
 
@@ -126,8 +165,8 @@ final class HubLink: Identifiable {
         live.usesSessionList = true
         #if os(iOS)
         live.usesExtensionUIStream = true
-        live.usesUIPlacements = true
         #endif
+        live.usesUIPlacements = true
     }
 
     /// The hub requests go to: the one the socket is on.
@@ -137,6 +176,12 @@ final class HubLink: Identifiable {
         c.requestRoute = { [weak live] in try await live?.waitForRoute() }
         c.extensionsAPI = hello.features.isEmpty ? Self.remembersExtensions(group) : features.contains("extensions")
         c.personaNaming = live.personaContracts
+        let helloRoutes = TaskRouteFeatures(features)
+        c.helloTaskRouteFeatures = helloRoutes
+        if let roster = managerRoster() {
+            let routes = roster.taskRouteFeatures(hello: helloRoutes)
+            TaskRouteCapabilities.apply(managers: routes.managers, defaultManager: routes.defaultManager, to: &c)
+        }
         c.sessionLookup = features.contains("sessions_lookup")
         c.agentSessionArchives = features.contains("agent_session_archives")
         c.sessionsSearch = features.contains("sessions_search")
@@ -207,20 +252,18 @@ final class HubLink: Identifiable {
         let f = Set(hello.features)
         let changed = f != features
         if changed { features = f }
-        #if os(iOS)
         receiveUIPlacementsHello(hello)
-        #endif
         // The sources are read again when the hub's features change (a source coming or going changes `messaging`), or
         // while none is known; not on every reconnect.
         if changed || messagingSources.isEmpty { Task { await refreshMessagingSources() } }
         let ext = f.contains("extensions")
         if !f.isEmpty, ext != Self.remembersExtensions(group) { UserDefaults.standard.set(ext, forKey: "hubExtensionsAPI." + group) }
         if !f.isEmpty { SideFold.remember(f.contains(SideFold.feature), group: group) }
+        if !f.isEmpty { TaskRouteCapabilities.remember(hello: f, group: group) }
         if !f.isEmpty { TodosV1.shared.heard(TodoFeatures(f), from: group) }
     }
 }
 
-#if os(iOS)
 extension APIClient {
     func requestUIPlacements(_ patch: UIPlacementPatch? = nil, hello: UIPlacementHello? = nil,
                              privateManager: UIPlacementManagerID? = nil) async throws -> Data {
@@ -234,7 +277,6 @@ extension APIClient {
         }
     }
 }
-#endif
 
 extension AppModel {
     #if os(iOS)

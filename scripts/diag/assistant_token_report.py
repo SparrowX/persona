@@ -66,16 +66,17 @@ MANUAL_START = re.compile(r"(?m)^怎么处理")
 
 def default_paths():
     # Claude Code's config directory is not always ~/.claude (CLAUDE_CONFIG_DIR; launchers keep their own).
-    roots = set(glob.glob(os.path.expanduser("~/.claude*/projects")))
+    home = glob.escape(os.path.expanduser("~"))
+    roots = set(glob.glob(os.path.join(home, ".claude*", "projects")))
     if os.environ.get("CLAUDE_CONFIG_DIR"):
         roots.add(os.path.join(os.path.expanduser(os.environ["CLAUDE_CONFIG_DIR"]), "projects"))
     # Claude Code names a project directory after its path with "/" and "." as "-": ~/.persona/assistant ends in
     # "-persona-assistant".
-    return sorted(d for r in roots for d in glob.glob(os.path.join(r, "*-persona-assistant")))
+    return sorted(d for r in roots for d in glob.glob(os.path.join(glob.escape(r), "*-persona-assistant")))
 
 
 def jsonl_files(root, pattern="*.jsonl"):
-    for path in glob.iglob(os.path.join(root, "**", pattern), recursive=True):
+    for path in glob.iglob(os.path.join(glob.escape(root), "**", pattern), recursive=True):
         if os.path.isfile(path):
             yield path
 
@@ -137,6 +138,11 @@ def text_blocks(content, kind):
 
 def token_count(value):
     return value if type(value) is int and value >= 0 else None
+
+
+def text_bytes(text):
+    # Count unpaired surrogates by their JSON escape, as request_breakdown.size does.
+    return len(text.encode("utf-8", errors="backslashreplace"))
 
 
 def message_text(entry):
@@ -236,12 +242,12 @@ class Report:
         if not counted:
             return
         self.kinds[kind]["rounds"] += 1
-        self.kinds[kind]["typed_bytes"] += len(text.encode())
+        typed = text_bytes(text)
+        self.kinds[kind]["typed_bytes"] += typed
         if kind == "supervision":
-            body = rest.encode()
             m = MANUAL_START.search(rest)
-            manual = len(rest[m.start():].encode()) if m else 0
-            self.events.append((len(text.encode()), len(body), manual))
+            manual = text_bytes(rest[m.start():]) if m else 0
+            self.events.append((typed, text_bytes(rest), manual))
 
     def add_file(self, path):
         if self.breakdown is not None:

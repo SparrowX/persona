@@ -123,12 +123,13 @@ fun ChatComposer(
     covered: Boolean = false,
     /** Optional module-contributed trailing action (e.g. voice call on the new-conversation composer). */
     trailingAction: persona.core.moduleapi.ComposerStarterAction? = null,
+    /** Whether sending right now will queue behind an active turn (controls queue placeholder and caption). */
+    willQueue: Boolean = working,
 ) {
     val context = LocalContext.current
     val currentImageLimits by rememberUpdatedState(imageLimits)
     val performUpload: ComposerAttachmentUpload = upload ?: { uploadService, uploadSession, attachment, onStaged ->
-        uploadAttachment(context, uploadService, uploadSession, attachment, destination = uploadDestination,
-            limits = currentImageLimits, onStaged = onStaged)
+        state.uploadDraftAttachment(context, uploadService, uploadSession, attachment, uploadDestination, currentImageLimits, onStaged)
     }
     val compactShell = useShellSurface && PersonaTheme.style == AppStyle.Glass
     val adaptiveProbePage = "chat:${session.path}"
@@ -138,6 +139,7 @@ fun ChatComposer(
     val filesOnly = stringResource(R.string.chat_composer_files_only)
     val contextOnly = stringResource(R.string.chat_links_context_default)
     SideEffect {
+        state.longImageNote = longImageNote(resources)
         state.photosOnlyText = photosOnly
         state.videosOnlyText = videosOnly
         state.filesOnlyText = filesOnly
@@ -227,8 +229,7 @@ fun ChatComposer(
                                 state.attachments += attachment
                                 attachment.error?.let(onNotice)
                             } else {
-                                val scaled = withContext(Dispatchers.IO) { measurePhotoBytes(context, uri, limits) }
-                                photoCandidates += PhotoCandidate(attachment, scaled)
+                                photoCandidates += withContext(Dispatchers.IO) { pickedPhotoCandidate(context, attachment, uri, limits) }
                             }
                         }
                     } catch (e: CancellationException) { throw e }
@@ -241,7 +242,7 @@ fun ChatComposer(
                     val existing = refreshHeldPhotoSizes(context, state.attachments, limits) { id, bytes ->
                         state.updateAttachment(id) { if (it.scaledBytes == null) it.copy(scaledBytes = bytes) else it }
                     }
-                    val plan = planComposerPhotos(existing, photoCandidates, limits, canSpill = service != null)
+                    val plan = withContext(Dispatchers.IO) { planComposerPhotos(existing, photoCandidates, limits, canSpill = service != null) }
                     if (plan.added.isNotEmpty()) {
                         state.beginEdit()
                         state.attachments += plan.added
@@ -563,7 +564,8 @@ fun ChatComposer(
         toolbarEnd = if (tools.keepModelInToolbar) ({ accessModel(tools.showModel) }) else null,
         trailing = {
             ComposerTrailingControls(
-                tools = tools,
+                micInTrailingSlot = tools.micInTrailingSlot,
+                micVisible = tools.micVisible,
                 dictate = dictate,
                 enabled = enabled,
                 sending = sending,
@@ -621,7 +623,7 @@ fun ChatComposer(
                 modeHint = modeHint,
                 onPermissions = onPermissions,
                 accessory = accessory,
-                working = working,
+                working = willQueue,
                 hasContent = hasContent,
                 slashItems = slashItems,
                 slashSkills = autocomplete.slashSkills,
@@ -647,7 +649,7 @@ fun ChatComposer(
                 blocked = blockedLabel != null,
                 offersExpand = tools.expandInField,
                 growLines = growLines,
-                placeholder = if (working && enabled && !homeAssistant) stringResource(R.string.chat_composer_placeholder_working) else composerPlaceholder,
+                placeholder = if (willQueue && enabled && !homeAssistant) stringResource(R.string.chat_composer_placeholder_working) else composerPlaceholder,
                 placeholderMaxLines = if (wrapPlaceholder) growLines else if (compactShell) 1 else 2,
                 adaptiveProbePage = adaptiveProbePage,
                 focusRequester = focusRequester,

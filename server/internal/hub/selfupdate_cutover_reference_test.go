@@ -451,7 +451,7 @@ func drillPublisher(t *testing.T, includeHub bool, compressed []byte, digest str
 	file := update.File{Name: "personad-linux-" + runtime.GOARCH + ".gz", Size: int64(len(compressed)),
 		SHA256: fmt.Sprintf("%x", sha256.Sum256(compressed)), BinarySHA256: digest}
 	file.Served = update.ThisEdition.Served(file.Name)
-	m := update.Manifest{Version: build.Version, Build: build.Number, Commit: build.Commit, Protocol: proto.Protocol,
+	m := update.Manifest{Version: build.Version, Build: build.Number, Commit: build.Commit, Protocol: proto.Protocol, MinClientProtocol: proto.MinClientProtocol,
 		Edition: update.ThisEdition.Marker(), Released: time.Now().UTC(), HubPreflight: json.RawMessage(requirements),
 		Files: map[string]update.File{"linux-" + runtime.GOARCH: file}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -528,7 +528,7 @@ func readDrillGET(client *http.Client, url string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	req.Header.Set("Authorization", "Bearer "+cutoverToken)
+	req.Header = http.Header{"Authorization": {"Bearer " + cutoverToken}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -543,7 +543,7 @@ func drillRequest(t *testing.T, client *http.Client, url, body string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+cutoverToken)
+	req.Header = http.Header{"Authorization": {"Bearer " + cutoverToken}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	res, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)

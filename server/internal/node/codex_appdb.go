@@ -1,22 +1,19 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
-	"net/url"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sqlitecli"
 )
 
 // The Codex App keeps its threads in <CODEX_HOME>/state_<n>.sqlite (table threads). Since it moved their history into
@@ -53,6 +50,9 @@ type codexAppThread struct {
 	Effort string `json:"effort"`
 	// Terminal CLIs have no app-server stream: include the stored items of their running turn too.
 	includeRunning bool
+	// Pre-parsed origin computed once when read from SQLite so 1s list passes avoid repeating json.Unmarshal.
+	parsedOrigin codexOrigin
+	originParsed bool
 }
 
 func (t codexAppThread) updated() time.Time {
@@ -66,6 +66,13 @@ func (t codexAppThread) updated() time.Time {
 // its source is the rollout's session_meta source, a plain string ("vscode", "exec") or a subagent's object
 // (codexSourceObject), and every row read is the App's (readCodexAppThreads). It names no root and no start time.
 func (t codexAppThread) origin() codexOrigin {
+	if t.originParsed {
+		return t.parsedOrigin
+	}
+	return t.computeOrigin()
+}
+
+func (t codexAppThread) computeOrigin() codexOrigin {
 	ts := strings.TrimSpace(t.ThreadSource)
 	source := strings.TrimSpace(t.Source)
 	o := codexOrigin{
@@ -100,8 +107,6 @@ type codexAppThreadsCursor struct {
 	db  *codexAppDB
 	gen uint64
 }
-
-var codexDBColsCache sync.Map // db path -> working SELECT variant index
 
 var codexAppDBs = struct {
 	sync.Mutex
@@ -188,22 +193,56 @@ func codexAppThreadsWithCursor(home string) (map[string]codexAppThread, codexApp
 	return rows, codexAppThreadsCursor{db: c, gen: c.gen}
 }
 
-// readCodexArchivedIDs reads thread ids marked archived in state_*.sqlite.
-// Returns nil when the database, sqlite3, or archived column is unavailable.
 func readCodexArchivedIDs(ctx context.Context, db string) map[string]bool {
-	var rows []struct {
-		ID string `json:"id"`
+	return codexdesktop.ReadArchivedIDs(ctx, db, querySQLite)
+}
+
+// cachedCodexArchivedInDBMaps returns the immutable cached archived-id sets for home across both SQLite caches.
+// Callers in a list pass look up the sets once per home instead of locking both global caches per thread.
+func cachedCodexArchivedInDBMaps(home string) [2]map[string]bool {
+	if home == "" {
+		return [2]map[string]bool{}
 	}
-	if err := querySQLite(ctx, db, `SELECT id FROM threads WHERE archived != 0`, &rows); err != nil || len(rows) == 0 {
-		return nil
-	}
-	out := make(map[string]bool, len(rows))
-	for _, r := range rows {
-		if r.ID != "" {
-			out[r.ID] = true
+	var real string
+	var realResolved bool
+	lookup := func(byHome map[string]*codexAppDB) map[string]bool {
+		if c := byHome[home]; c != nil {
+			return c.archived
 		}
+		if len(byHome) == 0 {
+			return nil
+		}
+		if !realResolved {
+			real = realPath(home)
+			realResolved = true
+		}
+		var merged map[string]bool
+		for _, c := range byHome {
+			if c == nil || c.realHome != real || len(c.archived) == 0 {
+				continue
+			}
+			if merged == nil {
+				merged = c.archived
+				continue
+			}
+			cp := make(map[string]bool, len(merged)+len(c.archived))
+			for k, v := range merged {
+				cp[k] = v
+			}
+			for k, v := range c.archived {
+				cp[k] = v
+			}
+			merged = cp
+		}
+		return merged
 	}
-	return out
+	codexAppDBs.Lock()
+	appArch := lookup(codexAppDBs.byHome)
+	codexAppDBs.Unlock()
+	codexPagedDBs.Lock()
+	pagedArch := lookup(codexPagedDBs.byHome)
+	codexPagedDBs.Unlock()
+	return [2]map[string]bool{appArch, pagedArch}
 }
 
 // cachedCodexArchivedInDB reports whether the cached state_*.sqlite snapshot for home marks thread archived.
@@ -211,66 +250,13 @@ func cachedCodexArchivedInDB(home, thread string) bool {
 	if home == "" || thread == "" {
 		return false
 	}
-	check := func(byHome map[string]*codexAppDB) bool {
-		if c := byHome[home]; c != nil {
-			return c.archived[thread]
-		}
-		if len(byHome) == 0 {
-			return false
-		}
-		real := realPath(home)
-		for _, c := range byHome {
-			if c != nil && c.realHome == real && c.archived[thread] {
-				return true
-			}
-		}
-		return false
-	}
-	codexAppDBs.Lock()
-	hit := check(codexAppDBs.byHome)
-	codexAppDBs.Unlock()
-	if hit {
-		return true
-	}
-	codexPagedDBs.Lock()
-	hit = check(codexPagedDBs.byHome)
-	codexPagedDBs.Unlock()
-	return hit
+	maps := cachedCodexArchivedInDBMaps(home)
+	return maps[0][thread] || maps[1][thread]
 }
 
-// codexDBTarget is what sqlite3 -readonly is given to open the App's database at db. The App keeps its databases in WAL
-// mode and removes their -wal and -shm when it closes one (it quit, or the database was idle); a read-only connection
-// cannot open a WAL database whose -shm is gone ("unable to open database file", seen with macOS's sqlite3 3.51), so such
-// a database is opened as immutable — without locks or a -shm — and read as it was last checkpointed: with the App's
-// connection closed, the file holds every change it committed. The path otherwise (the App has it open, or it is not in
-// WAL mode).
-func codexDBTarget(db string) string {
-	if _, err := os.Stat(db + "-shm"); err == nil {
-		return db
-	}
-	f, err := os.Open(db)
-	if err != nil {
-		return db
-	}
-	defer f.Close()
-	var header [20]byte // bytes 18 and 19, the file format's write and read versions, are 2 in WAL mode
-	if _, err := io.ReadFull(f, header[:]); err != nil || header[18] != 2 || header[19] != 2 {
-		return db
-	}
-	p := filepath.ToSlash(db)
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p // C:/… on Windows: file:///C:/…
-	}
-	return (&url.URL{Scheme: "file", Path: p, RawQuery: "immutable=1"}).String()
-}
+func codexDBTarget(db string) string { return sqlitecli.Target(db) }
 
-func fileStamp(path string) string {
-	st, err := os.Stat(path)
-	if err != nil {
-		return "-;"
-	}
-	return fmt.Sprintf("%d.%d;", st.ModTime().UnixNano(), st.Size())
-}
+func fileStamp(path string) string { return codexdesktop.FileStamp(path) }
 
 // readCodexAppThreads reads the unarchived rows of ids (validID only: they are put in the query as they are), plus
 // the migrated App's sidebar chats and their subagents, which have no legacy sidebar key (#6388). Exec runs are not
@@ -307,65 +293,29 @@ func readCodexAppThreads(ctx context.Context, db string, ids []string) (map[stri
 }
 
 func readCodexThreads(ctx context.Context, db, where string) (map[string]codexAppThread, error) {
-	sqlite, err := codexSQLiteProgram()
-	if err != nil {
-		return nil, err
-	}
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	q := func(settings string) string {
-		// Native threads can store the whole opening prompt in title. Project unnamed titles before caching or sending them.
-		return `SELECT id, rollout_path AS rolloutPath, COALESCE(NULLIF(name, ''), substr(title, 1, 256)) AS title, cwd, source, ` +
-			`COALESCE(NULLIF(updated_at_ms, 0), updated_at * 1000) AS updatedAtMs` + settings + ` FROM threads WHERE ` + where
-	}
-	target := codexDBTarget(db)
-	const settings = ", COALESCE(model, '') AS model, COALESCE(reasoning_effort, '') AS effort"
-	const attached = ", attached_thread_parent_id AS attachedParent"
-	query := func(columns string) ([]byte, error) {
-		cmd := exec.CommandContext(cctx, sqlite, "-readonly", "-bail", "-json", "-cmd", ".timeout 2000", target, q(columns))
-		hideCodexSQLiteWindow(cmd)
-		return cmd.Output()
-	}
-	const origin = ", COALESCE(originator, '') AS originator"
-	const threadSource = ", COALESCE(thread_source, '') AS threadSource"
-	// Desktop builds added settings, origin, thread source and side-chat ownership in different schema versions.
-	// Try the richest column set first and remember which one this database accepted.
-	variants := [...]string{
-		settings + origin + threadSource + attached, settings + origin + attached, settings + origin + threadSource, settings + origin,
-		settings + attached, origin + attached, origin, settings, attached, "",
-	}
-	start, _ := codexDBColsCache.Load(db)
-	s0, _ := start.(int)
-	var out []byte
-	for i := range variants {
-		idx := (s0 + i) % len(variants)
-		out, err = query(variants[idx])
-		if err == nil {
-			if idx != s0 {
-				codexDBColsCache.Store(db, idx)
-			}
-			break
-		}
-		if cctx.Err() != nil { // a timeout fails every variant; do not try the rest
-			break
-		}
-	}
+	rows, err := appdb.ReadThreads(ctx, db, where, codexSQLiteProgram)
 	if err != nil {
 		return nil, err
 	}
 	byID := map[string]codexAppThread{}
-	if len(bytes.TrimSpace(out)) == 0 { // no row: none of the sidebar's chats is in the database
-		return byID, nil
-	}
-	var rows []codexAppThread
-	if err := json.Unmarshal(out, &rows); err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		r.RolloutPath = stripWinExtendedPath(r.RolloutPath)
-		r.Cwd = stripWinExtendedPath(r.Cwd)
-		r.includeRunning = r.Originator == "codex-tui" || strings.TrimSpace(r.Source) == "cli"
-		byID[r.ID] = r
+	for id, r := range rows {
+		t := codexAppThread{
+			ID:             r.ID,
+			RolloutPath:    r.RolloutPath,
+			Title:          r.Title,
+			Cwd:            r.Cwd,
+			Source:         r.Source,
+			Originator:     r.Originator,
+			UpdatedAtMs:    r.UpdatedAtMs,
+			AttachedParent: r.AttachedParent,
+			ThreadSource:   r.ThreadSource,
+			Model:          r.Model,
+			Effort:         r.Effort,
+		}
+		t.includeRunning = t.Originator == "codex-tui" || strings.TrimSpace(t.Source) == "cli"
+		t.parsedOrigin = t.computeOrigin()
+		t.originParsed = true
+		byID[id] = t
 	}
 	return byID, nil
 }
@@ -425,13 +375,24 @@ func readCodexAppProjects(home string) map[string]codexAppProject {
 		return nil
 	}
 	out := map[string]codexAppProject{}
+	type builtProject struct {
+		name  string
+		roots []string
+	}
+	built := map[string]*builtProject{}
 	for _, r := range rows {
-		p := out[r.ID]
-		p.Name = r.Name
-		if root := stripWinExtendedPath(r.Root); root != "" {
-			p.RootPaths = append(p.RootPaths, root)
+		p := built[r.ID]
+		if p == nil {
+			p = &builtProject{}
+			built[r.ID] = p
 		}
-		out[r.ID] = p
+		p.name = r.Name
+		if root := stripWinExtendedPath(r.Root); root != "" {
+			p.roots = append(p.roots, root)
+		}
+	}
+	for id, p := range built {
+		out[id] = appdb.NewCodexAppProject(p.name, p.roots)
 	}
 	return out
 }
@@ -449,20 +410,7 @@ func readSQLiteJSON(ctx context.Context, db string, input io.Reader, into any, q
 	if err != nil {
 		return err
 	}
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	args := []string{"-readonly", "-bail", "-json", "-cmd", ".timeout 2000", codexDBTarget(db)}
-	cmd := exec.CommandContext(cctx, sqlite, append(args, query...)...)
-	cmd.Stdin = input
-	hideCodexSQLiteWindow(cmd)
-	out, err := cmd.Output()
-	if err != nil {
-		return err
-	}
-	if len(bytes.TrimSpace(out)) == 0 {
-		return nil
-	}
-	return json.Unmarshal(out, into)
+	return sqlitecli.ReadJSON(ctx, sqlite, db, input, into, query...)
 }
 
 // codexAppThreadOf: src is a chat the Codex App's sidebar lists that has no rollout, and its row in the App's database.
@@ -479,31 +427,7 @@ func codexAppThreadOfIn(src codexSource, pass *codexListPass) (codexAppThread, b
 }
 
 func sameOrCompressedRolloutPath(existingPath, rawPath, home, canonical string) bool {
-	existingPath = stripWinExtendedPath(existingPath)
-	rawPath = stripWinExtendedPath(rawPath)
-	home = stripWinExtendedPath(home)
-	canonical = stripWinExtendedPath(canonical)
-	if existingPath == "" || rawPath == "" {
-		return false
-	}
-	samePath := func(a, b string) bool {
-		if runtime.GOOS == "windows" {
-			return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
-		}
-		return a == b
-	}
-	if samePath(existingPath, rawPath) || (strings.HasSuffix(rawPath, ".jsonl") && samePath(existingPath, rawPath+".zst")) {
-		return true
-	}
-	cleanHome := filepath.Clean(home)
-	cleanRaw := filepath.Clean(rawPath)
-	if home != "" && canonical != "" && !samePath(cleanHome, canonical) && pathWithin(cleanRaw, cleanHome) && len(cleanRaw) >= len(cleanHome) {
-		canon := canonical + cleanRaw[len(cleanHome):]
-		if samePath(existingPath, canon) || (strings.HasSuffix(canon, ".jsonl") && samePath(existingPath, canon+".zst")) {
-			return true
-		}
-	}
-	return false
+	return appdb.SameOrCompressedRolloutPath(existingPath, rawPath, home, canonical)
 }
 
 // registerCodexAppThreads registers the chats the Codex App's sidebar lists, which rollouts misses when their rollout is

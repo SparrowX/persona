@@ -468,6 +468,11 @@ func (r *NodeRuntime) validate(m *Manifest) []error {
 			bad("node.permissions.network: %q is not a host name (lowercase, no scheme, port or path; *. allowed first)", h)
 		}
 	}
+	// agent_runtimes hands the program a relay to the machine's runtime socket, so it must be a real packaged program
+	// with a per-platform command the node can start; a built-in or commandless node cannot own that relay.
+	if r.Permissions.AgentRuntimes && (r.Builtin() || len(r.Command.ByPlatform) == 0) {
+		bad("node.permissions.agent_runtimes: requires a legal node.command with one program per platform (not builtin)")
+	}
 	f := m.NodeMachines()
 	switch {
 	case r.Machines == "":
@@ -527,7 +532,7 @@ func (m *Manifest) Lint() []string {
 			if looksSecret(f.Name) {
 				out = append(out, i18n.T(i18n.En, "extension-status.plaintext_secret", i18n.Args{"name": f.Name}))
 			}
-			if f.EntryList() {
+			if f.EntryList() || f.ObjectList() {
 				for _, sub := range f.Items.Fields {
 					if looksSecret(sub.Name) {
 						out = append(out, i18n.T(i18n.En, "extension-status.plaintext_secret", i18n.Args{"name": f.Name + "[]." + sub.Name}))

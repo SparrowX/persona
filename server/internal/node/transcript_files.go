@@ -93,7 +93,7 @@ func (n *Node) knownSession(id string) bool {
 // message (#11388, #11450).
 func (n *Node) startingSession(id string) bool {
 	n.mu.Lock()
-	_, proc := n.procs[id]
+	proc := n.processes.Has(id)
 	n.mu.Unlock()
 	if proc || n.externalStarts.has(id) || n.codexLoaded(id) {
 		return true
@@ -215,7 +215,7 @@ func (n *Node) findTranscriptPath(id string, pass *codexListPass) string {
 }
 
 func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
-	if n.codexBlocked(id) {
+	if n.codexBlockedIn(id, pass) {
 		return ""
 	}
 	if src, ok := n.codexSource(id); ok && !n.ownedAssistantSource(id) {
@@ -518,7 +518,7 @@ func (n *Node) evictFiles() {
 			if _, live := n.agents[id]; live {
 				continue
 			}
-			if p := n.procs[id]; p != nil && p.alive() {
+			if p := n.processes.Session(id); p != nil && p.alive() {
 				continue
 			}
 			if t := n.fileUse[id]; oldest == "" || t < at {

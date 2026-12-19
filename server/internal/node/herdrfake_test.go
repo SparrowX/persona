@@ -4,12 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/osproc/osproctest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -111,18 +112,9 @@ const connDeadline = 30 * time.Second
 
 func newFakeHerdr(t *testing.T, concurrent ...bool) *fakeHerdr {
 	t.Helper()
-	// Under /tmp, not $TMPDIR: macOS limits unix socket paths to 104 bytes.
-	var dir string
-	if runtime.GOOS == "windows" {
-		dir = t.TempDir()
-	} else {
-		var err error
-		dir, err = os.MkdirTemp("/tmp", "hf")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(dir) })
-	}
+	// Not under t.TempDir(): unix socket paths are limited to 108 bytes (104 on macOS), and tests bind the node's
+	// runtime socket next to this one (#32723).
+	dir := shortTempDir(t)
 	f := &fakeHerdr{sock: filepath.Join(dir, "h.sock"), on: map[string]func(map[string]any) any{},
 		screen: map[string]string{}, ansi: map[string]string{}}
 	ln, err := herdr.Listen(f.sock)
@@ -382,6 +374,7 @@ func herdrNode(t *testing.T, concurrent ...bool) (*Node, *fakeHerdr, string) {
 	// herdr's config is the temp home's, not one the environment points at (herdr.WorktreesDir)
 	t.Setenv("HERDR_CONFIG_PATH", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
+	osproctest.HerdrTerminalShell(t)
 	// The fixture's claudes are this test process or made-up pids: their engine pane variables are the fixture's, not those
 	// of the terminal the tests were started in (a developer's herdr pane would otherwise make every claude "driven"
 	// there, and a send would type into that pane instead of being refused). A test that wants a pane sets its own.
@@ -398,6 +391,7 @@ func herdrNode(t *testing.T, concurrent ...bool) (*Node, *fakeHerdr, string) {
 			t.Fatal(err)
 		}
 	}
+	writeNodeClaudeSettings(t, n.dir, n.bin) // its hooks name this node's personad
 	resetGlobalCaches := func() {
 		offlineCache.Lock()
 		offlineCache.at, offlineCache.list = time.Time{}, nil
@@ -582,3 +576,15 @@ func hubPushes(n *Node) (<-chan hubPush, *io.PipeWriter) {
 
 // rememberStarted is what the hub's state store says after a node restart: Persona started this session.
 func rememberStarted(n *Node, id string) { n.state.put(id, sessionState{Launcher: "claude"}) }
+
+// hostProcListerFrom adapts the node's rich proc table used by white-box tests
+// to the typed hostproc.Lister the extracted classic host consumes.
+func hostProcListerFrom(p map[int]proc) hostproc.Lister {
+	return func(context.Context) (map[int]hostproc.Proc, error) {
+		out := make(map[int]hostproc.Proc, len(p))
+		for pid, pr := range p {
+			out[pid] = hostproc.NewProc(pr.ppid, pr.tty, pr.cmd)
+		}
+		return out, nil
+	}
+}

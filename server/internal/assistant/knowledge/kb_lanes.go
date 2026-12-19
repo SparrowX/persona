@@ -53,7 +53,7 @@ type Lane struct {
 	running bool // only the loop's goroutine reads and writes these two
 	due     bool
 
-	// unconfigured: the model uses (kb.topics, inbox.triage, ...) the lane's runs found no model set up for, each said
+	// unconfigured: the model uses (kb, kb.topics, ...) the lane's runs found no model set up for, each said
 	// once in the log; only the lane's own runs, one at a time, read and write it.
 	unconfigured map[string]bool
 }
@@ -210,7 +210,7 @@ func (c *Component) kbIndexLane(ctx context.Context, e *kb.Engine, r *kbIndexRun
 		}
 	default:
 		if r.failed > 0 {
-			c.host.Logf("kb: search index: updating again after %d failed run(s)", r.failed)
+			c.host.Logf("INFO kb: search index: updating again after %d failed run(s)", r.failed)
 		}
 		r.wait, r.failed, r.said = 0, 0, ""
 		if stats.Rebuilt || stats.Read >= kbIndexSayFiles || stats.Took >= kbIndexSayTook {
@@ -278,7 +278,7 @@ func (c *Component) RunLane(ctx context.Context, e *kb.Engine, l *Lane) {
 		}
 	}
 	if calls > 0 || took >= kbPoll {
-		c.host.Logf("kb: %s lane: %s, %d model call(s), %d failed, %d put off", l.name, took.Round(time.Second), calls, st.failed.Load(), st.putOff.Load())
+		c.host.Logf("INFO kb: %s lane: %s, %d model call(s), %d failed, %d put off", l.name, took.Round(time.Second), calls, st.failed.Load(), st.putOff.Load())
 	}
 	c.finishKBOutageRun(ctx, len(st.failures) > 0)
 }

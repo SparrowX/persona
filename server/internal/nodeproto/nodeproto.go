@@ -38,6 +38,9 @@ const EventUpdateDraining = "node.update.draining"
 // change the node protocol floor or become a required capability.
 const PersonaContracts = "persona_contracts_v1"
 
+// InTurnHook lets the manager signal pending updates for local tool results.
+const InTurnHook = "in_turn_hook_v1"
+
 // MCPWait is the additive enum-only wait-update contract. As a hub feature it gates local MCP opt-in; as a manager
 // capability it gates hub-mediated relays; as a node capability it promises to preserve call_id across computer.call
 // and its nested computer.elicit. An old peer on any hop keeps the conservative unknown fallback.
@@ -185,12 +188,18 @@ const (
 	// the node puts into one app's fields by role and name (docs/extensions/secret-providers.md "Filling an app").
 	// Announced with BrowserSecretFill, a resident node's only.
 	ComputerSecretFill = "computer_secret_fill_v1"
+	// ComputerInspect: computer.inspect (built-in cua inspect), single-hop window resolution, state read, and optional
+	// visual diff / ROI zoom crop; computer.call also accepts optional diff and zoom_region. Older nodes omit the
+	// capability and fall back to multi-hop computer.call.
+	ComputerInspect = "computer_inspect_v1"
 	// Clipboard: clipboard.get / clipboard.set and node.info's clipboard (docs/operations/clipboard.md).
 	Clipboard = "clipboard"
 	// LauncherSwitch: session.modes takes launcher, a switch of a running Claude Code Agent to another launcher that
 	// its next session.send carries out (docs/integrations/claude-integration.md "Switching a running Agent to another
 	// provider"). A node without it would drop launcher and apply the model on the launcher the Agent runs on.
 	LauncherSwitch = "launcher_switch"
+	// ModelQueue: session.modes takes queue and cancel_queued_model on eligible Claude Code terminal sessions.
+	ModelQueue = "model_queue"
 	// ModelHTTP: model.http, a direct-API model request an API connection sends through this computer
 	// (docs/assistant/model-config.md "Sending through a computer").
 	ModelHTTP = "model_http"
@@ -299,6 +308,9 @@ const (
 	// bot_id they resolve to the bot's open Home Chat (docs/integrations/orca.md "Bots found on a computer",
 	// #16891). Without it the manager finds no bots there; endpoints registered by hand work as before.
 	OrcaBots = "orca_bots_v1"
+	// MachinesExec: machines.exec, executing one owner-confirmed bounded command on this computer (#16741).
+	// Without it the hub answers node_outdated rather than falling back to a shell pane.
+	MachinesExec = "machines_exec"
 )
 
 // ResumeWindowSeconds is how long the manager tries to resume a dropped connection that can resume, from when it
@@ -452,7 +464,7 @@ const OwnerLines = "owner_lines_v1"
 const MarkdownCloseout = "closeout.markdown.v1"
 
 // Announced is what a node built from this code announces.
-var Announced = []string{MarkdownCloseout, TaskWorkspace, ScratchWorkspace, SpaceWorkspace, TaskInstructions, SourcePermissions, OwnerControls, SessionSkills, ShareProjection, ShareProjectionAgy, CreationReceipt, TodoCreationID, PersonaContracts, ManagerUpdateInventory, MCPWait, Sessions, SessionExists, SessionsSearch, SessionEchoStatus, SessionImagePreview, ModelConfiguration, AssistantConfigDir, AssistantSupervisionInstructions, AssistantStyleInstructions, AssistantSegmentClear, AssistantServiceTier, SessionStartSpeed, SessionStartServiceTier, SessionStartModelAliases, TaskExecution, TaskInput, NodeUpdate, Engines, MachineUID, HerdrServer, PluginNodeCall, Ultracode, HealthSpaces, Preview, SecretRun, SecretRunEnv, Clipboard, SecretEnv, LauncherSwitch, ModelHTTP, EngineSwitch, ModelRun, LauncherSwitchNow, LauncherSwitchIdle, SessionClear, PaneCwd, NodeUpdateIdle, NodeUpdateDrain, PaneNewSpace, MachineDiagnose, MachineStorageUsage, StartGoal, StartContinue, LauncherCheckAssistantTurn, StartAnswer, AssistantToolSearchFallback, AgentDirsBlocked, HerdrSessionsBlocked, PersonaStartedSessionsOnly, NodeLanes, GoalSync, ResumeOutsideHealth, DenyDirs, StartOpID, StartIdempotency, OrcaBots, NodeInstance, BrowserSiteAllowlist, NetTunnel, BrowserSecretFill, SecretEnvLaunchers, ComputerSecretFill, OwnerLines, DeliveryEvidence}
+var Announced = []string{MarkdownCloseout, TaskWorkspace, ScratchWorkspace, SpaceWorkspace, TaskInstructions, SourcePermissions, OwnerControls, SessionSkills, ShareProjection, ShareProjectionAgy, CreationReceipt, TodoCreationID, PersonaContracts, ManagerUpdateInventory, MCPWait, InTurnHook, Sessions, SessionExists, SessionsSearch, SessionEchoStatus, SessionImagePreview, ModelConfiguration, AssistantConfigDir, AssistantSupervisionInstructions, AssistantStyleInstructions, AssistantSegmentClear, AssistantServiceTier, SessionStartSpeed, SessionStartServiceTier, SessionStartModelAliases, TaskExecution, TaskInput, NodeUpdate, Engines, MachineUID, HerdrServer, PluginNodeCall, Ultracode, ModelQueue, HealthSpaces, Preview, SecretRun, SecretRunEnv, Clipboard, SecretEnv, LauncherSwitch, ModelHTTP, EngineSwitch, ModelRun, LauncherSwitchNow, LauncherSwitchIdle, SessionClear, PaneCwd, NodeUpdateIdle, NodeUpdateDrain, PaneNewSpace, MachineDiagnose, MachineStorageUsage, StartGoal, StartContinue, LauncherCheckAssistantTurn, StartAnswer, AssistantToolSearchFallback, AgentDirsBlocked, HerdrSessionsBlocked, PersonaStartedSessionsOnly, NodeLanes, GoalSync, ResumeOutsideHealth, DenyDirs, StartOpID, StartIdempotency, OrcaBots, NodeInstance, BrowserSiteAllowlist, NetTunnel, BrowserSecretFill, SecretEnvLaunchers, ComputerSecretFill, ComputerInspect, OwnerLines, DeliveryEvidence, MachinesExec}
 
 // NodeInstance: node.info's instance, the node process answering now ({id, pid, started_at}; a new id each time the
 // process starts, an in-place exec included). Older nodes leave both the capability and the field out.

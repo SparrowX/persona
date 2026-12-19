@@ -2,8 +2,15 @@ import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { SupervisionRoleActivity } from './SupervisionRoleActivity';
 import { resolveChatEntityNavigation } from '../models/SideSessions';
 import type { AuditTime, BackgroundRound } from '../core/BackgroundActivity';
-import { activityFeedRound, auditTime, compareAuditTime, splitBackgroundRounds } from '../core/BackgroundActivity';
+import { activityFeedRound, auditTime, compareAuditTime, splitBackgroundRounds, summarizeInternalReviewGroup } from '../core/BackgroundActivity';
 import { extractFeedPlansIndex, hydrateFeedItemsWithPlans, MAIN_FEED_TAIL_LIMIT, supportsFeedTail } from '../core/FeedTailProtocol';
+import {
+  parsePrerequisiteTodoRaw,
+  resolveHandoffPrerequisites,
+  type HandoffPrerequisiteCopy,
+  type HandoffPrerequisiteResult,
+  type PrerequisiteTodoInput
+} from '../core/HandoffPrerequisites';
 import type { BackgroundStallPresentation } from '../core/HomeTerminal';
 import { resolveBackgroundStallPresentation } from '../core/HomeTerminal';
 import type { TranscriptItem } from '../core/Domain';
@@ -47,6 +54,8 @@ interface BackgroundRecord extends AuditTime {
   key: string;
   round?: BoundRow<BackgroundRound>;
   event?: BoundRow<Record<string, Object>>;
+  reviewGroup?: BoundRow<BackgroundRound>[];
+  reviewSummary?: string;
 }
 
 function reviewRound(body: Record<string, Object>): number {
@@ -324,7 +333,7 @@ export struct PhoneBackgroundActivity {
           !activityFeedRound(rounds, kind, time)) continue;
       records.push({ key: binding.key, at: time.at, nanosWithinMs: time.nanosWithinMs, event: binding });
     }
-    return records.sort((left: BackgroundRecord, right: BackgroundRecord): number => {
+    const sorted = records.sort((left: BackgroundRecord, right: BackgroundRecord): number => {
       const leftTime: AuditTime = isMeaningfulTime(left.at) ? left : { at: 0, nanosWithinMs: 0 };
       const rightTime: AuditTime = isMeaningfulTime(right.at) ? right : { at: 0, nanosWithinMs: 0 };
       const timeOrder = compareAuditTime(rightTime, leftTime);
@@ -335,6 +344,48 @@ export struct PhoneBackgroundActivity {
       }
       return 0;
     });
+
+    const coalesced: BackgroundRecord[] = [];
+    let i = 0;
+    while (i < sorted.length) {
+      const first = sorted[i];
+      if (first.round && first.round.value.internalCardReviewSource) {
+        const group: BackgroundRecord[] = [first];
+        let j = i + 1;
+        while (j < sorted.length) {
+          const next = sorted[j];
+          if (!next.round || !next.round.value.internalCardReviewSource) break;
+          group.push(next);
+          j++;
+        }
+        if (group.length >= 2) {
+          const sources: string[] = [];
+          const boundRounds: BoundRow<BackgroundRound>[] = [];
+          for (const g of group) {
+            const r = g.round!;
+            boundRounds.push(r);
+            const src = r.value.internalCardReviewSource || '';
+            if (src) sources.push(src);
+          }
+          const summary = summarizeInternalReviewGroup(sources, boundRounds.length);
+          const summaryText = tr(summary.key)
+            .replace('{count}', String(summary.count))
+            .replace('{source}', summary.source);
+          coalesced.push({
+            key: 'review-group:' + first.key,
+            at: first.at,
+            nanosWithinMs: first.nanosWithinMs,
+            reviewGroup: boundRounds,
+            reviewSummary: summaryText
+          });
+          i = j;
+          continue;
+        }
+      }
+      coalesced.push(first);
+      i++;
+    }
+    return coalesced;
   }
 
   private auditWhen(at: string | number): string {
@@ -440,12 +491,59 @@ export struct PhoneBackgroundActivity {
     return tr('activity_handoff_' + (['active', 'resumed', 'continuation'].includes(wake) ? wake : 'new'));
   }
 
+  private prerequisiteCopy(): HandoffPrerequisiteCopy {
+    return {
+      waitingStatus: tr('activity_waiting_prerequisites'),
+      waitingForTemplate: tr('activity_waiting_for_prerequisites'),
+      waitingForMoreTemplate: tr('activity_waiting_for_prerequisites_more'),
+      listSeparator: tr('activity_list_separator')
+    };
+  }
+
+  private prerequisiteState(item: Record<string, Object>, agent?: TodoWorkspaceAgent): HandoffPrerequisiteResult {
+    const empty: HandoffPrerequisiteResult = {
+      hadPrerequisites: false,
+      waiting: false,
+      titles: [],
+      statusText: '',
+      detailLine: ''
+    };
+    if (agent) return empty;
+    const task = this.task(item);
+    if (!task) return empty;
+    const todo = new TodoWorkspaceItem(task.data(), task.manager);
+    if (todo.startError || todo.doneAt || todo.cancelledAt) return empty;
+    const owner = this.row.manager || this.model.profile.manager;
+    const loaded: PrerequisiteTodoInput[] = [];
+    const seen = new Set<string>();
+    const addRows = (rows: readonly ResourceRow[]): void => {
+      for (const row of rows) {
+        if (!row.id || seen.has(row.id)) continue;
+        if (row.manager && row.manager !== owner) continue;
+        if (row.group && row.group !== this.row.group && row.group !== this.model.profile.id) continue;
+        const parsed = parsePrerequisiteTodoRaw(row.data());
+        if (parsed) {
+          seen.add(row.id);
+          loaded.push(parsed);
+        }
+      }
+    };
+    addRows(this.taskRows);
+    addRows(this.model.todos);
+    return resolveHandoffPrerequisites(todo, undefined, [], loaded, this.prerequisiteCopy());
+  }
+
   private status(item: Record<string, Object>, agent?: TodoWorkspaceAgent): string {
     const task = this.task(item);
     if (!task) return tr('activity_task_gone');
     const todo = new TodoWorkspaceItem(task.data(), task.manager);
     if (todo.startError) return tr('activity_start_failed');
-    if (!agent) return tr(todo.doneAt ? 'activity_closed' : 'activity_starting_agent');
+    if (!agent) {
+      if (todo.doneAt || todo.cancelledAt) return tr('activity_closed');
+      const prereq = this.prerequisiteState(item, agent);
+      if (prereq.waiting) return prereq.statusText;
+      return tr('activity_starting_agent');
+    }
     const stage = todoWorkspaceStatus(todo, this.model.sessions);
     const session = this.listed(agent);
     if (!session || Wire.bool(session.data(), 'starting')) return tr('activity_starting');
@@ -512,14 +610,16 @@ export struct PhoneBackgroundActivity {
               .maxFontScale(Tokens.typeMaxScale('cardTitle'))
               .fontWeight(FontWeight.Medium)
               .fontColor(Colors.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
-            Text(this.badge(item))
-              .fontSize(Tokens.typeSize('badge', this.env.isCompactSlab))
-              .minFontScale(Tokens.typeMinScale('badge'))
-              .maxFontScale(Tokens.typeMaxScale('badge'))
-              .fontWeight(FontWeight.Bold)
-              .fontColor(Wire.text(Wire.object(item, 'body'), 'wake') === 'active' ? Colors.ink : Colors.surface)
-              .backgroundColor(Wire.text(Wire.object(item, 'body'), 'wake') === 'active' ? Color.Transparent : Colors.ink)
-              .padding({ left: 6, right: 6, top: 1, bottom: 1 }).border({ width: 0.5, color: Colors.ink, radius: 10 }).maxLines(1).id('dispatch.badge')
+            if (!this.prerequisiteState(item, agent).waiting) {
+              Text(this.badge(item))
+                .fontSize(Tokens.typeSize('badge', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('badge'))
+                .maxFontScale(Tokens.typeMaxScale('badge'))
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Wire.text(Wire.object(item, 'body'), 'wake') === 'active' ? Colors.ink : Colors.surface)
+                .backgroundColor(Wire.text(Wire.object(item, 'body'), 'wake') === 'active' ? Color.Transparent : Colors.ink)
+                .padding({ left: 6, right: 6, top: 1, bottom: 1 }).border({ width: 0.5, color: Colors.ink, radius: 10 }).maxLines(1).id('dispatch.badge')
+            }
           }.width('100%')
           Row({ space: 4 }) {
             if (agent) {
@@ -537,6 +637,16 @@ export struct PhoneBackgroundActivity {
               .maxFontScale(Tokens.typeMaxScale('caption'))
               .fontColor(Colors.secondary).maxLines(2)
           }
+          if (this.prerequisiteState(item, agent).detailLine) {
+            Text(this.prerequisiteState(item, agent).detailLine)
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .id('dispatch.prerequisites.' + Wire.text(item, 'ref'))
+          }
           if (this.dispatchStallText(item, agent)) {
             Text(this.dispatchStallText(item, agent))
               .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
@@ -550,7 +660,8 @@ export struct PhoneBackgroundActivity {
         if (this.task(item)) { SymbolGlyph($r('sys.symbol.arrow_up_right')).fontSize('13vp').fontColor([Colors.secondary]).accessibilityLevel('no') }
       }.width('100%').padding(12).constraintSize({ minHeight: 64 })
     }.width('100%').padding(0).backgroundColor(Colors.styleCard || $r('app.color.activity_task_card')).border({ width: 0.5, color: $r('app.color.activity_card_edge'), radius: 15 })
-      .accessibilityText(this.titleFor(item, agent) + ' · ' + this.status(item, agent))
+      .accessibilityText([this.titleFor(item, agent), this.status(item, agent), this.prerequisiteState(item, agent).detailLine]
+        .filter((part: string): boolean => !!part).join(' · '))
       .enabled(!!this.task(item)).onClick(() => this.follow(item, agent))
       .id('dispatch.task.' + Wire.text(item, 'ref') + (disambiguate && agent ? '.' + agent.sessionId : ''))
   }
@@ -651,6 +762,23 @@ export struct PhoneBackgroundActivity {
     const label = round.sourceKind === 'supervision'
       ? '@' + (source || tr('chat_forward_source_supervision')).replace(/^@/, '') : source;
     return label ? label + ' · ' + outcome : outcome;
+  }
+
+  @Builder reviewGroupRecord(record: BackgroundRecord) {
+    Column({ space: 12 }) {
+      this.disclosure(record.reviewSummary || '', record.key, 'internal-review-group')
+      if (this.auditWhen(record.at)) {
+        Text(this.auditWhen(record.at)).fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary)
+      }
+      if (this.opened.includes(record.key) && record.reviewGroup) {
+        Column({ space: 12 }) {
+          ForEach(record.reviewGroup, (binding: BoundRow<BackgroundRound>) => {
+            this.activity(binding, record.at)
+          }, (binding: BoundRow<BackgroundRound>) => binding.key)
+        }.width('100%').padding({ left: Tokens.spaceM }).alignItems(HorizontalAlign.Start)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder activity(binding: BoundRow<BackgroundRound>, at: number) {
@@ -777,7 +905,8 @@ export struct PhoneBackgroundActivity {
         Scroll() {
           Column({ space: 16 }) {
             ForEach(this.records, (record: BackgroundRecord) => {
-              if (record.round) this.activity(record.round, record.at)
+              if (record.reviewGroup) this.reviewGroupRecord(record)
+              else if (record.round) this.activity(record.round, record.at)
               else if (record.event) this.auditRecord(record.event.value, record.at)
             }, (record: BackgroundRecord): string => record.key)
             if (this.more || this.cursor) {

@@ -195,7 +195,7 @@ struct ChatView: View {
     /// The line being landed on, measured while landing (only that one row watches its frame).
     @State private var landing: String?
 
-    private var readKey: String { "chat.read.\(shownKey.machineID)/\(shownKey.sessionID)" }
+    private var readKey: String { ChatReadingCheckpoint.storageKey(shownKey) }
     @State private var renaming: Session?
     @State private var closing: Session?
     @State private var deleting: Session?
@@ -265,6 +265,7 @@ struct ChatView: View {
     @State private var readinessRoute: ReadinessRoute?
     /// A Persona conversation's own model picker, shared by its composer (Main chat) and model-route remedy (#10365).
     @State private var showAssistantModel = false
+    @State private var exhaustedAccount: AgyAccountChoice?
     @State private var assistantPanel: AssistantModelPanelModel?
     /// The image viewer, shown by the page rather than the row it was opened from (`viewImages`).
     @State private var viewingImages: ImageViewing?
@@ -900,9 +901,10 @@ struct ChatView: View {
         .sheet(isPresented: $showAssistantModel, onDismiss: {
             assistantPanel?.cancelSwitch()
             assistantPanel = nil
+            exhaustedAccount = nil
         }) {
             if let assistantPanel, assistantPanel.key == key {
-                AssistantModelSheet(session: model.session(key), panel: assistantPanel)
+                AssistantModelSheet(session: model.session(key), panel: assistantPanel, exhaustedAccount: exhaustedAccount)
             }
         }
         #if os(iOS)
@@ -1117,7 +1119,7 @@ struct ChatView: View {
             activeItems: activeItems,
             activeFeed: activeFeed,
             tailBranches: store.tailBranches,
-            conversationID: shownKey.sessionID
+            key: shownKey
         )
     }
 
@@ -1172,7 +1174,7 @@ struct ChatView: View {
         scratch.childRows = kids
         let modes = branchView?.viewingHistory == true ? [] : shownModes(until: frozen == nil ? nil : items[..<cut].last(where: { $0.ts != nil })?.ts ?? .distantPast)
         let childStamp = kids.map { "\($0.key.path):\($0.rev ?? 0):\($0.state.rawValue):\($0.updatedAt?.timeIntervalSince1970 ?? 0)" }.joined(separator: "|")
-        let branchStamp = "\(editBranches.selectedBranch?.branchID ?? "")|\(editBranches.activeEdit?.optimisticCutItemID ?? "")|\(branchView?.visibleItems.count ?? -1)|\(branchView?.visibleItems.last?.id ?? "")|\(store.branchOverlayVersion)"
+        let branchStamp = "\(editBranches.selectedBranch?.branchID ?? "")|\(editBranches.activeEdit?.optimisticCutItemID ?? "")|\(editBranches.payloadRevision)|\(store.branchOverlayVersion)"
         #if canImport(PersonaAgentSwitch)
         let engineHistoryKey = (style == .dev && viewing == nil && !backgroundActivity && branchView == nil)
             ? EngineHistoryController.historySignature(session?.engineHistory) : ""
@@ -1185,7 +1187,8 @@ struct ChatView: View {
         let askedModel = liveModelState ? ModelNames.effectiveRequestedModel(session: session) : nil
         let replyModelAgent = liveModelState ? session?.agent : nil
         let activeModelFallback = liveModelState ? session?.modelFallback : nil
-        let key = ChatScratch.LinesKey(store: "\(shownKey.machineID)/\(shownKey.sessionID)", version: frozen == nil ? store.version : cut,
+        let transcript = ChatScratch.Transcript(store, frozenCut: frozen != nil && branchView == nil ? cut : nil)
+        let key = ChatScratch.LinesKey(transcript: transcript,
                                        first: items.first?.id, live: branchView?.viewingHistory == true ? nil : (frozen == nil ? liveTurnID : frozen?.live), open: openWork,
                                        runs: openRuns, frozen: branchView != nil ? nil : frozen, feed: ChatLines.feedKey(allFeed), feedEarliest: feedEarliest,
                                        holdUnanchoredFeed: feedWindow.holdUnanchored,
@@ -1210,9 +1213,7 @@ struct ChatView: View {
         if branchView != nil {
             blocks = ChatStore.rebuild(items, settled: nil).blocks
         } else if frozen != nil, cut < items.count || store.isRebuilding {
-            let built = ChatStore.rebuild(Array(items[..<cut]), settled: scratch.frozenSettled)
-            scratch.frozenSettled = built.settled
-            blocks = built.blocks
+            blocks = scratch.frozenBlocks(in: store, cut: cut)
         }
         var builder = lineBuilder
         builder.processLayout = key.processLayout
@@ -1296,7 +1297,7 @@ struct ChatView: View {
         // The card in the header says the closeout (#3612): the reply that carried the raw block shows without it.
         if key.closeout { lines = ChatLines.hidingCloseout(lines) }
         if key.minimalReplies, frozen == nil, !historyActive, !scratch.lines.isEmpty,
-           scratch.linesKey?.store == key.store, scratch.linesKey?.minimalReplies == true,
+           scratch.linesKey?.transcript.session == key.transcript.session, scratch.linesKey?.minimalReplies == true,
            let answer = lines.last(where: { if case .row(.assistant) = $0.content { true } else { false } }),
            !scratch.lines.reversed().contains(where: { $0.id == answer.id }) {
             scratch.revealingReply = (answer.id, .now.addingTimeInterval(Theme.Motion.revealTime))
@@ -3982,7 +3983,13 @@ struct ChatView: View {
     }
 
     /// The assistant's pager holds the conversation's own cards (#12831): the stack under the entries is only an Agent's.
-    private var cardsDocked: Bool { style == .assistant && viewing == nil }
+    private var cardsDocked: Bool {
+        ConversationEssentialControls.decisionHost(
+            hasPendingDecisions: true,
+            viewingHistory: viewing != nil,
+            isAssistant: style == .assistant
+        ) == .assistant
+    }
 
     /// The agent's pending cards, and in DEBUG the sample ones the screenshot switches add (`-showSampleQuestion YES`…).
     private var pendingCards: [PendingCards.Card] {
@@ -4092,7 +4099,8 @@ struct ChatView: View {
                     let queued = session?.queued ?? []
                     let sending = pendingPlacement.strip
                     if !queued.isEmpty || !sending.isEmpty, style == .dev || session?.assistant == true {
-                        QueueStrip(key: key, queued: queued, own: session?.ownQueuedCount ?? queued.count, sending: sending,
+                        QueueStrip(key: key, queued: queued, own: session?.ownQueuedCount ?? queued.count,
+                                   unconfirmed: session?.unconfirmedQueuedPositions ?? [], sending: sending,
                                    photoMarks: model.chat(key).queuePhotoMarks,
                                    sendsNow: session?.steersQueue == true, reorders: session?.reordersQueue == true,
                                    edits: session?.canEditQueue == true,
@@ -4243,7 +4251,10 @@ struct ChatView: View {
         AnyView(Composer(key: key, status: status, placeholder: style == .assistant ? String(localized: "Ask \(model.assistantShownName)…") : String(localized: "Message \(session?.agentLabel ?? "Claude") [Chat View c6f021]"),
                  covered: link != nil, assistantChrome: style == .assistant && viewing == nil,
                  onCleared: { switchTo($0) }, onOpenSession: { switchTo($0) }, onFocus: { composerTyping = $0 }, pickMode: { requestMode($0) },
-                 openAssistantModel: openAssistantModel)
+                 openAssistantModel: openAssistantModel, pickAgyAccount: { account in
+                     exhaustedAccount = account
+                     showAssistantModel = true
+                 })
             // The shell's expanding field stays in the page's layout graph; so does BeautifulUI's prompt bar,
             // whose menus hang above it: an island's hosting view takes no touches outside its bounds.
             .layoutIsland(enabled: !usesShellComposer && !AppStyle.current.usesBeautifulUI)
@@ -4697,6 +4708,7 @@ struct ChatView: View {
             #endif
         }
         .scrollDismissesKeyboard(.interactively)
+        .contentShape(.rect)
         .simultaneousGesture(TapGesture().onEnded { menu.dismiss(); Keyboard.dismiss() })
         // Only the user's own scrolling closes the bar; content streaming in also moves the offset (.animating).
         .onScrollGeometryChange(for: ListScroll.self, of: {
@@ -4992,25 +5004,21 @@ struct ChatView: View {
     #endif
 
     // Out of the modifier chain: inline, Swift 6.3 timed out type-checking the Release build.
-    private var prewarmSource: String { "\(shownKey.machineID)/\(shownKey.sessionID)|\(store.resets)" }
-    private var prewarmKey: String { "\(prewarmSource)|\(store.version)" }
+    private var prewarmKey: ChatScratch.WarmKey { .init(store) }
 
     private func prewarmRows() async {
-        let source = prewarmSource
-        if scratch.prewarmSource != source {
-            scratch.prewarmSource = source
-            scratch.prewarmedIDs = []
-        }
-        let items = store.items.filter { !scratch.prewarmedIDs.contains($0.id) }
+        let chat = store
+        let pass = ChatScratch.WarmKey(chat)
+        let items = scratch.itemsToPrewarm(in: chat)
         guard !items.isEmpty else { return }
-        let scope = RowMemo.scope(shownKey)
+        let scope = RowMemo.scope(pass.session)
         let warm = Task.detached(priority: .utility) { RowMemo.prewarm(items, scope: scope) }
         await withTaskCancellationHandler {
             await warm.value
         } onCancel: {
             warm.cancel()
         }
-        if !Task.isCancelled { scratch.prewarmedIDs.formUnion(items.map(\.id)) }
+        if !Task.isCancelled { scratch.finishPrewarm(pass, in: chat) }
     }
 
     /// The flipped list's offset grows toward older messages. Like Safari's toolbar, the chrome follows the finger:
@@ -5735,7 +5743,10 @@ struct ChatView: View {
     }
 
     #if os(iOS)
-    private var conversationPlacements: UIPlacementProjection? { model.link(key.group)?.uiPlacementProjection }
+    private var headerShellPlacements: AppleShellPlacements {
+        model.link(key.group)?.headerShellPlacements ?? AppleShellPlacements(scope: HubLink.placementScope)
+    }
+    private var conversationPlacements: UIPlacementProjection? { headerShellPlacements.header }
     private var workspaceLayout: SecondaryLayout<FileWorkspacePlacement> { SecondaryLayout(model.link(key.group)) }
 
     @ViewBuilder private func workspaceShortcuts() -> some View {
@@ -5763,7 +5774,7 @@ struct ChatView: View {
     }
 
     private func headerVisibility(_ action: ConversationHeaderPlacement) -> UIPlacementVisibility? {
-        conversationPlacements?.visibility(of: action.id)
+        headerShellPlacements.headerVisibility(action)
     }
 
     /// The title keeps its native position and Share lives in the More menu. One additional pin fits beside them.
@@ -7047,7 +7058,7 @@ struct ChatView: View {
             guard let menu else { return }
             var draft = Self.forwardDraft(bar, key: key, model: model, menu: menu)
             draft.selects = true
-            let placement = model.link(key.group)?.uiPlacementProjection(in: MessageFooterPlacement.region.id)
+            let placement = model.link(key.group)?.messageShellPlacements.messages
             if placement?.deviceVisibility(of: MessageFooterPlacement.shareImage.id) != nil { draft.share = nil }
             menu.forwarding = draft
         }
@@ -7731,7 +7742,7 @@ struct Composer: View, Equatable {
     /// the list does, never while typing.
     #if os(iOS)
     private var composerPlacement: UIPlacementProjection? {
-        model.link(key.group)?.uiPlacementProjection(in: ComposerActionPlacement.region.id)
+        model.link(key.group)?.composerShellPlacements.composer
     }
     #endif
     private var savedPrompts: SavedPromptStore { .shared }
@@ -7759,6 +7770,7 @@ struct Composer: View, Equatable {
     var pickMode: ((String) -> Void)? = nil
     /// The page owns the conversation model sheet so both this row and a model-route card open the same picker.
     var openAssistantModel: (() -> Void)? = nil
+    var pickAgyAccount: ((AgyAccountChoice) -> Void)? = nil
     private var text: String {
         get { model.drafts[key] ?? "" }
         nonmutating set { model.drafts[key] = newValue }
@@ -7811,6 +7823,8 @@ struct Composer: View, Equatable {
     @State private var clearing = false
     /// The draft a "/" row was picked into: the list stays closed for it until the draft changes.
     @State private var slashPicked: String?
+    /// Escape dismissed the open "/" list while keeping focus in the box; resets when "/" leaves the draft or focus ends.
+    @State private var slashDismissed = false
     /// `/permissions` (#6513): the mode list it opens, and the mode picked there, applied through `pickMode` once the
     /// sheet is gone (the page's confirmation is an alert, which can't show over it).
     @State private var showPermissions = false
@@ -7842,6 +7856,10 @@ struct Composer: View, Equatable {
     /// (the voice module's `ConversationVoice`). Why a call could not be placed shows over the app (`PersonaCalls.refusal`).
     private var voiceEntry: (() -> Void)? {
         guard model.voice?.offersCall(in: key) == true else { return nil }
+        #if os(iOS)
+        // A live call uses this same button to return to its screen.
+        guard ComposerActionPlacement.voiceCall.shows(in: composerPlacement) || PersonaCalls.shared.isOwnerCallConversation(key) else { return nil }
+        #endif
         return { startVoice() }
     }
 
@@ -8079,6 +8097,7 @@ struct Composer: View, Equatable {
     /// model through its menus would get the words as a message (#8144). `/permissions` where the mode can be switched
     /// here (#6513); another Persona conversation lists it alone, never an Agent's quick messages (#7996 review).
     private var slashRows: [SlashMenuRow] {
+        guard focused, !slashDismissed else { return [] }
         let plain = usesShellComposer || !AppStyle.current.usesBeautifulUI
         let assistant = model.session(key)?.assistant == true
         let agentList = !shellChat && !assistant && plain
@@ -8143,9 +8162,17 @@ struct Composer: View, Equatable {
         mentionToken.flatMap { mentionKeys.shows($0) ? $0 : nil }
     }
 
-    /// The field's ↑ ↓ Return and Escape while the @ list is up (`MentionMenuKeys`).
+    /// The field's ↑ ↓ Return and Escape while the @ list is up (`MentionMenuKeys`), or Escape while the "/" list is up.
     private var mentionListKeys: ComposerListKeys? {
         mentionShown.map { ComposerListKeys(keys: mentionKeys, token: $0) }
+    }
+
+    private var activeListKeys: ComposerListKeys? {
+        if let mentionListKeys { return mentionListKeys }
+        guard !slashRows.isEmpty else { return nil }
+        return ComposerListKeys(dismissID: "slash") {
+            withAnimation(Theme.Motion.standard) { slashDismissed = true }
+        }
     }
 
     /// What the @ list offers here: this chat's files and its session's folder, then Persona's workspaces and the other
@@ -8332,6 +8359,8 @@ struct Composer: View, Equatable {
         let voice = model.voice
         let inCall = voice?.isLive(on: key) ?? false
         let session = model.session(key)
+        // Keep the ordinary placeholder for Steer. Only the send path needs to inspect pending cards.
+        let showQueueHint = status.isActive && session.flatMap { model.followUpPreference(for: $0) } != true
         let showsUltracodeLost = session.map { Ultracode.lostShown($0, features: model.features(key.group)) } == true
         let showsAgyQuota = !status.isActive && session.map(AgyQuotaNotice.applies) == true
         let showsModelFallback = session.flatMap { ModelFallbackText.card($0, headless: $0.assistant == true) } != nil
@@ -8441,7 +8470,8 @@ struct Composer: View, Equatable {
             }
             // After an upstream refusal the session runs on a fallback model (#4489): which, and the way back.
             if showsAgyQuota, let s = session {
-                AgyQuotaNotice(key: key, session: s, pickAccount: s.canSend ? openAssistantModel : nil)
+                AgyQuotaNotice(key: key, session: s,
+                               pickAccount: s.canSend && assistantModelPickAvailable ? pickAgyAccount : nil)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if allowAdvisory(.modelFallback), let s = session, s.modelFallback != nil {
                 ModelFallbackCard(key: key, session: s, working: status.isActive)
@@ -8487,8 +8517,10 @@ struct Composer: View, Equatable {
                 let slash = slashRows
                 if !slash.isEmpty {
                     let epoch = savedPrompts.epoch
-                    SlashMenu(rows: slash) { pickSlash($0, promptEpoch: epoch) }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    SlashMenu(rows: slash, dismiss: { withAnimation(Theme.Motion.standard) { slashDismissed = true } }) {
+                        pickSlash($0, promptEpoch: epoch)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 if let token = mentionShown {
                     ComposerMentionMenu(token: token, text: textBinding, selection: $selection, source: mentionSource, keys: mentionKeys,
@@ -8506,8 +8538,9 @@ struct Composer: View, Equatable {
                     .transition(.opacity)
             } else if usesShellComposer {
                 // The shell's composer (docs/apple/ios.md「New shell」), whatever the style: the assistant's and an agent's (#1091).
-                ShellComposerBar(placeholder: status.isActive ? String(localized: "Add a note (queued)")
+                ShellComposerBar(placeholder: showQueueHint ? String(localized: "Add a note (queued)")
                                      : (suggestion ?? (shellChat ? String(localized: "Ask \(model.assistantShownName)") : placeholder ?? String(localized: "Message Claude"))),
+                                 showsFieldHoldPrompt: !showQueueHint && suggestion == nil && (shellChat || placeholder == nil),
                                  text: textBinding, selection: $selection,
                                  focused: {
                                      #if os(iOS)
@@ -8582,11 +8615,11 @@ struct Composer: View, Equatable {
                 #if os(iOS)
                 .environment(\.composerPlacement, composerPlacement)
                 #endif
-                .environment(\.composerListKeys, mentionListKeys)
+                .environment(\.composerListKeys, activeListKeys)
             } else if AppStyle.current.usesBeautifulUI {
                 // The BeautifulUI style's prompt bar; every other style keeps the original input line. Its direct
                 // model action opens the main chat's Change Model sheet, including on macOS (#6542).
-                PromptComposer(placeholder: status.isActive ? String(localized: "Add a note (queued)") : (suggestion ?? placeholder ?? String(localized: "Message Claude")),
+                PromptComposer(placeholder: showQueueHint ? String(localized: "Add a note (queued)") : (suggestion ?? placeholder ?? String(localized: "Message Claude")),
                                text: textBinding, selection: $selection, focused: $fieldFocused,
                                hasAttachments: hasAttachments,
                                stop: status.isActive && model.session(key)?.canInterrupt == true ? { Task { await model.interrupt(key) } } : nil,
@@ -8673,7 +8706,7 @@ struct Composer: View, Equatable {
                                    }
                                })
             } else {
-                ComposerRow(placeholder: status.isActive ? String(localized: "Add a note (queued)") : (suggestion ?? placeholder ?? String(localized: "Message Claude")),
+                ComposerRow(placeholder: showQueueHint ? String(localized: "Add a note (queued)") : (suggestion ?? placeholder ?? String(localized: "Message Claude")),
                             text: textBinding, selection: $selection, focused: $fieldFocused, canSend: canSend,
                             stop: status.isActive && model.session(key)?.canInterrupt == true ? { Task { await model.interrupt(key) } } : nil,
                             send: { deliverOrGate() }, quotes: contexts,
@@ -8737,6 +8770,8 @@ struct Composer: View, Equatable {
             guard let draft = UserDefaults.standard.string(forKey: "openSlashMenu") else { return }
             try? await Task.sleep(for: .seconds(4))
             text = draft.hasPrefix("/") ? draft : "/"
+            selection = .cursor(utf16: text.utf16.count, in: text)
+            focused = true
         }
         .task { // `-openPermissionModes YES`: the mode list `/permissions` opens (#6513), for screenshots
             guard UserDefaults.standard.bool(forKey: "openPermissionModes") else { return }
@@ -8764,17 +8799,27 @@ struct Composer: View, Equatable {
             }
         }
         #endif
+        .stackSegment() // split `Composer.body`'s modifier chain so `session` stays well under `MainPagesStackTests`'s stack budget
         .animation(Theme.Motion.standard, value: suggestion)
         .animation(Theme.Motion.standard, value: slashRows.isEmpty)
         .animation(Theme.Motion.standard, value: mentionShown == nil)
-        .preference(key: MentionMenuOpen.self, value: mentionShown != nil)
+        .preference(key: MentionMenuOpen.self, value: mentionShown != nil || !slashRows.isEmpty)
         // Another @word, or none (deleted, sent, the keyboard gone): a list put away for the last one opens again.
         .onChange(of: mentionToken?.start) { _, start in
             // Marked text hides the list without ending its @word: a list put away stays away once the words are confirmed.
             if !TypedText.composingFocused { mentionKeys.follow(start) }
         }
-        .onChange(of: key) { _, _ in mentionKeys.follow(nil) }
-        .onChange(of: focused) { _, f in onFocus?(f) }
+        .onChange(of: text.hasPrefix("/")) { _, hasSlash in
+            if !hasSlash, slashDismissed { slashDismissed = false }
+        }
+        .onChange(of: key) { _, _ in
+            mentionKeys.follow(nil)
+            if slashDismissed { slashDismissed = false }
+        }
+        .onChange(of: focused) { _, f in
+            if !f, slashDismissed { slashDismissed = false }
+            onFocus?(f)
+        }
         .onDisappear { if focused { onFocus?(false) } } // gone with the keyboard (a subagent opened, another pane)
         .modifier(CompactionTracking(key: key))
         // A quote (#1058) or Message Persona (#17789) asks for the keyboard. Taken once this chat is in front and the app
@@ -8931,7 +8976,7 @@ struct Composer: View, Equatable {
                                                 scan: DocumentScanner.isAvailable ? { showScan = true } : nil,
                                                 modules: Modules.registry.composerActions, open: { moduleSheet = $0 },
                                                 placement: composerPlacement, mention: reference, context: { contextPick = $0 })
-        if let prompts = AttachMenuSection.prompts(declarations.prompts, fill: { prompt in
+        if let prompts = AttachMenuSection.prompts(declarations.prompts, placement: composerPlacement, fill: { prompt in
             text = ExtensionTextContributions.filling(prompt)
             selection = TextSelection(insertionPoint: text.endIndex)
             focused = true
@@ -9174,7 +9219,7 @@ struct LoopDraftNote: View {
     }
 }
 
-/// A row of the list typing "/" opens over the composer, as the web's (`AGENT_COMMANDS` in web/src/views/chat/Composer.tsx):
+/// A row of the list typing "/" opens over the composer, as the web's (`AGENT_COMMANDS` in web/src/views/shell/chat/Composer.tsx):
 /// the word, what it does and, for a quick message, the words it puts in the box. The BeautifulUI prompt bar has its own.
 struct SlashMenuRow: Identifiable, Equatable {
     var word: String
@@ -9251,25 +9296,43 @@ struct SlashMenuRow: Identifiable, Equatable {
 }
 
 /// The "/" list over the composer: a tap puts the row's text in the box (it does not send). Past five and a half rows it
-/// scrolls, the half row saying so: with the keyboard up a small phone has no room for all of them over the box.
+/// scrolls, the half row saying so, and it shares `MentionMenu.cap` against `mentionRoom` so overflow stays reachable and
+/// unclipped above the editor (#32104). Escape (hardware or VoiceOver) and tapping the transcript dismiss it cleanly.
 struct SlashMenu: View {
     var rows: [SlashMenuRow]
+    var dismiss: (() -> Void)? = nil
     var pick: (SlashMenuRow) -> Void
-    /// One row's height, as drawn (it follows the text size).
+    @Environment(\.mentionRoom) private var room
+    /// One row's height and the list's own height as drawn (quantized to prevent layout feedback loops).
     @State private var rowHeight: CGFloat = 0
-    private static let visibleRows: CGFloat = 5.5
+    @State private var ownHeight: CGFloat = 0
+
+    private var cap: CGFloat {
+        MentionMenu.cap(row: rowHeight > 0 ? rowHeight : Theme.Size.tapTarget, page: room?.mentionPage ?? 0,
+                        reserved: room?.mentionReserved ?? 0, footer: room?.mentionFooter ?? 0, own: ownHeight)
+    }
 
     var body: some View {
         ScrollView {
             list
         }
         .scrollBounceBehavior(.basedOnSize)
-        // Its rows' own height until one is measured, not what it is offered: the footer is laid out first (#3703).
-        .fixedSize(horizontal: false, vertical: rowHeight == 0)
-        .frame(height: rowHeight > 0 ? rowHeight * min(CGFloat(rows.count), Self.visibleRows) : nil)
+        // As tall as its rows up to the room-aware cap: stays inside the common ancestor without clipping top rows.
+        .frame(maxHeight: cap)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, Theme.Space.xs)
         .surface(in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            if abs(ownHeight - h) >= 0.5 { ownHeight = h }
+        }
+        .onKeyPress(.escape) {
+            guard let dismiss else { return .ignored }
+            dismiss()
+            return .handled
+        }
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(String(localized: "Quick Commands [Chat View c813e6]"))
+        .accessibilityAction(.escape) { dismiss?() }
         .accessibilityIdentifier("slash-menu")
     }
 
@@ -9298,7 +9361,9 @@ struct SlashMenu: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
-            if !rows.isEmpty { rowHeight = h / CGFloat(rows.count) }
+            guard !rows.isEmpty else { return }
+            let next = (h / CGFloat(rows.count)).rounded()
+            if abs(rowHeight - next) >= 0.5 { rowHeight = next }
         }
     }
 }
@@ -10816,13 +10881,47 @@ private struct GoneWhen: ViewModifier {
 /// Per-chat bookkeeping that must not redraw the page when it changes. A plain class held in @State: SwiftUI keeps
 /// the same instance across renders but does not observe it.
 final class ChatScratch {
-    var prewarmSource = ""
-    var prewarmedIDs = Set<String>()
+    nonisolated struct WarmKey: Hashable, Sendable {
+        let session: SessionKey
+        let resets: Int
+        let revision: Int
+
+        @MainActor init(_ store: ChatStore) {
+            session = store.key
+            resets = store.resets
+            revision = store.rebuildRevision
+        }
+    }
+
+    private var warmed: WarmKey?
+
+    func itemsToPrewarm(in store: ChatStore) -> [Item] {
+        guard let warmed, warmed.session == store.key, warmed.resets == store.resets else {
+            return store.itemsToPrewarm(after: -1)
+        }
+        return store.itemsToPrewarm(after: warmed.revision)
+    }
+
+    func finishPrewarm(_ pass: WarmKey, in store: ChatStore) {
+        if pass == WarmKey(store) { warmed = pass }
+    }
+
+    struct Transcript: Equatable {
+        let session: SessionKey
+        let revision: Int
+        let frozenCut: Int?
+
+        init(_ store: ChatStore, frozenCut: Int?) {
+            session = store.key
+            revision = frozenCut == nil ? store.version : store.prefixRevision
+            self.frozenCut = frozenCut
+        }
+    }
+
     var revealingReply: (id: String, until: Date)?
     var liveReplyBefore: String?
     struct LinesKey: Equatable {
-        var store: String
-        var version: Int
+        var transcript: Transcript
         var first: String?
         var live: String?
         var open: Set<String>
@@ -10882,7 +10981,15 @@ final class ChatScratch {
     var sentAt = Date.distantPast
     var lastUserScroll = Date.distantPast
     /// The frozen chat's rows up to its last exchange (`ChatStore.rebuild`).
-    var frozenSettled: ChatStore.SettledRows?
+    private var frozenSettled: (session: SessionKey, revision: Int, rows: ChatStore.SettledRows?)?
+
+    func frozenBlocks(in store: ChatStore, cut: Int) -> [ChatBlock] {
+        let reusable = frozenSettled?.session == store.key && frozenSettled?.revision == store.prefixRevision
+        let built = ChatStore.rebuild(Array(store.items.prefix(cut)), settled: reusable ? frozenSettled?.rows : nil)
+        frozenSettled = (store.key, store.prefixRevision, built.settled)
+        return built.blocks
+    }
+
     /// The chat's latest transcript plan or the older node's checklist marker, by store version.
     var planSource: (key: SessionKey, version: Int, source: ChatPlan.Latest)?
     var sessionPlan: (checklist: SessionChecklist?, plan: ChatPlan?)?

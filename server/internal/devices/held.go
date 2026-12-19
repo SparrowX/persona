@@ -613,10 +613,11 @@ func localizeHeldReason(lang i18n.Lang, reason string) string {
 		return reason
 	}
 	const (
-		dialogBare   = "电脑上的终端正开着一个对话框（确认、选择列表等），这条消息没有发出去：先回答或关掉它再发。" // i18n-ignore: matches node dialog_open refusal
-		dialogPrefix = "电脑上的终端正开着一个对话框（「"                              // i18n-ignore: matches node dialog_open refusal
-		dialogMid    = "」），这条消息没有发出去："                                 // i18n-ignore: matches node dialog_open refusal
-		dialogNotice = "它只是一条通知，按回车就关掉，可以让发送先关掉它再发。"                   // i18n-ignore: matches node dialog_open refusal
+		dialogBare   = "电脑上的终端正开着一个对话框（确认、选择列表等），这条消息没有发出去：先回答或关掉它再发。"         // i18n-ignore: matches node dialog_open refusal
+		dialogPrefix = "电脑上的终端正开着一个对话框（「"                                      // i18n-ignore: matches node dialog_open refusal
+		dialogMid    = "」），这条消息没有发出去："                                         // i18n-ignore: matches node dialog_open refusal
+		dialogNotice = "它只是一条通知，按回车就关掉，可以让发送先关掉它再发。"                           // i18n-ignore: matches node dialog_open refusal
+		dialogEffort = "它是 Claude Code 的思考强度选择框，按 Esc 关掉不会改动任何设置，可以让发送先关掉它再发。" // i18n-ignore: matches node dialog_open refusal (effort_picker.go)
 	)
 	if reason == dialogBare {
 		return i18n.T(lang, "rpc-errors.dialog_open")
@@ -625,6 +626,9 @@ func localizeHeldReason(lang i18n.Lang, reason string) string {
 		if head, tail, ok := strings.Cut(rest, dialogMid); ok && head != "" {
 			if tail == dialogNotice {
 				return i18n.T(lang, "rpc-errors.dialog_open_notice") + " (" + head + ")"
+			}
+			if tail == dialogEffort {
+				return i18n.T(lang, "rpc-errors.dialog_open_effort_picker") + " (" + head + ")"
 			}
 			return i18n.T(lang, "rpc-errors.dialog_open") + " (" + head + ")"
 		}
@@ -1132,11 +1136,17 @@ func heldOutcomeOf(err error) (heldOutcome, string) {
 	}
 	var data struct {
 		Delivered string `json:"delivered"`
+		Retryable bool   `json:"retryable"`
 	}
 	_ = json.Unmarshal(re.Data, &data)
 	switch {
 	case re.Code == proto.CodeEchoUnconfirmed:
 		return heldEchoUnknown, ""
+	case re.Code == devicewire.CodeDeadline && data.Delivered == "none":
+		if data.Retryable {
+			return heldNotSent, ""
+		}
+		return heldRefused, textfmt.Clip(textfmt.OneLine(cmp.Or(re.Message, re.Code)), 300)
 	case data.Delivered == "unknown", re.Code == devicewire.CodeNodeClosed, re.Code == devicewire.CodeDeadline:
 		return heldUnclear, ""
 	case re.Code == "" && (re.Message == rpc.ErrClosed.Error() || re.Message == context.DeadlineExceeded.Error() ||

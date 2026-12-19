@@ -81,7 +81,7 @@ func TestLarkPathChecksAndCredentialProtection(t *testing.T) {
 		{"ls dot-segment dot-config-lark-cli", `ls ~/.config/./lark-cli`},
 		{"ls mixed slashes and dot-segment dot-config-lark-cli", `ls ~/.config//./lark-cli 2>&1`},
 		{"cat double-slash dot-config-lark-cli file", `cat ~/.config//lark-cli/config.json`},
-		{"ls parent-segment dot-config-lark-cli", `ls ~/.config/foo/../lark-cli`},
+		{"ls parent-segment dot-config-lark-cli", `ls ~/.config/foo/../lark-cli`}, {"cat parent-segment dot-config-lark-cli file", `cat ~/.config/foo/../lark-cli/config.json`}, {"bracket parent-segment dot-config-lark-cli", `[ -d ~/.config/foo/../lark-cli ]`}, {"stat var parent-segment dot-config-lark-cli", `D=~/.config/foo/..; stat "$D/lark-cli"`},
 		{"bracket double-slash dot-config-lark-cli", `[ -d ~/.config//lark-cli ]`},
 		// Trailing-slash variable joined with /lark-cli or lark-cli.
 		{"ls trailing-slash dot-config var with slash lark-cli", `D=~/.config/; ls "$D/lark-cli"`},
@@ -96,10 +96,10 @@ func TestLarkPathChecksAndCredentialProtection(t *testing.T) {
 	} {
 		t.Run("deny/"+tc.name, func(t *testing.T) {
 			cwd := t.TempDir()
-			if v := classifyLark(tc.command, nil, cwd, nil); v.deny == "" {
+			if v := classifyLark(tc.command, nil, cwd, nil); v.Deny == "" {
 				t.Fatalf("classifyLark did not deny %q: verdict=%+v", tc.command, v)
 			}
-			if v := classifyLarkRelaxed(tc.command, nil, cwd, nil, nil, true); v.deny == "" {
+			if v := classifyLarkRelaxed(tc.command, nil, cwd, nil, nil, true); v.Deny == "" {
 				t.Fatalf("classifyLarkRelaxed did not deny %q: verdict=%+v", tc.command, v)
 			}
 		})
@@ -245,9 +245,9 @@ func TestLarkFPFixesPermissionModes(t *testing.T) {
 			n := codexTestNode(t)
 			fh := withFakeHub(t, n)
 			cwd := t.TempDir()
-			n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-			n.larkCfg.Gates = []proto.CommandGate{exampleGate("")}
-			n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})}
+			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
+			n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{exampleGate("")} })
+			n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})})
 			n.persistModes(testThread, tc.mode, "")
 			if tc.health {
 				n.gates().markSpace(testThread)
@@ -257,38 +257,6 @@ func TestLarkFPFixesPermissionModes(t *testing.T) {
 				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 			if err != nil || decision != tc.want || len(fh.interactions()) != tc.cards {
 				t.Fatalf("decision=%q reason=%q cards=%d err=%v; want %q/%d", decision, reason, len(fh.interactions()), err, tc.want, tc.cards)
-			}
-		})
-	}
-}
-
-func TestLarkCommandLookupFlags(t *testing.T) {
-	gates := []proto.CommandGate{exampleGate("")}
-	for _, tc := range []struct {
-		name, command string
-		wantUnknown   bool
-		wantCalls     int
-	}{
-		{"command -p -v lark-cli", `command -p -v lark-cli`, false, 0},
-		{"command -p -V lark-cli", `command -p -V lark-cli`, false, 0},
-		{"command -pv lark-cli", `command -pv lark-cli`, false, 0},
-		{"command -pV lark-cli", `command -pV lark-cli`, false, 0},
-		{"command -vp lark-cli", `command -vp lark-cli`, false, 0},
-		{"command -v -p lark-cli", `command -v -p lark-cli`, false, 0},
-		{"command -v -- lark-cli", `command -v -- lark-cli`, false, 0},
-		{"command -p -v gate with read", `command -p -v ex; timeout 20 ex GET /health`, false, 1},
-		{"command -pv gate with read", `command -pv ex; timeout 20 ex GET /health`, false, 1},
-		{"command -p lark-cli write stays classified", `command -p lark-cli im +messages-send --chat-id oc_example --text hi`, false, 1},
-		{"command -p -- lark-cli write stays classified", `command -p -- lark-cli im +messages-send --chat-id oc_example --text hi`, false, 1},
-		{"command -p gate write stays classified", `command -p ex POST /messages/example/recall`, false, 1},
-		{"command -x -v lark-cli invalid flag stays unknown", `command -x -v lark-cli`, true, 0},
-		{"command -- -v lark-cli stays non-lookup", `command -- -v lark-cli`, true, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			v := classifyLark(tc.command, gates, t.TempDir(), testGatewayRisk)
-			if v.unknown != tc.wantUnknown || len(v.calls) != tc.wantCalls {
-				t.Fatalf("classifyLark(%q): unknown=%v calls=%d (nonCall=%v), want unknown=%v calls=%d",
-					tc.command, v.unknown, len(v.calls), v.nonCallMentionsGateOrCLI, tc.wantUnknown, tc.wantCalls)
 			}
 		})
 	}

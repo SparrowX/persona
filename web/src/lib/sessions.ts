@@ -3,7 +3,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { credentialOwner, errorText } from "./api";
 import { CompleteSessions } from "./complete-sessions";
 import { afterFirstMessages, isMainFirstScreenPending } from "./first-screen-gate";
-import { heldOnlyNeeds } from "./attention";
+import { heldOnlyNeeds } from "./attention-reads";
 import { supervisorHeldOnly } from "./supervisor-held";
 import { activityOf, backgroundWaiting, stateOf } from "./format";
 import { legacyAgentViews } from "./legacy-agent-view";
@@ -326,7 +326,7 @@ export function stateCounts(all: Session[], interactions: readonly Interaction[]
       if (backgroundWaiting(s)) c.waiting++;
       else c.working++;
     } else if (activityOf(s) === "unread") {
-      if (!hideAgentIntroducedUnread || !(s.agent_introduced || s.is_subagent)) c.unread++;
+      if (!hideAgentIntroducedUnread || !(s.background_unread ?? (s.agent_introduced || s.is_subagent))) c.unread++;
     }
   }
   return c;

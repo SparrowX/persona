@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -63,7 +64,7 @@ func (s *Service) NodeEvent(machine, event string, raw json.RawMessage) bool {
 			return s.nodeEvent(machine, event, raw)
 		}
 		s.logical.index.InvalidateCoalesced()
-		rows, _, err := s.readLogicalIndex(false, true)
+		rows, index, err := s.readLogicalIndex(false, true)
 		if err != nil {
 			return false
 		}
@@ -75,8 +76,16 @@ func (s *Service) NodeEvent(machine, event string, raw json.RawMessage) bool {
 				}
 			}
 		}
+		// Project all affected roots from the same snapshot as the alias lookup.
+		sessions := s.devs.Sessions
+		if d, ok := s.devs.(*logicalDevices); ok {
+			sessions = func(root string) ([]proto.Session, bool) {
+				list, known, _ := d.projectSessions(nil, root, rows, index)
+				return list, known
+			}
+		}
 		for root := range roots {
-			if list, known := s.devs.Sessions(root); known {
+			if list, known := sessions(root); known {
 				s.setSessions(root, list)
 			}
 		}
@@ -149,8 +158,8 @@ func (s *Service) NodeEvent(machine, event string, raw json.RawMessage) bool {
 		}
 		if !histguard.ProjectItemsPayload(p, page.Items, page.FromSeq, page.ToSeq, page.CommittedToSeq, a.Offset, c.History, c.ClearFloorSeq,
 			func(it proto.Item) (proto.Item, bool, error) {
-				return a.Project(it, c.MachineID, c.SessionID, c.History)
-			}, a.Span) {
+				return logread.Project(a, it, c.MachineID, c.SessionID, c.History)
+			}, func(from, to int) (int, int, error) { return logread.Span(a, from, to) }) {
 			return false
 		}
 	}

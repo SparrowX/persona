@@ -15,8 +15,9 @@ import { trackDefaultAssistantRead } from "./dictation-config";
 import { useRef, useSyncExternalStore } from "react";
 import { AGENTS_PAGE_COUNTS_FEATURE, agentsChanged, refreshAgentPrefs, refreshAgentSessionsOnHello, resetAgents, setAgentListMode, setPersonalPageCounts } from "./agents";
 import { onRuntimeChanges, runtimeAgents, runtimeIdentity, runtimeRemoval, runtimeSessions, SESSIONS_LOOKUP_FEATURE, SESSIONS_PAGE_COUNTS_FEATURE, setRuntimePageCounts, supportsPagedAgents } from "./runtime-list";
-import { isHeldLevel } from "./attention";
+import { isHeldLevel } from "./attention-reads";
 import { sameValue } from "./stable-lines";
+import { withRuntimeConversations } from "./conversation-groups";
 import { SESSIONS_LIST_CHANGES_FEATURE, SESSIONS_LIST_FEATURE, type ListCounts } from "./session-list";
 import { SESSIONS_CROSS_MACHINE_HIERARCHY_FEATURE, SESSIONS_HIERARCHY_FEATURE } from "./child-sessions";
 import { SESSIONS_SIDE_FOLD_FEATURE, setSideFold } from "./side-fold";
@@ -430,7 +431,7 @@ function followConversations(upsert: Session[]) {
   });
   if (!moved && !keptMoved) return;
   set({
-    ...(moved ? { assistant: { ...a, conversations } } : {}),
+    ...(moved ? { assistant: withRuntimeConversations(a, conversations) } : {}),
     ...(keptMoved && nextKept ? { sessions: { ...state.sessions, [a.machine_id]: nextKept } } : {}),
   });
 }
@@ -709,7 +710,8 @@ export function applyCompleteSessions(rows: Session[], remove: string[] = [], al
   const assistant = state.assistant;
   const full = new Map(rows.map((row) => [runtimeIdentity(row), row]));
   const gone = new Set(remove);
-  set({ ...also, sessions: by, ...(assistant ? { assistant: { ...assistant, conversations: assistant.conversations.filter((row) => !gone.has(runtimeIdentity(row))).map((row) => full.get(runtimeIdentity(row)) ?? row) } } : {}) });
+  const conversations = assistant?.conversations.filter((row) => !gone.has(runtimeIdentity(row))).map((row) => full.get(runtimeIdentity(row)) ?? row);
+  set({ ...also, sessions: by, ...(assistant && conversations ? { assistant: withRuntimeConversations(assistant, conversations) } : {}) });
 }
 
 // Selectors may build new arrays / objects: a result shallow-equal to the last one is the last one, so
@@ -1357,14 +1359,15 @@ function applyCountsView(event: CountsViewEvent) {
   set({ countsViews });
 }
 
+const conversationCapabilities = ["assistant_segments", "assistant_direction_clear", "assistant_new_segment"] as const;
+
 // The socket may get its hello before the default manager connects (#30069).
-// Only the live roster can refresh these two flags. An older hub omits them.
-export function syncConversationFeatures(expected: string[], manager?: {
-  online: boolean; assistant_segments?: boolean; assistant_direction_clear?: boolean;
-}) {
+// Only the live roster can refresh these conversation flags. An older hub omits them.
+export function syncConversationFeatures(expected: string[], manager?: { online: boolean } &
+  Partial<Record<typeof conversationCapabilities[number], boolean>>) {
   if (!manager || expected !== state.features || !appSocketReady()) return;
   let features = expected;
-  for (const key of ["assistant_segments", "assistant_direction_clear"] as const) {
+  for (const key of conversationCapabilities) {
     if (typeof manager[key] !== "boolean") continue;
     const supported = manager.online && manager[key];
     if (supported === features.includes(key)) continue;
@@ -1537,12 +1540,9 @@ function onMessage(msg: Record<string, unknown>, refreshOnHello: () => Promise<v
     case "sessions_delta": {
       const mid = msg.machine_id as string;
       sessionsChanged(mid);
-      const list = applySessionDelta(
-        state.sessions[mid] ?? [],
-        (msg.upsert as Session[]) ?? [],
-        (msg.remove as string[]) ?? [],
-      );
-      set({ sessions: { ...state.sessions, [mid]: list }, ...syncAssistant(mid, list) });
+      const upsert = (msg.upsert as Session[]) ?? [];
+      const list = applySessionDelta(state.sessions[mid] ?? [], upsert, (msg.remove as string[]) ?? []);
+      set({ sessions: { ...state.sessions, [mid]: list }, ...syncAssistant(mid, upsert) });
       break;
     }
     case "session": {
@@ -1797,6 +1797,17 @@ export function putLaunch(launch: AgentLaunch) {
   set({ launches: { ...state.launches, [launch.id]: launch } });
 }
 
+/** Forget one launch this device kept (a failed start the person discarded): nothing is sent, retried or acknowledged. */
+export function dropLaunch(id: string) {
+  const { launches } = state;
+  const launch = launches[id];
+  if (!launch) return;
+  releaseAttachments(launch.attachments);
+  const next = { ...launches };
+  delete next[id];
+  set({ launches: next });
+}
+
 export function setOutbox(key: string, list: OutboxEntry[]) {
   if (conversationKeyDeleted(key)) list = [];
   const next = { ...state.outbox };
@@ -1872,6 +1883,8 @@ export function upsertSession(s: Session, opts: { undelivered?: boolean } = {}) 
       if (s.queued === undefined) delete merged.queued;
       else merged.queued = s.queued;
       if (s.queued_unconfirmed === undefined) delete merged.queued_unconfirmed;
+      if (s.withdrawn_queued_ids === undefined) delete merged.withdrawn_queued_ids;
+      else merged.withdrawn_queued_ids = s.withdrawn_queued_ids;
       if (s.queued_relayed === undefined) delete merged.queued_relayed;
       else merged.queued_relayed = s.queued_relayed;
     } else {
@@ -1988,6 +2001,8 @@ function syncAssistant(mid: string, list: Session[]): Partial<State> {
       if (s.queued === undefined) delete next.queued;
       else next.queued = s.queued;
       if (s.queued_unconfirmed === undefined) delete next.queued_unconfirmed;
+      if (s.withdrawn_queued_ids === undefined) delete next.withdrawn_queued_ids;
+      else next.withdrawn_queued_ids = s.withdrawn_queued_ids;
       if (s.queued_relayed === undefined) delete next.queued_relayed;
       else next.queued_relayed = s.queued_relayed;
     }
@@ -1995,7 +2010,7 @@ function syncAssistant(mid: string, list: Session[]): Partial<State> {
     changed = true;
     return next;
   });
-  return changed ? { assistant: { ...a, conversations: convs } } : {};
+  return changed ? { assistant: withRuntimeConversations(a, convs) } : {};
 }
 
 // ── pending interactions ───────────────
@@ -2515,7 +2530,13 @@ let pushedHidden = false; // only a failed hidden import; the loaded loop owns i
 let resetPushedTodos: () => void = () => {};
 
 export function todosPushed() {
+  // Detach in-flight reads on both prefixes. The /todos invalidation covers the list backbone; the /tasks one covers
+  // every migrated and upcoming Core twin GET (deliverables, pipeline, decisions, timeline, reports, handoffs, …).
+  // Without it a push that lands while a /tasks sub-resource GET is dedupe-shared can reuse the hub's 409 from the
+  // changed updated_at and swallow the refresh (#34522 ARK P2). Deleting the entry lets the next read open a fresh
+  // request; the old request is not aborted here, so its own waiter still gets its answer.
   invalidateInFlightGets("/todos");
+  invalidateInFlightGets("/tasks");
   const epoch = pushedEpoch;
   void import("./todo-pushes").catch(() => null).then((m) => {
     if (epoch !== pushedEpoch) return;
@@ -2800,7 +2821,7 @@ async function readAssistant(from: string, coalesce: boolean, reconcile?: Assist
     defaultAssistantRetry = "";
     const scope = feedCacheScope();
     const cached = readFeedCache(scope);
-    if (cached && (cached.manager ?? "") === from && (cached.machineID !== mainConversationMachine(assistant) || cached.sessionID !== assistant.main)) discardFeedCache(scope);
+    if (cached && (cached.manager ?? "") === from && (cached.machineID !== mainConversationMachine(assistant) || cached.sessionID !== assistant.main)) discardFeedCache(scope, cached.machineID, cached.sessionID);
     restoredAssistant = null;
     cacheAssistant(manager, assistant);
     // its conversations' own requests (feed, stop…) go to it, whichever manager the page shows later

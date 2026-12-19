@@ -9,18 +9,18 @@ import { base64File } from "../../lib/attachments";
 import { MAX_COMMENT_CHARS } from "../../lib/comments";
 import type { CommentImage } from "../../lib/drafts";
 import { useComposition } from "../../lib/ime";
-import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { useMessageActions } from "../shell/chat/message-action-model";
 import { enterSends, hasFinePointer, NO_HOVER, PHONE, useMedia } from "../../lib/viewport";
 import { Button, copyText, cx, EASE, IconButton } from "../../ui/atoms";
 import { dataSaverEnabled } from "../../lib/lazy-page";
 import { loadSideQuestionTabs } from "../../lib/side-chat";
-import { SidePanel, SidesPanel } from "../side-panel-chunks";
+import { preloadSideQuestionPanels } from "../../lib/panel";
 import { copySelection } from "../../lib/selection-snapshot";
 import { AttachmentTray } from "../../ui/AttachmentTray";
 import { Icon } from "../../ui/icons";
 import { NumberDot } from "./CommentNumber";
 import { resolveSelectionToolbarPlacements, SELECTION_SAVE_ENTRY, selectionMenuEntries, type SelectionMenuEntryID, type SelectionToolbarEntryID } from "./selection-toolbar-placements";
-import { SelectionMenu, type SelectionMenuRow } from "./SelectionMenu";
+import { SelectionMenu, type SelectionMenuRow } from "../shell/chat/SelectionMenu";
 import { t } from "../../i18n";
 
 export interface CommentBarAnchor {
@@ -318,7 +318,9 @@ export function CommentBar({
     return () => { translationRequest.current = undefined; };
   }, [selectionText, onTranslateSelection, closeTranslation]);
 
-  const showSelectionActions = !focused && body === "" && Boolean(selectionText?.trim());
+  const showSelectionActions = body === "" && Boolean(selectionText?.trim());
+  const passageToCopy = (el: HTMLTextAreaElement) =>
+    el.selectionStart === el.selectionEnd && selectionText?.trim() ? selectionText : undefined;
   const preview = showSelectionActions ? translation : undefined;
   const startTranslation = async () => {
     if (!onTranslateSelection) return;
@@ -344,15 +346,11 @@ export function CommentBar({
   const viewportWidth = useSyncExternalStore(subscribeResize, getViewportWidth, () => 1024);
   const viewportHeight = useSyncExternalStore(subscribeResize, getViewportHeight, () => 800);
   const narrow = isPhone || isTouch || viewportWidth <= 639;
-  const publicPlacements = usePublicUIPlacements();
-  const selectionPlacements = resolveSelectionToolbarPlacements(
-    publicPlacements,
-    isPhone || viewportWidth <= 639 ? "compact" : "regular",
-  );
+  const selectionPlacements = useMessageActions(resolveSelectionToolbarPlacements, isPhone || viewportWidth <= 639);
   const mobileDocked = narrow;
   const paneDocked = !narrow && !anchor;
   const docked = mobileDocked || paneDocked;
-  const compactSelection = mobileDocked && showSelectionActions && !onJumpToSource;
+  const compactSelection = mobileDocked && !focused && showSelectionActions && !onJumpToSource;
   const sideQuestionLabel = showSelectionActions && onSideQuestion ? t("side-question.action") : undefined;
   const visibleShortcut = focused || docked ? undefined : shortcutHint;
   // What the bar offers for these words while it rests on them (`resting`: no note written yet). The menu over the words
@@ -375,7 +373,7 @@ export function CommentBar({
   const offersSideQuestion = visibleToolbarIds.includes("core/message.selection-ask-on-side");
   useEffect(() => {
     if (!offersSideQuestion || dataSaverEnabled()) return;
-    void Promise.all([SidePanel.preload(), SidesPanel.preload(), loadSideQuestionTabs()]).catch(() => {});
+    void Promise.all([preloadSideQuestionPanels(), loadSideQuestionTabs()]).catch(() => {});
   }, [offersSideQuestion]);
   const hasVisibleQuickActions = visibleToolbarIds.some((id) => id !== "core/message.selection-add-image");
   // Reserve room for the selection actions without changing the width when the user starts typing.
@@ -573,7 +571,7 @@ export function CommentBar({
             {cleanContext}
           </span>
           {onJumpToSource && (
-            // ui-placement-ok: returns from a comment to its source
+            // returns from a comment to its source
             <button
               type="button"
               data-comment-jump
@@ -589,7 +587,7 @@ export function CommentBar({
             </button>
           )}
           {docked && (
-            // ui-placement-ok: cancels the docked comment editor
+            // cancels the docked comment editor
             <button
               type="button"
               aria-label={t("chat-comments.cancel")}
@@ -630,6 +628,13 @@ export function CommentBar({
               setBody(e.target.value);
               onDraftChange?.(e.target.value);
             }}
+            onCopy={(e) => {
+              const text = passageToCopy(e.currentTarget);
+              if (!text) return;
+              e.preventDefault();
+              if (e.clipboardData) e.clipboardData.setData("text/plain", text);
+              else void copySelection(text, selectionRange);
+            }}
             onPaste={onAddImages && ((e) => {
               const files = Array.from(e.clipboardData.files ?? []).filter((file) => file.type.startsWith("image/"));
               if (!files.length) {
@@ -645,7 +650,12 @@ export function CommentBar({
             })}
             onKeyDown={(e) => {
               if (ime.busy(e.nativeEvent)) return;
-              if (enterSends(e, hasFinePointer())) {
+              if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
+                const text = passageToCopy(e.currentTarget);
+                if (!text) return;
+                e.preventDefault();
+                void copySelection(text, selectionRange);
+              } else if (enterSends(e, hasFinePointer())) {
                 e.preventDefault();
                 submit();
               } else if (e.key === "Escape") {
@@ -682,14 +692,14 @@ export function CommentBar({
                 case "core/message.selection-copy":
                   return (
                     <span key={id} data-ui-placement={id} className="inline-flex">
-                      {/* ui-placement-ok: projected copy-selection action */}
+                      {/* projected copy-selection action */}
                       <IconButton icon="copy" label={t("chat-comments.copy_selection")} className={selectionButtonClass} onClick={() => void copySelection(selectionText!, selectionRange)} />
                     </span>
                   );
                 case "core/message.selection-share":
                   return (
                     <span key={id} data-ui-placement={id} className="inline-flex">
-                      {/* ui-placement-ok: projected share-selection action */}
+                      {/* projected share-selection action */}
                       <IconButton
                         icon="share"
                         label={t("chat-comments.share_image")}
@@ -701,7 +711,7 @@ export function CommentBar({
                 case "core/message.selection-translate":
                   return (
                     <span key={id} data-ui-placement={id} className="inline-flex">
-                      {/* ui-placement-ok: projected translate-selection action */}
+                      {/* projected translate-selection action */}
                       <IconButton
                         icon="translate"
                         label={t("chat-comments.translate_selection")}
@@ -715,7 +725,7 @@ export function CommentBar({
                 case "core/message.selection-ask-on-side":
                   return (
                     <span key={id} data-ui-placement={id} className="inline-flex">
-                      {/* ui-placement-ok: projected side-question action */}
+                      {/* projected side-question action */}
                       <IconButton
                         icon="sideSessions"
                         label={sideQuestionLabel!}
@@ -728,7 +738,7 @@ export function CommentBar({
                 case "core/message.selection-add-image":
                   return (
                     <span key={id} data-ui-placement={id} className={cx("inline-flex", compactSelection && "max-xs:hidden")}>
-                      {/* ui-placement-ok: projected selection image attachment */}
+                      {/* projected selection image attachment */}
                       <IconButton
                         icon="image"
                         label={t("chat-comments.add_images")}
@@ -748,7 +758,7 @@ export function CommentBar({
           }} />
         )}
         {onDelete && (
-          // ui-placement-ok: deletes the comment being edited
+          // deletes the comment being edited
           <button
             type="button"
             data-comment-delete
@@ -765,7 +775,7 @@ export function CommentBar({
             <Icon name="trash" size={13} />
           </button>
         )}
-        {/* ui-placement-ok: submits the comment editor */}
+        {/* submits the comment editor */}
         <button
           type="button"
           data-comment-save
@@ -788,10 +798,10 @@ export function CommentBar({
             <span className="text-submeta font-semibold text-ink-2">{t("chat-comments.translation")}</span>
             <div className="flex items-center gap-1" onPointerDown={keepSelection} onMouseDown={keepSelection}>
               {preview.kind === "ready" && (
-                // ui-placement-ok: copies the currently open translation
+                // copies the currently open translation
                 <IconButton icon="copy" label={t("chat-comments.copy_translation")} className={selectionButtonClass} onClick={() => void copyText(preview.text)} />
               )}
-              {/* ui-placement-ok: closes the translation preview */}
+              {/* closes the translation preview */}
               <IconButton icon="x" label={t("common.close")} className={selectionButtonClass} onClick={(event) => {
                 if (event.detail === 0) translateButton.current?.focus({ preventScroll: true });
                 closeTranslation();
@@ -804,7 +814,7 @@ export function CommentBar({
             {preview.kind === "failed" && (
               <div className="flex flex-wrap items-center justify-between gap-1" onPointerDown={keepSelection} onMouseDown={keepSelection}>
                 <p role="alert" className="text-red">{t("chat-messageactions.translation_failed")}</p>
-                {/* ui-placement-ok: retries the failed translation */}
+                {/* retries the failed translation */}
                 <Button tone="quiet" size="sm" onClick={() => { void startTranslation(); }}>{t("chat-chatview.retry")}</Button>
               </div>
             )}

@@ -21,6 +21,8 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -351,7 +353,7 @@ func (n *Node) launcherModelsAgent(ctx context.Context, name, agentType string) 
 			return h.agent()
 		}
 	}
-	if d := n.launcherProbeCached(ctx, name); d.Agent != "" {
+	if d, _ := n.launcherProbeCached(ctx, name); d.Agent != "" {
 		return d.Agent
 	}
 	return "claude" // a probe that failed: as claude, like every other start
@@ -408,7 +410,7 @@ func (n *Node) agentModelsCommand(ctx context.Context, name, agent, dir string, 
 	switch agent {
 	case agyAgent:
 		launcher += " models"
-		if a := agyFileSignInAssignment(n.agyDataRoot()); a != "" {
+		if a := agy.FileSignInAssignment(n.agyDataRoot()); a != "" {
 			launcher = "export " + a + "; " + launcher
 		}
 	case cursorAgent:
@@ -1201,24 +1203,4 @@ func jsonLines(r io.Reader, fn func([]byte) (bool, error)) error {
 	return io.ErrUnexpectedEOF
 }
 
-// tailBuffer keeps the last 8 KB written to it (a process's stderr, for the error message).
-type tailBuffer struct {
-	mu  sync.Mutex
-	buf []byte
-}
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.buf = append(t.buf, p...)
-	if len(t.buf) > 8<<10 {
-		t.buf = t.buf[len(t.buf)-8<<10:]
-	}
-	return len(p), nil
-}
-
-func (t *tailBuffer) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(t.buf)
-}
+type tailBuffer = osproc.TailBuffer

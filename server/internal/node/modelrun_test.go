@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -93,6 +95,8 @@ func fakeModelRunCLIHome(t *testing.T, bin, agent, script string) string {
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "/bin/zsh")
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	agygeminidir.ForgetAll() // fixtures reuse launcher names
+	t.Cleanup(agygeminidir.ForgetAll)
 	withShellLaunchers(t)
 	launcherCache.Lock()
 	launcherCache.list = []proto.Launcher{{Name: bin, Source: "zshrc", Agent: agent}}
@@ -401,7 +405,7 @@ model_catalog_url = "https://gateway.example.com/models"
 					t.Fatal(err)
 				}
 			}
-			if _, err := node.modelRunCodex(t.Context(), proto.ModelRunParams{Launcher: launcher}, t.TempDir(), context.DeadlineExceeded); err != nil {
+			if _, err := node.RunCodexModel(t.Context(), proto.ModelRunParams{Launcher: launcher}, t.TempDir(), context.DeadlineExceeded); err != nil {
 				t.Fatal(err)
 			}
 			args, _ := os.ReadFile(filepath.Join(out, "args"))
@@ -438,7 +442,7 @@ if [ "$*" = "debug models --bundled" ]; then echo '{"models":[]}'; else touch `+
 		t.Fatal(err)
 	}
 	node := &Node{dir: t.TempDir(), home: home}
-	_, err := node.modelRunCodex(t.Context(), proto.ModelRunParams{Launcher: "codex"}, t.TempDir(), context.DeadlineExceeded)
+	_, err := node.RunCodexModel(t.Context(), proto.ModelRunParams{Launcher: "codex"}, t.TempDir(), context.DeadlineExceeded)
 	if err == nil || !strings.Contains(err.Error(), "catalog") {
 		t.Fatalf("missing catalog: %v", err)
 	}
@@ -584,8 +588,8 @@ cat > `+shellQuote(filepath.Join(out, "stdin"))+`
 pwd > `+shellQuote(filepath.Join(out, "cwd"))+`
 printf '%s\n' "$HOME" > `+shellQuote(filepath.Join(out, "home"))+`
 printf '%s\n' "$AGY_CLI_DISABLE_AUTO_UPDATE" > `+shellQuote(filepath.Join(out, "disable-auto-update"))+`
-if [ -f "$HOME/.gemini/antigravity-cli/last_check.timestamp" ] && [ ! -L "$HOME/.gemini/antigravity-cli/last_check.timestamp" ]; then
-  echo "regular" > `+shellQuote(filepath.Join(out, "last-check"))+`
+if [ -e "$HOME/.gemini/antigravity-cli/last_check.timestamp" ] || [ -e "$HOME/.gemini/antigravity-cli/bin" ]; then
+  echo "seeded" > `+shellQuote(filepath.Join(out, "last-check"))+`
 fi
 cat .agents/agents/persona-model-run/agent.md > `+shellQuote(filepath.Join(out, "agent.md"))+`
 while [ $# -gt 0 ]; do
@@ -675,8 +679,8 @@ printf '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","
 	if gotDisable := read("disable-auto-update"); gotDisable != "true" {
 		t.Errorf("AGY_CLI_DISABLE_AUTO_UPDATE = %q, want %q", gotDisable, "true")
 	}
-	if read("last-check") != "regular" {
-		t.Errorf("last_check.timestamp was not seeded as a regular file in isolated HOME")
+	if read("last-check") != "" { // the updater stays off through AGY_CLI_DISABLE_AUTO_UPDATE alone
+		t.Errorf("last_check.timestamp or bin was put in the isolated folder")
 	}
 
 	// Fast logged-out cancellation when agy starts waiting 60s for interactive OAuth callback.
@@ -713,6 +717,20 @@ func TestModelRunRejectsUnsupportedAgent(t *testing.T) {
 	fakeModelRunCLIHome(t, "omp", "omp", "echo should-not-run\n")
 	if _, err := runModel(t, proto.ModelRunParams{Launcher: "omp", Prompt: "ping"}); err == nil || !strings.Contains(err.Error(), "can't answer these requests") {
 		t.Fatalf("expected unsupported agent refusal, got: %v", err)
+	}
+}
+
+// A launcher the discovery evidence names as a family outside the closed set is
+// a typed miss: model.run refuses before it starts anything and never silently
+// downgrades the unknown name to the Claude default driver.
+func TestModelRunRejectsUnknownFamilyTyped(t *testing.T) {
+	fakeModelRunCLIHome(t, "grok", "grok", "echo should-not-run\n")
+	_, err := runModel(t, proto.ModelRunParams{Launcher: "grok", Prompt: "ping"})
+	if err == nil || !strings.Contains(err.Error(), "can't answer these requests") {
+		t.Fatalf("expected unknown-family guidance refusal, got: %v", err)
+	}
+	if !errors.Is(err, agentexec.ErrUnknownLauncher) {
+		t.Fatalf("refusal must wrap the typed agentexec.ErrUnknownLauncher, got: %v", err)
 	}
 }
 
@@ -891,10 +909,10 @@ printf '\n'
 		n, _ := runtimeNode(t)
 		n.home = home
 		const builtinInst = "builtin-agy-test-1"
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = builtinInst
-		n.runtimeHost.agy.bin = fakeAgyBin
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = builtinInst
+		n.runtimeHost.agy().bin = fakeAgyBin
+		n.runtimeHost.agy().mu.Unlock()
 
 		dialRuntime(t, n, map[string]any{
 			"runtime":  "agy",
@@ -1162,9 +1180,9 @@ printf '\n'
 
 	n, _ := runtimeNode(t)
 	n.home = home
-	n.runtimeHost.agy.mu.Lock()
-	n.runtimeHost.agy.bin = fakeAgyBin
-	n.runtimeHost.agy.mu.Unlock()
+	n.runtimeHost.agy().mu.Lock()
+	n.runtimeHost.agy().bin = fakeAgyBin
+	n.runtimeHost.agy().mu.Unlock()
 
 	reset := func(mode string) {
 		_ = os.Remove(argvLog)
@@ -1179,7 +1197,7 @@ printf '\n'
 		}
 		var lines []string
 		for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
-			if line != "" {
+			if line != "" && line != "acp --help" { // the folder-flag probe
 				lines = append(lines, line)
 			}
 		}
@@ -1263,95 +1281,6 @@ printf '\n'
 			t.Fatalf("expected 1 invocation without retry on isolation error, got %d: %q", len(calls), calls)
 		}
 	})
-}
-
-func TestPrepareAgyIsolatedHomeSuppressesAutoUpdater(t *testing.T) {
-	realHome := t.TempDir()
-	realData := filepath.Join(realHome, ".gemini", "antigravity-cli")
-	if err := os.MkdirAll(realData, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realData, "antigravity-oauth-token"), []byte("tok"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realData, "settings.json"), []byte(`{"toolPermission":"always-proceed"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	realConfigDir := filepath.Join(realHome, ".gemini", "config")
-	if err := os.MkdirAll(realConfigDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realConfigDir, "hooks.json"), []byte(`{"hooks":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	realTS := filepath.Join(realData, "last_check.timestamp")
-	const realSentinel = "real-timestamp-sentinel"
-	if err := os.WriteFile(realTS, []byte(realSentinel), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	staleTime := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
-	if err := os.Chtimes(realTS, staleTime, staleTime); err != nil {
-		t.Fatal(err)
-	}
-
-	n := &Node{home: realHome}
-	before := time.Now().Add(-2 * time.Second)
-	workDir := t.TempDir()
-	isoHome, err := n.prepareAgyIsolatedHomeFrom(workDir, realData, realHome, false)
-	if err != nil {
-		t.Fatalf("prepareAgyIsolatedHomeFrom: %v", err)
-	}
-	isoData := filepath.Join(isoHome, ".gemini", "antigravity-cli")
-
-	isoTS := filepath.Join(isoData, "last_check.timestamp")
-	info, err := os.Lstat(isoTS)
-	if err != nil {
-		t.Fatalf("stat isolated last_check.timestamp: %v", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		t.Fatalf("isolated last_check.timestamp must not be a symlink")
-	}
-	if !info.Mode().IsRegular() {
-		t.Fatalf("isolated last_check.timestamp mode = %v, want regular file", info.Mode())
-	}
-	if info.Size() != 0 {
-		t.Fatalf("isolated last_check.timestamp size = %d, want 0", info.Size())
-	}
-	if info.ModTime().Before(before) {
-		t.Fatalf("isolated last_check.timestamp mtime = %v, want fresh >= %v", info.ModTime(), before)
-	}
-
-	// Real data root timestamp and content must remain untouched.
-	realInfo, err := os.Stat(realTS)
-	if err != nil {
-		t.Fatalf("stat real last_check.timestamp: %v", err)
-	}
-	if !realInfo.ModTime().Equal(staleTime) {
-		t.Fatalf("real last_check.timestamp mtime changed: got %v, want %v", realInfo.ModTime(), staleTime)
-	}
-	gotReal, err := os.ReadFile(realTS)
-	if err != nil || string(gotReal) != realSentinel {
-		t.Fatalf("real last_check.timestamp content = %q (err=%v), want %q", string(gotReal), err, realSentinel)
-	}
-
-	// Isolation contract: real settings.json and ~/.gemini/config must not leak into isoHome.
-	if _, err := os.Lstat(filepath.Join(isoData, "settings.json")); !os.IsNotExist(err) {
-		t.Fatalf("real settings.json leaked into isolated data root: err=%v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(isoHome, ".gemini", "config")); !os.IsNotExist(err) {
-		t.Fatalf("real ~/.gemini/config leaked into isolated HOME: err=%v", err)
-	}
-
-	// Empty realData still seeds a fresh last_check.timestamp in isoData.
-	isoEmptyHome, err := n.prepareAgyIsolatedHomeFrom(t.TempDir(), "", "", false)
-	if err != nil {
-		t.Fatalf("prepareAgyIsolatedHomeFrom(empty): %v", err)
-	}
-	emptyInfo, err := os.Lstat(filepath.Join(isoEmptyHome, ".gemini", "antigravity-cli", "last_check.timestamp"))
-	if err != nil || !emptyInfo.Mode().IsRegular() || emptyInfo.Size() != 0 {
-		t.Fatalf("empty realData last_check.timestamp: info=%v err=%v", emptyInfo, err)
-	}
 }
 
 func TestModelRunAgyColdOverridesDisableAutoUpdateEnv(t *testing.T) {

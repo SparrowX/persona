@@ -1,6 +1,7 @@
 package nodekit
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"strconv"
 	"strings"
@@ -12,8 +13,17 @@ import (
 // ListKey ignores fields that churn without meaning. Preallocate the previous key's length
 // when known. Lists change little between publishes.
 func ListKey(list []proto.Session, size int) string {
+	return ListKeyWithCompleteness(list, size, false)
+}
+
+// ListKeyWithCompleteness is ListKey prefixed when incomplete so transitioning from an incomplete
+// list to a complete list with identical rows still publishes.
+func ListKeyWithCompleteness(list []proto.Session, size int, incomplete bool) string {
 	var w keyWriter
 	w.b.Grow(size)
+	if incomplete {
+		w.b.WriteString("incomplete:")
+	}
 	for i := range list {
 		s := &list[i]
 		w.str(s.SessionID, '|')
@@ -34,6 +44,12 @@ func ListKey(list []proto.Session, size int) string {
 		w.quotes(s.Queued)
 		if h := s.Hierarchy; h != nil && len(h.QueuedUnconfirmed) > 0 {
 			fmt.Fprintf(&w.b, "unconfirmed:%v", h.QueuedUnconfirmed)
+		}
+		if h := s.Hierarchy; h != nil && len(h.WithdrawnQueuedIDs) > 0 {
+			w.b.WriteString("withdrawn-queued:")
+			for _, id := range h.WithdrawnQueuedIDs {
+				w.quote(string(id), ',')
+			}
 		}
 		w.b.WriteByte('|')
 		w.str(s.Suggestion, '|')
@@ -59,6 +75,12 @@ func ListKey(list []proto.Session, size int) string {
 			w.b.WriteString("lineage:")
 			w.quote(h.AskingParentSessionID, '/')
 			w.int(unixOf(&h.StartedAt), '/')
+			// Keep the existing key for ordinary rows and encode each runtime hint independently.
+			if h.RuntimeFollowup || h.RuntimeDispatch || h.ScheduledRun {
+				w.str(strconv.FormatBool(h.RuntimeFollowup), '/')
+				w.str(strconv.FormatBool(h.RuntimeDispatch), '/')
+				w.str(strconv.FormatBool(h.ScheduledRun), '/')
+			}
 			w.str(strconv.FormatBool(h.AgentIntroduced), '\n')
 		}
 		if a := s.Aliases(); len(a) > 0 { // the ids its conversation went by, which the manager finds it by (agyaliases.go)
@@ -74,15 +96,30 @@ func ListKey(list []proto.Session, size int) string {
 		}
 		writeContextBreakdownKey(&w, s.ContextBreakdown())
 		writeUltracodeKey(&w, s)
+		if q := s.PendingModelValue(); q != nil {
+			w.b.WriteString("pending_model:")
+			w.quote(q.Model, '/')
+			w.quote(q.Effort, '/')
+			w.int(q.At.UnixNano(), '/')
+			w.quote(q.Error, '\n')
+		}
 		if s.ServiceTier != "" || len(s.ServiceTiers) > 0 {
 			fmt.Fprintf(&w.b, "speed:%q/%v\n", s.ServiceTier, s.ServiceTiers)
 		}
+		// A late runtime probe can classify an idle turn without a new revision
+		// or a known code. Keep diagnostics out of this long-lived comparison key.
+		if s.TurnError != "" || s.TurnErrorKind != "" {
+			fmt.Fprintf(&w.b, "turn-error:%x/%q/%t/%d\n", sha256.Sum256([]byte(s.TurnError)), s.TurnErrorKind, s.TurnErrorAfterWork, unixOf(s.TurnErrorResetsAt))
+		}
 		// A completed background scan can discover a fallback without a new transcript revision or status.
 		if s.ModelFallback != nil || s.TurnErrorCode != "" {
-			fmt.Fprintf(&w.b, "model-fallback:%+v/%q\n", s.ModelFallback, s.TurnErrorCode)
+			writeModelFallbackKey(&w, s.ModelFallback, s.TurnErrorCode)
 		}
 		if s.ModelRestore != nil { // a restore asked (model_restore.go): no new revision says so
-			fmt.Fprintf(&w.b, "model-restore:%+v\n", *s.ModelRestore)
+			w.b.WriteString("model-restore:")
+			w.quote(s.ModelRestore.State, '/')
+			w.quote(s.ModelRestore.To, '/')
+			w.int(s.ModelRestore.At.UnixNano(), '\n')
 		}
 		if s.Activity != "" { // a new step shows at once, not with the next 10 s of updated_at
 			w.b.WriteString("activity:")
@@ -299,6 +336,9 @@ func (w *keyWriter) caps(c *proto.SessionCapabilities) {
 	if c.Model != nil {
 		w.b.WriteString(" model=" + strconv.FormatBool(*c.Model))
 	}
+	if c.ModelQueue {
+		w.b.WriteString(" model_queue=true")
+	}
 	if c.Close != nil {
 		w.b.WriteString(" close=" + strconv.FormatBool(*c.Close))
 	}
@@ -376,4 +416,25 @@ func writeUltracodeKey(w *keyWriter, s *proto.Session) {
 		w.int(s.UltracodeLostAt.UnixNano(), '/')
 	}
 	w.b.WriteByte('\n')
+}
+
+func writeModelFallbackKey(w *keyWriter, mf *proto.ModelRefusal, errCode string) {
+	w.b.WriteString("model-fallback:")
+	if mf != nil {
+		w.quote(mf.Subtype, '/')
+		w.quote(mf.OriginalModel, '/')
+		w.quote(mf.FallbackModel, '/')
+		w.quote(mf.Category, '/')
+		w.quote(mf.Scope, '/')
+		w.quote(mf.Explanation, '/')
+		w.quote(mf.Text, '/')
+		w.int(unixOf(mf.RecoveryReset), '/')
+		w.str(strconv.FormatBool(mf.RecoveryExhausted), '/')
+		w.str(strconv.FormatBool(mf.RecoveryReturning), '/')
+		w.quote(mf.RecoveryTried, '/')
+		w.str(strconv.FormatBool(mf.FallbackAnswered), '/')
+	} else {
+		w.b.WriteString("-/")
+	}
+	w.quote(errCode, '\n')
 }

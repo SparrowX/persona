@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/claudemodelpick"
+	"github.com/nwverse/persona/server/internal/procinfo"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -250,7 +252,7 @@ func (n *Node) noteModel(id, model, from string) {
 }
 
 // setModel switches a running Claude Code session to model.
-func (n *Node) setModel(ctx context.Context, id, model string) error {
+func (n *Node) setModel(ctx context.Context, id, model string, queued *queuedModel) error {
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return err
 	}
@@ -281,18 +283,23 @@ func (n *Node) setModel(ctx context.Context, id, model string) error {
 		return err
 	}
 	// Outside / Claude Desktop sessions without a terminal pane switch session-only model via Persona's Claude plugin.
-	if handled, err := n.ccPluginSetSettings(ctx, id, model, ""); handled {
-		if err != nil {
-			return err
+	if queued == nil {
+		if handled, err := n.ccPluginSetSettings(ctx, id, model, ""); handled {
+			if err != nil {
+				return err
+			}
+			n.noteModel(id, model, n.transcriptModel(id))
+			n.notifySessions()
+			return nil
 		}
-		n.noteModel(id, model, n.transcriptModel(id))
-		n.notifySessions()
-		return nil
+		// One at a time with the messages: a send in flight is typing into the same box.
+		defer n.execution().Writes().Take(id)()
 	}
-	// One at a time with the messages: a send in flight is typing into the same box.
-	defer n.typing.lock(id)()
 	pane, err := n.paneFor(ctx, id)
 	if err != nil || n.paneProcessStopped(ctx, id, pane) {
+		if queued != nil {
+			return errQueuedModelGone // the terminal the pick was made for is gone (queued_model.go)
+		}
 		if saved, _, saveErr := n.saveStoppedClaudeSettings(ctx, id, rawModel, "", ""); saveErr != nil {
 			return saveErr
 		} else if saved {
@@ -302,20 +309,22 @@ func (n *Node) setModel(ctx context.Context, id, model string) error {
 			return n.noPaneForModes(id)
 		}
 	}
-	if a, ok := n.agent(id); ok {
-		if a.Agent != "" && a.Agent != "claude" {
-			return fmt.Errorf("这个 Agent 不支持在手机上切换模型")
+	if queued == nil {
+		if a, ok := n.agent(id); ok {
+			if a.Agent != "" && a.Agent != "claude" {
+				return fmt.Errorf("这个 Agent 不支持在手机上切换模型")
+			}
+			if a.AgentStatus == proto.StatusWorking || a.AgentStatus == proto.StatusBlocked {
+				return fmt.Errorf("Agent 正在工作，这一轮结束后再切换模型")
+			}
 		}
-		if a.AgentStatus == proto.StatusWorking || a.AgentStatus == proto.StatusBlocked {
+		if c, ok := n.outsideClaude(id); ok && (c.Status == "busy" || c.Status == "waiting") {
 			return fmt.Errorf("Agent 正在工作，这一轮结束后再切换模型")
 		}
 	}
-	if c, ok := n.outsideClaude(id); ok && (c.Status == "busy" || c.Status == "waiting") {
-		return fmt.Errorf("Agent 正在工作，这一轮结束后再切换模型")
-	}
 	// The same checks as a message: a dialog with the keyboard or a draft in the box refuses, nothing typed. On a
 	// plain screen (Orca) text in the box is probed: Claude's grey suggestion lets the command in (#17042, #19340).
-	if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{}); err != nil {
+	if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{readBox: queued != nil}); err != nil {
 		return err
 	}
 	// The transcript as it is now: its model, and where it ends. What Claude Code writes after this is its record of
@@ -326,13 +335,19 @@ func (n *Node) setModel(ctx context.Context, id, model string) error {
 	} else {
 		record = ""
 	}
+	var before string
+	if queued != nil {
+		if before, err = n.queuedModelInputReady(ctx, id, pane, queued); err != nil {
+			return err
+		}
+	}
 	if err := n.prompt(ctx, pane, cmd); err != nil {
 		if r := deliveryRefusal(err); r != nil {
 			return r
 		}
 		return uncertain(err)
 	}
-	n.typing.typed(pane, cmd)
+	n.execution().Input().Typed(pane, cmd)
 	var last string
 	recorded, confirmed := false, false
 	for range 15 {
@@ -352,11 +367,14 @@ func (n *Node) setModel(ctx context.Context, id, model string) error {
 			}
 			continue
 		}
-		last = s
 		if modelPicker(s) { // taken as a bare /model: leave it as we found it
 			_ = n.sendKeys(ctx, pane, "esc")
 			return fmt.Errorf("Claude Code 打开了模型选择器而没有直接切换，已取消")
 		}
+		if queued != nil && (s == before || !strings.Contains(strings.Join(strings.Fields(s), " "), cmd)) {
+			continue
+		}
+		last = s
 		if modelOutcome(s, model) == nil {
 			confirmed = true
 			break
@@ -381,13 +399,15 @@ func (n *Node) setModel(ctx context.Context, id, model string) error {
 		}
 	}
 	n.noteModel(id, model, from)
-	n.notifySessions()
+	if queued == nil {
+		n.notifySessions()
+	}
 	return nil
 }
 
 // setModelAndModes applies a request of session.modes: the model first (the efforts a model takes depend on it),
 // then the mode and effort.
-func (n *Node) setModelAndModes(ctx context.Context, id, model, mode, effort string, queueEffort bool) (pending, changed bool, applied string, err error) {
+func (n *Node) setModelAndModes(ctx context.Context, id, model, mode, effort string, queueEffort bool, queued *queuedModel) (pending, changed bool, applied string, err error) {
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return false, false, "", err
 	}
@@ -395,7 +415,7 @@ func (n *Node) setModelAndModes(ctx context.Context, id, model, mode, effort str
 	if isGuest && strings.TrimSpace(model) != "" {
 		return false, false, "", fmt.Errorf("guest sessions cannot switch models")
 	}
-	if !n.isAssistantSession(id) && !isGuest {
+	if queued == nil && !n.isAssistantSession(id) && !isGuest {
 		if c, t, ok := n.codexEffortThread(id); ok {
 			if err := n.switchingRefusal(id); err != nil {
 				return false, false, "", err
@@ -468,7 +488,7 @@ func (n *Node) setModelAndModes(ctx context.Context, id, model, mode, effort str
 		}
 	}
 	if model != "" {
-		if !n.isAssistantSession(id) && !isGuest && !n.externalCodex(id) && n.codexPath(id) == "" && n.traexPath(id) == "" {
+		if queued == nil && !n.isAssistantSession(id) && !isGuest && !n.externalCodex(id) && n.codexPath(id) == "" && n.traexPath(id) == "" {
 			if pane, pErr := n.paneFor(ctx, id); pErr != nil || n.paneProcessStopped(ctx, id, pane) {
 				if saved, changedAny, saveErr := n.saveStoppedClaudeSettings(ctx, id, model, mode, effort); saveErr != nil {
 					return false, false, "", saveErr
@@ -477,7 +497,7 @@ func (n *Node) setModelAndModes(ctx context.Context, id, model, mode, effort str
 				}
 			}
 		}
-		if err := n.setModel(ctx, id, model); err != nil {
+		if err := n.setModel(ctx, id, model, queued); err != nil {
 			return false, false, "", err
 		}
 		changed = true
@@ -490,9 +510,46 @@ func (n *Node) setModelAndModes(ctx context.Context, id, model, mode, effort str
 		pendingPtr = &pending
 	}
 	var modesChanged bool
-	err = n.updateModes(ctx, id, mode, effort, pendingPtr, &modesChanged, &applied)
+	err = n.updateModesWithInput(ctx, id, mode, effort, pendingPtr, &modesChanged, &applied, queued)
 	if err != nil && changed {
 		return pending, true, applied, partialModesErr(err)
 	}
 	return pending, changed || modesChanged, applied, err
+}
+
+// adoptClaudeTerminalModel stores a /model <id> Claude Code confirmed in a Persona-started terminal's running claude as
+// its pick, as a stopped session's is: requested_model and the next resume use it (#34074, claudemodelpick).
+func (n *Node) adoptClaudeTerminalModel(s *proto.Session, m quickMeta, pass *codexListPass) {
+	id := s.SessionID
+	st, ok := n.state.personaStart(id)
+	if !ok || st.Launcher == "" || m.claudeModelSetAt.IsZero() || s.Assistant || n.isAssistantSessionIn(id, pass) || n.runtimeAssistantIn(id, pass) {
+		return
+	}
+	if guest, _, _, _, _ := n.guestSessionInfo(id, ""); guest {
+		return
+	}
+	model := "" // "default": the launcher's
+	if !isDefaultAlias(m.claudeModelSet) {
+		model = n.claudeModelArg(st.Launcher, m.claudeModelSet)
+	}
+	pending, pendingAt := "", time.Time{}
+	n.mu.Lock()
+	if p := n.modes[id].Model; p != nil {
+		pending, pendingAt = p.Model, p.At
+	}
+	n.mu.Unlock()
+	if !claudemodelpick.Needed(model, m.claudeModelSetAt, st.Model, st.ModelFingerprint, pending, pendingAt) {
+		return
+	}
+	pid, _ := n.agentProcessIn(id, pass)
+	if started, _ := procinfo.StartTime(pid); !claudemodelpick.Current(m.claudeModelSetAt, started) {
+		return // pid 0 (no running claude) has no start time
+	}
+	n.state.update(id, func(v *sessionState) bool {
+		changed := v.Model != model || v.ModelFingerprint != ""
+		v.Model, v.ModelFingerprint = model, ""
+		return changed
+	})
+	n.noteSwitchedModel(id, proto.PendingSwitch{Model: model}) // the app's pick in memory is this one, or none
+	s.RequestedModel = &model
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/extterminal"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -242,7 +243,7 @@ func desktopEqual(a, b *proto.Desktop) bool {
 // features are the hub's features with those of the extensions serving part of the API.
 func (h *Hub) features() []string {
 	out := append(slices.Clone(proto.Features), featureSnapshotPages, featureSessionsList, featureSessionsLookup, featureSessionsPaneSource, featureSessionsManager, featureSessionsPageCounts,
-		featureSessionsSearch, featureAgentsPageCounts, featureAgentsProviderOR, featureSessionsHierarchy, featureSessionsCrossMachineHierarchy, featureSessionsCatalog, featureSessionsTodo, featureSessionsQuickFilters, featureSessionsJustFinished, featureSessionsAgentIntroduced, featureSessionsAgentsOnly, featureMachineRename, featureMachineRemove, featureDesktopUnregister, nodeproto.MCPWait, "starred_messages")
+		featureSessionsSearch, featureAgentsPageCounts, featureAgentsProviderOR, featureSessionsHierarchy, featureSessionsCrossMachineHierarchy, featureSessionsCatalog, featureSessionsTodo, featureSessionsQuickFilters, featureSessionsJustFinished, featureSessionsAgentIntroduced, featureSessionsBackgroundUnread, featureSessionsAgentsOnly, featureMachineRename, featureMachineRemove, featureDesktopUnregister, nodeproto.MCPWait, "starred_messages", extwire.FeatureExtTerminal)
 	out = append(out, "hub_changelog")
 	if terminalLocalOutputEnabled() {
 		out = append(out, devicewire.CapabilityTerminalOutput, featureTerminalReplay)
@@ -283,17 +284,16 @@ func (h *Hub) features() []string {
 	if h.defaultManagerNames(assistantwire.CapabilityHealthIntake) {
 		out = append(out, assistantwire.CapabilityHealthIntake)
 	}
-	if h.defaultManagerNames(assistantwire.CapabilityAssistantSegments) {
-		out = append(out, assistantwire.CapabilityAssistantSegments)
-	}
-	if h.defaultManagerNames(assistantwire.CapabilityAssistantDirectionClear) {
-		out = append(out, assistantwire.CapabilityAssistantDirectionClear)
-	}
-	if h.defaultManagerNames(assistantwire.CapabilityExecutionPools) {
-		out = append(out, assistantwire.CapabilityExecutionPools)
+	for _, capability := range []string{assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityFeatureChannels} {
+		if h.defaultManagerNames(capability) {
+			out = append(out, capability)
+		}
 	}
 	if h.defaultManagerNames(assistantwire.CapabilityEntityLinks) {
 		out = append(out, assistantwire.CapabilityEntityLinks)
+	}
+	if h.defaultManagerNames(assistantwire.CapabilityConversationOrganize) {
+		out = append(out, assistantwire.CapabilityConversationOrganize)
 	}
 	out = append(out, h.directionSessionsFeatures()...)
 	out = append(out, h.quietExternalMessagesFeatures()...)
@@ -313,6 +313,7 @@ func (h *Hub) features() []string {
 	out = append(out, h.todoAsksFeatures()...)
 	out = append(out, h.todoTimelineFeatures()...)
 	out = append(out, h.todoImageFeatures()...)
+	out = append(out, h.allManagersFeature(assistantwire.CapabilityHandoffImages)...)
 	out = append(out, h.previewOriginFeatures()...)
 	out = append(out, h.sandboxOriginFeatures()...)
 	// The assistant's card interfaces, always on (docs/assistant/assistant-views.md, #5509): assistant_views is declarative
@@ -328,10 +329,10 @@ func (h *Hub) features() []string {
 			continue // only the Hub's opt-in enables the local terminal protocol
 		case assistantwire.CapabilityUIPlacementsV1, assistantwire.CapabilityUIPlacementsEntryPresentationV1:
 			continue // only the public owner's current Manager capability enables the Hub contract
-		case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles:
+		case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskRounds, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles, assistantwire.CapabilityHandoffImages, assistantwire.CapabilityFeatureChannels:
 			continue // reserved for negotiation with the live managers
 		case assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks,
-			assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantDirectionClear, featureAgentSessionArchives, featureAgentSessionArchiveClose, featureAgentSessionIdleArchive, featureAgentAutoname, featureMeetingAttendance, featureMeetingConversation,
+			assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, featureAgentSessionArchives, featureAgentSessionArchiveClose, featureAgentSessionIdleArchive, featureAgentAutoname, featureMeetingAttendance, featureMeetingConversation,
 			featureMeetingPhotos, featureMeetingLiveView, featureMeetingHighlights, featureMeetingNotes, featureMeetingEcho, featureMeetingTranscription, featureMeetingSpeakers, featureRecordingDay,
 			assistantwire.CapabilityTaskInput, featureAssistantSearch, featureConversationTopics, featureAssistantPages, featureDirectionSessions, featureQuietExternalMessages, featureAssistantStartServiceTier, featureSessionsSideFold, featureSessionsSpaceOrder, featureRemoteImages, featureTodoView, featureTodoRevision, featureTodoPlaces, featureTodoAsks, featureTodoTimeline, featurePreviewOrigin, featureSandboxOrigin:
 			continue // only manager hello can promise fleet archives, requested names, meetings, all-day recordings, chat search, dashboards, direction sessions, start speed, the side-session fold, the space order, remote images, the To-dos view, its answers and its history
@@ -376,7 +377,7 @@ func (h *Hub) appendDefaultManagerFeatures(out []string) []string {
 				continue // keep the Hub's opt-in authoritative
 			case assistantwire.CapabilityUIPlacementsV1, assistantwire.CapabilityUIPlacementsEntryPresentationV1:
 				continue // the default Manager does not determine the public layout capability
-			case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles:
+			case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskRounds, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles, assistantwire.CapabilityHandoffImages, assistantwire.CapabilityFeatureChannels:
 				continue // publish these from negotiated manager capabilities
 			}
 			if !slices.Contains(out, f) {
@@ -1150,6 +1151,8 @@ func (h *Hub) extAppCall(ctx context.Context, from string, p assistantwire.AppCa
 		out, err = h.hubDeviceRelayCancel(from, a.Extension, a.Request)
 	case extwire.HubViewLinkMint:
 		out, err = h.hubViewLinkMint(ctx, p.Params)
+	case extwire.HubMachinesExec:
+		out, err = extterminal.MachinesExec(ctx, a.Extension, a.Request, cmp.Or(from, h.devicesOwner()), h.execMachines())
 	default:
 		return nil, true, errors.New("hub: no method " + p.Method)
 	}

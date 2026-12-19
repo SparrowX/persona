@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,14 +9,17 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolfold"
 )
@@ -34,11 +36,13 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 		s.resumeSetupRelays(context.Background(), machine, "", false)
 		return false
 	}
-	check, cancel := context.WithTimeout(context.Background(), nodeEventCheckWait)
-	err := s.conversationParamsAvailable(check, machine, params)
-	cancel()
-	if err != nil {
-		return false
+	if !assistantwire.IsListNodeEvent(event) {
+		check, cancel := context.WithTimeout(context.Background(), nodeEventCheckWait)
+		err := s.conversationParamsAvailable(check, machine, params)
+		cancel()
+		if err != nil {
+			return false
+		}
 	}
 	var hook map[string]any
 	if event == "hook.event" && json.Unmarshal(params, &hook) == nil {
@@ -56,9 +60,7 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 	}
 	switch event {
 	case "sessions.changed":
-		// The devices took this very list just before passing the event on (Machine.onEvent, and BusUp's replay of
-		// it): a copy of theirs, not a second decode of the whole list on every change. Its nested slices are shared
-		// with theirs, as decorated's are: never written into.
+		// Reuse devices' decoded list instead of re-decoding the payload; nested slices are read-only.
 		if s.devs != nil {
 			if list, ok := s.devs.Sessions(machine); ok {
 				s.setSessions(machine, list)
@@ -303,7 +305,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			return nil, true, err
 		}
 		t, ok := s.openTodoOfAgent(machine, q.SessionID.String())
-		waiting, _ := taskGoalWait(t)
+		waiting, _ := s.sessionGoalWait(t, s.canonical(machine), q.SessionID.String())
 		return assistantwire.GoalWaitReply{Waiting: ok && waiting}, true, nil
 	case "direction.create":
 		if !s.fleetOn() {
@@ -341,27 +343,24 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if !s.fleetOn() {
 			return nil, false, nil
 		}
-		var in struct {
-			MachineID string          `json:"machine_id"`
-			SessionID string          `json:"session_id"`
-			Direction json.RawMessage `json:"direction"`
-		}
-		if err := json.Unmarshal(params, &in); err != nil {
-			return directionFileNodeReply(directionFilingResult{}, nil, directionInvalidf("arguments: %v", err)), true, nil
-		}
-		if len(bytes.TrimSpace(in.Direction)) == 0 {
-			return directionFileNodeReply(directionFilingResult{}, nil, directionInvalidf("direction is required (string or null)")), true, nil
-		}
-		target, err := directionTarget(in.Direction)
+		mid, sid, target, err := convpins.DirectionFileNodeArgs(params, machine)
 		if err != nil {
-			return directionFileNodeReply(directionFilingResult{}, nil, directionInvalidf("direction: %v", err)), true, nil
+			return directionFileNodeReply(directionFilingResult{}, nil, directionInvalidf("%v", err)), true, nil
 		}
-		mid := strings.TrimSpace(in.MachineID)
-		if mid == "" {
-			mid = machine
-		}
-		out, refusal, err := s.fileDirectionSessionInput(ctx, fileDirectionSessionInput{Machine: mid, Session: in.SessionID, Target: target})
+		out, refusal, err := s.fileDirectionSessionInput(ctx, fileDirectionSessionInput{Machine: mid, Session: sid, Target: target})
 		return directionFileNodeReply(out, refusal, err), true, nil
+	case assistantwire.MethodDirectionFiling: // personad file-session --get (#33333)
+		if !s.fleetOn() {
+			return nil, false, nil
+		}
+		return convpins.DirectionFilingNode(params, machine, s.canonical, validSessionID, func(k [2]string) (string, bool, error) {
+			records, err := s.directionSessionRecords(ctx)
+			if err != nil {
+				return "", false, err
+			}
+			e, ok := s.directionEntries(records)[k]
+			return e.Direction, ok && e.live(), nil
+		}, func(id string) string { d, _, _ := s.directionSnapshot(ctx, id); return d.Project }), true, nil
 	}
 	if err := s.conversationParamsAvailable(ctx, machine, params); err != nil {
 		return nil, true, err
@@ -435,11 +434,16 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 	case "assistant.lark":
 		out, err := s.assistantLark(ctx, machine)
 		return out, true, err
+	case nodeproto.DeliveryConfirmed:
+		return s.fleet.batchDelivery.Confirmed(machine, params), true, nil
 	case proto.MethodLarkSent: // a write the gate proxy forwarded and the API took (node/gateproxy.go)
 		if s.ext == nil {
 			return nil, true, errors.New("lark.sent: no extensions, there is no ledger")
 		}
 		out, err := s.ext.RecordNodeSent(nodeSentCtx(s, ctx, machine, params), machine, params)
+		if err == nil {
+			s.recordNodeDocWrite(ctx, machine, params)
+		}
 		return out, true, err
 	case proto.MethodGateRelay: // a relayed command gate's call, for the extension's socket here (#12904)
 		r, ok := s.ext.(interface {
@@ -473,6 +477,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			return nil, true, err
 		}
 		session := p.SessionID.String()
+		ctx = sessionauth.WithPageRoutineAttestation(ctx, p.ModelSourceKnown, p.ModelSourceRoutine)
 		ctx = withNodeCallerCwd(ctx, machine, session, p.CallerCwd)
 		if p.VisibilityOnly {
 			decision := s.toolVisibilityDecision(ctx, machine, session, false)
@@ -509,10 +514,12 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		tools, full := out["tools"].([]proto.Tool)
 		guest := p.Guest || s.isGuest(ctx, machine, session)
 		folding := s.ToolFoldingOn(ctx)
-		compact := p.WithSOTASurface && p.Assistant && !guest && s.sotaToolSurfaceOn(ctx)
+		// A side chat lists its source's tools, so it is folded as its source too (#33555).
+		listCtx, listed, side := s.toolListingSource(ctx, machine, session, p.Assistant && !guest)
+		compact := p.WithSOTASurface && p.Assistant && !guest && !side && s.sotaToolSurfaceOn(ctx)
 		var scene toolfold.Scene
 		if compact || folding && full {
-			scene = s.toolFoldingScene(ctx, machine, session, p.Assistant, guest, tools)
+			scene = s.toolFoldingScene(listCtx, machine, listed, p.Assistant, guest, tools)
 		}
 		if compact && scene.SupportsSOTASurface() && p.WithSOTASurfaceScene {
 			s.fleet.telemetry.ApplySOTASurface(ctx, scene, out, visibility, session, s.toolLanguage(ctx), p.SOTAClient, s.capabilitySensitivity())
@@ -522,16 +529,30 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			// Legacy path defers only an assistant non-guest; with tool_folding on toolfold decides per Scene (Agents too).
 			deferring := p.Assistant && !guest
 			if folding {
-				marked, folded := s.withToolFolding(ctx, session, scene, tools, deferring)
+				marked, folded := s.withToolFolding(listCtx, listed, scene, tools, deferring)
 				out["tools"] = marked
 				if folded {
 					out["folding"] = true
+					if !p.Assistant && !guest && session != "" {
+						mid := s.canonical(machine)
+						task, _ := s.taskOf(ctx, mid, session)
+						if policy := s.todoPolicy(ctx, task); !policy.HideFromExtensions && !policy.DenyMainRead {
+							out["read_hints"] = readAccess(s).Hints(ctx, mid, session, tools, visibility)
+						}
+					}
 				}
 			} else {
-				out["tools"] = s.withToolLoading(ctx, session, tools, deferring)
+				out["tools"] = s.withToolLoading(listCtx, listed, tools, deferring)
 			}
 		}
 		return out, true, nil
+	case assistantwire.NodeInTurn:
+		var q assistantwire.InTurnQuery
+		if err := json.Unmarshal(params, &q); err != nil {
+			return nil, true, err
+		}
+		out, err := s.pullInTurn(ctx, machine, q)
+		return out, true, err
 	case "mcp.call":
 		p, err := mcpdedup.DecodeRequest(params)
 		if err != nil {
@@ -589,6 +610,13 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			if id, handoff, err := s.handoffOf(ctx, machine, p.SessionID()); err == nil && handoff {
 				return s.larkModule().HandoffToolCall(ctx, id, p.Name(), p.Args())
 			}
+			if key, dm, err := larkxDMGuestOf(s, ctx, machine, p.SessionID()); err == nil && dm {
+				return s.guests.dm.Dispatch(ctx, key, p.SessionID(), p.Name(), p.Args(), p.Origin(),
+					func(ctx context.Context, session, name string, args json.RawMessage, origin string) proto.ToolResult {
+						res := s.mcpCallWithOrigin(ctx, machine, session, name, args, true, origin)
+						return s.a2aAttachInTurn(ctx, session, res, machine)
+					})
+			}
 			if key, group, err := s.groupGuestOf(ctx, machine, p.SessionID()); err == nil && group {
 				lark := s.larkModule()
 				session := s.guestEffectiveSession(ctx, machine, p.SessionID())
@@ -617,7 +645,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			session := s.guestEffectiveSession(ctx, machine, p.SessionID())
 			res := s.mcpCallWithOrigin(ctx, machine, session, p.Name(), p.Args(), p.Assistant(), p.Origin())
 			if p.Assistant() {
-				res = s.a2aAttachInTurn(ctx, session, res)
+				res = s.a2aAttachInTurn(ctx, session, res, machine)
 			}
 			return res
 		})

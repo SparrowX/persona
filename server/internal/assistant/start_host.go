@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/nwverse/persona/server/internal/assistant/toolscope"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -34,12 +35,15 @@ func (s *Service) startResolved(ctx context.Context, r assistantwire.ResolvedLau
 		Session proto.Session `json:"session"`
 	}
 	err := s.call(ctx, mid, DeviceSessionStart, params, &res)
-	if companionAway(err, companion) && params["permission_mode"] != "plan" {
+	if companionAway(err, companion) && params["permission_mode"] != "plan" && params["enforce_readonly"] != true {
 		delete(params, "host")
 		s.logf("startResolved: Antigravity companion offline on %s; retrying on default host", mid)
 		err = s.call(ctx, mid, DeviceSessionStart, params, &res)
 	}
-	if err == nil && res.Session.SessionID != "" {
+	if err != nil {
+		launcher, _ := params["launcher"].(string)
+		s.models().RecordStartFailure(ctx, mid, cmp.Or(launcher, r.LegacyLauncher, r.Runtime), err)
+	} else if res.Session.SessionID != "" {
 		s.recordCustodyResolvedLaunch(ctx, mid, res.Session.SessionID, r, custody)
 	}
 	return res.Session, err
@@ -58,6 +62,7 @@ func (s *Service) recordCustodyResolvedLaunch(ctx context.Context, machine, sess
 	if machine == "" || session == "" {
 		return
 	}
+	toolscope.Bind(&r, meta.TodoID, meta.A2ATaskID)
 	machine, cp := s.canonical(machine), r
 	s.fleet.subagentsMu.Lock()
 	if s.fleet.subagents == nil {
@@ -86,6 +91,9 @@ func (s *Service) recordCustodyResolvedLaunch(ctx context.Context, machine, sess
 		ChildMachine: machine, ChildSession: session, ParentKind: kind, ParentMachine: meta.ParentMachine,
 		ParentSession: meta.ParentSession, Origin: meta.Origin, A2ATaskID: meta.A2ATaskID, TodoID: meta.TodoID, ResolvedLaunch: raw,
 	})
+	if r.DelegatedReadScopes != nil {
+		s.mcpChanges.Notify()
+	}
 }
 
 func (s *Service) resolvedLaunchFor(ctx context.Context, machine, session string) (assistantwire.ResolvedLaunchWire, bool) {

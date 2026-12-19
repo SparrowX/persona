@@ -22,6 +22,10 @@ When the matter is unclear, call `task_plan` with the proposed tasks and `previe
 - Pass a requested model verbatim in `model`. If the target cannot run it, fix the binding using the options in the error and retry with the same model and scope.
 - `permission` (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`); empty is the writable default; TRAE and omp take none.
 
+## Read access
+
+For a new worker, set `read_scopes` on its task only when needed. For example, use `{"sources":["connector:chat"],"tools":["chat_messages"],"chat_scope":{"allowed_chats":["example-group"]}}`. Tools narrow the selected sources. Omit sources to request individual names. Use `ext:id` for an extension or `group:id` for a connector family. The worker uses Persona MCP and never needs local scripts or credentials. Private chats and excluded groups stay blocked. A child can only narrow its parent's grant. Omission adds no reads.
+
 ## Leads and supervision
 
 - Leads own their tasks and escalate `needs_user` to main. Main picks leads; `agent_transfer` persists the choice. `supervisor` is an optional leader id (`assistant.leaders`) chosen by main; omitted, the planning lead or main supervises. Use `supervision_policy` for incompatible leads.
@@ -37,7 +41,7 @@ When the matter is unclear, call `task_plan` with the proposed tasks and `previe
 - Antigravity (`agy`) refuses a read-only start when the launcher has no supported read-only mode. Eligible companion or managed launches can use `bypassPermissions` with the read-only brief. A companion start in `plan` requires advertised read-only support.
 - On `continues`, a `plan` predecessor stays `plan` for read-only work (even in prompt mode). With `permission` omitted, `bypassPermissions` carries over only to an eligible allow-all target. Codex keeps `plan` (or `default` in prompt mode).
 - A writable continuation of a read-only to-do needs the owner's Start or a current effective owner decision recorded after that read-only start (`manual`, `card`, or `thread`). An Agent's own decision note, an outcome, a superseded decision, or no decision does not satisfy it. Without one, use `needs_user` and then `task_decided` for the owner's actual answer. After `task_scope` records the authorized `work_mode`/scope change, continue on the original to-do; do not open a duplicate or use `agent_start` to bypass the gate.
-- `work_mode` (new task only): `execute`, `research` or `coordinate`; defaults to `research` for read-only and `execute` otherwise.
+- `work_mode` (new task only): `execute`, `research` or `coordinate`; defaults to `research` for read-only and `execute` otherwise. For a **writable** acceptance, review, investigation or research ticket that checks or references another PR, you MUST set `work_mode: "research"` explicitly (even though it can write or run tests); such work must not report a `delivery_pr`. Set `coordinate` for coordination. The server does not infer the role from the prompt, so a writable acceptance/review ticket left undeclared keeps the legacy `execute` behaviour and may still be asked for `delivery_pr`; declare `research` rather than relying on the title.
 - Respect an organization's read-only refusals.
 
 ## Brief and completion

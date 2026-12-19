@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/usagezst"
 	"github.com/nwverse/persona/server/internal/node/usagezst/zsttest"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/tokenuse/usageparse"
 )
 
 func scanLines(r io.Reader, fn func([]byte) bool) int64 {
@@ -107,9 +108,10 @@ func TestBackfillStateSinglePassBudgetAndCancel(t *testing.T) {
 		state.SetDir("~/repo")
 		var outputs []int64
 		for _, span := range [][2]time.Time{{w1, w2}, {w2, w3}, {w3, horizon}} {
-			parser := tokenuse.CodexParser(tokenuse.Codex)
+			parser := usageparse.CodexParser(tokenuse.Codex)
 			if _, err := state.ScanSlice(context.Background(), p, st.Size(), open, nil, scanLines, parser.Line, func(r tokenuse.Record) {
-				if !r.Time.Before(span[0]) && r.Time.Before(span[1]) {
+				recTime := time.Unix(0, r.TimeNanos).UTC()
+				if !recTime.Before(span[0]) && recTime.Before(span[1]) {
 					outputs = append(outputs, r.Tokens.Output)
 				}
 			}, span[0], span[1], horizon, 50); err != nil {
@@ -144,7 +146,7 @@ func TestBackfillStateSinglePassBudgetAndCancel(t *testing.T) {
 	cancelledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	cancelState := usagezst.NewBackfillState(usagezst.NewBackfillBudget(100))
-	parser := tokenuse.CodexParser(tokenuse.Codex)
+	parser := usageparse.CodexParser(tokenuse.Codex)
 	if _, err := cancelState.ScanSlice(cancelledCtx, p, st.Size(), open, nil, scanLines, parser.Line, func(tokenuse.Record) {}, w1, w2, horizon, 50); err == nil || cancelState.Scanned() {
 		t.Fatalf("cancelled ScanSlice err=%v scanned=%v", err, cancelState.Scanned())
 	}
@@ -170,7 +172,7 @@ func TestStreamLiveStampCaching(t *testing.T) {
 		if stamp.Unchanged(st.Size(), st.ModTime()) {
 			return 0
 		}
-		parser := tokenuse.CodexParser(tokenuse.Codex)
+		parser := usageparse.CodexParser(tokenuse.Codex)
 		var reqs int
 		_, ok := usagezst.StreamLive(p, st.Size(), open, func(r io.Reader, fn func([]byte)) int64 {
 			return scanLines(r, func(b []byte) bool { fn(b); return true })
@@ -236,7 +238,7 @@ func TestWindowCapDecompressionLimitAndPoolRecovery(t *testing.T) {
 	st, _ := os.Stat(bombPath)
 	state := usagezst.NewBackfillState(usagezst.NewBackfillBudget(10))
 	end := start.Add(7 * 24 * time.Hour)
-	parser := tokenuse.CodexParser(tokenuse.Codex)
+	parser := usageparse.CodexParser(tokenuse.Codex)
 	if _, err := state.ScanSlice(context.Background(), bombPath, st.Size(), os.Open, nil, scanLines, parser.Line, func(tokenuse.Record) {}, start, end, end, 50); !errors.Is(err, usagezst.ErrLimitExceeded) {
 		t.Fatalf("bomb ScanSlice err = %v, want ErrLimitExceeded", err)
 	}
@@ -252,5 +254,35 @@ func TestWindowCapDecompressionLimitAndPoolRecovery(t *testing.T) {
 	}
 	if cwd := usagezst.HeadCwd(validPath, os.Open, 64<<10); cwd != "/work/ok" {
 		t.Fatalf("HeadCwd after errors = %q, want /work/ok", cwd)
+	}
+}
+
+func TestStartOffsetFromLongLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	oldTS := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	cutoff := oldTS.Add(24 * time.Hour)
+	newTS := cutoff.Add(time.Hour)
+	var b strings.Builder
+	// Prefix with old records.
+	for range 20 {
+		b.WriteString(`{"timestamp":"` + oldTS.Format(time.RFC3339) + `","type":"response_item","payload":{"text":"` + strings.Repeat("a", 64<<10) + `"}}` + "\n")
+	}
+	// A >512 KiB line (larger than StartOffsetFrom's 256 KiB probe window) right around the step-back boundary.
+	b.WriteString(`{"timestamp":"` + oldTS.Add(time.Hour).Format(time.RFC3339) + `","type":"response_item","payload":{"blob":"` + strings.Repeat("b", 600<<10) + `"}}` + "\n")
+	afterBig := int64(b.Len())
+	b.WriteString(`{"timestamp":"` + oldTS.Add(2*time.Hour).Format(time.RFC3339) + `","type":"event_msg","payload":{"type":"token_count"}}` + "\n")
+	for range 10 {
+		b.WriteString(`{"timestamp":"` + newTS.Format(time.RFC3339) + `","type":"response_item","payload":{"text":"` + strings.Repeat("c", 64<<10) + `"}}` + "\n")
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, probed := usagezst.StartOffsetFrom(path, st.Size(), cutoff, 256<<10)
+	if off <= 0 || off > afterBig {
+		t.Fatalf("StartOffsetFrom = (%d, probed=%d), want > 0 and <= %d", off, probed, afterBig)
 	}
 }

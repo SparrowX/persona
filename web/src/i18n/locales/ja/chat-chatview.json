@@ -62,6 +62,8 @@
   "session_overview": "セッションの概要",
   "session_info": "セッション情報",
   "rename": "名前を変更…",
+  "auto_rename": "自動命名",
+  "auto_renaming": "命名中…",
   "rename_space": "スペースの名前を変更…",
   "unmute": "通知を再開",
   "mute": "通知をミュート",
@@ -136,5 +138,6 @@
   "items_retrying": "再試行中…",
   "screen": "画面",
   "share_button": "共有",
-  "locate_in_sidebar": "サイドバーで現在の会話を表示"
+  "locate_in_sidebar": "サイドバーで現在の会話を表示",
+  "updating": "更新中…"
 }

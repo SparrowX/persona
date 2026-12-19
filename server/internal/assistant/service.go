@@ -16,17 +16,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/assistant/aisearch"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
-	"github.com/nwverse/persona/server/internal/assistant/asktimeout"
 	"github.com/nwverse/persona/server/internal/assistant/autopull"
+	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/captures"
+	"github.com/nwverse/persona/server/internal/assistant/cardburst"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/clubagentread"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
+	"github.com/nwverse/persona/server/internal/assistant/convorganize"
 	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
@@ -48,27 +51,35 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/modruntime"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
+	"github.com/nwverse/persona/server/internal/assistant/outboundcomposeadapt"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
+	"github.com/nwverse/persona/server/internal/assistant/phonetools"
 	"github.com/nwverse/persona/server/internal/assistant/promisecheck"
 	"github.com/nwverse/persona/server/internal/assistant/promisecheck/promisecheckadapt"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistant/readiness"
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/remoteimagehttp"
 	"github.com/nwverse/persona/server/internal/assistant/repomirrors"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
+	"github.com/nwverse/persona/server/internal/assistant/rulebooks"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
+	"github.com/nwverse/persona/server/internal/assistant/savedplaces"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/setuproutes"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
 	"github.com/nwverse/persona/server/internal/assistant/todo/categories"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
+	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
 	"github.com/nwverse/persona/server/internal/assistant/topics"
 	"github.com/nwverse/persona/server/internal/assistant/turnchanges"
@@ -84,21 +95,23 @@ import (
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/remoteimage"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
+	"golang.org/x/sync/singleflight"
 )
 
 // Options are what a Service runs with.
 type Options struct {
 	Hub Hub
-	// Store is read on every use: nil, or a func returning nil, means no database (unit tests); the state then lives
-	// in memory only.
+	// Store is read on every use: nil, or a func returning nil, means no database (unit tests); state stays in memory only.
 	Store func() Store
 	Logf  func(format string, args ...any)
 	// KB is the knowledge base it keeps (kb.go); nil: none.
@@ -156,6 +169,8 @@ type Options struct {
 	SpeakerTurnsImport bool
 	// RelayNow overrides time.Now for relay backoff and drain scheduling (tests; nil uses time.Now).
 	RelayNow func() time.Time
+	// StartAutoRetry overrides startAutoRetryBackoff for automatic task-start retries (tests; nil uses the default).
+	StartAutoRetry []time.Duration
 }
 
 // Service is the assistant. It implements Handler.
@@ -163,8 +178,7 @@ type Service struct {
 	parkWatchSweep        sync.Mutex
 	agentWaitSweep        sync.Mutex
 	agentWaitWg           sync.WaitGroup
-	agentWaitWakeLocks    sync.Map   // todoID + NUL + review time: one delivery attempt per wait round
-	parkWatchAsking       sync.Mutex // one watch approval card per computer and command (approveParkWatch)
+	agentWaitWakeLocks    sync.Map // todoID + NUL + review time: one delivery attempt per wait round
 	criterionObservations criterionObservationBook
 
 	toolVisibility        toolVisibilityBook
@@ -246,10 +260,10 @@ type Service struct {
 	// ext is the extensions' tools in this process (extensions.go SetExtensions); nil: none (tests).
 	ext ExtensionTools
 	// clubAgents follows personal Agent sessions tracked as to-do external runs (club_agent_runs.go).
-	clubAgents clubAgentRuns
+	clubAgents clubagentread.Follower
 	// trackKindsExt supplies declarative domain-space kinds from enabled extensions.
 	trackKindsExt domainTrackKinds
-	// extOwners keeps the extensions the user marked as their own for the profile (extension_trust.go).
+	// extOwners keeps the extensions the user marked as their own for the profile (internal/assistant/infoaccess).
 	extOwners extensionOwnerCache
 	// startDefaultsFor answers a task start's defaults from the extension layer (start_defaults.go); nil: no defaults.
 	startDefaultsFor func(ctx context.Context, facts StartFacts) (StartDefaults, bool, error)
@@ -267,9 +281,11 @@ type Service struct {
 	todoCategoriesComponent atomic.Pointer[categories.Component]
 	// Background components are shared by their loops, routes and recovery, including on a zero-value Service.
 	backgroundComponents struct {
-		briefing    *briefingadapt.Runner
-		schedule    atomic.Pointer[schedule.Component]
-		memoryDream atomic.Pointer[memorydream.Component]
+		briefing        *briefingadapt.Runner
+		schedule        atomic.Pointer[schedule.Component]
+		memoryDream     atomic.Pointer[memorydream.Component]
+		outboundCompose atomic.Pointer[outboundcomposeadapt.Component]
+		meetingSession  atomic.Pointer[meetingsessionapp.Service]
 	}
 	// refs is the provider extensions' values for launcher keys that are references (launcher_secrets.go); nil: none.
 	refs models.LauncherSecrets
@@ -294,7 +310,7 @@ type Service struct {
 	hubMu       sync.Mutex
 	hub         Hub
 	storeFn     atomic.Pointer[func() Store]
-	entriesDial func(context.Context, any) ([]byte, error)
+	entriesDial entriesRef // the memory ledger's API, made at its first use (entries.go)
 	// memoryEntries is where the memory assembler reads the ledger in tests; nil reads the manager database
 	// (memory_assemble_entry.go).
 	memoryEntries memoryEntrySource
@@ -400,7 +416,7 @@ type Service struct {
 
 	titles           titleBook                     // titles.go
 	extEvents        extEventBook                  // extension_event.go
-	phoneKept        keptPhoneTools                // fleet_tools.go: the phone's tools as the hub last listed them
+	phoneKept        phonetools.Cache              // fleet_tools.go: the phone's tools as the hub last listed them
 	agentNames       agentNamingRef                // agentnaming_wire.go: the naming component, made at its first use
 	taskActivity     taskActivityBook              // task_close_activity.go: owner input/view activity, not read receipts
 	taskCloseStops   taskCloseStopBook             // tasks_close_stops.go: stopped Agents of completed tasks
@@ -424,7 +440,6 @@ type Service struct {
 	avail            availBook                     // availability_wire.go: the rounds the manager saw, and the component
 	quiet            quietBook                     // quiet.go
 	supervise        superviseBook                 // supervise_signals.go
-	progress         progressBook                  // supervise_progress.go
 	stuck            stuckBook                     // stuck_watch.go
 	preempt          preemptBook                   // owner_preempt.go
 	tbriefs          taskBriefBook                 // task_brief.go
@@ -511,8 +526,7 @@ type Service struct {
 	approvals          approvalBook                 // approval_clarify.go: clarified prepared approvals and their result delivery
 	cards              cardLedger                   // card_layers.go: the cards pushed to the owner, counted by day, source and which of the six kinds
 	cardAsks           sync.Map                     // card_layers.go: the source of each card ask has up (interaction id → source)
-	ownerQuestionMu    sync.Mutex                   // fleet_ix.go: ownerQuestionRings
-	ownerQuestionRings map[string]ownerQuestionRing // machine+"\x00"+session → the owner question already pushed
+	ownerQuestions     *cardburst.OwnerQuestionGate // fleet_ix.go: one push per owner question
 	live               contextState                 // context.go
 	rulebooksComponent rulebooksRef                 // rulebooks_wire.go: the managed rulebooks (internal/assistant/rulebooks)
 	todos              todoBook                     // todos.go
@@ -550,7 +564,7 @@ type Service struct {
 	convAttention convAttentionComponentRef // the main conversation's silent-round unread cache (convattention_wire.go)
 	nextSug       suggestNextRef            // the hub-made next-message suggestions (suggestnext_wire.go)
 	askUp         escalationBook            // cards that reached the user through an escalation (ask_route.go), under fleet.mu
-	qTimeout      asktimeout.Book           // due questions left waiting for the owner (ask_timeout.go)
+	qTimeout      cardpolicy.Book           // due questions left waiting for the owner (ask_timeout.go)
 	// convswitchComponent is the conversation switch book's component, the Assistant's conversation batch switches
 	// (convswitch_wire.go: convswitch() reads it, and makes it for a Service a test builds as a literal).
 	convswitchComponent atomic.Pointer[convswitch.Component]
@@ -600,9 +614,9 @@ type Service struct {
 	// rec is the recording module (recording.go, internal/recordinghost); nil without it. meetingModel stands in for
 	// the meeting.answer model in tests (nil: the configured one).
 	rec          recordingLayer
-	healthMod    healthhost.Layer   // the Health module, nil without it (health_layer.go)
-	execPools    execpoolhost.Layer // the execution pools module, nil without it (execpool_layer.go)
-	recOpts      recordingOptions   // Options' recording knobs, for the module's Host
+	healthMod    healthhost.Layer     // the Health module, nil without it (health_layer.go)
+	execPools    execpoolhost.Layer   // the execution pools module, nil without it (execpool_layer.go)
+	recOpts      *recordingwire.Knobs // Options' recording knobs, injected into the module
 	meetingModel kb.Model
 	// speakerTurnsImport is kb.speaker_turns_import read once at start (off by default); no app or PUT /api/v1/assistant
 	// can change it.
@@ -626,14 +640,24 @@ var _ Handler = (*Service)(nil)
 
 // New makes the assistant; nothing runs until the hub calls it.
 func New(o Options) *Service {
-	// What the modules row switches off with another (modapi.ImpliedOff), whoever built the list: ReadModuleSwitch's
-	// Off has added it already, a caller that names ids itself has not.
+	// What the modules row switches off with another (modapi.ImpliedOff): ReadModuleSwitch's Off has added it already, a caller that names ids itself has not.
 	o.ModulesOff = modapi.WithImpliedOff(o.ModulesOff)
 	s := &Service{moduleSwitch: moduleswitch.Off(o.ModulesOff...), hub: o.Hub, logf: o.Logf, epoch: randomHex(8), tasks: newTasksState(), born: time.Now(),
 		devs: o.Devices, trustSrc: o.Trust, agentDirs: o.AgentDirs, herdrSessions: o.HerdrSessions, orcaChats: o.OrcaChats, id: o.ID, build: o.Build, repositoryConfig: o.RepositoryConfig,
-		decisionScratchRoot: o.DecisionScratchRoot,
-		machineHandoffWake:  make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4),
+		decisionScratchRoot: o.DecisionScratchRoot, startAutoRetry: o.StartAutoRetry,
+		machineHandoffWake: make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4),
 		devicesList: devicelist.New[devicesListReply](time.Now)}
+	if _, bus := o.Hub.(*BusHub); bus && !s.fleetOn() {
+		s.todoListResponses.sessions = new(todolist.SessionSnapshots)
+	}
+	s.ownerQuestions = cardburst.NewOwnerQuestionGate(time.Now, func(ix proto.Interaction) bool {
+		return s.inputCardSource(ix, false) == cardOwnerTurnQuestion
+	}, func(id string) bool {
+		s.fleet.mu.Lock()
+		defer s.fleet.mu.Unlock()
+		_, pending := s.fleet.interactions[id]
+		return pending
+	})
 	s.knowledge = newKnowledge(s, o.KB) // the knowledge base (knowledge_wire.go); it opens when first needed
 	s.relays.now = o.RelayNow
 	if o.SpeakerTurnsImport {
@@ -656,7 +680,7 @@ func New(o Options) *Service {
 	if s.logf == nil {
 		s.logf = func(string, ...any) {}
 	}
-	s.fleet.telemetry = tooltelemetry.New(s.id, func() tooltelemetry.Database { return tooltelemetry.DatabaseOf(s.store()) }, s.logf)
+	s.fleet.telemetry = tooltelemetry.New(s.id, func() tooltelemetry.Database { return tooltelemetry.DatabaseOf(s.store()) }, s.logf).WithToolBudgets(func(ctx context.Context) assistantwire.ToolBudgets { return s.settings(ctx).ToolBudgets })
 	s.prefs.mcpLanguage = s.toolLanguage(context.Background())
 	s.commandGate = commandgate.New(commandGateHost{s}, s.mcpChanges.Notify)
 	s.expireSupervisionHolds(context.Background(), time.Now())
@@ -664,6 +688,7 @@ func New(o Options) *Service {
 	s.models().SetModelsSecret(secretkey.NewWithFallback(o.SecretKey))
 	s.archiveRoutes()
 	convtags.Routes(s.handle, s.tagEditor())
+	convorganize.Routes(s.handle, tagsHost{s, s})
 	convproject.Routes(s.handle, &s.archived.projects, convProjectHost{s})
 	s.topics().Routes()
 	s.conversationDeleteRoutes()
@@ -691,6 +716,7 @@ func New(o Options) *Service {
 	s.standingAuthorizationRoutes()
 	s.outboundMessageRoutes()
 	s.ownerstyle().Routes()
+	outboundcomposeadapt.RegisterDocBriefRoute(s.handle, s.outboundComposers)
 	s.ruleSuggestionRoutes()
 	s.northStar().Routes()
 	s.selfCheckRoutes()
@@ -709,6 +735,7 @@ func New(o Options) *Service {
 	s.models().StartPresetRoutes()
 	s.startDefaultsRoutes() // start_defaults_routes.go
 	machineresources.RegisterRoutes(s.handle, s)
+	swarmboard.RegisterRoutes(s.handle, swarmBoardHost{s})
 	s.placementRoutes() // placement_queue.go
 	s.directionTreeRoutes()
 	s.organizationSnapshotRoutes()
@@ -721,9 +748,10 @@ func New(o Options) *Service {
 	s.originRoutes()
 	s.asides().Routes()
 	s.profileRoutes()
-	s.entriesRoutes()
+	s.entries().Routes()
 	s.skillImportRoutes()
 	s.readiness().Routes()
+	setuproutes.Routes(s, s.managerIdentity(), s.settingsChanged)
 	s.availability().AvailabilityRoutes()
 	s.handle(assistantwire.RouteHandoffLatency, handoffstats.Handler(s.location, func() any { return s.workDB() }, s.handoffsPending))
 	s.interactiveTurnWake = make(chan struct{}, 2)
@@ -745,6 +773,9 @@ func New(o Options) *Service {
 	s.capabilityCatalogRoutes()
 	reg.Register(source.NewModule(ownerWordsHost{s, s}))                                   // owner_messages (ownerwords/source; its host: owner_agent_words.go)
 	reg.Register(hometerm.NewModule(ownerWordsHost{s, s}))                                 // home_terminal_read (#24424; listed: homeTerminalTools)
+	reg.Register(savedplaces.NewModule(s.savedPlaces()))                                   // list_places (savedplaces/module.go)
+	reg.Register(captures.NewModule(s.quickCaptures()))                                    // capture-sort loop (captures/module.go)
+	reg.Register(rulebooks.NewModule(s.rulebooks()))                                       // rulebook_read tool and rulebook-views loop (rulebooks/module.go)
 	reg.Register(turnchanges.NewModule(s))                                                 // the Changed files card's switch (#23287)
 	reg.Register(promisecheck.NewModule(s, promiseCheckHost{s, s}, promisecheckadapt.IDs)) // untracked follow-up promises
 	registerAiSearch(reg, s)
@@ -768,17 +799,15 @@ func New(o Options) *Service {
 	s.sessionReviewComp().Routes()
 	s.workspaceBoardRoutes()
 	s.navigationRoutes()
-	uiplacementshttp.Routes(s.handle, s.managerIdentity(), s.uiPlacementsStore, func(ctx context.Context, event assistantwire.UIPlacementInvalidation) {
-		s.broadcastEvent(ctx, assistantwire.UIPlacementChangedEvent{Type: assistantwire.UIPlacementChangedType, UIPlacementInvalidation: event})
-	}, upgradePlacementBaseline)
+	uiplacementshttp.Routes(s.handle, s.managerIdentity(), s.uiPlacementsStore, s.publishPlacements, uiplacementshttp.UpgradeBaseline)
 	webfonts.Routes(s.handle, func() webfonts.Store { return s.store() })
 	s.channelRoutes()
 	// The recording module's layer, before its routes (kbRoutes) and its hello capabilities (recording.go).
-	s.recOpts.timings, s.recOpts.lists = maps.Clone(o.RecordingTimings), maps.Clone(o.RecordingTimingLists)
-	s.recOpts.now, s.recOpts.after = o.RecordingFeedNow, o.RecordingFeedAfter
+	s.recOpts = recordingwire.NewKnobs(o.RecordingTimings, o.RecordingTimingLists, o.RecordingFeedNow, o.RecordingFeedAfter)
 	s.lark.timings, s.lark.lists = maps.Clone(o.LarkTimings), maps.Clone(o.LarkTimingLists)
 	s.loadRecording()
-	s.knowledge.LoadUI()                           // the knowledge history import's module (knowledge/knowledge_ui.go)
+	s.knowledge.LoadUI() // the knowledge history import's module (knowledge/knowledge_ui.go)
+	reg.Register(bgjob.WithExtensions(s, s.knowledge, &s.extEvents.jobs))
 	reg.Register(knowledge.NewModule(s.knowledge)) // the knowledge base's entries, through its own Kernel
 	s.searchIndex().Routes()
 	s.durableHistory().Routes()
@@ -855,6 +884,10 @@ func (s *Service) store() Store {
 	return nil
 }
 
+func (s *Service) publishPlacements(ctx context.Context, event assistantwire.UIPlacementInvalidation) {
+	s.broadcastEvent(ctx, assistantwire.UIPlacementChangedEvent{Type: assistantwire.UIPlacementChangedType, UIPlacementInvalidation: event})
+}
+
 func (s *Service) uiPlacementsStore() uiplacementshttp.Store {
 	st, _ := s.store().(uiplacementshttp.Store)
 	return st
@@ -899,8 +932,11 @@ func (s *Service) owner(ctx context.Context) string {
 	return "用户"
 }
 
-// hello is the hub's answer to manager.hello (Hub.Hello); an error leaves it empty.
+// hello is the hub's answer to manager.hello (Hub.Hello); an error or nil hub leaves it empty.
 func (s *Service) hello(ctx context.Context) Hello {
+	if s.hub == nil {
+		return Hello{}
+	}
 	h, err := s.hub.Hello(ctx)
 	if err != nil {
 		s.logf("assistant: hello: %v", err)
@@ -933,13 +969,14 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			return beforeNodeWrite(method, err)
 		}
 		defer leave()
+		defer s.todoListResponses.sessions.Invalidate(device)
 	} else if method != DeviceSessionGet && method != "session.unwatch" {
 		if err := s.conversationParamsAvailable(ctx, device, params); err != nil {
 			return beforeNodeWrite(method, err)
 		}
 	}
 	if method == DeviceSessionItems || method == DeviceAssistantHandoff || method == "session.item" || method == "session.image" ||
-		method == proto.MethodSessionInputPreviews || method == proto.MethodSessionItemsWindow {
+		method == proto.MethodSessionInputPreviews || method == proto.MethodSessionItemsWindow || method == proto.MethodSessionSwarm {
 		raw, err := json.Marshal(params)
 		if err != nil {
 			return err
@@ -959,13 +996,13 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 	}
 	taken := false // the node took this send (or may have): a direction's notes block it carried counts as given
 	if p, ok := params.(map[string]any); ok && (method == DeviceAssistantSend || method == DeviceAssistantWarm || sessionSend ||
-		method == assistantwire.DeviceAssistantAnswerAgain) {
+		method == assistantwire.DeviceAssistantAnswerAgain || method == assistantwire.DeviceAssistantResumeTurn) {
 		id, _ := p["session_id"].(string)
 		if id != "" {
 			if _, trusted := p["model_source"].(modelhttp.Source); !trusted {
 				p["model_source"] = s.conversationModelSource(ctx, device, id)
 			}
-			if method == DeviceAssistantSend || method == assistantwire.DeviceAssistantAnswerAgain {
+			if method == DeviceAssistantSend || method == assistantwire.DeviceAssistantAnswerAgain || method == assistantwire.DeviceAssistantResumeTurn {
 				s.putConversationCategories(ctx, device, id, p)
 			}
 		} else if method == DeviceAssistantWarm {
@@ -982,7 +1019,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		if err := s.putSupervisionInstructions(pctx, device, id, p); err != nil {
 			return beforeNodeWrite(method, err)
 		}
-		if method == DeviceAssistantSend || sessionSend {
+		if method == DeviceAssistantSend || sessionSend || method == assistantwire.DeviceAssistantResumeTurn {
 			// Initial assistant.send starts do not pass through SendParams, and Inbox continuations use session.send.
 			// The hub forwards session.send_once to the same node entry, so attest it here before that forwarding too.
 			// Attest the explicit ordinary/unknown decision on every manager-owned node send.
@@ -1063,9 +1100,8 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			cfg := s.settings(ctx)
 			p["is_main"] = id != "" && cfg.Main == id && cfg.mainRouteMachine() == device
 		}
-		if _, set := p["interject_background"]; !set && s.interjectBackground(ctx) {
-			p["interject_background"] = true // what the node does with a message that comes while it answers
-		}
+		sid, _ := p["session_id"].(string)
+		relaypriority.EnforceMachineCallbackInterject(p, s.interjectBackground(ctx), relaypriority.BoolPtrOn(s.settings(ctx).RelayNoInterruptOwnerTurn), s.a2aOwnerTurnActive(sid, time.Now()))
 	}
 	if p, ok := params.(map[string]any); ok && (method == DeviceAssistantSend || sessionSend) {
 		id, _ := p["session_id"].(string)
@@ -1082,7 +1118,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			// the manager's attestation, mirroring the pre-change is_main-only behavior.
 			role = "main"
 		}
-		if role == "main" || role == "leader" {
+		if role != "" {
 			p["idle_compaction"] = s.idleCompactionPolicy(ctx)
 			if id != "" {
 				s.noteMainAutoCompactInput(device, id)
@@ -1099,7 +1135,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			s.putCacheKeepalive(ctx, device, id, cfg.Main == id && cfg.mainRouteMachine() == device, p)
 		}
 	}
-	if p, ok := params.(map[string]any); ok && (method == DeviceAssistantSend || method == DeviceAssistantWarm || sessionSend) {
+	if p, ok := params.(map[string]any); ok && (method == DeviceAssistantSend || method == DeviceAssistantWarm || sessionSend || method == assistantwire.DeviceAssistantResumeTurn) {
 		// The window the main conversation and each direction's lead are held to (main_compact_window.go), as sendModel
 		// puts it: a start, a relay, an internal message (a lead's supervision digest, #15318) and the spare warmed for
 		// the main conversation's next start carry it, or the node starts the conversation again on its launcher's
@@ -1107,19 +1143,17 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		// window that comes with any conversation, so only this manager says which ones are held to it.
 		id, _ := p["session_id"].(string)
 		cfg := s.settings(ctx)
-		putMainCompactWindow(cfg, p, s.supervisionRoleOf(ctx, id).IsLeader())
+		role := s.compactRole(ctx, cfg, device, id)
+		putMainCompactWindow(cfg, p, role == "space" || s.supervisionRoleOf(ctx, id).IsLeader())
 		// The manager alone attests the leader role; overwrite any caller-supplied value so a
 		// non-leader conversation cannot open the node's leader idle-compaction gate.
-		if s.compactRole(ctx, cfg, device, id) == "leader" {
+		if role == "leader" {
 			p["is_leader"] = true
 		} else {
 			delete(p, "is_leader")
 		}
-		// Interactive Claude Code (#10058) is part of what a process runs: every send and warm carries it, or the node
-		// restarts a conversation between the two kinds as messages without it come.
-		if _, set := p["claude_interactive"]; !set && s.claudeInteractive(ctx) {
-			p["claude_interactive"] = true
-		}
+		// Interactive Claude Code (#10058) and follows_setting key the node's process (settings.PutSendProcessPolicies).
+		settings.PutSendProcessPolicies(id, s.claudeInteractive(ctx), settings.SubmitConfirmOn(s.settings(ctx).TUISubmitConfirm), s.supervisionPolicyOf().FollowsSetting(ctx, id), p)
 	}
 	if p, ok := params.(map[string]any); ok && models.StartScopeMethods[method] {
 		// A Persona-managed provider out of this computer's scope does not run there (models_launchers_scope.go).
@@ -1194,6 +1228,9 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 	if channelStart && method == DeviceAssistantSend {
 		a.issued = true
 	}
+	if attempted, ok := ctx.Value(launchAttemptedKey{}).(*atomic.Bool); ok && attempted != nil {
+		attempted.Store(true)
+	}
 	res, err := s.callDevice(cctx, p)
 	if err != nil && sessionSend {
 		if sent, ok := params.(map[string]any); ok {
@@ -1205,8 +1242,8 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		err = s.nodeSilent(device, method, err)
 	}
 	cancel()
-	// Not taken: refused before anything was typed, queued/deduped by logical queue, or never reached the computer.
 	taken = (err == nil && !logicalQueuedOrDup(res)) || (err != nil && !sendNotTaken(err))
+	s.turnResumeComponent().RecordManagerCall(ctx, device, method, params, res, taken)
 	if taskRoot != "" && (method == DeviceSessionSend || method == deviceTaskStart) {
 		s.noteTaskSpaceResult(ctx, taskRoot, device, res)
 	}
@@ -1292,36 +1329,41 @@ func (s *Service) sessionsMuted(ctx context.Context, machine string) ([]proto.Se
 	return res.Sessions, muted, err
 }
 
-// session is one session as the hub currently caches it. Callers that act on absence
-// (returning "no agent", stopping/restarting, or declaring a session gone) must use
-// sessionState or findAgent* so a lagging cache is distinguished from confirmed absence.
-func (s *Service) session(ctx context.Context, machine, id string) (proto.Session, bool) {
+func fetchSession(ctx context.Context, s *Service, machine, id string) (proto.Session, bool, error) {
 	var res struct {
 		Session proto.Session `json:"session"`
 		OK      bool          `json:"ok"`
 	}
 	if err := s.call(ctx, machine, DeviceSessionGet, map[string]any{"session_id": id}, &res); err != nil {
-		return proto.Session{}, false
+		return proto.Session{}, false, err
 	}
-	return res.Session, res.OK
+	if res.OK {
+		decorateFetched(&res.Session) // keeps a transient error's recovery time (#34892)
+	}
+	return res.Session, res.OK, nil
+}
+
+// session is one session as the hub currently caches it. Callers that act on absence
+// (returning "no agent", stopping/restarting, or declaring a session gone) must use
+// sessionState or findAgent* so a lagging cache is distinguished from confirmed absence.
+func (s *Service) session(ctx context.Context, machine, id string) (proto.Session, bool) {
+	sess, ok, _ := fetchSession(ctx, s, machine, id)
+	return sess, ok
 }
 
 // sessionState resolves machine/id into a three-state presence result: present in the
 // hub cache, confirmed missing on a listed live node connection, or unknown (RPC error,
 // unlisted/offline connection, or live node contradicting the cache).
 func (s *Service) sessionState(ctx context.Context, machine, id string) (proto.Session, sessionPresence, error) {
-	var res struct {
-		Session proto.Session `json:"session"`
-		OK      bool          `json:"ok"`
-	}
-	if err := s.call(ctx, machine, DeviceSessionGet, map[string]any{"session_id": id}, &res); err != nil {
+	sess, ok, err := fetchSession(ctx, s, machine, id)
+	if err != nil {
 		if errors.Is(err, ErrNoDevice) {
 			return proto.Session{}, sessionPresenceMissing, err
 		}
 		return proto.Session{}, sessionPresenceUnknown, err
 	}
-	if res.OK {
-		return res.Session, sessionPresencePresent, nil
+	if ok {
+		return sess, sessionPresencePresent, nil
 	}
 	return proto.Session{}, s.probeUnlistedSession(ctx, machine, id, false), nil
 }
@@ -1354,6 +1396,7 @@ type startParams struct {
 	TaskExecution       bool
 	LegacyTaskExecution bool
 	PromptSelections    bool
+	Visitor             bool                 // not the owner's (StartParams.Visitor): a task a conversation not the owner's scheduled
 	Text                string               `json:"text"`
 	PermissionMode      string               `json:"permission_mode,omitempty"`
 	Purpose             string               `json:"purpose,omitempty"` // the model configuration's purpose; "" is the assistant's
@@ -1415,12 +1458,7 @@ func (s *Service) pushResult(ctx context.Context, n Notification) (NotifyResult,
 
 // callerRecordsNotification reports card sources whose pushResult caller writes its own richer notification record.
 func callerRecordsNotification(src string) bool {
-	switch src {
-	case cardScheduleFailed, cardScheduleRecovered, cardScheduleSkipped, cardScheduleStreak, cardScheduleLimitRetry:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains([]string{cardKBHistory, cardScheduleFailed, cardScheduleRecovered, cardScheduleSkipped, cardScheduleStreak, cardScheduleLimitRetry}, src)
 }
 
 // event tells the apps what changed (ws.broadcast: the hub sends ev to them as it is).
@@ -1451,11 +1489,11 @@ func (s *Service) currentHub() Hub {
 }
 
 func (s *Service) broadcastEvent(ctx context.Context, ev any) {
-	raw, err := json.Marshal(ev)
-	if err != nil {
-		return
+	if hub := s.currentHub(); hub != nil {
+		if raw, err := json.Marshal(ev); err == nil {
+			hub.Broadcast(ctx, Broadcast{Message: raw})
+		}
 	}
-	s.currentHub().Broadcast(ctx, Broadcast{Message: raw})
 }
 
 // publish reports the whole snapshot (manager.snapshot) after a change.
@@ -1464,7 +1502,7 @@ func (s *Service) publish(ctx context.Context) { s.publishSnapshot(ctx, true) }
 func (s *Service) publishSnapshot(ctx context.Context, directions bool) {
 	s.seedFleetSessionViews(ctx)
 	s.pubMu.build.Lock()
-	snap := s.buildSnapshot(ctx)
+	snap := s.snapshot(ctx)
 	s.pubMu.Lock()
 	snap = s.addSnapshotCards(ctx, snap)
 	s.seq++
@@ -1545,8 +1583,8 @@ func (s *Service) seedBookSessionViews(ctx context.Context, cfg Settings) (map[s
 	return views, view, titles, partial
 }
 
-// buildSnapshot reads the non-card parts; unreadable parts are left out of a partial snapshot.
-func (s *Service) buildSnapshot(ctx context.Context) Snapshot {
+// snapshot reads the non-card parts; unreadable parts are left out of a partial snapshot.
+func (s *Service) snapshot(ctx context.Context) Snapshot {
 	cfg := s.settings(ctx)
 	views, view, titles, partial := s.seedBookSessionViews(ctx, cfg)
 	snap := Snapshot{Partial: partial, TasksKernel: true}
@@ -1638,7 +1676,7 @@ func (s *Service) userSpokeMessage(ctx context.Context, r SessionRef, text, clie
 	s.availability().AvailOwnerSpoke(r, time.Now()) // before anything else: what the conversation is doing as the message comes (availability/availability.go)
 	s.noteMainAutoCompactInput(r.MachineID, r.SessionID)
 	if exitText(text) {
-		s.retireTodoWork([2]string{r.MachineID, r.SessionID}) // /exit or /quit starts no turn that could cancel the wake
+		s.retireTodoWork(false, [2]string{r.MachineID, r.SessionID}) // /exit or /quit starts no turn that could cancel the wake
 	}
 	s.agentDecisionSpoke(ctx, r, time.Now(), text)
 	// A supervisor / direction conversation is never a task's active worker session, so the
@@ -1660,7 +1698,7 @@ func (s *Service) userSpokeMessage(ctx context.Context, r SessionRef, text, clie
 	s.withdrawWaitingCards(r.SessionID)
 	s.askLaterSpoke(ctx, r.SessionID) // one asked without waiting stays up; that they wrote is kept (ask_later.go)
 	s.unarchiveOnSend(r.MachineID, r.SessionID)
-	if s.suggestDrop(r.MachineID, r.SessionID) || s.supervisedQuietUnreadEnabled() { // a message went in: its suggestion is spent (suggest_next.go) and supervised quiet-unread surfaces
+	if s.suggestDrop(r.MachineID, r.SessionID) || s.supervisedQuietUnreadEnabled() || s.agentPrefs().HideBackgroundUnread() { // a message went in: its suggestion is spent (suggest_next.go) and supervised quiet-unread surfaces
 		s.publishSessions(r.MachineID)
 	}
 	s.userSpoke(r.SessionID, clientMsgID)
@@ -1671,6 +1709,7 @@ func (s *Service) userSpokeMessage(ctx context.Context, r SessionRef, text, clie
 
 // TurnStarted: one of a task's agents is working; what was going to be done about an agent's last turn is off.
 func (s *Service) TurnStarted(ctx context.Context, r SessionRef) {
+	s.todoListResponses.sessions.Invalidate(r.MachineID)
 	if s.meetingTurnStarted(r.MachineID, r.SessionID, true) {
 		return // a meeting's batch started it: a side exchange (meeting_turns.go)
 	}
@@ -1691,7 +1730,8 @@ func (s *Service) turnStartedObserved(ctx context.Context, r SessionRef, newTurn
 // TurnEnded: a task's agent may be done (in the background: it waits for the agents to settle), an agent's turn is
 // triaged; a new conversation is named after its first turn.
 func (s *Service) TurnEnded(ctx context.Context, r SessionRef) {
-	s.deliveryFollowupTurnEnded(r.SessionID)
+	s.todoListResponses.sessions.Invalidate(r.MachineID)
+	s.clearDeliveryFollowupTurn(r.SessionID)
 	s.a2aRecipientIdle(ctx, a2aRef{r.MachineID, r.SessionID})
 	if ctx.Value(approvalEndHandledKey{}) == nil {
 		s.approvalAnswerTurnEnded(r)
@@ -1790,6 +1830,7 @@ func (s *Service) InteractionResolved(ctx context.Context, r InteractionResolved
 // SessionsChanged: messages from other conversations go to those no longer running; the todos follow the list
 // (todo_sessions.go).
 func (s *Service) SessionsChanged(ctx context.Context, d DeviceSessions) {
+	s.todoListResponses.sessions.Invalidate(d.MachineID)
 	if f := s.sessionsSeen; f != nil {
 		f(d)
 	}

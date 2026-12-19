@@ -18,10 +18,13 @@ import { leaveChat } from "../../lib/handoff";
 import { TaskWaitInfo } from "./TaskWaitInfo";
 import { LatestReport } from "./Supervision";
 import { getSession, taskSessionLookup, useStore } from "../../lib/store";
-import { Button, cx, IconButton, Loading, Menu, useMenu, type MenuItem } from "../../ui/atoms";
+import { errorText } from "../../lib/api";
+import { announceRolePipelineChange, startRolePipeline, type RolePipelineStage } from "../../lib/role-pipeline";
+import { Button, cx, Dialog, IconButton, Loading, Menu, useMenu, toast, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
-import { ChatView } from "../chat/ChatView";
+import { useChatSurface } from "../chat/chat-surface";
+import { SwarmBoardSlot } from "../chat/SwarmBoardSlot";
 import { PanelHeader } from "../../ui/PanelHeader";
 import { place, TaskMark, useTaskLookup, useTaskNow, useTodo } from "./Tasks";
 import { NeedsYouBody, removeTaskNow, retryTaskNow, taskMeterLabel, useRetrying, useTaskState } from "./TaskRows";
@@ -40,6 +43,8 @@ import { todoWithDetail, useTodoDetail } from "../../features/tasks/todo-reads";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { ONE_PANE, useMedia } from "../../lib/viewport";
 import { projectTasksBoardToolbar, TASKS_OPEN_DETAIL } from "../tasks/tasks-board-toolbar-placements";
+import { projectTasksDetailToolbar, TASKS_ROLE_PIPELINE } from "../tasks/tasks-detail-toolbar-placements";
+import { TaskPipelineUpgradeItem } from "../tasks/tasks-detail-toolbar-actions";
 
 // the question a failed start's tab stopped on, answered here (#10365): only for such a failure. After the imports: in
 // development Vite turns `import { lazy }` into a const at its place, which a call above it would read too early.
@@ -47,15 +52,18 @@ const ShellQuestion = lazy(() => import("../ShellQuestionCard"));
 const TaskPanelDetails = lazy(() => import("./TaskPanelDetails"));
 // The collaboration-role stage rail (Labs: collaboration_roles); it renders nothing, and requests nothing, while off.
 const RolePipelineRail = lazy(() => import("./RolePipelineRail"));
+// The low-frequency upgrade of an open single-Agent task to a collaboration-role pipeline, from ⋯ only.
+import RolePipelineUpgradeDialog from "./RolePipelineUpgradeDialog";
 
 /** ⋯'s "Open in new tab" (in the desktop app "Open in new window"): the page the panel shows, on its own (⌘-click on the
  *  link does the same). */
 function openInWindow(to: Route): MenuItem {
   const label = inDesktopApp() ? t("assistant-taskpanel.open_in_new_window") : openInNewTabLabel();
-  return /* ui-placement-ok: opens the panel's route in a new browser tab */ { key: "open-window", label, icon: "external", onSelect: () => void window.open(href(to), "_blank", "noopener") };
+  return /* opens the panel's route in a new browser tab */ { key: "open-window", label, icon: "external", onSelect: () => void window.open(href(to), "_blank", "noopener") };
 }
 
 export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string; manager?: string; agent?: TaskPanelAgent; onClose: () => void }) {
+  const { ChatView } = useChatSurface();
   const listed = useTodo(todoId, manager);
   const detail = useTodoDetail(todoId, manager ?? listed?.manager);
   const todo = todoWithDetail(listed, detail);
@@ -80,6 +88,10 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
     () => projectTasksBoardToolbar(publicPlacements, narrow ? "compact" : "regular"),
     [publicPlacements, narrow],
   );
+  const detailPlacement = useMemo(
+    () => projectTasksDetailToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   useEffect(() => {
     if (!boardPlacement.showOpenDetail && showDetails) {
       setShowDetails(false);
@@ -97,10 +109,57 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const pipelineRail = rolesOn && todo
     ? <Suspense fallback={null}><RolePipelineRail todoId={todo.id} manager={todo.manager} title={todo.title} /></Suspense>
     : null;
+  // Upgrading an open single-Agent task is a low-frequency, Labs-only action: it lives in ⋯, never as a banner in
+  // the chat header. A task with a pipeline already shows its rail and has nothing to upgrade.
+  const [pipelineDialog, setPipelineDialog] = useState(false);
+  const [pipelineBusy, setPipelineBusy] = useState(false);
+  const [pipelineError, setPipelineError] = useState("");
+  const [pipelineStarted, setPipelineStarted] = useState(false);
+  useEffect(() => {
+    setPipelineDialog(false);
+    setPipelineError("");
+    setPipelineStarted(false);
+  }, [todoId]);
+  const canStartPipeline = Boolean(rolesOn && todo && !todo.done_at && !isCancelled(todo) && !todo.role_pipeline && !pipelineStarted);
+  const canOfferPipeline = Boolean(canStartPipeline
+    && (detailPlacement.moreHeader.includes(TASKS_ROLE_PIPELINE) || detailPlacement.pinnedHeader.includes(TASKS_ROLE_PIPELINE)));
+  const startPipeline = async (stages: RolePipelineStage[]) => {
+    if (!todo) return;
+    setPipelineBusy(true);
+    setPipelineError("");
+    try {
+      await startRolePipeline(todo.id, todo.manager, stages, 2);
+      announceRolePipelineChange(todo.id);
+      setPipelineStarted(true);
+      setPipelineDialog(false);
+      toast(t("role-pipeline.started"), "ok");
+    } catch (e) {
+      setPipelineError(errorText(e));
+    } finally {
+      setPipelineBusy(false);
+    }
+  };
+  const pipelineDialogElement = pipelineDialog && todo ? (
+    <Dialog open onClose={() => { if (!pipelineBusy) setPipelineDialog(false); }} title={t("role-pipeline.start_title")} width={520}>
+      <div className="flex flex-col gap-3">
+        <p className="text-meta leading-snug text-ink-2">{t("role-pipeline.start_hint")}</p>
+        {todo.agents?.some((a) => !a.released_at && !a.dismissed_at) && (
+          <p data-role-pipeline-live-hint className="rounded-control bg-inset px-3 py-2 text-meta leading-snug text-ink-2">
+            {t("role-pipeline.start_live_agent_hint")}
+          </p>
+        )}
+        <Suspense fallback={<Loading />}>
+          {/* ui-placement-ok: the Labs role-pipeline stage composer, inside its confirmation dialog */}
+          <RolePipelineUpgradeDialog manager={todo.manager} busy={pipelineBusy} onStart={(stages) => void startPipeline(stages)} />
+        </Suspense>
+        {pipelineError && <p role="alert" className="break-words text-label text-red">{pipelineError}</p>}
+      </div>
+    </Dialog>
+  ) : null;
   const detailFeedback = listed?.notes === undefined && (detail.error != null || (listed && detail.data === null))
     ? <div role="alert" className="flex items-center gap-2 px-4 py-2 text-meta text-ink-2">
         {t("todos.detail_load_failed")}
-        {/* ui-placement-ok: retries reading the task panel detail */}
+        {/* retries reading the task panel detail */}
         <Button size="sm" icon="retry" onClick={detail.retry}>{t("todos.retry")}</Button>
       </div>
     : null;
@@ -116,7 +175,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   if (reviewState(todo) === "user_check") {
     return <>
       <PanelHeader icon="todo" title={todo.title} subtitle={t("assistant-taskpanel.report")} actions={boardPlacement.showOpenDetail ? <PanelMore items={[
-        // ui-placement-ok: projected core/tasks.open-detail action in verification panel overflow
+        // projected core/tasks.open-detail action in verification panel overflow
         { key: "todo-detail", label: t("chat-chatview.todo_label", { title: todo.title }), icon: "todo", onSelect: () => navigate({ name: "todos", id: todo.id, manager: todo.manager }) },
       ]} /> : undefined} onClose={onClose} />
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -160,12 +219,14 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const hasSubtasks = derivedNav && (subtasks.length > 0 || (todo.child_summary?.total ?? 0) > 0);
   const taskItems: MenuItem[] = [
     ...(derivedNav && !chosen && boardPlacement.showOpenDetail ? [
-      // ui-placement-ok: projected core/tasks.open-detail action in task panel overflow
+      // projected core/tasks.open-detail action in task panel overflow
       { key: "todo-detail", label: t("assistant-taskpanel.open_todo_detail"), icon: "todo" as const, onSelect: () => navigate({ name: "todos", id: todo.id, manager: todo.manager }) },
     ] : []),
     openInWindow(page ?? { name: "todos", id: todo.id, manager: todo.manager }),
+    // ui-placement-ok: the registered core/tasks.role-pipeline action, offered only when its placement is visible
+    ...(canOfferPipeline ? [new TaskPipelineUpgradeItem(() => { setPipelineError(""); setPipelineDialog(true); })] : []),
     ...(isRemovable(st.status) ? [
-      // ui-placement-ok: removes the failed or inactive task from the task panel overflow
+      // removes the failed or inactive task from the task panel overflow
       { key: "remove", label: t("assistant-taskpanel.remove_ellipsis"), icon: "trash" as const, danger: true, onSelect: () => removeTaskNow(todo) },
     ] : []),
   ];
@@ -185,7 +246,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const waitInfo = todo.wait != null && <div className="border-b border-line px-4 py-2"><TaskWaitInfo todo={todo} /></div>;
   const detailsButton = boardPlacement.showOpenDetail && (
     <span data-ui-placement={TASKS_OPEN_DETAIL} className="inline-flex">
-      {/* ui-placement-ok: renders projected core/tasks.open-detail button in the task panel header */}
+      {/* renders projected core/tasks.open-detail button in the task panel header */}
       <Button size="sm" tone="quiet" className="touch-hit" expanded={showDetails} aria-controls={detailsId}
         onClick={() => setShowDetails((open) => !open)}>
         {t("assistant-taskpanel.details")}
@@ -212,15 +273,25 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
     </>
   ) : undefined;
   if (target && compact) {
+    const shownSession = shown ?? getSession(target.mid, target.sid);
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <PanelHeader icon="todo" title={todo.title} onClose={onClose} actions={<>
           {detailsButton}
+          <SwarmBoardSlot
+            mid={target.mid}
+            sid={target.sid}
+            session={shownSession}
+            agentHint={chosen?.agent}
+            working={shownSession ? stateOf(shownSession) === "working" : st.status === "working"}
+            variant="header"
+          />
           {page && <OpenAgentPage page={page} onClose={onClose} />}
           <PanelMore items={taskItems} />
         </>} />
         {banner}
-        <ChatView key={`${target.mid}/${target.sid}`} mid={target.mid} sid={target.sid} embedded embeddedPanel="task" />
+        <ChatView key={`${target.mid}/${target.sid}`} mid={target.mid} sid={target.sid} embedded embeddedPanel="task" swarmInHeader />
+        {pipelineDialogElement}
       </div>
     );
   }
@@ -238,6 +309,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
           </> }}
           banner={banner}
         />
+        {pipelineDialogElement}
       </div>
     );
   }
@@ -254,7 +326,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
           <div data-testid="task-panel-superseded" className="flex flex-col items-start gap-2 p-6 text-meta text-ink-2">
             <div>{supersededInfo.text}</div>
             {supersededInfo.todoId && (
-              // ui-placement-ok: opens the covering to-do that superseded this failed start
+              // opens the covering to-do that superseded this failed start
               <Button size="sm" tone="secondary" testId="task-panel-superseded-open" onClick={() => openTask(supersededInfo.todoId!)}>
                 {t("todos.open_covering_todo")}
               </Button>
@@ -269,18 +341,18 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
             <div className="flex flex-wrap gap-2">
               {/* its launcher can't start there: on the computer's other launcher first (#10365) */}
               {st.status === "failed" && instead && (
-                // ui-placement-ok: retries the failed task start on an alternate launcher
+                // retries the failed task start on an alternate launcher
                 <Button icon="retry" tone="accent" busy={retrying} disabled={retrying} onClick={() => retryOnLauncherNow(todo, instead)} testId="task-retry-launcher">
                   {t("assistant-task-actions.use_launcher_instead", { launcher: instead })}
                 </Button>
               )}
               {st.status === "failed" && (
-                // ui-placement-ok: retries the failed task start
+                // retries the failed task start
                 <Button icon="retry" busy={retrying} disabled={retrying} onClick={() => retryTaskNow(todo)}>
                   {t("assistant-taskpanel.retry")}
                 </Button>
               )}
-              {/* ui-placement-ok: removes the failed task */}
+              {/* removes the failed task */}
               <Button icon="trash" onClick={() => removeTaskNow(todo)}>
                 {t("assistant-taskpanel.remove")}
               </Button>
@@ -292,6 +364,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
         )}
         <Suspense fallback={<Loading />}><TaskPanelDetails todo={todo} hideOrigin={hasSubtasks} /></Suspense>
       </div>
+      {pipelineDialogElement}
     </>
   );
 }
@@ -350,7 +423,7 @@ function ParentSubtasksBody({ todo, subtasks, showOpenDetail }: { todo: Todo; su
           </div>
         )}
         {showOpenDetail && (
-          // ui-placement-ok: renders projected core/tasks.open-detail link for the parent task
+          // renders projected core/tasks.open-detail link for the parent task
           <button
             type="button"
             data-ui-placement={TASKS_OPEN_DETAIL}
@@ -389,7 +462,7 @@ function ParentSubtasksBody({ todo, subtasks, showOpenDetail }: { todo: Todo; su
           <span>{t("assistant-taskpanel.subtasks_empty_hint")}</span>
           {showOpenDetail && (
             <span data-ui-placement={TASKS_OPEN_DETAIL} className="inline-flex">
-              {/* ui-placement-ok: renders projected core/tasks.open-detail button in empty subtasks state */}
+              {/* renders projected core/tasks.open-detail button in empty subtasks state */}
               <Button icon="todo" onClick={() => navigate({ name: "todos", id: todo.id, manager: todo.manager })}>
                 {t("assistant-taskpanel.open_todo_detail")}
               </Button>
@@ -410,7 +483,7 @@ export function SubtaskPanelRow({ child, onOpen }: { child: Todo; onOpen?: (chil
   const rowKey = agentRowKey({ live: false, status, lead: task?.lead, todo: true, starting: false });
   const subline = progressLine(child.supervision) || task?.lead?.plan?.current || place(child, task?.lead) || child.done_reason?.trim();
   return (
-    // ui-placement-ok: opens a subtask inside the task side panel
+    // opens a subtask inside the task side panel
     <button
       type="button"
       data-task-panel-subtask={child.id}
@@ -437,10 +510,10 @@ function AgentSwitch({ agents }: { agents: MenuItem[] }) {
   const pick = useMenu();
   return (
     <>
-      {/* ui-placement-ok: switches between Agents linked to this task */}
+      {/* switches between Agents linked to this task */}
       <IconButton icon="chevron" label={t("assistant-taskpanel.switch_agent")} onClick={pick.open} active={Boolean(pick.anchor)} className="-ml-1.5 shrink-0" />
       {pick.anchor &&
-        // ui-placement-ok: lists Agents linked to this task
+        // lists Agents linked to this task
         <Menu anchor={pick.anchor} onClose={pick.close} items={agents} width={320} />}
     </>
   );
@@ -451,10 +524,10 @@ function PanelMore({ items }: { items: MenuItem[] }) {
   const more = useMenu();
   return (
     <>
-      {/* ui-placement-ok: host-protected overflow menu trigger for the task panel header */}
+      {/* host-protected overflow menu trigger for the task panel header */}
       <IconButton icon="more" label={t("assistant-taskpanel.more")} onClick={more.open} active={Boolean(more.anchor)} />
       {more.anchor &&
-        // ui-placement-ok: overflow menu for the task panel header
+        // overflow menu for the task panel header
         <Menu anchor={more.anchor} onClose={more.close} align="right" items={items} />}
     </>
   );
@@ -463,6 +536,7 @@ function PanelMore({ items }: { items: MenuItem[] }) {
 /** An agent the main conversation's dock shows that no task stands for (#1113; iOS opens it in the task's sheet): its
  * own chat, whose header is the panel's (its state, title and machine; ⋯ opens it in a new window). */
 export function AgentPanel({ mid, sid, onClose }: { mid: string; sid: string; onClose: () => void }) {
+  const { ChatView } = useChatSurface();
   const page: Route = { name: "session", mid, sid };
   const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
   const todo = useStore((s) => s.todos.find((t) => t.agents?.some((a) => a.machine_id === mid && a.session_id === sid)));
@@ -476,9 +550,19 @@ export function AgentPanel({ mid, sid, onClose }: { mid: string; sid: string; on
   if (compact) return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PanelHeader icon="robot" title={session ? sessionTitle(session) : t("sidepanel.agent")} onClose={onClose}
-        actions={<><OpenAgentPage page={page} onClose={onClose} /><PanelMore items={[openInWindow(page)]} /></>} />
+        actions={<>
+          <SwarmBoardSlot
+            mid={mid}
+            sid={sid}
+            session={session}
+            working={session ? stateOf(session) === "working" : false}
+            variant="header"
+          />
+          <OpenAgentPage page={page} onClose={onClose} />
+          <PanelMore items={[openInWindow(page)]} />
+        </>} />
       {pipelineRail}
-      <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="agent" />
+      <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="agent" swarmInHeader />
     </div>
   );
   return (
@@ -491,7 +575,7 @@ export function AgentPanel({ mid, sid, onClose }: { mid: string; sid: string; on
 
 function OpenAgentPage({ page, onClose }: { page: Route; onClose: () => void }) {
   return (
-    // ui-placement-ok: navigates from the Agent side panel to the full Agent session page
+    // navigates from the Agent side panel to the full Agent session page
     <IconButton icon="chat" label={t("sidepanel.open_agent_page")} onClick={() => {
       leaveChat(page, true, getPanel() ?? undefined);
       onClose();

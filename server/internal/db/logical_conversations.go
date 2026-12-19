@@ -12,7 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -44,30 +45,32 @@ func rowLockedOr(err error) error {
 }
 
 type ConversationSwitch struct {
-	OperationID   string          `json:"operation_id"`
-	ExpectedEpoch int64           `json:"expected_epoch"`
-	SourceSegment string          `json:"source_segment"`
-	TargetSegment string          `json:"target_segment,omitempty"`
-	Request       json.RawMessage `json:"request"`
-	Phase         string          `json:"phase"`
-	Error         string          `json:"error,omitempty"`
-	CreatedAt     time.Time       `json:"-"`
-	UpdatedAt     time.Time       `json:"-"`
+	// ExpectedPickRevision is set only on admission of a conditional return.
+	ExpectedPickRevision *int64          `json:"-"`
+	OperationID          string          `json:"operation_id"`
+	ExpectedEpoch        int64           `json:"expected_epoch"`
+	SourceSegment        string          `json:"source_segment"`
+	TargetSegment        string          `json:"target_segment,omitempty"`
+	Request              json.RawMessage `json:"request"`
+	Phase                string          `json:"phase"`
+	Error                string          `json:"error,omitempty"`
+	CreatedAt            time.Time       `json:"-"`
+	UpdatedAt            time.Time       `json:"-"`
 }
 
 type LogicalConversation struct {
-	MachineID         string                    `json:"machine_id"`
-	SessionID         string                    `json:"session_id"`
-	Epoch             int64                     `json:"epoch"`
-	History           string                    `json:"history"`
-	ProjectionVersion int64                     `json:"projection_version"`
-	Revision          int64                     `json:"revision"`
-	ClearFloorOrdinal int                       `json:"-"`
-	ClearFloorSeq     *int                      `json:"clear_floor_seq,omitempty"`
-	ClearFloorAt      *time.Time                `json:"-"`
-	UpdatedAt         time.Time                 `json:"updated_at,omitempty"`
-	Deleted           bool                      `json:"deleted"`
-	Segments          []conversationlog.Segment `json:"segments"`
+	MachineID         string            `json:"machine_id"`
+	SessionID         string            `json:"session_id"`
+	Epoch             int64             `json:"epoch"`
+	History           string            `json:"history"`
+	ProjectionVersion int64             `json:"projection_version"`
+	Revision          int64             `json:"revision"`
+	ClearFloorOrdinal int               `json:"-"`
+	ClearFloorSeq     *int              `json:"clear_floor_seq,omitempty"`
+	ClearFloorAt      *time.Time        `json:"-"`
+	UpdatedAt         time.Time         `json:"updated_at,omitempty"`
+	Deleted           bool              `json:"deleted"`
+	Segments          []logwire.Segment `json:"segments"`
 	// Routes are the runtime and channel of each segment that has them, by segment ID: with the segment's model and
 	// effort, the spec it runs (docs/assistant/execution-spec.md "Execution identity"). A segment written before specs
 	// has none and is read through its launcher.
@@ -84,13 +87,13 @@ type SegmentRoute struct {
 // Route is segment id's route; empty when it has none.
 func (c LogicalConversation) Route(id string) SegmentRoute { return c.Routes[id] }
 
-func (c LogicalConversation) Active() (conversationlog.Segment, bool) {
+func (c LogicalConversation) Active() (logwire.Segment, bool) {
 	for _, s := range c.Segments {
 		if s.State == "active" {
 			return s, true
 		}
 	}
-	return conversationlog.Segment{}, false
+	return logwire.Segment{}, false
 }
 
 type conversationQuerier interface {
@@ -108,30 +111,65 @@ const logicalClearFloorJoin = `LEFT JOIN LATERAL (
 	ORDER BY op.expected_epoch DESC LIMIT 1
 ) clear_floor ON true`
 
-// logicalRootActivityJoins gathers the logical root's latest persisted message item and non-empty activity
+// logicalRootActivityJoins gathers the logical root's latest persisted message timestamp and non-empty activity
 // timestamps so offline logical placeholders keep their real last-activity time instead of Go's zero time.
+// Extracting only the top-level JSON "ts" string in SQL avoids transferring up to 64 KiB bytea payloads per row.
 const logicalRootActivityJoins = `
  LEFT JOIN conversation_histories root_hist ON root_hist.machine_id=c.machine_id AND root_hist.session_id=c.session_id AND root_hist.tail_seq>0
  LEFT JOIN node_sessions root_ns ON root_ns.machine_id=c.machine_id AND root_ns.session_id=c.session_id
  LEFT JOIN session_views root_sv ON root_sv.machine_id=c.machine_id AND root_sv.session_id=c.session_id
  LEFT JOIN LATERAL (
-	SELECT payload FROM conversation_items ci
-	WHERE ci.machine_id=c.machine_id AND ci.session_id=c.session_id
-	ORDER BY ci.seq DESC, ci.position DESC, ci.item_id DESC LIMIT 1
+	SELECT CASE
+		WHEN jsonb_typeof(p.doc)='object' THEN
+			CASE WHEN jsonb_typeof(p.doc->'ts')='string' THEN p.doc->>'ts' END
+	END AS ts
+	FROM (
+		SELECT CASE WHEN pg_input_is_valid(v.txt,'jsonb') THEN v.txt::jsonb END AS doc
+		FROM (
+			SELECT convert_from(ci.payload,'UTF8') AS txt
+			FROM conversation_items ci
+			WHERE ci.machine_id=c.machine_id AND ci.session_id=c.session_id
+			ORDER BY ci.seq DESC, ci.position DESC, ci.item_id DESC LIMIT 1
+		) v
+	) p
  ) root_item ON true`
 
-// logicalSegmentActivityJoins gathers each segment's latest persisted message item and non-empty history timestamp.
+// logicalSegmentActivityJoins gathers each segment's latest persisted message timestamp and non-empty history timestamp.
 const logicalSegmentActivityJoins = `
  LEFT JOIN conversation_histories seg_hist ON seg_hist.machine_id=s.machine_id AND seg_hist.session_id=s.session_id AND seg_hist.tail_seq>0
  LEFT JOIN LATERAL (
-	SELECT payload FROM conversation_items ci
-	WHERE ci.machine_id=s.machine_id AND ci.session_id=s.session_id
-	ORDER BY ci.seq DESC, ci.position DESC, ci.item_id DESC LIMIT 1
+	SELECT CASE
+		WHEN jsonb_typeof(p.doc)='object' THEN
+			CASE WHEN jsonb_typeof(p.doc->'ts')='string' THEN p.doc->>'ts' END
+	END AS ts
+	FROM (
+		SELECT CASE WHEN pg_input_is_valid(v.txt,'jsonb') THEN v.txt::jsonb END AS doc
+		FROM (
+			SELECT convert_from(ci.payload,'UTF8') AS txt
+			FROM conversation_items ci
+			WHERE ci.machine_id=s.machine_id AND ci.session_id=s.session_id
+			ORDER BY ci.seq DESC, ci.position DESC, ci.item_id DESC LIMIT 1
+		) v
+	) p
  ) seg_item ON true`
 
 type logicalActivityTracker struct {
 	itemMax     time.Time
 	fallbackMax time.Time
+}
+
+func (t *logicalActivityTracker) noteTimestamp(raw *string) {
+	if raw == nil {
+		return
+	}
+	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(*raw))
+	if err != nil || ts.Year() < 2000 {
+		return
+	}
+	ts = ts.UTC()
+	if ts.After(t.itemMax) {
+		t.itemMax = ts
+	}
 }
 
 func (t *logicalActivityTracker) notePayload(payload []byte) {
@@ -144,14 +182,7 @@ func (t *logicalActivityTracker) notePayload(payload []byte) {
 	if json.Unmarshal(payload, &item) != nil {
 		return
 	}
-	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(item.TS))
-	if err != nil || ts.Year() < 2000 {
-		return
-	}
-	ts = ts.UTC()
-	if ts.After(t.itemMax) {
-		t.itemMax = ts
-	}
+	t.noteTimestamp(&item.TS)
 }
 
 func (t *logicalActivityTracker) noteFallback(at *time.Time) {
@@ -175,43 +206,43 @@ func (t logicalActivityTracker) best() time.Time {
 func readLogicalConversation(ctx context.Context, q conversationQuerier, machine, session string) (*LogicalConversation, error) {
 	c := &LogicalConversation{}
 	var activity logicalActivityTracker
-	var rootPayload []byte
+	var rootItemTS *string
 	var rootHistUpd, rootNsUpd, rootSeenAt, rootUserMsgAt *time.Time
 	err := q.QueryRow(ctx, `SELECT c.machine_id,c.session_id,c.epoch,c.history,c.projection_version,c.revision,c.deleted_at IS NOT NULL,
 	 coalesce(clear_floor.ordinal,0),clear_floor.seq_offset,clear_floor.updated_at,
-	 root_item.payload,root_hist.updated_at,root_ns.updated_at,root_sv.seen_at,root_sv.last_user_msg_at
+	 root_item.ts,root_hist.updated_at,root_ns.updated_at,root_sv.seen_at,root_sv.last_user_msg_at
 	 FROM logical_conversations c `+logicalClearFloorJoin+logicalRootActivityJoins+` WHERE (c.machine_id=$1 AND c.session_id=$2) OR EXISTS
 	 (SELECT 1 FROM conversation_segments s WHERE s.logical_machine=c.machine_id AND s.logical_session=c.session_id AND s.machine_id=$1 AND s.session_id=$2)`, machine, session).
 		Scan(&c.MachineID, &c.SessionID, &c.Epoch, &c.History, &c.ProjectionVersion, &c.Revision, &c.Deleted, &c.ClearFloorOrdinal, &c.ClearFloorSeq, &c.ClearFloorAt,
-			&rootPayload, &rootHistUpd, &rootNsUpd, &rootSeenAt, &rootUserMsgAt)
+			&rootItemTS, &rootHistUpd, &rootNsUpd, &rootSeenAt, &rootUserMsgAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	activity.notePayload(rootPayload)
+	activity.noteTimestamp(rootItemTS)
 	activity.noteFallback(rootHistUpd)
 	activity.noteFallback(rootNsUpd)
 	activity.noteFallback(rootSeenAt)
 	activity.noteFallback(rootUserMsgAt)
 	rows, err := q.Query(ctx, `SELECT s.id,s.ordinal,s.machine_id,s.session_id,s.engine,s.runtime,s.channel,s.launcher,s.model,s.effort,s.permission_mode,s.source_history,s.source_revision,s.seq_offset,s.frozen_end,s.state,s.close_pending,
-	 seg_item.payload,seg_hist.updated_at
+	 seg_item.ts,seg_hist.updated_at
 	 FROM conversation_segments s`+logicalSegmentActivityJoins+` WHERE s.logical_machine=$1 AND s.logical_session=$2 ORDER BY s.ordinal`, c.MachineID, c.SessionID)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var s conversationlog.Segment
+		var s logwire.Segment
 		var route SegmentRoute
-		var segPayload []byte
+		var segItemTS *string
 		var segHistUpd *time.Time
 		if err = rows.Scan(&s.ID, &s.Ordinal, &s.MachineID, &s.SessionID, &s.Engine, &route.Runtime, &route.Channel, &s.Launcher, &s.Model, &s.Effort, &s.PermissionMode, &s.SourceHistory, &s.SourceRevision, &s.Offset, &s.FrozenEnd, &s.State, &s.ClosePending,
-			&segPayload, &segHistUpd); err != nil {
+			&segItemTS, &segHistUpd); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		activity.notePayload(segPayload)
+		activity.noteTimestamp(segItemTS)
 		activity.noteFallback(segHistUpd)
 		c.Segments = append(c.Segments, s)
 		if route != (SegmentRoute{}) {
@@ -277,7 +308,7 @@ func (d *DB) LogicalConversations(ctx context.Context) ([]LogicalConversation, e
 func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]LogicalConversation, error) {
 	rows, err := q.Query(ctx, `SELECT c.machine_id,c.session_id,c.epoch,c.history,c.projection_version,c.revision,c.deleted_at IS NOT NULL,
 	 coalesce(clear_floor.ordinal,0),clear_floor.seq_offset,clear_floor.updated_at,
-	 root_item.payload,root_hist.updated_at,root_ns.updated_at,root_sv.seen_at,root_sv.last_user_msg_at
+	 root_item.ts,root_hist.updated_at,root_ns.updated_at,root_sv.seen_at,root_sv.last_user_msg_at
 	 FROM logical_conversations c `+logicalClearFloorJoin+logicalRootActivityJoins+` WHERE c.deleted_at IS NULL ORDER BY c.machine_id,c.session_id`)
 	if err != nil {
 		return nil, err
@@ -288,14 +319,14 @@ func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]Log
 	for rows.Next() {
 		var c LogicalConversation
 		var activity logicalActivityTracker
-		var rootPayload []byte
+		var rootItemTS *string
 		var rootHistUpd, rootNsUpd, rootSeenAt, rootUserMsgAt *time.Time
 		if err = rows.Scan(&c.MachineID, &c.SessionID, &c.Epoch, &c.History, &c.ProjectionVersion, &c.Revision, &c.Deleted, &c.ClearFloorOrdinal, &c.ClearFloorSeq, &c.ClearFloorAt,
-			&rootPayload, &rootHistUpd, &rootNsUpd, &rootSeenAt, &rootUserMsgAt); err != nil {
+			&rootItemTS, &rootHistUpd, &rootNsUpd, &rootSeenAt, &rootUserMsgAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		activity.notePayload(rootPayload)
+		activity.noteTimestamp(rootItemTS)
 		activity.noteFallback(rootHistUpd)
 		activity.noteFallback(rootNsUpd)
 		activity.noteFallback(rootSeenAt)
@@ -313,7 +344,7 @@ func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]Log
 		return nil, nil
 	}
 	rows, err = q.Query(ctx, `SELECT s.logical_machine,s.logical_session,s.id,s.ordinal,s.machine_id,s.session_id,s.engine,s.runtime,s.channel,s.launcher,s.model,s.effort,s.permission_mode,s.source_history,s.source_revision,s.seq_offset,s.frozen_end,s.state,s.close_pending,
-	 seg_item.payload,seg_hist.updated_at
+	 seg_item.ts,seg_hist.updated_at
 	 FROM conversation_segments s JOIN logical_conversations c ON c.machine_id=s.logical_machine AND c.session_id=s.logical_session`+logicalSegmentActivityJoins+`
 	 WHERE c.deleted_at IS NULL ORDER BY s.logical_machine,s.logical_session,s.ordinal`)
 	if err != nil {
@@ -321,12 +352,12 @@ func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]Log
 	}
 	for rows.Next() {
 		var key [2]string
-		var s conversationlog.Segment
+		var s logwire.Segment
 		var route SegmentRoute
-		var segPayload []byte
+		var segItemTS *string
 		var segHistUpd *time.Time
 		if err = rows.Scan(&key[0], &key[1], &s.ID, &s.Ordinal, &s.MachineID, &s.SessionID, &s.Engine, &route.Runtime, &route.Channel, &s.Launcher, &s.Model, &s.Effort, &s.PermissionMode, &s.SourceHistory, &s.SourceRevision, &s.Offset, &s.FrozenEnd, &s.State, &s.ClosePending,
-			&segPayload, &segHistUpd); err != nil {
+			&segItemTS, &segHistUpd); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -334,7 +365,7 @@ func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]Log
 		if !ok {
 			continue
 		}
-		activities[i].notePayload(segPayload)
+		activities[i].noteTimestamp(segItemTS)
 		activities[i].noteFallback(segHistUpd)
 		c := &out[i]
 		c.Segments = append(c.Segments, s)
@@ -497,13 +528,17 @@ func (d *DB) BeginConversationSwitch(ctx context.Context, machine, session strin
 		if active != op.SourceSegment {
 			return ErrConversationEpoch
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO conversation_switches(logical_machine,logical_session,operation_id,expected_epoch,source_segment,request,phase) VALUES($1,$2,$3,$4,$5,$6,'preparing')`, machine, session, op.OperationID, op.ExpectedEpoch, active, []byte(op.Request))
+		if err := checkPickRevision(ctx, tx, machine, session, op.ExpectedPickRevision); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO conversation_switches(logical_machine,logical_session,operation_id,expected_epoch,source_segment,request,phase,expected_pick_revision)
+		 VALUES($1,$2,$3,$4,$5,$6,'preparing',$7)`, machine, session, op.OperationID, op.ExpectedEpoch, active, []byte(op.Request), op.ExpectedPickRevision)
 		return err
 	})
 }
 
-func (d *DB) PrepareConversationSegment(ctx context.Context, machine, session, operation string, target conversationlog.Segment, route SegmentRoute, frozen int) error {
-	if _, err := target.Seq(0); err != nil {
+func (d *DB) PrepareConversationSegment(ctx context.Context, machine, session, operation string, target logwire.Segment, route SegmentRoute, frozen int) error {
+	if _, err := logread.Seq(target, 0); err != nil {
 		return err
 	}
 	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
@@ -526,8 +561,8 @@ func (d *DB) PrepareConversationSegment(ctx context.Context, machine, session, o
 		if err := tx.QueryRow(ctx, `SELECT max(ordinal) FROM conversation_segments WHERE logical_machine=$1 AND logical_session=$2`, machine, session).Scan(&ordinal); err != nil {
 			return err
 		}
-		if frozen < 0 || offset >= conversationlog.MaxLogicalSeq-frozen {
-			return conversationlog.ErrSequenceOverflow
+		if frozen < 0 || offset >= logread.MaxLogicalSeq-frozen {
+			return logread.ErrSequenceOverflow
 		}
 		_, err := tx.Exec(ctx, `UPDATE conversation_segments SET frozen_end=$2 WHERE id=$1`, source, frozen)
 		if err != nil {
@@ -553,7 +588,8 @@ func (d *DB) ActivateClearedConversationSegment(ctx context.Context, machine, se
 }
 
 func (d *DB) activateConversationSegment(ctx context.Context, machine, session, operation string, expected int64, frozen *int) error {
-	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
+	var superseded bool
+	err := conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var epoch int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT`, machine, session).Scan(&epoch); err != nil {
 			return err
@@ -566,10 +602,12 @@ func (d *DB) activateConversationSegment(ctx context.Context, machine, session, 
 		}
 		var source, target, phase string
 		var opEpoch int64
-		var clear bool
-		if err := tx.QueryRow(ctx, `SELECT source_segment,target_segment,phase,expected_epoch,
-		 coalesce(jsonb_typeof(convert_from(request,'UTF8')::jsonb->'direction_clear')='object',false)
-		 FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3`, machine, session, operation).Scan(&source, &target, &phase, &opEpoch, &clear); err != nil {
+		var clear, rotation bool
+		var pickRevision *int64
+		if err := tx.QueryRow(ctx, `SELECT source_segment,target_segment,phase,expected_epoch,expected_pick_revision,
+		 coalesce(jsonb_typeof(convert_from(request,'UTF8')::jsonb->'direction_clear')='object',false),
+		 coalesce(convert_from(request,'UTF8')::jsonb->'auto_fresh_segment'='true'::jsonb,false)
+		 FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3`, machine, session, operation).Scan(&source, &target, &phase, &opEpoch, &pickRevision, &clear, &rotation); err != nil {
 			return err
 		}
 		if phase != "prepared" || opEpoch != expected {
@@ -577,6 +615,34 @@ func (d *DB) activateConversationSegment(ctx context.Context, machine, session, 
 		}
 		if err := requireNoUnresolvedConversationInput(ctx, tx, machine, session); err != nil {
 			return err
+		}
+		// Enqueue takes the same root lock. Input that won before automatic rotation stays on its source.
+		if rotation {
+			pending, err := conversationInputPending(ctx, tx, machine, session)
+			if err != nil {
+				return err
+			}
+			if pending {
+				superseded = true
+				return resolveConversationSwitchTx(ctx, tx, machine, session, operation, "rejected", "input arrived before automatic rotation")
+			}
+		}
+		// SetConversationPick and SetConversationSegmentModes lock the segment
+		// before its pick version. A guarded return must do the same before
+		// checking the revision, even if it will reject the prepared target.
+		if pickRevision != nil {
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM conversation_segments WHERE id IN ($1,$2) FOR UPDATE`, source, target); err != nil {
+				return err
+			}
+		}
+		// A pick may have won while the target was being prepared. Commit the
+		// rejection so recovery restores the retired source and never retries it.
+		if err := checkPickRevision(ctx, tx, machine, session, pickRevision); err != nil {
+			if !errors.Is(err, ErrConversationEpoch) {
+				return err
+			}
+			superseded = true
+			return resolveConversationSwitchTx(ctx, tx, machine, session, operation, "rejected", "the conversation's selection changed")
 		}
 		if frozen != nil {
 			if !clear {
@@ -586,8 +652,8 @@ func (d *DB) activateConversationSegment(ctx context.Context, machine, session, 
 			if err := tx.QueryRow(ctx, `SELECT seq_offset,frozen_end FROM conversation_segments WHERE id=$1 AND state='active'`, source).Scan(&offset, &preparedEnd); err != nil {
 				return err
 			}
-			if *frozen < preparedEnd || offset >= conversationlog.MaxLogicalSeq-*frozen {
-				return conversationlog.ErrSequenceOverflow
+			if *frozen < preparedEnd || offset >= logread.MaxLogicalSeq-*frozen {
+				return logread.ErrSequenceOverflow
 			}
 			if _, err := tx.Exec(ctx, `UPDATE conversation_segments SET frozen_end=$2 WHERE id=$1`, source, *frozen); err != nil {
 				return err
@@ -616,6 +682,9 @@ func (d *DB) activateConversationSegment(ctx context.Context, machine, session, 
 		if tag.RowsAffected() != 1 {
 			return ErrConversationEpoch
 		}
+		if err := recordPick(ctx, tx, machine, session, PickVersion{OperationID: operation, Level: proto.SwitchHandoff, SegmentID: target, Epoch: epoch + 1}); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `UPDATE conversation_switches SET phase='active',updated_at=now() WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3`, machine, session, operation)
 		if err != nil || !clear {
 			return err
@@ -627,6 +696,10 @@ func (d *DB) activateConversationSegment(ctx context.Context, machine, session, 
 		_, err = pauseConversationSharesTx(ctx, tx, machine, session, "conversation_cleared")
 		return err
 	})
+	if err == nil && superseded {
+		return ErrConversationEpoch
+	}
+	return err
 }
 
 // AcceptIdleConversationSwitch accepts an activated batch operation only while
@@ -694,9 +767,19 @@ func (d *DB) ResolveConversationPreparation(ctx context.Context, machine, sessio
 	})
 }
 
+// RejectUnclaimedConversationPreparation rejects a switch preparation only while the operation still owns
+// preparation at its expected epoch and no executor has claimed start_claimed yet. If another executor already
+// claimed preparation (and may have dispatched assistant.segment.prepare), it returns ErrConversationEpoch.
+func (d *DB) RejectUnclaimedConversationPreparation(ctx context.Context, machine, session, operation, reason string) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
+		return resolveConversationSwitch(ctx, tx, machine, session, operation, "rejected", reason, switchSettlement{preparationOnly: true, unclaimedOnly: true})
+	})
+}
+
 type switchSettlement struct {
 	keepHandoff     bool
 	preparationOnly bool
+	unclaimedOnly   bool
 	manual          bool
 }
 
@@ -709,10 +792,14 @@ func resolveConversationSwitch(ctx context.Context, tx pgx.Tx, machine, session,
 	}
 	var source, target, phase string
 	var expected int64
-	if err := tx.QueryRow(ctx, `SELECT source_segment,coalesce(target_segment,''),phase,expected_epoch FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3`, machine, session, operation).Scan(&source, &target, &phase, &expected); err != nil {
+	var startClaimed bool
+	if err := tx.QueryRow(ctx, `SELECT source_segment,coalesce(target_segment,''),phase,expected_epoch,start_claimed FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3 FOR UPDATE`, machine, session, operation).Scan(&source, &target, &phase, &expected, &startClaimed); err != nil {
 		return err
 	}
 	if settlement.preparationOnly && (epoch != expected || phase != "preparing" && phase != "in_doubt") {
+		return ErrConversationEpoch
+	}
+	if settlement.unclaimedOnly && startClaimed {
 		return ErrConversationEpoch
 	}
 	if phase == outcome {
@@ -816,6 +903,33 @@ func (d *DB) NoteConversationSwitchError(ctx context.Context, machine, session, 
 	return err
 }
 
+// FreshSessionBoundary marks a deliberate restart, excluding ordinary execution switches.
+type FreshSessionBoundary struct {
+	Ordinal   int       `json:"ordinal"`
+	AfterSeq  int       `json:"after_seq"`
+	Kind      string    `json:"kind"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// FreshSessionBoundaries reads the committed offsets, including empty sessions with equal offsets.
+// Manual switches are visible on activation. Automatic switches wait for acceptance.
+func (d *DB) FreshSessionBoundaries(ctx context.Context, machine, session string, floor, active int) ([]FreshSessionBoundary, error) {
+	rows, err := d.pool.Query(ctx, `SELECT seg.ordinal,seg.seq_offset,
+	 CASE WHEN req->'auto_fresh_segment' = 'true'::jsonb THEN 'auto' ELSE req->>'carry' END,op.created_at
+	 FROM conversation_switches op JOIN conversation_segments seg ON seg.id=op.target_segment
+	 CROSS JOIN LATERAL (SELECT convert_from(op.request,'UTF8')::jsonb AS req) AS intent
+	 WHERE op.logical_machine=$1 AND op.logical_session=$2
+	 AND seg.state IN ('active','retired') AND seg.ordinal > $3 AND seg.ordinal <= $4
+	 AND ((op.phase='accepted' AND req->'auto_fresh_segment' = 'true'::jsonb)
+	      OR (op.phase IN ('active','accepted') AND req->'fresh_segment' = 'true'::jsonb
+	          AND req->>'carry' IN ('reference','summary','none')))
+	 ORDER BY seg.ordinal`, machine, session, floor, active)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[FreshSessionBoundary])
+}
+
 // LastAutoFreshSegment is the last automatically opened and accepted section still in the visible history.
 // Old accepted operations can be identified by a retained batch receipt when the request has no origin marker.
 func (d *DB) LastAutoFreshSegment(ctx context.Context, machine, session string, floor, active int, legacyOperations []string) (int, error) {
@@ -841,7 +955,61 @@ func (d *DB) ConversationSwitch(ctx context.Context, machine, session, operation
 	return &op, err
 }
 
+// EquivalentSourceHistory reports whether two source history tokens describe the same
+// structural transcript lineage. Runtimes may append transport-only observation suffixes
+// (a native-error probe, native-read failure or auto-refusal notice) without a branch
+// switch, rewind, truncation or prefix rewrite; those suffixes never justify invalidating
+// earlier segments or the logical conversation's verified prefix.
+//
+// Two suffixes stay structural. Older JS Antigravity nodes encode their unsafe same-index
+// rewrite generation in ":revision:<hash>" (":rewrite:<hash>" was introduced later), so a
+// changed revision hash can be a real content rewrite that must rotate projection_version
+// and logical history for rolling upgrades. A ":wake:<hash>" suffix marks a visible wake
+// notice in the transcript, so a wake change must rotate too rather than be dropped as a
+// transport-only refresh.
+func EquivalentSourceHistory(previous, current string) bool {
+	if previous == current {
+		return true
+	}
+	return sourceHistoryStructuralKey(previous) == sourceHistoryStructuralKey(current)
+}
+
+func sourceHistoryStructuralKey(history string) string {
+	if !strings.Contains(history, ":") {
+		return history
+	}
+	parts := strings.Split(history, ":")
+	out := make([]string, 0, len(parts))
+	for i := 0; i < len(parts); i++ {
+		switch parts[i] {
+		case "native-errors", "auto-refusal":
+			if i+1 < len(parts) {
+				i++
+			}
+		case "native-read-failed":
+		default:
+			out = append(out, parts[i])
+		}
+	}
+	return strings.Join(out, ":")
+}
+
+// ObserveConversationSource records a segment's source history generation. A structural
+// change rotates the logical conversation history and projection version; an equivalent
+// transport-only token update records the new literal token and revision while preserving
+// the conversation's stable prefix and every frozen segment.
 func (d *DB) ObserveConversationSource(ctx context.Context, machine, session, history string) error {
+	return d.observeConversationSource(ctx, machine, session, history)
+}
+
+// ObserveConversationSourceEquivalent is the narrow counterpart used by read paths that
+// already observed an equivalent source history token: it records the literal token for
+// active segments without rotating history or invalidating frozen segments.
+func (d *DB) ObserveConversationSourceEquivalent(ctx context.Context, machine, session, history string) error {
+	return d.observeConversationSource(ctx, machine, session, history)
+}
+
+func (d *DB) observeConversationSource(ctx context.Context, machine, session, history string) error {
 	if history == "" {
 		return errors.New("missing source generation")
 	}
@@ -860,11 +1028,26 @@ func (d *DB) ObserveConversationSource(ctx context.Context, machine, session, hi
 			return err
 		}
 		var id, old, state string
-		if err = tx.QueryRow(ctx, `SELECT id,source_history,state FROM conversation_segments WHERE machine_id=$1 AND session_id=$2 FOR UPDATE NOWAIT`, machine, session).Scan(&id, &old, &state); err != nil {
+		var frozenEnd *int
+		if err = tx.QueryRow(ctx, `SELECT id,source_history,state,frozen_end FROM conversation_segments WHERE machine_id=$1 AND session_id=$2 FOR UPDATE NOWAIT`, machine, session).Scan(&id, &old, &state, &frozenEnd); err != nil {
 			return err
 		}
 		if old == history {
 			return nil
+		}
+		if old != "" && EquivalentSourceHistory(old, history) {
+			if frozenEnd != nil {
+				// A retired frozen segment's pinned generation is immutable; an equivalent
+				// transport-only token update must not rewrite it or invalidate the prefix.
+				return nil
+			}
+			if state != "abandoned" && state != "prepared" {
+				if _, err = tx.Exec(ctx, `UPDATE logical_conversations SET revision=revision+1 WHERE machine_id=$1 AND session_id=$2`, c.MachineID, c.SessionID); err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec(ctx, `UPDATE conversation_segments SET source_history=$3 WHERE machine_id=$1 AND session_id=$2`, machine, session, history)
+			return err
 		}
 		if old != "" && state != "abandoned" && state != "prepared" {
 			if _, err = tx.Exec(ctx, `UPDATE logical_conversations SET projection_version=projection_version+1,revision=revision+1,history='logical:'||md5(history||$3||$4||(projection_version+1)::text) WHERE machine_id=$1 AND session_id=$2`, c.MachineID, c.SessionID, id, history); err != nil {
@@ -1385,9 +1568,98 @@ func conversationTransaction(ctx context.Context, d *DB, fn func(context.Context
 	return rowLockedOr(d.pool.txFunc(ctx, pgx.TxOptions{}, fn))
 }
 
+// PickVersion identifies the last write, including a clear. Only a switch
+// carries an operation ID. Revision zero is an unversioned conversation.
+type PickVersion struct {
+	Revision    int64
+	OperationID string
+	Level       proto.SwitchLevel
+	SegmentID   string
+	Epoch       int64
+}
+
+func (d *DB) ConversationPickVersion(ctx context.Context, machine, session string) (PickVersion, error) {
+	var v PickVersion
+	err := d.pool.QueryRow(ctx, `SELECT revision,operation_id,switch_level,segment_id,epoch FROM conversation_pick_versions
+	 WHERE machine_id=$1 AND session_id=$2`, machine, session).Scan(&v.Revision, &v.OperationID, &v.Level, &v.SegmentID, &v.Epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PickVersion{}, nil
+	}
+	return v, err
+}
+
+// A return always starts from a versioned pick. Lock it until admission or
+// activation commits, including when the source still uses the original book.
+func checkPickRevision(ctx context.Context, tx pgx.Tx, machine, session string, expected *int64) error {
+	if expected == nil {
+		return nil
+	}
+	var revision int64
+	err := tx.QueryRow(ctx, `SELECT revision FROM conversation_pick_versions WHERE machine_id=$1 AND session_id=$2 FOR UPDATE NOWAIT`, machine, session).Scan(&revision)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && revision != *expected {
+		return ErrConversationEpoch
+	}
+	return err
+}
+
+func recordInPlacePick(ctx context.Context, tx pgx.Tx, machine, session, segment string, epoch int64, sw *PickVersion) error {
+	v := PickVersion{SegmentID: segment, Epoch: epoch}
+	if sw != nil {
+		if sw.Epoch != epoch || sw.SegmentID != segment {
+			return ErrConversationEpoch
+		}
+		v = *sw
+	}
+	return recordPick(ctx, tx, machine, session, v)
+}
+
+func recordPick(ctx context.Context, tx pgx.Tx, machine, session string, v PickVersion) error {
+	var revision int64
+	err := tx.QueryRow(ctx, `INSERT INTO conversation_pick_versions(machine_id,session_id,revision,operation_id,switch_level,segment_id,epoch)
+	 VALUES($1,$2,1,$3,$4,$5,$6) ON CONFLICT (machine_id,session_id) DO UPDATE SET
+	 revision=conversation_pick_versions.revision+1, operation_id=$3,switch_level=$4,segment_id=$5,epoch=$6 RETURNING revision`,
+		machine, session, v.OperationID, v.Level, v.SegmentID, v.Epoch).Scan(&revision)
+	// The caller rolls back both writes if a newer choice got here first.
+	if err == nil && v.Level != proto.SwitchHandoff && v.OperationID != "" && revision != v.Revision+1 {
+		return ErrConversationEpoch
+	}
+	return err
+}
+
+const ModelPicksKey = "assistant.model_picks"
+
+// PutOriginalConversationPick keeps the existing settings format. A reset
+// removes the pick from the book and advances the same conversation's revision.
+func (d *DB) PutOriginalConversationPick(ctx context.Context, machine, session string, book json.RawMessage, sw *PickVersion) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
+		if err := conversationAvailableTx(ctx, tx, machine, session); err != nil {
+			return err
+		}
+		if _, err := d.updateSettingTx(ctx, tx, ModelPicksKey, func(json.RawMessage) (json.RawMessage, error) { return book, nil }); err != nil {
+			return err
+		}
+		var segment string
+		var ordinal int
+		epoch := int64(1)
+		err := tx.QueryRow(ctx, `SELECT s.id, s.ordinal, c.epoch FROM logical_conversations c JOIN conversation_segments s ON
+		 s.logical_machine=c.machine_id AND s.logical_session=c.session_id AND s.state='active'
+		 WHERE c.machine_id=$1 AND c.session_id=$2 FOR UPDATE OF c NOWAIT`, machine, session).Scan(&segment, &ordinal, &epoch)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if ordinal > 1 {
+			return ErrConversationEpoch
+		}
+		return recordInPlacePick(ctx, tx, machine, session, segment, epoch, sw)
+	})
+}
+
 // ConversationPick is what a logical conversation's active segment is set to run on: the spec (runtime, channel, model,
 // effort) and the launcher alias that runs it.
-type ConversationPick struct{ Launcher, Runtime, Channel, Model, Effort string }
+type ConversationPick struct {
+	Launcher, Runtime, Channel, Model, Effort string
+	Switch                                    *PickVersion
+}
 
 func (d *DB) SetConversationPick(ctx context.Context, machine, session string, epoch int64, pick ConversationPick) error {
 	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
@@ -1398,9 +1670,12 @@ func (d *DB) SetConversationPick(ctx context.Context, machine, session string, e
 		if epoch != current {
 			return ErrConversationEpoch
 		}
-		_, err := tx.Exec(ctx, `UPDATE conversation_segments SET launcher=$3,model=$4,effort=$5,runtime=$6,channel=$7 WHERE logical_machine=$1 AND logical_session=$2 AND state='active'`,
-			machine, session, pick.Launcher, pick.Model, pick.Effort, pick.Runtime, pick.Channel)
-		return err
+		var segment string
+		if err := tx.QueryRow(ctx, `UPDATE conversation_segments SET launcher=$3,model=$4,effort=$5,runtime=$6,channel=$7 WHERE logical_machine=$1 AND logical_session=$2 AND state='active' RETURNING id`,
+			machine, session, pick.Launcher, pick.Model, pick.Effort, pick.Runtime, pick.Channel).Scan(&segment); err != nil {
+			return err
+		}
+		return recordInPlacePick(ctx, tx, machine, session, segment, epoch, pick.Switch)
 	})
 }
 
@@ -1436,12 +1711,20 @@ func (d *DB) ConversationPreparedCandidateDone(ctx context.Context, machine, ses
 // It never locks the root row or changes execution authority; activation remains
 // fenced by the lease and deletion wins.
 func (d *DB) SetConversationSegmentModes(ctx context.Context, machine, session string, epoch int64, id string, model, effort, mode *string) error {
-	tag, err := d.pool.Exec(ctx, `UPDATE conversation_segments s SET model=coalesce($5,model),effort=coalesce($6,effort),permission_mode=coalesce($7,permission_mode)
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE conversation_segments s SET model=coalesce($5,model),effort=coalesce($6,effort),permission_mode=coalesce($7,permission_mode)
  WHERE s.id=$4 AND s.logical_machine=$1 AND s.logical_session=$2 AND s.state='active' AND EXISTS(SELECT 1 FROM logical_conversations c WHERE c.machine_id=$1 AND c.session_id=$2 AND c.epoch=$3 AND c.deleted_at IS NULL)`, machine, session, epoch, id, model, effort, mode)
-	if err == nil && tag.RowsAffected() != 1 {
-		return ErrConversationEpoch
-	}
-	return err
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrConversationEpoch
+		}
+		if model == nil && effort == nil && mode == nil {
+			return nil
+		}
+		return recordPick(ctx, tx, machine, session, PickVersion{SegmentID: id, Epoch: epoch})
+	})
 }
 
 func (d *DB) ReserveConversationInteraction(ctx context.Context, ix proto.Interaction, machine, session, physicalMachine, physicalSession string, epoch int64) error {

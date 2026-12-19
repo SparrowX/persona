@@ -119,6 +119,8 @@ type Machine struct {
 	lastSeen            time.Time
 	sessions            []proto.Session
 	sessionsListed      bool                     // the current connection has really supplied a snapshot, successful empty ones included
+	initialListDone     bool                     // at least one sessions.list RPC succeeded on the current connection
+	sessionsComplete    bool                     // the latest accepted session list itself is complete (combined with initialListDone on read)
 	sessionsReady       chan struct{}            // closed once the current connection's first sessions.list has been handled
 	lists               proto.SessionListDecoder // decodes the node's lists, only the sessions whose bytes changed (onEvent)
 	listBase            listBase                 // the node's last list as it wrote it: what its sessions.patch applies to
@@ -899,9 +901,9 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	}
 	if p == nil {
 		if m.expectedReload() {
-			return fmt.Errorf("%s: %w", m.name(), apierr.ErrReconnecting)
+			return rpc.NotSent(fmt.Errorf("%s: %w", m.name(), apierr.ErrReconnecting))
 		}
-		return fmt.Errorf("%s: %w", m.name(), errOffline)
+		return rpc.NotSent(fmt.Errorf("%s: %w", m.name(), errOffline))
 	}
 	if err := secretEnvRefusal(ctx, info, method, params); err != nil { // against the node it has, never one on its way
 		return err
@@ -917,7 +919,7 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	}
 	select {
 	case <-p.Done(): // closed, a new connection on its way: nothing was sent
-		return fmt.Errorf("%s: %w", m.name(), errOffline)
+		return rpc.NotSent(fmt.Errorf("%s: %w", m.name(), errOffline))
 	default:
 	}
 	if method == devicewire.ProjectionMethod && !slices.Contains(info.Capabilities, devicewire.ProjectionCapability) {
@@ -1126,14 +1128,21 @@ func (m *Machine) forgetSeqLocked(id string) {
 	}
 }
 
-// setSessions keeps the node's session list and reconciles multi-route write leases.
-// Returns true when route lease reconciliation annotated at least one row in list.
-func (m *Machine) setSessions(list []proto.Session) bool {
+// setSessionsEvent installs a sessions.changed list with its reported completeness without marking initial sessions.list done.
+func (m *Machine) setSessionsEvent(list []proto.Session, complete bool) bool {
+	return m.setSessionsState(list, false, complete)
+}
+
+func (m *Machine) setSessionsState(list []proto.Session, markInitial, complete bool) bool {
 	m.takeRows(list)
 	m.mu.Lock()
 	annotated, fences := m.reconcileRouteLeasesLocked(list)
 	m.sessions = list
 	m.sessionsListed = true
+	if markInitial {
+		m.initialListDone = true
+	}
+	m.sessionsComplete = complete
 	m.sessionRevision++
 	m.sessionsUnforwarded = false
 	m.lastSeen = time.Now().UTC()
@@ -1154,10 +1163,29 @@ func (m *Machine) takeRows(list []proto.Session) {
 	}
 }
 
+func (m *Machine) currentConnectionListCompleteLocked(now time.Time) bool {
+	if m.peer == nil || !m.online || !m.sessionsListed || !m.initialListDone || !m.sessionsComplete ||
+		now.Before(m.warmUntil) || now.Before(m.reloadUntil) {
+		return false
+	}
+	select {
+	case <-m.peer.Done():
+		return false
+	default:
+		return true
+	}
+}
+
 func (m *Machine) sessionList() []proto.Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.sessions)
+}
+
+func (m *Machine) sessionListSnapshot(now time.Time) ([]proto.Session, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.sessions), m.currentConnectionListCompleteLocked(now)
 }
 
 // appendSessions appends the machine's sessions to dst (Devices.AppendSessions).
@@ -1165,6 +1193,12 @@ func (m *Machine) appendSessions(dst []proto.Session) []proto.Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append(dst, m.sessions...)
+}
+
+func (m *Machine) appendSessionListSnapshot(dst []proto.Session, now time.Time) ([]proto.Session, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append(dst, m.sessions...), m.currentConnectionListCompleteLocked(now)
 }
 
 // sessionsWhere copies out the sessions keep accepts (Devices.SessionsWhere).
@@ -1193,18 +1227,27 @@ func (m *Machine) session(id string) (proto.Session, bool) {
 
 // decodeSessions decodes a node's sessions.changed as json.Unmarshal does, false when it does not decode: only the
 // sessions whose bytes changed since its last list (proto.SessionListDecoder), unless the event is one
-// proto.ScanSessionList leaves to json.Unmarshal. The event's other members are not decoded: none of them is the
-// list, so json.Unmarshal would skip them. raws are the rows' bytes, nil for a list json.Unmarshal decoded.
-func (m *Machine) decodeSessions(params json.RawMessage) (list []proto.Session, raws []string, ok bool) {
-	if _, rows, scanned := proto.ScanSessionList(params); scanned && proto.DecodeChangedSessions {
+// proto.ScanSessionList leaves to json.Unmarshal. raws are the rows' bytes, nil for a list json.Unmarshal decoded.
+func (m *Machine) decodeSessions(params json.RawMessage) (list []proto.Session, raws []string, incomplete bool, ok bool) {
+	if rest, rows, scanned := proto.ScanSessionList(params); scanned && proto.DecodeChangedSessions {
+		if len(rest) > 2 {
+			var meta struct {
+				Incomplete bool `json:"incomplete"`
+			}
+			if err := json.Unmarshal(rest, &meta); err != nil {
+				return nil, nil, false, false
+			}
+			incomplete = meta.Incomplete
+		}
 		list, raws, err := m.lists.Decode(rows)
-		return list, raws, err == nil
+		return list, raws, incomplete, err == nil
 	}
 	var p struct {
-		Sessions []proto.Session `json:"sessions"`
+		Sessions   []proto.Session `json:"sessions"`
+		Incomplete bool            `json:"incomplete"`
 	}
 	err := json.Unmarshal(params, &p)
-	return p.Sessions, nil, err == nil
+	return p.Sessions, nil, p.Incomplete, err == nil
 }
 
 // onEvent takes what is the manager's of a node's event, and passes every event on to the hub as it came.
@@ -1215,9 +1258,11 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 	if event == "hook.event" && m.spooled.repeat(params) {
 		return // replayed twice by a resident node (spooldedupe.go)
 	}
+	var patchedList []proto.Session
+	var patchedRaws []string
 	patched := false
 	if event == nodeproto.EventSessionsPatch { // the rows that changed: taken as the whole list they make (session_list_patch.go)
-		full, ask := m.listBase.apply(params)
+		full, list, raws, ask := m.listBase.apply(params)
 		if full == nil {
 			if ask {
 				m.d.logf("[%s] a sessions.patch did not apply to the last list: asking the node for its whole list", m.cfg.ID)
@@ -1225,7 +1270,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			}
 			return
 		}
-		event, params, patched = "sessions.changed", full, true
+		event, params, patched, patchedList, patchedRaws = "sessions.changed", full, true, list, raws
 	}
 	m.noteClosed(event, params)
 	switch event {
@@ -1247,11 +1292,24 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 	case "sessions.changed":
 		m.sessionsEventMu.Lock()
 		defer m.sessionsEventMu.Unlock() // held through OnEvent and forward below
-		if list, raws, ok := m.decodeSessions(params); !ok {
+		var list []proto.Session
+		var raws []string
+		var incomplete bool
+		var ok bool
+		if patched && patchedList != nil {
+			list, raws, ok = patchedList, patchedRaws, true
+		} else {
+			list, raws, incomplete, ok = m.decodeSessions(params)
+		}
+		if !ok {
 			m.listBase.forget()
 		} else {
-			m.listBase.take(list, raws, patched)
-			if m.setSessions(list) {
+			if incomplete {
+				m.listBase.forget()
+			} else {
+				m.listBase.take(list, raws, patched)
+			}
+			if m.setSessionsEvent(list, !incomplete) {
 				if raw, err := json.Marshal(map[string]any{"sessions": list}); err == nil {
 					params = raw
 				}
@@ -1402,6 +1460,25 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 	case "state.load":
 		m.awaitQueuedEvents(ctx) // flush prior queued events (including state.put) before awaiting stateWriter (#18578)
 		m.awaitQueuedStates(ctx) // read what the node put before it (machine_state_writer.go, #17974)
+		// Older managers ignore this selector and return the same sessions envelope.
+		var q struct {
+			ID string `json:"stop_session_id"`
+		}
+		if json.Unmarshal(params, &q) == nil && q.ID != "" {
+			if store, ok := m.d.opts.Store.(interface {
+				NodeSessionStop(context.Context, string, string) (db.NodeSession, bool, error)
+			}); ok {
+				row, found, err := store.NodeSessionStop(ctx, m.cfg.ID, q.ID)
+				if err != nil {
+					return nil, err
+				}
+				rows := map[string]db.NodeSession{}
+				if found {
+					rows[q.ID] = row
+				}
+				return map[string]any{"sessions": rows}, nil
+			}
+		}
 		out := map[string]db.NodeSession{}
 		if s, ok := m.d.opts.Store.(nodeStateStore); ok {
 			var err error

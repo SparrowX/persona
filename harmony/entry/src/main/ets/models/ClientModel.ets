@@ -1,4 +1,19 @@
+import type { CallFirstStartOptions, StartGateLock } from '../core/StarterCallCoordinator';
+import {
+  canAcknowledgeMissingReceiptFields,
+  canReleaseUnconfirmedWriteFields
+} from '../core/PendingWriteSummary';
 import { requestHome } from '../core/RequestSource';
+import {
+  buildInterjectBackgroundPayload,
+  confirmInterjectBackgroundResponse,
+  followUpDeliveryMode,
+  followUpSendPlan,
+  hasHeldBackgroundWait,
+  isBackgroundOnlySession,
+  parseInterjectBackground
+} from '../core/FollowUpDelivery';
+import type { FollowUpDeliveryOptions, FollowUpSendPlan } from '../core/FollowUpDelivery';
 import { turnChangesFromWork } from '../core/WorkPresentation';
 import type { HarmonyManagerCapabilitiesEntry } from '../core/IntegrationsV2';
 import { extractHarmonyManagerCapabilitiesEntry, supportsHarmonyCapabilitiesCatalog } from '../core/IntegrationsV2';
@@ -33,12 +48,30 @@ import {
 } from '../core/ConversationOrder';
 import type { ShareHandoffEnvelope } from '../core/ShareExtensionFlow';
 import {
+  PendingContinuationDraft,
+  PhoneListRead,
+  defaultClientTodosV2Prefs,
   emptyColdStartMetrics,
   executeColdStartStages,
   finalizeColdStartMetrics,
-  formatColdStartMetricsSummary
+  formatColdStartMetricsSummary,
+  machineSessionCacheKey,
+  managerHeaderMap,
+  parseAssistantLabsSeen,
+  resolveClientTodosV2Prefs,
+  validTodosV2QuietHours
 } from './ClientBootstrap';
-import type { ColdStartMetrics } from './ClientBootstrap';
+import type {
+  CachedComputerStatus,
+  ClientTodosV2AttentionPrefs,
+  ClientViewLease,
+  ColdStartMetrics,
+  DevicePreferenceChange,
+  ExpandedAttachmentList,
+  OptimisticArchiveState,
+  SidebarChatTotal,
+  WidgetTodoToggleResult
+} from './ClientBootstrap';
 import type { BotmuxAttachmentMeta, BotmuxDisplayMode, BotmuxMessage } from '../core/BotmuxPresentation';
 import type { BackgroundRound } from '../core/BackgroundActivity';
 import { activityFeedRound, splitBackgroundRounds } from '../core/BackgroundActivity';
@@ -152,9 +185,11 @@ import { OwnSendsBook, filterWithdrawnItems, restorableTextForOwnSend, withdrawn
 import type { WithdrawnPendingRef } from '../core/WithdrawnMessages';
 import { RosterMembershipRead } from './ConversationMembership';
 import { Wire, ResourceRow, ChatMessage, Decision, HubProfile, HeldAgentMessage, ImageLimits } from './Wire';
+import type { HeldBlockerMeta, UndeliveredBackgroundTask } from '../core/HeldMessagePresentation';
 import { tr, Strings } from '../design/Strings';
 import { withSourceContext, messageDisplay } from './Compatibility';
 import { MutationRecord, MutationStore } from './MutationStore';
+import { canonicalMutationPath } from './TaskRouteCompat';
 import { TranscriptModel } from './TranscriptModel';
 import type { TranscriptLoadState } from './TranscriptModel';
 import type { ItemsErrorKind } from '../core/ItemsLoadRecovery';
@@ -225,11 +260,14 @@ import {
   parseAssistantLeadersResponse,
   parseConversationSwitchReport
 } from '../core/MultiComputerLaunch';
-import type { ClaudeTakeoverCapability, ClaudeTakeoverPlan } from '../core/ClaudeTakeover';
+import type { ClaudeTakeoverCapability, ClaudeTakeoverPlan, SessionTakeoverCapability } from '../core/ClaudeTakeover';
 import {
   canForkFallbackForClaudeTakeover,
+  DRIVER_TAKEOVER_CODEX,
   extractClaudeTakeoverCapability,
+  extractSessionTakeoverCapability,
   isClaudeTakeoverOffered,
+  isSessionTakeoverOffered,
   parseClaudeTakeoverPlan
 } from '../core/ClaudeTakeover';
 import type { CountsManagerRosterEntry, KeptHubCountsViews } from '../core/CountsView';
@@ -279,17 +317,13 @@ import type { ConfidentialVaultStatus } from '../platform/ConfidentialVault';
 import type { LocalRagAnswer, LocalRagCitation, VisualSearchHit } from '../core/LocalRagEngine';
 import { nativePushKit } from '../platform/NativePushKit';
 import type { PushKitDiagnosticsSnapshot } from '../core/PushKitDiagnostics';
-
-export interface UndeliveredBackgroundTask {
-  readonly description: string;
-  readonly startedAtMs: number | null;
-}
-
-export interface HeldBlockerMeta {
-  readonly blocker: string;
-  readonly tasks: readonly UndeliveredBackgroundTask[];
-  readonly totalCount: number;
-}
+export type {
+  ClientTodosV2AttentionPrefs,
+  ClientViewLease,
+  HeldBlockerMeta,
+  UndeliveredBackgroundTask,
+  WidgetTodoToggleResult
+};
 
 export interface ActiveBackgroundBlockedHeld {
   readonly message: ChatMessage;
@@ -301,75 +335,8 @@ export interface LocalAiDiagnosticsSnapshot {
   readonly vault: ConfidentialVaultStatus;
 }
 
-interface OptimisticArchiveState {
-  readonly archived: boolean;
-  readonly epoch: number;
-}
-
-const CLIENT_CLOSEOUT_MARKDOWN_FEATURE: string = 'closeout.markdown.v1';
-
-const TODOS_V2_AUTO_SEEN_CHOICES: string[] = ['off', 'subtasks', 'all_autonomous'];
-const TODOS_V2_REVIEW_SLA_CHOICES: number[] = [0, 12, 24, 48];
-const TODOS_V2_CAN_WAIT_SLA_CHOICES: number[] = [0, 24, 48, 72];
-const TODOS_V2_DIGEST_CHOICES: number[] = [0, 30, 60, 120];
-const TODOS_V2_QUIET_RE: RegExp = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/;
-
-export interface ClientTodosV2AttentionPrefs {
-  readonly todos_v2_auto_seen: string;
-  readonly todos_v2_pending_review_sla_hours: number;
-  readonly todos_v2_can_wait_sla_hours: number;
-  readonly todos_v2_fold_children: boolean;
-  readonly todos_v2_quiet_hours: string;
-  readonly todos_v2_digest_window_minutes: number;
-}
-
-function validTodosV2QuietHours(raw: string): boolean {
-  if (raw === '') return true;
-  const m = TODOS_V2_QUIET_RE.exec(raw);
-  return !!m && `${m[1]}:${m[2]}` !== `${m[3]}:${m[4]}`;
-}
-
-function defaultClientTodosV2Prefs(): ClientTodosV2AttentionPrefs {
-  return {
-    todos_v2_auto_seen: 'all_autonomous',
-    todos_v2_pending_review_sla_hours: 24,
-    todos_v2_can_wait_sla_hours: 48,
-    todos_v2_fold_children: true,
-    todos_v2_quiet_hours: '',
-    todos_v2_digest_window_minutes: 0
-  };
-}
-
-function resolveClientTodosV2Prefs(raw: Record<string, Object> | undefined, prev?: ClientTodosV2AttentionPrefs): ClientTodosV2AttentionPrefs {
-  const base = prev || defaultClientTodosV2Prefs();
-  if (!raw) return base;
-  const autoRaw = raw['todos_v2_auto_seen'];
-  const autoSeen = typeof autoRaw === 'string' && TODOS_V2_AUTO_SEEN_CHOICES.includes(autoRaw) ? autoRaw : base.todos_v2_auto_seen;
-  const pendingRaw = raw['todos_v2_pending_review_sla_hours'];
-  const pending = typeof pendingRaw === 'number' && TODOS_V2_REVIEW_SLA_CHOICES.includes(pendingRaw) ? pendingRaw : base.todos_v2_pending_review_sla_hours;
-  const waitRaw = raw['todos_v2_can_wait_sla_hours'];
-  const wait = typeof waitRaw === 'number' && TODOS_V2_CAN_WAIT_SLA_CHOICES.includes(waitRaw) ? waitRaw : base.todos_v2_can_wait_sla_hours;
-  const foldRaw = raw['todos_v2_fold_children'];
-  const fold = typeof foldRaw === 'boolean' ? foldRaw : base.todos_v2_fold_children;
-  const quietRaw = raw['todos_v2_quiet_hours'];
-  const quiet = typeof quietRaw === 'string' && validTodosV2QuietHours(quietRaw.trim()) ? quietRaw.trim() : base.todos_v2_quiet_hours;
-  const digestRaw = raw['todos_v2_digest_window_minutes'];
-  const digest = typeof digestRaw === 'number' && TODOS_V2_DIGEST_CHOICES.includes(digestRaw) ? digestRaw : base.todos_v2_digest_window_minutes;
-  return {
-    todos_v2_auto_seen: autoSeen,
-    todos_v2_pending_review_sla_hours: pending,
-    todos_v2_can_wait_sla_hours: wait,
-    todos_v2_fold_children: fold,
-    todos_v2_quiet_hours: quiet,
-    todos_v2_digest_window_minutes: digest
-  };
-}
-
-function machineSessionCacheKey(machine: string, id: string): string {
-  return JSON.stringify([machine, id]);
-}
-
 /** Retain the first eligible row when a legacy conversation omits the machine. */
+const CLIENT_CLOSEOUT_MARKDOWN_FEATURE: string = 'closeout.markdown.v1';
 class ConversationRowIndex {
   private source: readonly ResourceRow[] | undefined;
   private readonly first: Map<string, ResourceRow> = new Map();
@@ -403,35 +370,6 @@ class ConversationRowIndex {
   }
 }
 
-function managerHeaderMap(managerId: string): Record<string, string> {
-  const clean = (managerId || '').trim();
-  const headers: Record<string, string> = {};
-  if (clean) headers['X-Persona-Manager'] = clean;
-  return headers;
-}
-
-function parseAssistantLabsSeen(raw: Record<string, Object> | undefined): string[] | null {
-  if (!raw || !Array.isArray(raw['labs_seen'])) return null;
-  const out: string[] = [];
-  for (const item of raw['labs_seen'] as Object[]) {
-    if (typeof item === 'string' && item.trim() && !out.includes(item.trim())) out.push(item.trim());
-  }
-  return out;
-}
-
-
-
-
-interface ExpandedAttachmentList {
-  attachmentOnly: boolean;
-  history: string;
-  seq: number;
-  at: number;
-  preview: string;
-  images: string[];
-  files: string[];
-}
-
 interface ComposerSessionSnapshot {
   row: ResourceRow;
   raw: string;
@@ -439,19 +377,8 @@ interface ComposerSessionSnapshot {
   capabilities: EffectiveSessionCapabilities;
 }
 
-interface SidebarChatTotal { owner: string; value: number; }
 interface DirectoryCopy { row: ResourceRow; key: string; assistant: boolean; }
-interface DevicePreferenceChange { appearance?: number; style?: string; alerts?: boolean; }
 interface HeldActionReceipt { scope: string; pairing: number; target: string; expected: HeldAgentMessage; deleted: boolean; }
-
-export interface ClientViewLease {
-  readonly storageKey?:string;
-  readonly epoch: number;
-  valid: () => boolean;
-  read: () => Promise<string>;
-  write: (value: string) => Promise<void>;
-  clearIfUnchanged: (expected: string) => Promise<void>;
-}
 
 class LocalLiveViewPrefsStorage implements LiveViewPrefsStorage {
   private readonly store: LocalStore;
@@ -468,26 +395,6 @@ class LocalHealthSnapshotStorage implements HealthSnapshotBacking {
   remove(key: string): Promise<void> { return this.store.remove(key); }
 }
 
-class PhoneListRead {
-  change: number = 0;
-  snapshot: string = '';
-  pendingKey: string = '';
-  pending: Promise<void> | undefined;
-}
-
-class PendingContinuationDraft {
-  readonly profileScope: string;
-  readonly machineId: string;
-  readonly sessionId: string;
-  readonly draft: string;
-  constructor(profileScope: string, machineId: string, sessionId: string, draft: string) {
-    this.profileScope = profileScope;
-    this.machineId = machineId;
-    this.sessionId = sessionId;
-    this.draft = draft;
-  }
-}
-
 export class SideLandingTarget {
   readonly parentKey: string;
   readonly sideRow: ResourceRow;
@@ -495,15 +402,6 @@ export class SideLandingTarget {
     this.parentKey = parentKey;
     this.sideRow = sideRow;
   }
-}
-
-export type WidgetTodoToggleResult = 'applied' | 'drop' | 'retry';
-
-interface CachedComputerStatus {
-  data: Record<string, Object>;
-  fetchedAt: number;
-  generation: number;
-  scope: string;
 }
 
 @ObservedV2
@@ -631,6 +529,11 @@ export class ClientModel {
   @Trace nextSuggestionsSaving: boolean = false;
   @Trace nextSuggestionsError: string = '';
   private nextSuggestionsRevision: number = 0;
+  @Trace interjectBackground: boolean = false;
+  @Trace interjectBackgroundSupported: boolean = false;
+  @Trace interjectBackgroundSaving: boolean = false;
+  @Trace interjectBackgroundError: string = '';
+  private interjectBackgroundRevision: number = 0;
   @Trace todosV2Prefs: ClientTodosV2AttentionPrefs = defaultClientTodosV2Prefs();
   @Trace labsSeen: string[] | null = null;
   @Trace todosV2Saving: boolean = false;
@@ -1006,7 +909,36 @@ export class ClientModel {
   private withdrawnRestoreChain: Promise<void> | undefined;
   private messageSideRequests: Map<string, SideRequestExtraction> = new Map<string, SideRequestExtraction>();
   private messageCardReplies: Map<string, CardReplyParsed> = new Map<string, CardReplyParsed>();
-  private heldBlockerCache: Map<string, HeldBlockerMeta> = new Map<string, HeldBlockerMeta>();
+  private cachedHeldReceiptKind(targetKey: string): 'conversation' | 'session' {
+    try {
+      const parts = JSON.parse(targetKey) as Object;
+      if (Array.isArray(parts) && (parts as Object[])[1] === 'conversation') return 'conversation';
+    } catch (_) {}
+    return 'session';
+  }
+  private reconcileHeldReceipts(owner: ClientModel, scope: string, kind: 'session' | 'conversation'): void {
+    if (!owner.heldReceipts.length) return;
+    owner.heldReceipts = owner.heldReceipts.filter((receipt: HeldActionReceipt) => {
+      if (receipt.scope !== scope) return true;
+      if (this.cachedHeldReceiptKind(receipt.target) !== kind) return true;
+      if (receipt.pairing !== this.pairingRevision()) return false;
+      const row = kind === 'conversation'
+        ? this.conversations.find((item: ResourceRow): boolean => this.target(item) === receipt.target)
+        : this.cachedSessionByTarget(receipt.target);
+      // The Hub can omit an entire computer while its manager still holds this operation.
+      if (!row) return true;
+      if (receipt.deleted) {
+        const removed = this.removeHeldMessage(row, receipt.expected.id);
+        if (kind === 'conversation') {
+          const backing = this.sessionRow(row);
+          if (backing !== row) this.removeHeldMessage(backing, receipt.expected.id);
+        }
+        return removed;
+      }
+      // The Hub can return the same cached failure after the manager has already started checking.
+      return !!this.matchingHeldInstruction(receipt.expected, row);
+    });
+  }
   private continuingNewChatTarget: string = '';
   private directoryTask: Promise<void> | undefined;
   private directoryOwner: string = '';
@@ -1789,6 +1721,27 @@ export class ClientModel {
   private generation: number = 0;
   private selectionGeneration: number = 0;
   private newConversationSelection: number = -1;
+  private startLockLeases: Map<string, number> = new Map();
+  private nextStartLockToken: number = 1;
+  readonly startGate: StartGateLock = {
+    tryAcquire: (scopeKey: string, _kind: 'typed' | 'call'): number => {
+      const key = scopeKey.trim() || 'default';
+      if (this.startLockLeases.has(key)) return 0;
+      const token = this.nextStartLockToken++;
+      this.startLockLeases.set(key, token);
+      return token;
+    },
+    release: (scopeKey: string, token: number): void => {
+      const key = scopeKey.trim() || 'default';
+      if (this.startLockLeases.get(key) === token) {
+        this.startLockLeases.delete(key);
+      }
+    },
+    isLocked: (scopeKey: string): boolean => {
+      const key = scopeKey.trim() || 'default';
+      return this.startLockLeases.has(key);
+    }
+  };
   @Trace unresolvedWrites: MutationRecord[] = [];
 
   private forgettingProfiles: Set<string> = new Set();
@@ -2417,7 +2370,15 @@ export class ClientModel {
   isAppInForeground(): boolean { return !this.retired && this.foreground; }
   isForegroundChat(): boolean { return !this.retired && this.foreground && this.chatVisible && this.isChat(); }
   reportError(error: Error | HttpFailure): void { this.failure(error as Error); }
-  operationBlocked(path: string): boolean { return this.unresolvedWrites.some((record: MutationRecord) => record.path === path); }
+  operationBlocked(path: string): boolean {
+    // Compare through canonicalMutationPath so a journal record persisted under /todos before the
+    // prefix upgrade still blocks the equivalent /tasks write afterwards (#34278). The active
+    // profile manager is the journal scope manager, so a redundant ?manager=<self> is folded with
+    // a legacy no-query record while an explicit other-manager query stays distinct.
+    const scopeManager = (this.profile?.manager || '').trim();
+    const canonical = canonicalMutationPath(path, '', scopeManager);
+    return this.unresolvedWrites.some((record: MutationRecord) => canonicalMutationPath(record.path, record.method, scopeManager) === canonical);
+  }
   private failure(error: Error): void {
     // Reads cancelled by a rejected socket must not replace the reason already shown for this connection.
     if (!this.connected && this.reconnectPaused && this.error &&
@@ -2625,6 +2586,7 @@ export class ClientModel {
       this.todosV2Prefs = defaultClientTodosV2Prefs();
       this.labsSeen = null; this.todosV2Saving = false; this.todosV2Error = '';
       this.timelineHighlights = false; this.timelineHighlightsSupported = false; this.timelineHighlightsSaving = false; this.timelineHighlightsConflict = false; this.timelineHighlightsError = ''; this.timelineHighlightsEventConversation = ''; this.timelineHighlightsRevision++;
+      this.interjectBackground = false; this.interjectBackgroundSupported = false; this.interjectBackgroundSaving = false; this.interjectBackgroundError = ''; this.interjectBackgroundRevision++;
       this.intelligentUIV1 = false; this.intelligentUIV1Supported = false; this.intelligentUIV1Saving = false; this.intelligentUIV1Conflict = false; this.intelligentUIV1Error = '';
       this.visualAnswersDensity = 'auto'; this.visualAnswersDensitySupported = false; this.visualAnswersDensitySaving = false; this.visualAnswersDensityConflict = false; this.visualAnswersDensityError = '';
       this.assistantSettingsRevision++; this.assistantLabsRevision++;
@@ -2975,6 +2937,7 @@ export class ClientModel {
         expected.id = Wire.text(saved, 'id'); if (!target || !expected.id) continue;
         expected.state = Wire.text(saved, 'state'); expected.line = Wire.text(saved, 'line'); expected.deleteOnly = Wire.bool(saved, 'deleteOnly');
         expected.queued = Wire.bool(saved, 'queued') && expected.state !== 'failed';
+        expected.blocker = expected.state === 'failed' ? '' : Wire.text(saved, 'blocker');
         restored.push({ scope: scope, pairing: this.pairingRevision(), target: target, expected: expected, deleted: Wire.bool(saved, 'deleted') });
       }
       owner.heldReceipts = restored;
@@ -3109,7 +3072,7 @@ export class ClientModel {
       this.clearDelegatedState();
       this.messages = []; this.draft = ''; this.sourceContext = ''; this.draftRevision = ''; this.localMessages = []; this.renderedMessages = []; this.echoedMessages.clear(); this.offlineQueueItems = []; this.offlineQueueOptIn = false; this.offlineQueueBusy = false; this.detail = ''; this.reply = ''; this.mainId = ''; this.mainMachineId = ''; this.sidebarConfig = ''; this.navigationSyncStatus = 'unknown'; this.navigationError = ''; this.startPageKey = ''; this.navAuthoritativeConfig = ''; this.navPendingUpload = false; this.navPagesPendingUpload = false; this.navStartPendingUpload = false; this.todayTokens = 0; this.todayTokensRefreshing = false; this.todayTokensEpoch++; this.questionReadsBook.reset(); this.questionReadsRevision++;
       this.unresolvedWrites = []; this.operationState = ''; this.notificationTarget = ''; this.pendingXiaoYiRoute = ''; this.pendingContinuation = ''; this.pendingContinuationDraft = undefined; this.draftLoading = false; this.features = []; this.rememberedHubModules = null; this.useHerdrTabName = false; this.agentsDisplaySupported = false; this.keepSeenUnread = false; this.keepSeenUnreadSupported = false; this.hideAgentIntroducedUnread = false; this.hideAgentIntroducedUnreadSupported = false; this.hideAgentIntroducedUnreadSaving = false; this.agentsDisplaySaving = false; this.agentsDisplayRevision++; this.showBotmux = true; this.showBotmuxSupported = false; this.botmuxOwnerUnionId = undefined; this.turnChangesShown = null; this.turnChangesConfigured = false; this.turnChangesCanWrite = false; this.turnChangesUnsupported = false; this.turnChangesSaving = false; this.turnChangesError = ''; this.turnChangesPendingWrite = undefined; this.turnChangesRevision++; this.conversationOrder = []; this.savedConversationOrder = []; this.conversationArrange.resetPending(); this.initialSessionsListHydrated = false; this.initialHydratedKey = ''; this.refreshStartedWithSessionsList = false; this.helloHydrationKey = ''; this.helloHydrationPromise = undefined; this.nextSuggestionsValue = null; this.nextSuggestionsLoaded = false; this.nextSuggestionsSaving = false; this.nextSuggestionsError = ''; this.nextSuggestionsRevision++;
-      this.todosV2Prefs = defaultClientTodosV2Prefs(); this.labsSeen = null; this.todosV2Saving = false; this.todosV2Error = ''; this.timelineHighlights = false; this.timelineHighlightsSupported = false; this.timelineHighlightsSaving = false; this.timelineHighlightsConflict = false; this.timelineHighlightsError = ''; this.timelineHighlightsEventConversation = ''; this.timelineHighlightsRevision++; this.assistantSettingsRevision++; this.assistantLabsRevision++; this.error = ''; this.hubCompat = 'ok'; this.hubCompatNoticeDismissed = false; this.hubCompatDetail = ''; if (!this.detached) replyTranslationStore.resetAll();
+      this.todosV2Prefs = defaultClientTodosV2Prefs(); this.labsSeen = null; this.todosV2Saving = false; this.todosV2Error = ''; this.timelineHighlights = false; this.timelineHighlightsSupported = false; this.timelineHighlightsSaving = false; this.timelineHighlightsConflict = false; this.timelineHighlightsError = ''; this.timelineHighlightsEventConversation = ''; this.timelineHighlightsRevision++; this.interjectBackground = false; this.interjectBackgroundSupported = false; this.interjectBackgroundSaving = false; this.interjectBackgroundError = ''; this.interjectBackgroundRevision++; this.assistantSettingsRevision++; this.assistantLabsRevision++; this.error = ''; this.hubCompat = 'ok'; this.hubCompatNoticeDismissed = false; this.hubCompatDetail = ''; if (!this.detached) replyTranslationStore.resetAll();
       this.namingAgentKeys = [];
       this.launchDisplayModels.clear();
       this.launchDisplayRevision++;
@@ -3540,16 +3503,7 @@ export class ClientModel {
       }
       this.updateSendFeedbackSessions(sessions);
       this.notifyStatusHooks();
-      if (owner.heldReceipts.length) owner.heldReceipts = owner.heldReceipts.filter((receipt: HeldActionReceipt) => {
-        if (receipt.scope !== scope) return true;
-        const row = this.cachedSessionByTarget(receipt.target);
-        if (receipt.pairing !== this.pairingRevision()) return false;
-        // The Hub can omit an entire computer while its manager still holds this operation.
-        if (!row) return true;
-        if (receipt.deleted) return this.removeHeldMessage(row, receipt.expected.id);
-        // The Hub can return the same cached failure after the manager has already started checking.
-        return !!this.matchingHeldInstruction(receipt.expected, row);
-      });
+      this.reconcileHeldReceipts(owner, scope, 'session');
       this.publishDirectory();
       if (!this.detached) nativeLiveView.syncFromModel(this).catch(() => {});
       const beforeSelection = this.selected, beforeRaw = beforeSelection.raw, beforeState = beforeSelection.state;
@@ -3566,6 +3520,7 @@ export class ClientModel {
       }
       this.landAssistantSnapshot(assistant, false, this.assistantSettingsReadRev === startAssistantRev, membership);
       this.reconcileOptimisticArchiveSnapshot(startArchiveEpoch, liveSessions, this.conversations);
+      this.reconcileHeldReceipts(owner, scope, 'conversation');
       this.indexDirectoryArchive();
       if (this.selected.kind === 'conversation') {
         const current = this.conversationByIdCache.get(this.conversations, this.selected.id, this.selected.machine);
@@ -3993,7 +3948,7 @@ export class ClientModel {
     const conversations = Wire.rows(assistant, 'conversations')
       .filter((data: Record<string, Object>) => !Wire.bool(data, 'deleted'))
       .map((data: Record<string, Object>) => {
-        const row = ResourceRow.from(data, 'conversation'); row.manager = this.profile.manager;
+        const row = ResourceRow.from(data, 'conversation'); row.group = this.profile.id; row.manager = this.profile.manager;
         if (!row.machine) row.machine = Wire.text(assistant, 'machine_id');
         if (!row.session) row.session = row.id;
         return membership.apply(this.profile.id, this.profile.manager || this.rosterDefaultId, row);
@@ -4627,6 +4582,13 @@ export class ClientModel {
     } else if (!this.timelineHighlightsSupported) {
       this.timelineHighlights = false;
     }
+    const parsedInterject = parseInterjectBackground(assistant);
+    if (fullSnapshot || Wire.has(assistant, 'interject_background') || parsedInterject !== null) {
+      this.interjectBackgroundSupported = parsedInterject !== null;
+      this.interjectBackground = parsedInterject === true;
+    } else if (!this.interjectBackgroundSupported) {
+      this.interjectBackground = false;
+    }
     const uiV1Supported = isIntelligentUIV1Supported(assistant);
     const nextUiV1 = resolveIntelligentUIV1Enabled(assistant, false);
     if (fullSnapshot || Wire.has(assistant, 'intelligent_ui_v1') || uiV1Supported) {
@@ -4650,6 +4612,8 @@ export class ClientModel {
       parent.todosV2Prefs = this.todosV2Prefs;
       parent.timelineHighlightsSupported = this.timelineHighlightsSupported;
       parent.timelineHighlights = this.timelineHighlights;
+      parent.interjectBackgroundSupported = this.interjectBackgroundSupported;
+      parent.interjectBackground = this.interjectBackground;
       parent.acceptCollaborationRolesFlag(this.collaborationRolesSupported ? this.collaborationRolesEnabled : null,
         this.collaborationRolesManagerId);
       parent.intelligentUIV1Supported = this.intelligentUIV1Supported;
@@ -4793,6 +4757,52 @@ export class ClientModel {
       if (this.owns(generation, scope) && rev === this.nextSuggestionsRevision) this.nextSuggestionsSaving = false;
     }
   }
+  syncInterjectBackground(assistant: Record<string, Object>): void {
+    const parsed = parseInterjectBackground(assistant);
+    if (parsed !== null) {
+      this.interjectBackgroundSupported = true;
+      this.interjectBackground = parsed;
+    }
+    const parent = this.directoryParent;
+    if (parsed !== null && parent && parent.scope() === this.scope() && parent.profile.hubId === this.profile.hubId) {
+      parent.interjectBackgroundSupported = true;
+      parent.interjectBackground = parsed;
+      parent.assistantSettingsRevision++;
+    }
+  }
+  async setInterjectBackground(enabled: boolean): Promise<boolean> {
+    if ((!this.connected && !this.demo) || !this.repository || !this.interjectBackgroundSupported || this.interjectBackgroundSaving) return false;
+    const previous = this.interjectBackground;
+    if (previous === enabled) return true;
+    const generation = this.generation, scope = this.scope(), repo = this.repository, manager = this.profile.manager;
+    const rev = ++this.interjectBackgroundRevision;
+    const path = '/api/v1/assistant' + (manager ? '?manager=' + segment(manager) : '');
+    this.interjectBackgroundSaving = true;
+    this.interjectBackgroundError = '';
+    this.interjectBackground = enabled;
+    try {
+      const result = await repo.call(path, 'PUT', buildInterjectBackgroundPayload(enabled), '', undefined, false, undefined, false, undefined, managerHeaderMap(manager));
+      if (!this.owns(generation, scope) || this.repository !== repo || rev !== this.interjectBackgroundRevision) return false;
+      if (!confirmInterjectBackgroundResponse(result, enabled, manager)) {
+        this.interjectBackground = previous;
+        this.interjectBackgroundError = 'follow_up_toggle_unconfirmed';
+        return false;
+      }
+      this.acceptAssistantSettings(result, true);
+      this.assistantSettingsRevision++;
+      if (this.demo) this.refreshDemo();
+      return true;
+    } catch (error) {
+      if (this.owns(generation, scope) && this.repository === repo && rev === this.interjectBackgroundRevision) {
+        this.interjectBackground = previous;
+        this.interjectBackgroundError = error instanceof Error ? error.message : 'failed';
+        this.failure(error as Error);
+      }
+      return false;
+    } finally {
+      if (this.owns(generation, scope) && rev === this.interjectBackgroundRevision) this.interjectBackgroundSaving = false;
+    }
+  }
   private async refreshPhoneList(kind: string, repo: HubRepository, generation: number, scope: string, force: boolean): Promise<void> {
     const state = kind === 'todo' ? this.todoRead : this.inboxRead;
     const change = state.change, key = JSON.stringify([generation, scope, change]);
@@ -4825,9 +4835,16 @@ export class ClientModel {
     if (!this.owns(generation, scope) || this.repository !== repository) throw new Error('request_updated');
     let row = this.conversations.find((item: ResourceRow) => item.id === this.mainId && (!this.mainMachineId || item.machine === this.mainMachineId));
     if (!row) {
-      row = await this.repo().newConversation(true, util.generateRandomUUID());
-      if (!this.owns(generation, scope) || this.repository !== repository) throw new Error('request_updated');
-      await this.refresh();
+      const token = this.startGate.tryAcquire(scope, 'typed');
+      if (token === 0) throw new Error('start_in_progress');
+      try {
+        row = await this.repo().newConversation(true, util.generateRandomUUID());
+        if (!this.owns(generation, scope) || this.repository !== repository) throw new Error('request_updated');
+        row.group = this.profile.id;
+        await this.refresh();
+      } finally {
+        this.startGate.release(scope, token);
+      }
     }
     if (!this.owns(generation, scope) || this.repository !== repository) throw new Error('request_updated');
     if (!row.title) row.title = tr('main_chat'); await this.select(row);
@@ -4855,13 +4872,47 @@ export class ClientModel {
   }
   async newConversation(machineId: string = ''): Promise<ResourceRow> {
     const generation = this.generation, scope = this.scope(), repository = this.repo();
-    const row = await repository.newConversation(false, util.generateRandomUUID(), machineId);
-    if (!this.owns(generation, scope) || this.repository !== repository) throw new Error('request_updated');
-    if (!row.title) row.title = tr('new_chat'); row.group = this.profile.id; await this.refresh();
+    const token = this.startGate.tryAcquire(scope, 'typed');
+    if (token === 0) throw new Error('start_in_progress');
+    let row: ResourceRow;
+    try {
+      row = await repository.newConversation(false, util.generateRandomUUID(), machineId);
+      if (!this.owns(generation, scope) || this.repository !== repository) throw new Error('request_updated');
+      if (!row.title) row.title = tr('new_chat'); row.group = this.profile.id; await this.refresh();
+    } finally {
+      this.startGate.release(scope, token);
+    }
     if (!this.owns(generation, scope) || this.repository !== repository) throw new Error('request_updated');
     await this.select(row);
     if (!this.owns(generation, scope) || this.selected.key() !== row.key()) throw new Error('request_updated');
     this.newConversationSelection = this.selectionGeneration;
+    return row;
+  }
+
+  /**
+   * Opens an idle assistant conversation via call-first start (`{ prompt: "" }`),
+   * adopting it into the session list while selecting it only if `wanted()` still holds.
+   */
+  async openConversationForCall(
+    main: boolean,
+    machineId: string = '',
+    options?: CallFirstStartOptions,
+    wanted?: () => boolean
+  ): Promise<ResourceRow | undefined> {
+    const generation = this.generation, scope = this.scope(), repository = this.repo();
+    const opId = (options?.deferStartId || '').trim() || util.generateRandomUUID();
+    const row = await repository.newConversation(main, opId, machineId, options);
+    if (!this.owns(generation, scope) || this.repository !== repository) return undefined;
+    if (!row.title) row.title = tr(main ? 'main_chat' : 'new_chat');
+    row.group = this.profile.id;
+    await this.refresh();
+    if (!this.owns(generation, scope) || this.repository !== repository) return undefined;
+    if (wanted && !wanted()) {
+      return row;
+    }
+    await this.select(row);
+    if (!this.owns(generation, scope) || this.selected.key() !== row.key()) return row;
+    if (!main) this.newConversationSelection = this.selectionGeneration;
     return row;
   }
   async fetchAssistantLeaders(): Promise<AssistantLeaderInfo[]> {
@@ -5350,47 +5401,32 @@ export class ClientModel {
     const data = this.sessionRow(row).data();
     return ImageLimits.forAgent(this.publishedImageLimits, Wire.text(data, 'agent') || Wire.text(data, 'launcher'));
   }
+  private heldSourceRow(row: ResourceRow = this.selected): ResourceRow {
+    const session = this.sessionRow(row);
+    if (row.kind === 'conversation') {
+      const conv = this.revisionConversationRow(row) || row;
+      if (Wire.rows(conv.data(), 'undelivered').length > 0 || Wire.rows(session.data(), 'undelivered').length === 0) {
+        return conv;
+      }
+    }
+    return session;
+  }
+  private allowsAssistantHeld(row: ResourceRow, sourceData?: Record<string, Object>): boolean {
+    return row.kind === 'conversation' || Wire.bool(sourceData || this.heldSourceRow(row).data(), 'assistant') || Wire.bool(row.data(), 'assistant');
+  }
   private heldMessages(row: ResourceRow = this.selected): HeldAgentMessage[] {
     if (row.kind !== 'session' && row.kind !== 'conversation') return [];
-    const data = this.sessionRow(row).data();
+    const data = this.heldSourceRow(row).data();
+    const allowEmptyComputer = this.allowsAssistantHeld(row, data);
     const seen = new Set<string>(), held: HeldAgentMessage[] = [];
     for (const raw of Wire.rows(data, 'undelivered')) {
       const message = HeldAgentMessage.from(raw);
-      if (message && !seen.has(message.id)) {
+      if (message && (allowEmptyComputer || !!message.computer.trim()) && !seen.has(message.id)) {
         seen.add(message.id);
         held.push(message);
-        const blocker = this.parseHeldBlockerMeta(raw);
-        if (blocker) this.heldBlockerCache.set(message.id, blocker);
-        else this.heldBlockerCache.delete(message.id);
       }
     }
     return held;
-  }
-  private parseHeldBlockerMeta(raw: Record<string, Object>): HeldBlockerMeta | undefined {
-    const blocker = Wire.text(raw, 'blocker');
-    if (blocker !== 'background_tasks') return undefined;
-    const tasks: UndeliveredBackgroundTask[] = [];
-    const rawTasks = raw['background_tasks'];
-    if (Array.isArray(rawTasks)) {
-      for (const entry of rawTasks as Object[]) {
-        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-        const rec = entry as Record<string, Object>;
-        const desc = Wire.text(rec, 'description') || Wire.text(rec, 'command') || Wire.text(rec, 'title');
-        if (!desc) continue;
-        const startedRaw = rec['started_at'];
-        let startedAtMs: number | null = null;
-        if (typeof startedRaw === 'number' && Number.isFinite(startedRaw) && startedRaw > 0) {
-          startedAtMs = startedRaw > 1e12 ? startedRaw : startedRaw * 1000;
-        } else if (typeof startedRaw === 'string' && startedRaw.trim()) {
-          const parsed = Date.parse(startedRaw.trim());
-          if (Number.isFinite(parsed) && parsed > 0) startedAtMs = parsed;
-        }
-        tasks.push({ description: desc, startedAtMs });
-      }
-    }
-    const rawCount = Wire.number(raw, 'background_tasks_count', 0);
-    const totalCount = Math.max(rawCount > 0 ? Math.floor(rawCount) : 0, tasks.length);
-    return { blocker, tasks, totalCount };
   }
   private applyOutboxUserTags(message: ChatMessage, rawText: string, localOps: boolean = false): void {
     const side = extractSideRequest(rawText || '');
@@ -6329,7 +6365,8 @@ export class ClientModel {
       const currentRow = this.sessionRow(row);
       const isAssistant = row.kind === 'conversation' || Wire.bool(currentRow.data(), 'assistant');
       const applySwitch = !isAssistant && (!!Wire.text(Wire.object(currentRow.data(), 'pending_switch'), 'launcher') || !!Wire.text(Wire.object(row.data(), 'pending_switch'), 'launcher'));
-      const reply = await repo.send(row, text, entry.id, '', images, (): boolean => (!admit || admit()) && this.owns(generation, scope) && this.target() === target && this.repository === repo && draftCurrent() && !this.decisionBlocksMessage() && this.canSend(), this.imageLimits(row).requestBytes, '', '', '', applySwitch);
+      const followUpPlan = this.followUpSendPlanFor(row, text);
+      const reply = await repo.send(row, text, entry.id, '', images, (): boolean => (!admit || admit()) && this.owns(generation, scope) && this.target() === target && this.repository === repo && draftCurrent() && !this.decisionBlocksMessage() && this.canSend(), this.imageLimits(row).requestBytes, '', '', '', applySwitch, followUpPlan.steer);
       if (reply && Wire.text(reply,'delivered') === 'later') feedback.finish();
       else if (paired()) {
         const now = Date.now(); feedback.accept(now);
@@ -6338,11 +6375,11 @@ export class ClientModel {
       this.feedbackChanged();
       if (reply && (row.kind === 'session' || row.kind === 'conversation') && Wire.text(reply, 'delivered') === 'later') {
         const raw = Wire.object(reply, 'undelivered'), held = HeldAgentMessage.from(raw);
-        if (held?.id === entry.id) {
+        if (held?.id === entry.id && (this.allowsAssistantHeld(row) || !!held.computer.trim())) {
           if (!paired()) { this.activeMessages.delete(entry.id); return true; }
           this.heldOwner().heldChanged(scope);
           if (entry.state !== 'done' && this.owns(generation, scope) && this.repository === repo) {
-            const source = this.sessionRow(row), data = source.data(), list = Wire.rows(data, 'undelivered');
+            const source = this.heldSourceRow(row), data = source.data(), list = Wire.rows(data, 'undelivered');
             if (!list.some((item: Record<string, Object>) => Wire.text(item, 'id') === entry.id)) {
               data['undelivered'] = list.concat([raw]); source.raw = JSON.stringify(data);
             }
@@ -6490,12 +6527,15 @@ export class ClientModel {
     }
   }
 
-  async applyWidgetTodoToggle(todoId: string, done: boolean): Promise<WidgetTodoToggleResult> {
+  async applyWidgetTodoToggle(todoId: string, done: boolean, manager: string = ''): Promise<WidgetTodoToggleResult> {
     const cleanId = (todoId || '').trim();
     if (!cleanId) return 'drop';
     if (!this.connected && !this.demo) return 'retry';
     const generation = this.generation, scope = this.scope(), repo = this.repo();
-    const path = '/api/v1/todos/' + segment(cleanId);
+    // Wave 1 (#34278): Core /tasks writes must name the task's owning manager; the Widget WAL
+    // entry carries it. The repo also sends the active profile manager header.
+    const cleanManager = (manager || '').trim() || this.profile.manager || '';
+    const path = '/api/v1/tasks/' + segment(cleanId) + (cleanManager ? '?manager=' + segment(cleanManager) : '');
     if (this.operationBlocked(path)) return 'retry';
     try {
       await repo.call(path, 'PATCH', Wire.payload(['done'], [done]), '', (): boolean => this.owns(generation, scope));
@@ -6525,7 +6565,43 @@ export class ClientModel {
       this.selected.kind === 'session' && Wire.text(data, 'status', row.state) === 'blocked';
   }
   assistantReplyWorking(): boolean { return this.selected.kind === 'conversation' && this.turnWorking(); }
-  agentQueuesMessages(): boolean { return this.selected.kind === 'session' && this.turnWorking(); }
+  followUpDeliveryOptions(row?: ResourceRow, controlOrEdit?: boolean): FollowUpDeliveryOptions {
+    const targetRow = row ?? this.selected;
+    const liveRow = this.sessionRow(targetRow);
+    const data = liveRow.data();
+    const assistant = targetRow.kind === 'conversation' || Wire.bool(data, 'assistant');
+    const targetId = this.target(targetRow);
+    const cardWaits = (this.target() === targetId && (!!this.decision || this.pendingDecisions.length > 0)) ||
+      Wire.number(data, 'pending_interactions') > 0;
+    const heldBackground = hasHeldBackgroundWait(data);
+    return {
+      assistant,
+      interject: this.interjectBackgroundSupported && this.interjectBackground,
+      interjectAvailable: this.interjectBackgroundSupported,
+      backgroundEnded: isBackgroundOnlySession(data),
+      heldBackground,
+      cardWaits,
+      controlOrEdit
+    };
+  }
+  followUpSendPlanFor(row: ResourceRow, text: string, controlOrEdit: boolean = false): FollowUpSendPlan {
+    const liveRow = this.sessionRow(row);
+    const trimmed = text.trim();
+    const isControl = controlOrEdit || trimmed === '/clear' || trimmed === '/compact';
+    return followUpSendPlan(liveRow.data(), this.followUpDeliveryOptions(row, isControl));
+  }
+  followUpWillQueue(): boolean {
+    if (!this.isChat()) return false;
+    const liveRow = this.sessionRow(this.selected);
+    return followUpDeliveryMode(liveRow.data(), this.followUpDeliveryOptions(this.selected)) === 'queue';
+  }
+  agentQueuesMessages(): boolean {
+    if (this.selected.kind !== 'session' || !this.turnWorking()) return false;
+    if (this.interjectBackgroundSupported && this.interjectBackground) {
+      return this.followUpWillQueue();
+    }
+    return true;
+  }
   stopPending(): boolean { return this.interruptPendingKey === this.interruptIdentity(); }
   private interruptibleTurn(): boolean {
     if (!this.isChat() || !this.canInterrupt()) return false;
@@ -6867,15 +6943,26 @@ export class ClientModel {
   private capabilities(row: ResourceRow = this.sessionRow()): EffectiveSessionCapabilities {
     return this.composerSession(row).capabilities;
   }
+  sessionTakeoverCapability(): SessionTakeoverCapability | null {
+    return extractSessionTakeoverCapability(this.sessionRow().data());
+  }
+
   takeoverOffered(): boolean {
     const row = this.sessionRow(), data = row.data();
-    return this.connected && this.selected.kind === 'session' && !!row.machine && !this.capabilities().canSend &&
-      (Wire.text(data, 'agent') === 'codex' || Wire.text(data, 'source_kind').startsWith('codex')) &&
-      Object.keys(Wire.object(Wire.object(data,'capabilities'),'takeover')).length > 0;
+    if (!isSessionTakeoverOffered(this.connected, this.selected.kind, row.machine, this.capabilities().canSend, data)) {
+      return false;
+    }
+    const cap = extractSessionTakeoverCapability(data);
+    // takeOverSession() below implements only the Codex transport (/codex/...).
+    // The generic descriptor-declared driver transport arrives in W7-2; until then
+    // fail closed for kind "driver" (and any unknown kind) so it is never advertised
+    // as a Codex takeover. Claude has its own claudeTakeoverOffered() flow.
+    return !!cap && cap.kind === DRIVER_TAKEOVER_CODEX;
   }
 
   takeoverCanResume(): boolean {
-    return this.takeoverOffered() && Wire.bool(Wire.object(Wire.object(this.sessionRow().data(),'capabilities'),'takeover'),'can_resume');
+    const cap = this.sessionTakeoverCapability();
+    return this.takeoverOffered() && !!cap && cap.can_resume;
   }
 
   claudeTakeoverCapability(): ClaudeTakeoverCapability | null {
@@ -7243,12 +7330,12 @@ export class ClientModel {
     const expected = message.held;
     if (!expected || message.ownerTarget !== this.target() || !this.connected || this.demo || !this.profile.id ||
       this.echoedMessages.has(expected.id)) return false;
-    const row = this.sessionRow(), data = row.data(), capabilities = this.capabilities();
-    if (row.kind === 'conversation') {
-      if (!(row.session || row.id) || (row.group && row.group !== this.profile.id) ||
-        (row.manager && row.manager !== this.profile.manager)) return false;
+    const selected = this.selected, row = this.heldSourceRow(selected), data = row.data(), capabilities = this.capabilities();
+    if (selected.kind === 'conversation') {
+      if (capabilities.readOnly || !(selected.session || selected.id) || (selected.group && selected.group !== this.profile.id) ||
+        (selected.manager && selected.manager !== this.profile.manager)) return false;
       if (!this.canCompose() && Wire.bool(data, 'deleted')) return false;
-      const held = this.matchingHeldInstruction(expected, row);
+      const held = this.matchingHeldInstruction(expected, selected);
       return !!held && (!retry || (held.state === 'failed' && !held.deleteOnly));
     }
     if (!this.features.includes('agent_message_hold')) return false;
@@ -7266,7 +7353,7 @@ export class ClientModel {
   // An accepted Retry follows the manager's instruction even if the displayed message changes.
   private matchingHeldInstruction(expected: HeldAgentMessage, row: ResourceRow): HeldAgentMessage | undefined {
     return this.heldMessages(row).find((item: HeldAgentMessage) => item.id === expected.id && item.state === expected.state &&
-      item.line === expected.line && item.deleteOnly === expected.deleteOnly);
+      item.line === expected.line && item.deleteOnly === expected.deleteOnly && item.blocker === expected.blocker);
   }
   private removeHeldMessage(row: ResourceRow, id: string): boolean {
     const data = row.data(), previous = Wire.rows(data, 'undelivered');
@@ -7277,11 +7364,12 @@ export class ClientModel {
   private cachedHeldAction(receipt: HeldActionReceipt): Record<string, Object> {
     const expected = receipt.expected;
     if (receipt.deleted) return Wire.payload(['target', 'id', 'deleted'], [receipt.target, expected.id, true]);
-    return Wire.payload(['target', 'id', 'state', 'line', 'deleteOnly', 'queued'], [receipt.target, expected.id, expected.state, expected.line, expected.deleteOnly, expected.queued]);
+    return Wire.payload(['target', 'id', 'state', 'line', 'deleteOnly', 'queued', 'blocker'],
+      [receipt.target, expected.id, expected.state, expected.line, expected.deleteOnly, expected.queued, expected.blocker]);
   }
   canActOnHeld(message: ChatMessage, retry: boolean): boolean {
     if (!this.offersHeldAction(message, retry) || !message.held) return false;
-    const path = this.heldActionPath(message.held.id);
+    const path = this.heldActionPath(message.held.id, message.held);
     return !(retry && this.heldRetryPending(message)) && !this.heldActions.includes(JSON.stringify([message.ownerTarget, message.id])) &&
       !this.operationBlocked(path) && !this.operationBlocked(path + '/retry');
   }
@@ -7289,16 +7377,16 @@ export class ClientModel {
     return this.heldOwner().heldReceipts.some((receipt: HeldActionReceipt) => !receipt.deleted && receipt.target === message.ownerTarget &&
       receipt.pairing === this.pairingRevision() && receipt.expected.id === message.held?.id);
   }
-  private heldActionPath(id: string): string {
+  private heldActionPath(id: string, held?: HeldAgentMessage): string {
     const row = this.selected;
-    if (row.kind === 'conversation') {
+    if (row.kind === 'conversation' || (held && !held.computer.trim() && this.allowsAssistantHeld(row))) {
       return '/api/v1/assistant/conversations/' + segment(row.session || row.id) + '/undelivered/' + segment(id);
     }
     return '/api/v1/sessions/' + segment(row.machine) + '/' + segment(row.session || row.id) + '/held/' + segment(id);
   }
   async actOnHeld(message: ChatMessage, retry: boolean, admit?: () => boolean): Promise<void> {
     if (admit && !admit() || !this.canActOnHeld(message, retry) || !message.held) return;
-    const row = this.selected, expected = message.held, id = expected.id, path = this.heldActionPath(id);
+    const row = this.selected, expected = message.held, id = expected.id, path = this.heldActionPath(id, expected);
     const repo = this.repo(), scope = this.scope(), generation = this.generation, hub = this.profile.id, pairing = this.pairingRevision();
     const key = JSON.stringify([message.ownerTarget, message.id]);
     const current = (): boolean => (!admit || admit()) && this.owns(generation, scope) && this.pairingRevision() === pairing &&
@@ -7313,7 +7401,12 @@ export class ClientModel {
         const owner = this.heldOwner(); owner.heldChanged(scope);
         const receipt: HeldActionReceipt = { scope: scope, pairing: pairing, target: message.ownerTarget, expected: expected, deleted: !retry };
         owner.heldReceipts = owner.heldReceipts.filter((old: HeldActionReceipt) => old.target !== receipt.target || old.expected.id !== id).concat([receipt]);
-        if (inScope && !retry) { this.removeHeldMessage(this.sessionRow(row), id); this.publishMessages(); }
+        if (inScope && !retry) {
+          const primary = this.heldSourceRow(row), secondary = this.sessionRow(row);
+          this.removeHeldMessage(primary, id);
+          if (secondary !== primary) this.removeHeldMessage(secondary, id);
+          this.publishMessages();
+        }
         try { await new ChatDraftStore(this.local).cacheHeldMessage(scope, message.ownerTarget, row, id, undefined, paired, this.cachedHeldAction(receipt)); }
         catch (_) { if (this.owns(generation, scope)) this.error = 'cache_unavailable'; }
       }
@@ -7446,7 +7539,22 @@ export class ClientModel {
   machineName(id: string): string { return this.inputMachine(id)?.title || id; }
   async reconcileWrites(): Promise<void> {
     const repo = this.repo(), generation = this.generation, scope = this.scope();
-    if (!this.features.includes('client_ops')) return;
+    if (!this.features.includes('client_ops')) {
+      const journal = repo.mutations;
+      if (journal) {
+        for (const record of journal.blocked().slice()) {
+          if (journal.record(record.id) === record && canReleaseUnconfirmedWriteFields(record.state, record.requiresReceipt, record.confirmedPending)) {
+            await journal.finish(record, 'unknown', () => this.owns(generation, scope) && journal.blocked().includes(record));
+          }
+        }
+      }
+      if (this.owns(generation, scope)) {
+        this.unresolvedWrites = repo.mutations?.blocked() || [];
+        await this.restoreOutbox(generation, scope);
+        await this.loadOfflineQueueForCurrentChat(generation, scope, this.target());
+      }
+      return;
+    }
     const records = (repo.mutations?.blocked() || []).slice();
     for (const entry of await new ChatDraftStore(this.local).list(scope)) if (['pending', 'unknown'].includes(entry.state) && !records.some((record: MutationRecord) => record.id === entry.id) && !this.activeMessages.has(entry.id)) { const record = new MutationRecord(); record.id = entry.id; record.state = entry.state; records.push(record); }
     for (const record of records) {
@@ -7463,7 +7571,15 @@ export class ClientModel {
           const entry = (await new ChatDraftStore(this.local).list(scope)).find((item: ChatOutboxEntry) => item.id === record.id);
           if (entry) { if (state === 'done') await this.completeLocalDelivery(entry, scope); else await new ChatDraftStore(this.local).settle(scope, entry.id, state); }
         }
-      } catch (_) { /* A missing receipt never proves that a write did not execute. */ }
+      } catch (error) {
+        if (error instanceof HttpFailure && error.status === 404) {
+          const journal = repo.mutations;
+          if (journal && journal.record(record.id) === record && canReleaseUnconfirmedWriteFields(record.state, record.requiresReceipt, record.confirmedPending)) {
+            await journal.finish(record, 'unknown', () => this.owns(generation, scope) && journal.blocked().includes(record));
+          }
+        }
+        /* A missing receipt never proves that a write did not execute. */
+      }
     }
     if (this.owns(generation, scope)) { this.unresolvedWrites = repo.mutations?.blocked() || [];
       await this.restoreOutbox(generation, scope);
@@ -7484,8 +7600,20 @@ export class ClientModel {
         }
       } catch (error) {
         const localOnly = !(repo.mutations?.blocked().some((record: MutationRecord) => record.id === id));
-        if (!(error instanceof HttpFailure && error.status === 404 && localOnly)) { if (this.owns(generation, scope)) this.failure(error as Error); return; }
-        if (!this.owns(generation, scope) || !this.canCheckLocalMessage(id)) return;
+        const blockedRecord = repo.mutations?.record(id);
+        const allowMissingReceipt = error instanceof HttpFailure && error.status === 404 && !localOnly &&
+          !!blockedRecord && canAcknowledgeMissingReceiptFields(blockedRecord.state, blockedRecord.confirmedPending);
+        if (allowMissingReceipt && repo.mutations && blockedRecord) {
+          if (canReleaseUnconfirmedWriteFields(blockedRecord.state, blockedRecord.requiresReceipt, blockedRecord.confirmedPending)) {
+            await repo.mutations.finish(blockedRecord, 'unknown', () => this.owns(generation, scope) && !!repo.mutations?.blocked().includes(blockedRecord));
+          }
+          if (!this.owns(generation, scope)) return;
+        } else if (!(error instanceof HttpFailure && error.status === 404 && localOnly)) {
+          if (this.owns(generation, scope)) this.failure(error as Error);
+          return;
+        } else if (!this.owns(generation, scope) || !this.canCheckLocalMessage(id)) {
+          return;
+        }
       }
     }
     await repo.mutations?.acknowledge(id);
@@ -7796,6 +7924,7 @@ export class ClientModel {
     this.useHerdrTabName = false; this.agentsDisplaySupported = false; this.keepSeenUnread = false; this.keepSeenUnreadSupported = true; this.hideAgentIntroducedUnread = false; this.hideAgentIntroducedUnreadSupported = false; this.hideAgentIntroducedUnreadSaving = false; this.agentsDisplaySaving = false; this.agentsDisplayRevision++; this.showBotmux = true; this.showBotmuxSupported = false; this.botmuxOwnerUnionId = undefined; this.turnChangesShown = null; this.turnChangesConfigured = false; this.turnChangesCanWrite = false; this.turnChangesUnsupported = false; this.turnChangesSaving = false; this.turnChangesError = ''; this.turnChangesPendingWrite = undefined; this.turnChangesRevision++; this.conversationOrder = []; this.savedConversationOrder = []; this.conversationArrange.resetPending(); this.initialSessionsListHydrated = false; this.initialHydratedKey = ''; this.refreshStartedWithSessionsList = false; this.helloHydrationKey = ''; this.helloHydrationPromise = undefined;
     void this.loadBotmuxDisplayMode();
     this.nextSuggestionsValue = true; this.nextSuggestionsLoaded = true; this.nextSuggestionsSaving = false; this.nextSuggestionsError = ''; this.nextSuggestionsRevision++;
+    this.interjectBackground = false; this.interjectBackgroundSupported = false; this.interjectBackgroundSaving = false; this.interjectBackgroundError = ''; this.interjectBackgroundRevision++;
     this.todosV2Prefs = defaultClientTodosV2Prefs();
     this.timelineHighlights = false; this.timelineHighlightsSupported = true;
     this.timelineHighlightsSaving = false; this.timelineHighlightsConflict = false; this.timelineHighlightsError = '';
@@ -8679,8 +8808,12 @@ export class ClientModel {
   }
 
   heldBlockerFor(message: ChatMessage): HeldBlockerMeta | undefined {
-    if (!message.held) return undefined;
-    return this.heldBlockerCache.get(message.held.id);
+    if (!message.held || message.held.blocker !== 'background_tasks') return undefined;
+    return {
+      blocker: message.held.blocker,
+      tasks: message.held.backgroundTasks,
+      totalCount: message.held.backgroundTasksCount
+    };
   }
 
   activeBackgroundBlockedHeld(): ActiveBackgroundBlockedHeld | undefined {
@@ -8732,8 +8865,9 @@ export class ClientModel {
     try {
       await repo.call(path, 'POST', {}, '', (): boolean => this.owns(generation, scope) && this.target() === target && this.repository === repo);
       if (!this.owns(generation, scope) || this.target() !== target || this.repository !== repo) return false;
-      const source = this.sessionRow(row), data = source.data(), list = Wire.rows(data, 'undelivered');
-      if (list.length > 0) {
+      const clearSource = (source: ResourceRow): boolean => {
+        const data = source.data(), list = Wire.rows(data, 'undelivered');
+        if (list.length === 0) return false;
         const updated = list.map((entry: Record<string, Object>) => {
           const eid = Wire.text(entry, 'id');
           if (eid !== heldId && Wire.text(entry, 'blocker') !== 'background_tasks') return entry;
@@ -8749,7 +8883,12 @@ export class ClientModel {
         });
         data['undelivered'] = updated;
         source.raw = JSON.stringify(data);
-        this.heldBlockerCache.delete(heldId);
+        return true;
+      };
+      const primary = this.heldSourceRow(row), secondary = this.sessionRow(row);
+      const changedPrimary = clearSource(primary);
+      const changedSecondary = secondary !== primary ? clearSource(secondary) : false;
+      if (changedPrimary || changedSecondary) {
         this.publishMessages();
       }
       this.queueRefresh(true);

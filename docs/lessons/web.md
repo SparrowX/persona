@@ -1,5 +1,15 @@
 # Lessons: web UI and interactions
 
+## An overlay over the macOS titlebar drags the window, whatever its z-index (#32694)
+
+Under the unified titlebar the window's top 44 px is a drag region (`-webkit-app-region: drag` on the sidebar's
+`::before` and the main headers), and Electron builds that region from `app-region` values without looking at what is
+stacked above them. A `fixed z-50` popover tall enough to reach the strip had its title covered by the traffic lights
+and its close button moved the window instead of closing it. A placed overlay keeps its top edge below
+`currentMacTitlebarInset()` / `--mac-titlebar-inset` (lib/mac-chrome.ts) and scrolls what does not fit; `placeMenu` and
+`placeSubmenu` do this for their callers. styles.css also marks dialogs, menus, listboxes and tooltips `no-drag` while
+windowed, for any that still end up there. `no-drag` alone fixes the click but not the covered title.
+
 ## Test local module loading separately from Electron request filtering (#31301)
 
 Electron 45.3.2 executed the opaque guest's `blob:null` imports without an `onBeforeRequest` event. A working
@@ -730,6 +740,14 @@ refreshing it in place.
 Moving a lazy entry also moves its path in `web/src/i18n/early-entries.json`. Vitest can resolve the new import even
 while the production build rejects the old catalog entry.
 
+## A dynamic import of a first-screen module keeps all of its exports there (#34631)
+
+#34361 bound the recorder's triage loader in `App.tsx` with `const m = await import("./lib/todo-triage")` and read three
+names off `m`. The module was already on the first screen, so the import loaded nothing new, but the build keeps every
+export of a dynamically imported module, and the parts of `lib/todo-triage.ts` that only lazy pages use came back onto
+the first screen (+1,798 raw bytes, about 380 B counted for ja). Hand such a loader the statically imported bindings
+instead (`async () => ({ triage, … })`).
+
 ## A change's first-screen cost depends on the main it is measured on (#6348)
 
 The paged Agents list's groups measured +1,402 B for ja on one `main`, then +1,510 B, +1,396 B and +1,501 B on the
@@ -1310,6 +1328,7 @@ A successful new sign-in is a new generation even when the token is identical. A
 - Virtualized lists lag one frame when row count decreases (formatted JSON switched to raw). Clamp the window to the new row count first to avoid out-of-bounds access.
 - Hide hover-only row buttons entirely on touchscreens (`@media (hover:hover)`), or they become invisible touch targets.
 - Two-pane pages (Inbox, Knowledge) switch to single-pane by their own width (Tailwind v4 `@container` / `@3xl:` since #1996; Messages still `@4xl:`), not window width. A right panel narrows the main area; window-based checks crush it.
+- A bar inside one of those panes fits itself by its own width too (`@container/<name>`), never `sm:` (#33232). The Inbox selection bar kept its labels in any window wider than a phone, so in the 380 px list column its buttons (which don't shrink) ran past the edge. What lay past it was drawn over the item's pane, which, as a later positioned sibling, took the click: Mark as done looked enabled and did nothing. jsdom has no layout; `web/e2e/ui/inbox-selection-bar.spec.ts` checks the boxes and the click in a browser.
 - Draw SVG curves using actual pixel width (ResizeObserver), not `preserveAspectRatio="none"`, which stretches axis labels.
 - Stores that fully reload after reconnect cannot replace state with the response directly (#4574): pushes not replayed by hub (`extension_operation`, outside the event log) may arrive while GET is in flight; the response was read before the push. Old `running` then overwrites final `succeeded` forever; operations started during the request are also removed. Number list requests, accept only the latest, and retain the newer `updated_at` for entries `track`ed during the request.
 - Subscribe to module-level stores and start initial fetches in `useEffect`, never render, or React reports "Updating another component while rendering."
@@ -1731,7 +1750,7 @@ current sign-in. Test with a different assistant selected and let a retired read
 
 - A drag that sets React state on every `pointermove` re-renders whatever owns that state. The sidebar sits in the app shell, so keeping its width in shell state would re-render the whole app on every move. Instead, a leaf component (`views/SidebarResize.tsx`) writes the width straight to a CSS variable on the column (`--sidebar-w`, read by `lg:w-[var(--sidebar-w,284px)]`) while dragging, and writes the store (`lib/layout.ts`) once when the drag ends. To catch a regression, count renders or DOM mutations in the shell over a 30-step drag; it should stay at zero.
 - On the first commit a child's `useLayoutEffect` runs before React attaches its parent's ref, so a child that reads `parentRef.current` there gets `null` and the column renders without its width. Pass the column's `id` (`useId`) and look it up with `document.getElementById` instead.
-- Modules mocked by `AppShellRenders.test` (for example `views/SidePanel`) expose only the exports the mock defines, so a new shell component that imports a constant from such a module fails with `No "X" export is defined on the mock`. Shared layout constants (`CHAT_MIN`, `PANEL_MIN`) belong in `lib/layout.ts`.
+- Modules mocked by `AppShellRenders.test` (for example `views/shell/overlays/SidePanel`) expose only the exports the mock defines, so a new shell component that imports a constant from such a module fails with `No "X" export is defined on the mock`. Shared layout constants (`CHAT_MIN`, `PANEL_MIN`) belong in `lib/layout.ts`.
 
 ## Rows that keep their memo across pushes (2026-11-10, #2914)
 
@@ -2351,3 +2370,17 @@ began: a linear ramp over a short distance has a visible start (a Mach band), wo
 finished is the media on the page itself, and a mask with eased stops over a longer run (`.avatar-tile-fade`: opaque
 to 60%, then 86/58/26/7% to clear), which also meets any background instead of assuming the page colour. Look at it
 over a flat colour in both themes before deciding a fade is invisible.
+
+## Off-main-thread Markdown: keep the worker lazy and the first-screen chunk graph stable (2026-12-16)
+
+Moving Markdown compilation and lowlight highlighting into a Web Worker (`ui/markdown.worker.ts`, spawned by
+`ui/markdown-worker.ts` with `new Worker(new URL(...), { type: "module" })`) left first-screen bytes unchanged, but an
+earlier draft raised the first-screen count by tens of bytes without touching a first-screen source file. Rolldown had
+renamed or reordered the shared `ReplyBlocks` + `lib/agent-embed` chunk after reordering `Markdown.tsx`'s imports, which
+changed the chunk names in the preload map measured by `src/startup-preload.ts` (`firstScreenBytes`). Name shared
+lazy chunks explicitly in the `src/chunk-groups.ts` plan (`named`), keep their imports in a stable order, and compare
+the exact printed first-screen line, not just "the build passed". Keep the
+worker protocol plain structured-clone data (a compact HAST render IR, token IR, tiny control messages): functions such
+as page override rehype plugins stay on the main thread and run on the returned tree. Tests without `Worker` take the
+synchronous same-pipeline fallback; test the worker protocol with a fake `Worker` and the service directly
+(`createMarkdownWorkerService`), never by moving Mermaid into the worker — it needs layout in its isolated iframe.

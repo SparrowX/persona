@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
+	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -67,6 +69,7 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 	if s.devs == nil {
 		return nil, false, 0, fmt.Errorf("machine resource manager unavailable")
 	}
+	admCfg := s.admissionSettings(ctx)
 	snaps := make([]machineResourceSnapshot, 0, len(listed.Devices))
 	for _, d := range listed.Devices {
 		m, sample, outdated := s.devs.MachineResources(d.ID)
@@ -163,7 +166,7 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 			row.SetFailingLaunchers(known(failed))
 			sum.FailingLaunchers = names
 		}
-		snaps = append(snaps, placementrank.NewResourceSnapshot(row, sum, d, m))
+		snaps = append(snaps, placementrank.NewResourceSnapshot(row, sum, d, m).WithDedicatedCapabilities(admissionline.DedicatedCapabilitiesFor(admCfg, d.ID, s.canonical)))
 	}
 	return snaps, listed.Complete, len(listed.Others), nil
 }
@@ -177,7 +180,7 @@ func (s *Service) machineHeadroom(machineID string) *assistantwire.MachinePlacem
 	return h
 }
 
-func (s *Service) evaluateMachineHeadroom(id string, facts admissionMachineFacts, summaryWorking *int, excludeSpaces bool) (*assistantwire.MachinePlacementHeadroom, *placementrank.CandidateScore) {
+func (s *Service) evaluateMachineHeadroom(id string, facts loadadmit.ResourceFacts, summaryWorking *int, excludeSpaces bool) (*assistantwire.MachinePlacementHeadroom, *placementrank.CandidateScore) {
 	s.admission.mu.Lock()
 	claims := s.admission.machineClaims[id]
 	s.admission.mu.Unlock()
@@ -185,11 +188,11 @@ func (s *Service) evaluateMachineHeadroom(id string, facts admissionMachineFacts
 	if !excludeSpaces {
 		fleetWorking, hasFleetWorking = s.workingSessions(id)
 	}
-	workingPtr := placementrank.ResolveWorkingCount(summaryWorking, fleetWorking, hasFleetWorking, facts.claudeProcs, excludeSpaces)
-	return placementrank.BuildHeadroomAndScore(id, facts.available, facts.memTotal, facts.diskFree, facts.diskTotal, facts.diskMount, workingPtr, claims, facts.cores, facts.load1)
+	workingPtr := placementrank.ResolveWorkingCount(summaryWorking, fleetWorking, hasFleetWorking, facts.ClaudeProcs(), excludeSpaces)
+	return placementrank.BuildHeadroomAndScore(id, facts.Available(), facts.MemTotal(), facts.DiskFree(), facts.DiskTotal(), facts.DiskMount(), workingPtr, claims, facts.Cores(), facts.Load1())
 }
 
-func (s *Service) machinePlacementReviewer(ctx context.Context) placementrank.ResourceReviewFunc {
+func (s *Service) machinePlacementReviewer(ctx context.Context, workload ...string) placementrank.ResourceReviewFunc {
 	cfg, now := s.admissionSettings(ctx), s.placementNow()
 	return func(id string, working *int, excludeSpaces bool) placementrank.ResourceReview {
 		facts, managed, why := s.machineFacts(id)
@@ -205,11 +208,15 @@ func (s *Service) machinePlacementReviewer(ctx context.Context) placementrank.Re
 			exclusions = append(exclusions, placementrank.NewHit("machine_blocked_by_scheduler", nil))
 		}
 		lim := s.limitsForAt(ctx, now, id, "", "", cfg)
-		if !lim.minMemoryExplicit && lim.minMemory < recommendMinMemoryBytes {
-			lim.minMemory = recommendMinMemoryBytes
+		if len(workload) > 0 {
+			lim.Workload = workload[0]
+		}
+		if !lim.MinMemoryExplicit {
+			lim.RaiseMinMemory(recommendMinMemoryBytes)
 		}
 		pl := newPlacement("auto", "report")
 		s.machineViolationWith(pl, id, lim, h.InFlightClaims)
+		score = placementrank.ApplyFreeSlots(h, score, s.dynamicSlots(id, facts, lim, h.InFlightClaims).Total())
 		for _, hit := range pl.candidate(id).Hits {
 			exclusions = append(exclusions, placementrank.NewHit(hit.Key, hit.Args))
 		}
@@ -221,7 +228,7 @@ func (s *Service) machinePlacementReviewer(ctx context.Context) placementrank.Re
 }
 
 func (s *Service) machinePlacementRecommendations(ctx context.Context, snaps []machineResourceSnapshot, excludeSpaces bool) []assistantwire.MachinePlacementRecommendation {
-	inputs := placementrank.BuildRecommendationInputs(snaps, excludeSpaces, s.machinePlacementReviewer(ctx))
+	inputs := placementrank.ApplyGeneralDedicatedIsolation(snaps, placementrank.BuildRecommendationInputs(snaps, excludeSpaces, s.machinePlacementReviewer(ctx)))
 	return placementrank.BuildScopedRecommendations(inputs, s.lang(ctx), excludeSpaces)
 }
 
@@ -249,7 +256,7 @@ func (s *Service) dispatchPlacementRecommendations(ctx context.Context, snaps []
 		ctx, cancel = context.WithTimeout(ctx, placementrank.DispatchCwdProbeTimeout)
 		defer cancel()
 	}
-	return placementrank.BuildDispatchRecommendations(ctx, snaps, req, s.lang(ctx), excludeSpaces, s.machinePlacementReviewer(ctx), hooks)
+	return placementrank.BuildDispatchRecommendations(ctx, snaps, req, s.lang(ctx), excludeSpaces, s.machinePlacementReviewer(ctx, req.Workload), hooks)
 }
 
 // MachineResources is machineresources.Host's single read port for ordinary, dispatch and task-only projections.

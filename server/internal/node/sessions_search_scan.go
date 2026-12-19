@@ -1,7 +1,6 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"maps"
 	"os"
@@ -11,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/chatsearch"
+	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/node/sessionsearch"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -100,12 +99,12 @@ func (n *Node) searchClaudeCandidates(ctx context.Context) []searchCandidate {
 			}
 			continue
 		}
-		inDesktop := desktop.listed(id)
+		inDesktop := desktop.Listed(id)
 		base := filepath.Base(filepath.Dir(p))
 		assistant, ok := n.claudeCandidateAllowed(elig, id, base, p, st, inDesktop)
 		title, cwd, eligible := "", "", false
 		if ok && !assistant { // assistant_search already covers the assistant's own conversations (the plan's "Which sessions")
-			m := n.meta(p, st)
+			m := n.metaQuick(p, st)
 			title, cwd, eligible = n.claudeAgentEligible(elig, id, p, st, m, assistant, inDesktop)
 		}
 		searchCandidateCachePut(p, st, searchCandidateCacheEntry{id: id, title: title, cwd: cwd, eligible: eligible})
@@ -211,7 +210,7 @@ func searchCandidateMatchesFilters(c searchCandidate, project, harness string, s
 
 // sessionsSearchScan is sessions.search's only backend today ("scan", docs/plans/plan-session-search.md section
 // 2): ctx carries the request's budget and this node's single-flight cancellation (sessions_search.go); words are
-// the already-folded query (chatsearch.Words). It returns at most limit sessions with hits, newest hit first,
+// the already-folded query (searchtext.Words). It returns at most limit sessions with hits, newest hit first,
 // each capped to searchMaxHitsPerSession hits and the whole answer to searchResultCap bytes of snippet text.
 func (n *Node) sessionsSearchScan(ctx context.Context, words []string, p devicewire.SessionsSearchParams, limit int) devicewire.SessionsSearchReply {
 	reply := devicewire.SessionsSearchReply{Backend: "scan"}
@@ -220,6 +219,7 @@ func (n *Node) sessionsSearchScan(ctx context.Context, words []string, p devicew
 		reply.Partial = true // discovery itself ran out of budget before any candidate (possibly before any at all) was searched
 	}
 	usedBytes := 0
+	pf := sessionsearch.NewPrefilter(words)
 	for i := range candidates {
 		c := candidates[i]
 		if err := ctx.Err(); err != nil {
@@ -240,7 +240,7 @@ func (n *Node) sessionsSearchScan(ctx context.Context, words []string, p devicew
 			}
 			c.path = path
 		}
-		sess, hitBytes, sessionPartial, ok := n.searchCandidateHits(ctx, c, words, p.IncludeTools)
+		sess, hitBytes, sessionPartial, ok := n.searchCandidateHits(ctx, c, words, pf, p.IncludeTools)
 		reply.Partial = reply.Partial || sessionPartial // a session's own search cut short still makes the whole answer partial
 		reply.SearchedBackTo = c.mtime
 		if !ok {
@@ -275,11 +275,11 @@ func addUncovered(m map[string]int, program string) map[string]int {
 // segments, for words; ok is false when it has no hit to show at all. hitBytes is the total snippet length added
 // (the caller's own size cap, sessions_search.go), and partial is true when ctx ended before every older segment
 // of a continued Codex thread was searched.
-func (n *Node) searchCandidateHits(ctx context.Context, c searchCandidate, words []string, includeTools bool) (sess devicewire.SearchSession, hitBytes int, partial bool, ok bool) {
+func (n *Node) searchCandidateHits(ctx context.Context, c searchCandidate, words []string, pf *sessionsearch.Prefilter, includeTools bool) (sess devicewire.SearchSession, hitBytes int, partial bool, ok bool) {
 	sess = devicewire.SearchSession{SessionID: wireids.SessionID(c.id), Harness: c.harness, Cwd: c.cwd, Title: c.title, UpdatedAt: c.mtime}
 	moreHits := 0
 	if c.path != "" {
-		if searchFileMayMatch(c.path, words) {
+		if sessionsearch.FileMayMatch(ctx, c.path, pf) {
 			f, items, err := n.searchTranscript(c.id, c.path)
 			if err == nil {
 				hits, more, n := searchItemsForHits(f, items, words, includeTools, searchMaxHitsPerSession-len(sess.Hits))
@@ -287,6 +287,8 @@ func (n *Node) searchCandidateHits(ctx context.Context, c searchCandidate, words
 				moreHits += more
 				hitBytes += n
 			}
+		} else if ctx.Err() != nil {
+			return devicewire.SearchSession{}, 0, true, false
 		}
 	}
 	for _, old := range c.olderCodexSegments {
@@ -297,7 +299,11 @@ func (n *Node) searchCandidateHits(ctx context.Context, c searchCandidate, words
 		if len(sess.Hits) >= searchMaxHitsPerSession {
 			break
 		}
-		if !searchFileMayMatch(old, words) {
+		if !sessionsearch.FileMayMatch(ctx, old, pf) {
+			if ctx.Err() != nil {
+				partial = true
+				break
+			}
 			continue
 		}
 		of := transcript.NewFile(old)
@@ -318,27 +324,6 @@ func (n *Node) searchCandidateHits(ctx context.Context, c searchCandidate, words
 		return devicewire.SearchSession{}, 0, partial, false
 	}
 	return sess, hitBytes, partial, true
-}
-
-// searchFileMayMatch is the prefilter pass over a whole file (sessions_search_prefilter.go's sessionsearch.PrefilterLineHolds,
-// one raw line at a time): false only when no line in the file could possibly hold every word, which spares a
-// file transcript.File would never find a hit in from ever being parsed into items at all. A file it cannot read
-// is handed to the real read instead of being ruled out here, so a read error is reported once, not silently
-// turned into "no hit".
-func searchFileMayMatch(path string, words []string) bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return true
-	}
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		if len(line) == 0 {
-			continue
-		}
-		if sessionsearch.PrefilterLineHolds(string(line), words) {
-			return true
-		}
-	}
-	return false
 }
 
 // searchTranscript opens path afresh for one search, never through the node's shared transcript.File
@@ -373,7 +358,7 @@ func searchItemsForHits(f *transcript.File, items []proto.Item, words []string, 
 		if !ok {
 			continue
 		}
-		if !chatsearch.Holds(chatsearch.Fold(text), words) {
+		if !searchtext.Matches(text, words) {
 			continue
 		}
 		if it.FullSize > 0 {
@@ -382,7 +367,7 @@ func searchItemsForHits(f *transcript.File, items []proto.Item, words []string, 
 				continue // the line changed since the page copy was read: no hit, never a stale one
 			}
 			text, role, ok = sessionsearch.ItemText(full, includeTools)
-			if !ok || !chatsearch.Holds(chatsearch.Fold(text), words) {
+			if !ok || !searchtext.Matches(text, words) {
 				continue
 			}
 		}

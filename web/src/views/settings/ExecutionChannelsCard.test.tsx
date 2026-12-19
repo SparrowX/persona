@@ -93,6 +93,17 @@ async function type(id: string, value: string) {
   await flush();
 }
 const writes = () => calls.filter((c) => c.method !== "GET");
+/** The editor's folded section titled `title`. */
+const disclosure = (title: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("[data-channel-editor] button[aria-expanded]")].find((b) => b.textContent?.includes(title)) ?? null;
+async function choose(id: string, value: string) {
+  await act(async () => {
+    const sel = testId<HTMLSelectElement>(id)!;
+    sel.value = value;
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await flush();
+}
 async function card(catalog?: ExecutionCatalog | null) {
   await act(async () => root.render(<ExecutionChannelsCard catalog={catalog} />));
   await flush();
@@ -172,6 +183,23 @@ describe("Channels", () => {
     expect(document.querySelector("[data-channel-editor]")).toBeNull();
   });
 
+  it("opts into hourly refresh alongside filters and allows switching back to manual", async () => {
+    await card();
+    for (const mode of ["hourly", "manual"]) {
+      await click(testId("channel-edit-gw"));
+      await click(disclosure(t("execution.discovery_rules")));
+      const select = testId<HTMLSelectElement>("channel-discovery-refresh")!;
+      expect(select.value).toBe(mode === "hourly" ? "manual" : "hourly");
+      await choose("channel-discovery-refresh", mode);
+      expect(document.body.textContent?.includes(t("execution.discovery_hourly_note"))).toBe(mode === "hourly");
+      await type("channel-discovery-include", "vendor/*");
+      const policy = { mode: "passthrough" as const, discover: { path: "/v1/models", refresh: mode, include: ["vendor/*"] } };
+      view.channels[0].model_policy = policy;
+      await click(testId("channel-save"));
+      expect(writes().at(-1)?.body?.model_policy).toEqual(policy);
+    }
+  });
+
   it("saves which models a refresh keeps and the levels for unknown models, and leaves an untouched channel's discovery alone", async () => {
     view.channels[0].model_policy = { mode: "passthrough", discover: { path: "/v1/models", refresh: "save" } };
     await card();
@@ -180,7 +208,7 @@ describe("Channels", () => {
     expect(writes()[0].body!.model_policy).toEqual({ mode: "passthrough", discover: { path: "/v1/models", refresh: "save" } });
     calls = [];
     await click(testId("channel-edit-gw"));
-    await click(document.querySelector<HTMLButtonElement>('[data-channel-editor] button[aria-expanded]'));
+    await click(disclosure(t("execution.discovery_rules")));
     await type("channel-discovery-include", "vendor/*\n\n vendor/* ");
     await type("channel-discovery-exclude", "*-region, *-preview");
     await click(testId("channel-default-effort-high"));
@@ -213,7 +241,19 @@ describe("Channels", () => {
     expect(body).not.toHaveProperty("aliases");
   });
 
-  it("refuses an only-listed-models policy with no models listed", async () => {
+  it.each(["save", "hourly"])("allows the first discovery to populate a fixed channel on %s", async (refresh) => {
+    await card();
+    await click(testId("channel-add"));
+    await type("channel-name", "fixed-gw");
+    await type("channel-base-url", "https://fixed.example");
+    await choose("channel-model-policy", "fixed");
+    await click(disclosure(t("execution.discovery_rules")));
+    await choose("channel-discovery-refresh", refresh);
+    await click(testId("channel-save"));
+    expect(writes()[0]?.body?.model_policy).toEqual({ mode: "fixed", discover: { path: "/v1/models", refresh } });
+  });
+
+  it("refuses an empty fixed channel with manual refresh", async () => {
     await card();
     await click(testId("channel-add"));
     await type("channel-name", "fixed-gw");
@@ -483,5 +523,102 @@ describe("Engines", () => {
     expect(document.querySelector('[data-runtime="pi"]')!.textContent).toContain(t("execution.runtime_nowhere"));
     await act(async () => root.render(<RuntimesCard catalog={null} />));
     expect(host.textContent).toBe("");
+  });
+});
+
+describe("the channel editor's models and Claude Code settings", () => {
+  const claudeSlot = { runtime: "claude", alias: "gw-claude", model: "claude-opus-5-5", compact_window: 150000, opus_model: "claude-opus-5-5" };
+  beforeEach(() => {
+    view.channels[0].models = [
+      { canonical: "claude-opus-5-5", context_window: 200000, efforts: ["low", "high"], default_effort: "high" },
+      { canonical: "claude-haiku-5-5" },
+    ];
+    view.channels[0].removed_models = [{ canonical: "claude-old-4" }];
+    view.channels[0].runtime_settings = [claudeSlot, { runtime: "omp", alias: "gw-omp" }];
+  });
+
+  it("leaves models and runtime settings it did not change exactly as the hub sent them", async () => {
+    await card();
+    await click(testId("channel-edit-gw"));
+    await click(testId("channel-save"));
+    const body = writes()[0].body!;
+    expect(body.models).toEqual(view.channels[0].models);
+    expect(body).not.toHaveProperty("runtime_settings");
+    expect(body).not.toHaveProperty("removed_models");
+  });
+
+  it("edits a model's context window and levels, adds and removes models, and offers a removed one back", async () => {
+    await card();
+    await click(testId("channel-edit-gw"));
+    await click(disclosure(t("execution.channel_models")));
+    expect(document.querySelectorAll("[data-channel-model]")).toHaveLength(2);
+    await click(document.querySelector<HTMLButtonElement>('[data-channel-model="claude-opus-5-5"] button[aria-label]'));
+    await type("channel-model-context-claude-opus-5-5", "1,000,000");
+    await click(testId("channel-model-level-claude-opus-5-5-medium"));
+    await click(testId("channel-model-level-claude-opus-5-5-high"));
+    expect(testId<HTMLSelectElement>("channel-model-default-level-claude-opus-5-5")!.value).toBe("");
+    await choose("channel-model-default-level-claude-opus-5-5", "medium");
+    await click(testId("channel-model-on-claude-haiku-5-5"));
+    await type("channel-model-add", "bad id");
+    expect(testId<HTMLButtonElement>("channel-model-add-button")!.disabled).toBe(true);
+    expect(document.querySelector('[data-channel-editor] [role="alert"]')).not.toBeNull();
+    await type("channel-model-add", "vendor/house-1");
+    await click(testId("channel-model-add-button"));
+    await click(testId("channel-model-offer-claude-old-4"));
+    await click(testId("channel-save"));
+    expect(writes()[0].body!.models).toEqual([
+      { canonical: "claude-opus-5-5", context_window: 1000000, efforts: ["low", "medium"], default_effort: "medium" },
+      { canonical: "vendor/house-1" },
+      { canonical: "claude-old-4" },
+    ]);
+  });
+
+  it("sends only the Claude Code fields that changed, clears one on purpose, and makes a model the default", async () => {
+    await card();
+    await click(testId("channel-edit-gw"));
+    await click(disclosure(t("execution.channel_claude_code")));
+    expect(document.querySelector('[data-channel-claude-code="gw-claude"]')).not.toBeNull();
+    expect(testId<HTMLInputElement>("channel-claude-compact_window")!.value).toBe("150000");
+    await type("channel-claude-sonnet_model", "claude-sonnet-5-5");
+    await type("channel-claude-compact_window", "");
+    await choose("channel-claude-effort", "high");
+    await click(testId("channel-claude-subagent_force"));
+    await type("channel-claude-args", "--verbose  --debug");
+    await click(disclosure(t("execution.channel_models")));
+    await click(document.querySelector<HTMLButtonElement>('[data-channel-model="claude-haiku-5-5"] button[aria-label]'));
+    await click(testId("channel-model-make-default-claude-haiku-5-5"));
+    await click(testId("channel-save"));
+    expect(writes()[0].body!.runtime_settings).toEqual([{ runtime: "claude", model: "claude-haiku-5-5", effort: "high", sonnet_model: "claude-sonnet-5-5",
+      compact_window: 0, subagent_force: true, args: ["--verbose", "--debug"] }]);
+  });
+
+  it("refuses a window or argument it would only send back refused, before writing", async () => {
+    await card();
+    await click(testId("channel-edit-gw"));
+    await click(disclosure(t("execution.channel_claude_code")));
+    await type("channel-claude-max_context", "12k");
+    await click(testId("channel-save"));
+    expect(writes()).toEqual([]);
+    expect(document.body.textContent).toContain(t("execution.err_runtime_window"));
+    await type("channel-claude-max_context", "");
+    await type("channel-claude-args", "verbose");
+    await click(testId("channel-save"));
+    expect(writes()).toEqual([]);
+    expect(document.body.textContent).toContain(t("execution.err_runtime_args"));
+  });
+
+  it("shows Claude Code settings only on a channel Claude Code runs on", async () => {
+    await card();
+    await click(testId("channel-edit-bare")); // Responses only: the hub lists no Claude Code slot
+    expect(disclosure(t("execution.channel_claude_code"))).toBeNull();
+    expect(disclosure(t("execution.channel_models"))).not.toBeNull();
+  });
+
+  it("hides Claude Code settings once the draft no longer serves Messages", async () => {
+    await card();
+    await click(testId("channel-edit-gw"));
+    expect(disclosure(t("execution.channel_claude_code"))).not.toBeNull();
+    await click(testId("channel-endpoint-anthropic_messages"));
+    expect(disclosure(t("execution.channel_claude_code"))).toBeNull();
   });
 });

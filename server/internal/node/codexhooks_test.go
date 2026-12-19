@@ -186,7 +186,11 @@ func TestCodexHooksTrustRejectsUnsafeMetadata(t *testing.T) {
 				hook[key] = value
 			}
 			raw, _ = json.Marshal(hook)
-			entries := []codexHooksListEntry{{Hooks: []json.RawMessage{raw}}}
+			var entry codexHooksListEntry
+			if err := json.Unmarshal([]byte(`{"hooks":[`+string(raw)+`]}`), &entry); err != nil {
+				t.Fatal(err)
+			}
+			entries := []codexHooksListEntry{entry}
 			if issues := codexHooksTrustIssues(entries, t.TempDir(), "en", true); len(issues) == 0 {
 				t.Fatalf("unsafe metadata was accepted: %s", raw)
 			}
@@ -416,5 +420,17 @@ func TestCodexHookReportsTurnsWithoutRebindingToSubagents(t *testing.T) {
 	a.ForegroundPID++
 	if got := n.codexHookPane(a); got != "" {
 		t.Fatalf("another process inherited %q", got)
+	}
+	// Codex internal guardian approval-review and one-shot exec hooks are ignored before registering or mutating state.
+	for _, src := range []struct{ id, meta string }{
+		{"019c0000-0000-7000-8000-000000000091", `{"type":"session_meta","payload":{"id":"019c0000-0000-7000-8000-000000000091","source":{"subagent":{"other":"guardian"}}}}`},
+		{"019c0000-0000-7000-8000-000000000092", `{"type":"session_meta","payload":{"id":"019c0000-0000-7000-8000-000000000092","source":"exec"}}`},
+	} {
+		rp := filepath.Join(home, "sessions", "2026", "01", "01", "rollout-"+src.id+".jsonl")
+		writeFile(t, rp, src.meta+"\n")
+		body, _ := json.Marshal(codexHookReport{Event: "UserPromptSubmit", SessionID: src.id, Cwd: n.home, TranscriptPath: rp, ParentPID: 42})
+		if n.handleCodexHook(sockRequest{Pane: pane, Input: body}) {
+			t.Fatalf("guardian/exec hook %s was accepted", src.id)
+		}
 	}
 }

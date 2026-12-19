@@ -28,7 +28,7 @@ func SettingRiskTier(key, action string, hasFields, payloadGuardOK bool) RiskTie
 	// previous data will be retained, so require the owner for every write.
 	case DeliveryGateKey, ParkWatchAutoApproveKey, OrchestrationPolicyKey,
 		CrossSpaceBorrowKey, DiscoveredOptInKey, AutoApproveReversibleSettingsKey,
-		"assistant.outbound_privacy", "assistant.outbound_identity", "assistant.agent_communication",
+		"assistant.outbound_privacy", "assistant.outbound_identity", "assistant.outbound_compose_mode", "assistant.outbound_doc_brief_mode", "assistant.agent_communication",
 		"assistant.standing_authorizations", "assistant.modules", "assistant.recording_audio_days",
 		"assistant.recording_text_days", "assistant.minutes_days":
 		return Tier3HardRedLine
@@ -36,6 +36,10 @@ func SettingRiskTier(key, action string, hasFields, payloadGuardOK bool) RiskTie
 	switch action {
 	case "get", "list":
 		return Tier0ReadOnly
+	case "reset":
+		if key == UIPlacementsKey {
+			return Tier1InternalReversible
+		}
 	case "set", "add", "remove":
 		if fleetSetting(key) || action == "set" && displaySetting(key) {
 			return Tier1InternalReversible
@@ -86,10 +90,10 @@ func SensitiveKey(key string) bool {
 // Keep automatic approval explicit even when the shared UI catalog grows.
 func displaySetting(key string) bool {
 	switch key {
-	case "assistant.main_background_folded", "assistant.recent_task_chats", "assistant.briefing_waits",
+	case UIPlacementsKey, "assistant.main_background_folded", "assistant.recent_task_chats", "assistant.briefing_waits",
 		"labs.todo_detail_layout", "labs.verify_drawer", "labs.review_report", "labs.sidebar_keep_place",
 		"labs.code_projects", "labs.focused_directions", "labs.task_detail_tabs", "labs.rpg_role_icons",
-		"labs.main_context_menu", "labs.timeline_highlights",
+		"labs.main_context_menu", "labs.hide_leader_view_bar", "labs.timeline_highlights",
 		"labs.agents_highlights", "labs.visual_answers_density", "labs.intelligent_ui_v1":
 		return true
 	default:
@@ -107,9 +111,6 @@ func fleetSetting(key string) bool {
 	}
 	if displaySetting(key) {
 		return !strings.HasPrefix(key, "labs.")
-	}
-	if _, ok := DirectionPromptID(key); ok {
-		return true
 	}
 	if _, ok := DirectionAutoReviewPolicyID(key); ok {
 		return true
@@ -147,13 +148,15 @@ func fleetSetting(key string) bool {
 		"assistant.close_ended_terminals",
 		"assistant.load_all_tools",
 		"assistant.tool_folding",
+		ToolStartupBudgetBytesKey,
+		ToolDiscoveryBudgetBytesKey,
+		PinnedSkillSummaryBytesKey,
+		PinnedSkillSummaryItemBytesKey,
 		"assistant.main_handoff_skips_background",
 		"assistant.background_supervisor_keeps_context",
-		"assistant.leader_acceptance_prompt",
 		"assistant.auto_review_focus_prompt",
 		"assistant.max_rework_rounds",
 		"assistant.review_sample_percent",
-		"assistant.leaders",
 		"assistant.agent_tasks",
 		"assistant.task_lessons",
 		"assistant.sidebar_derived_nav",

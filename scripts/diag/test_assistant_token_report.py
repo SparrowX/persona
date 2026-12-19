@@ -80,6 +80,24 @@ class ClassifyTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
+    def test_default_discovery_treats_directory_names_literally(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home[1]"
+            config = Path(d) / "config[1]"
+            codex = Path(d) / "codex[1]"
+            projects = [home / ".claude-alt" / "projects" / "x-persona-assistant",
+                        config / "projects" / "y-persona-assistant"]
+            rollout = codex / "sessions" / "day" / "rollout-test.jsonl"
+            for folder in projects:
+                folder.mkdir(parents=True)
+            rollout.parent.mkdir(parents=True)
+            meta = {"type": "session_meta", "payload": {"cwd": str(home / ".persona" / "assistant")}}
+            rollout.write_text(json.dumps(meta) + "\n")
+            with patch.dict("os.environ", {"HOME": str(home), "USERPROFILE": str(home),
+                                           "CLAUDE_CONFIG_DIR": str(config), "CODEX_HOME": str(codex)}):
+                self.assertCountEqual(report.default_paths(), list(map(str, projects)))
+                self.assertEqual(list(report.default_codex_files()), [str(rollout)])
+
     def test_cli_counts_each_resolved_transcript_path_once(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -111,6 +129,33 @@ class ReportTests(unittest.TestCase):
             r = report.Report(since)
             r.add_file(str(p))
             return r.summary()
+
+    def test_lone_surrogates_keep_round_sizes_and_following_usage(self):
+        prompt = source("supervision") + SUPERVISION
+        claude = [user(prompt + "\ud800"), reply("m1", output=7)]
+        codex = [
+            {"type": "session_meta", "payload": {}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "private\udc00🌍"}]}},
+            {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"total_tokens": 9}, "last_token_usage": {"output_tokens": 2}}}},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            for name, rows in (("claude", claude), ("codex", codex)):
+                (Path(d) / (name + ".jsonl")).write_text("\n".join(map(json.dumps, rows)))
+            for flags in ([], ["--request-breakdown"]):
+                with self.subTest(flags=flags), redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(report.main(["--json", *flags, d]), 0)
+                    self.assertNotIn("private", out.getvalue())
+                    s = json.loads(out.getvalue())
+                    owner, sup = s["by_kind"]["owner"], s["by_kind"]["supervision"]
+                    self.assertEqual((owner["typed_bytes"], owner["output_tokens"]), (len(b"private\\udc00") + 4, 2))
+                    self.assertEqual((sup["typed_bytes"], sup["output_tokens"]), (len(prompt.encode()) + 6, 7))
+                    events = s["supervision_events"]
+                    self.assertEqual(events["max_bytes"], sup["typed_bytes"])
+                    self.assertEqual(events["body_bytes"], len(SUPERVISION.encode()) + 6)
+                    manual = SUPERVISION.partition("\n\n")[2]
+                    self.assertEqual(events["manual_bytes"], len(manual.encode()) + 6)
 
     def test_usage_per_round_kind_counted_once_per_response(self):
         s = self.run_lines([

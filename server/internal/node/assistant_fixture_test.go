@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // Answer the profile's sign-in check before a fake records a conversation start.
@@ -95,6 +96,7 @@ func cliTestHome(t *testing.T, home func(*testing.T, string)) *cliFixture {
 	}
 	t.Cleanup(func() { os.RemoveAll(nodeDir) })
 	n.dir = nodeDir
+	writeNodeClaudeSettings(t, n.dir, n.bin)
 	buf := &syncBuffer{}
 	n.logger = log.New(buf, "", 0)
 	fh := withFakeHub(t, n)
@@ -108,11 +110,7 @@ func cliTestHome(t *testing.T, home func(*testing.T, string)) *cliFixture {
 // args after the launcher's name: a managed launcher's conversation then starts as a shell launcher's does.
 func (f *cliFixture) fakeLaunch(t *testing.T) {
 	t.Helper()
-	bin := filepath.Join(os.Getenv("HOME"), "bin", "personad")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nshift 2\nexec claude \"$@\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f.n.bin = bin
+	f.n.bin = fakeexe.WriteMode(t, filepath.Join(os.Getenv("HOME"), "bin", "personad"), "#!/bin/sh\nshift 2\nexec claude \"$@\"\n", 0o700)
 }
 
 // cliExec is a start's model configuration as the hub resolves it (a fingerprint came).
@@ -134,7 +132,7 @@ func (f *cliFixture) file(name string) string {
 func (f *cliFixture) proc(id string) *assistantProc {
 	f.n.mu.Lock()
 	defer f.n.mu.Unlock()
-	return f.n.procs[id]
+	return f.n.processes.Session(id)
 }
 
 // idle waits for the end of the turn as the node publishes it (assistantSessions): an idle process and no model
@@ -148,7 +146,7 @@ func (f *cliFixture) idle(t *testing.T, id string) {
 // turnOver: conversation id has a registered process that is not busy, and no recovery holds its turn.
 func (f *cliFixture) turnOver(id string) bool {
 	f.n.mu.Lock()
-	p, recovering := f.n.procs[id], f.n.recoveries[id] != nil
+	p, recovering := f.n.processes.Session(id), f.n.recoveryReg().Lookup(id) != nil
 	f.n.mu.Unlock()
 	if p == nil || recovering {
 		return false

@@ -3,6 +3,8 @@ package errreport
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"os"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -213,6 +215,59 @@ func TestScrubCrumbLevelAndTime(t *testing.T) {
 	}
 }
 
+func TestScrubAddressesAndImages(t *testing.T) {
+	const id = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+	r := wire.ErrorReport{
+		Exceptions: []wire.ErrorException{{Type: "EXC_BAD_ACCESS (SIGSEGV)", Frames: []wire.ErrorFrame{
+			{Function: "Persona + 2000", Address: "0x1043F07D0"},
+			{Function: "Persona + 10", Address: " 0x104000010 "},
+			{Function: "x", Address: "4362012624"},
+			{Function: "y", Address: "0x" + strings.Repeat("f", 17)},
+			{Function: "z", Address: "token=abcdefghijk"},
+		}}},
+		Images: []wire.ErrorImage{
+			{Name: "/private/var/containers/Bundle/Application/1A2B3C4D-0000-4000-8000-000000000000/Persona.app/Persona",
+				Uuid: strings.ToUpper(id), Address: "0x104000000", Size: -1, Arch: "ARM64E"},
+			{Name: `C:\Users\alice\app\Persona.exe`, Uuid: id, Address: "0x1", Arch: "arm64 e"},
+			{Name: "studio-helper", Uuid: id, Address: "0x2"},
+			{Name: "bad uuid", Uuid: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", Address: "0x3"},
+			{Name: "bad address", Uuid: id, Address: "104000000"},
+			{Name: "no uuid", Address: "0x4"},
+		},
+	}
+	NewScrubber("studio").Report(&r)
+	var got []string
+	for _, f := range r.Exceptions[0].Frames {
+		got = append(got, f.Address)
+	}
+	if want := []string{"0x1043f07d0", "0x104000010", "", "", ""}; !slices.Equal(got, want) {
+		t.Errorf("frame addresses %q, want %q", got, want)
+	}
+	want := []wire.ErrorImage{
+		{Name: "Persona", Uuid: id, Address: "0x104000000", Size: 0, Arch: "arm64e"},
+		{Name: "Persona.exe", Uuid: id, Address: "0x1"},
+		{Name: "<machine>-helper", Uuid: id, Address: "0x2"},
+	}
+	if !slices.Equal(r.Images, want) {
+		t.Errorf("images\n got %+v\nwant %+v", r.Images, want)
+	}
+
+	many := wire.ErrorReport{}
+	for i := range ImagesMost + 10 {
+		many.Images = append(many.Images, wire.ErrorImage{Uuid: id, Address: fmt.Sprintf("0x%x", i+1)})
+	}
+	NewScrubber().Report(&many)
+	if len(many.Images) != ImagesMost || many.Images[0].Address != "0x1" {
+		t.Errorf("images kept %d, first %q", len(many.Images), many.Images[0].Address)
+	}
+
+	none := wire.ErrorReport{Images: []wire.ErrorImage{{Name: "x", Uuid: "nope", Address: "0x1"}}}
+	NewScrubber().Report(&none)
+	if none.Images != nil {
+		t.Errorf("no valid image: %+v, want nil", none.Images)
+	}
+}
+
 func TestNormalize(t *testing.T) {
 	now := time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC)
 	r := wire.ErrorReport{ID: "a1", Source: "web", Kind: "exception", Time: "garbage"}
@@ -405,6 +460,100 @@ func TestIsErrorLineClientDisconnects(t *testing.T) {
 				t.Errorf("IsErrorLine(%q) = %t, want %t", tc.line, got, tc.want)
 			}
 		})
+	}
+}
+
+// A line that states its level is judged by it; one without a level by its words, where a count of zero is no
+// failure but any other count is. The lines are as Persona's programs write them.
+func TestIsErrorLineLevelsAndCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+		want bool
+	}{
+		// a count of zero (the knowledge base's lane summary as it was written, with a component name first)
+		{"zero failed", "assistant: 2026/12/18 19:15:10 kb: archive lane: 1m32s, 4 model call(s), 0 failed, 0 put off", false},
+		{"zero failed field", "2026/12/18 19:15:10 sync: done items=4 failed=0", false},
+		{"zero errors", "2026/12/18 19:15:10 import: 12 rows, 0 errors", false},
+		{"a count above zero", "assistant: 2026/12/18 19:15:10 kb: archive lane: 1m32s, 4 model call(s), 2 failed, 0 put off", true},
+		{"ten is no zero", "2026/12/18 19:15:10 import: 12 rows, 10 failed", true},
+		{"zero and another count", "2026/12/18 19:15:10 sync: 0 failed, then 3 failed retries", true},
+		{"a count field above zero", "2026/12/18 19:15:10 sync: done items=4 failed=10", true},
+		// real failures that carry a count (meetingbot/card.go, reports.go)
+		{"retry failed", "2026/12/18 19:15:10 meetingbot: final minutes card retry 2 failed recording=r1 version=3: context deadline exceeded", true},
+		{"failed sends", "2026/12/18 19:15:10 bots: report: giving up task t1 after 4 failed sends", true},
+		// a stated level
+		{"info", "assistant: 2026/12/18 19:15:10 INFO kb: archive lane: 1m32s, 4 model call(s), 2 failed, 0 put off", false},
+		{"info after a slot", "[slot a] 2026/12/18 19:26:00 INFO tls: 51 failed handshakes since 19:21:00 (scanners, or a client with an old pin)", false},
+		{"info recovery", "assistant: 2026/12/18 19:15:10 INFO kb: search index: updating again after 3 failed run(s)", false},
+		{"slog warning", "2026/12/18 19:15:10 WARN prfacts: github actions workflow lookup failed; keeping cancelled check runs as failures", false},
+		{"warning word", "2026/12/18 19:15:10 WARNING: session list publish blocked for x: hub cache may lag", false},
+		{"slog error", "2026/12/18 19:15:10 ERROR could not revoke closed task grants", true},
+		{"error after a component", "devices: 2026/12/18 19:15:10 ERROR [<machine>] link lost", true},
+		{"logfmt error", `time=2026-12-18T19:15:10Z level=error msg="sync stopped"`, true},
+		{"logfmt info", `time=2026-12-18T19:15:10Z level=info msg="sync failed once, retried"`, false},
+		{"no level word", "2026/12/18 19:15:10 INFORMATION failed to load", true},
+		// the hub slot's requests, by their status
+		{"slot 4xx", `[slot b] 2026/12/18 19:13:36 [bc110a64] GET /api/v1/sample -> 404 (4ms) client="web/1" error="not found"`, false},
+		{"slot 5xx", `[slot b] 2026/12/18 19:13:36 [bc110a64] POST /api/v1/sample -> 503 (4ms) code=assistant_offline`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsErrorLine(tc.line); got != tc.want {
+				t.Errorf("IsErrorLine(%q) = %t, want %t", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+// A stated level is only a line's own level field, and a zero count only the integer 0 on its own: text that merely
+// contains "level=info" or a fraction of failures does not hide a real error line.
+func TestIsErrorLineFieldsAreExact(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"level in a quoted reason", `2026/12/18 19:15:10 websocket read failed: received close frame: status = StatusInternalError and reason = "x level=info"`, true},
+		{"level in another field", `2026/12/18 19:15:10 sync stopped: reason="retry level=info" failed`, true},
+		{"level not the first field", `msg="sync failed" level=info`, true},
+		{"level first", `level=info msg="sync failed once, retried"`, false},
+		{"level after the time", `time=2026-12-18T19:15:10Z level=warn msg="sync failed once"`, false},
+		{"error=0", "2026/12/18 19:15:10 sync: done items=4 error=0", false},
+		{"failure=0", "2026/12/18 19:15:10 sync: done items=4 failure=0", false},
+		{"errors=0 and failures=0", "2026/12/18 19:15:10 sync: done items=4 errors=0, failures=0", false},
+		{"failed=0.5", "2026/12/18 19:15:10 sync: failed=0.5 of the batches", true},
+		{"failed=0.05", "2026/12/18 19:15:10 sync: failed=0.05 of the batches", true},
+		{"failed=0.0", "2026/12/18 19:15:10 sync: failed=0.0", true},
+		{"error=0x1f", "2026/12/18 19:15:10 driver: error=0x1f", true},
+		{"one point zero failed", "2026/12/18 19:15:10 import: 12 rows, 1.0 failed", true},
+		{"zero fields side by side", "2026/12/18 19:15:10 sync: failed=0 error=0", false},
+		{"zero fields with a comma", "2026/12/18 19:15:10 sync: done error=0,failure=0", false},
+		{"three zero fields", "2026/12/18 19:15:10 sync: failed=0 error=0 failure=0", false},
+		{"zero counts side by side", "2026/12/18 19:15:10 sync: 0 failed, 0 errors", false},
+		{"a zero field then a real one", "2026/12/18 19:15:10 sync: failed=0 error=3", true},
+		{"a zero field then a failure", "2026/12/18 19:15:10 sync: error=0 failure in step 2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsErrorLine(tc.line); got != tc.want {
+				t.Errorf("IsErrorLine(%q) = %t, want %t", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+// A report's message loses its logger's time stamp and a bracketed process tag before it, and keeps a component name.
+func TestLineMessageWithoutPrefixAndTime(t *testing.T) {
+	for line, want := range map[string]string{
+		"2026/12/18 19:15:10 hub: x failed":                                 "hub: x failed",
+		"2026/12/18 19:15:10.123456 hub: x failed":                          "hub: x failed",
+		"[slot a] 2026/12/18 19:26:00 relay failed":                         "relay failed",
+		"assistant: 2026/12/18 19:15:10 kb: lane failed":                    "assistant: kb: lane failed",
+		"devices: 2026/12/18 19:18:43 [m] 2026/12/18 19:18:43 node: failed": "devices: [m] 2026/12/18 19:18:43 node: failed",
+		"node: failed at 2026/12/18 19:18:43 ":                              "node: failed at 2026/12/18 19:18:43",
+	} {
+		if got := (Build{Source: wire.ErrorSourceHub}).Line(line).Message; got != want {
+			t.Errorf("Line(%q).Message = %q, want %q", line, got, want)
+		}
 	}
 }
 
@@ -615,4 +764,41 @@ func TestGatePruneTeePartialAndRuntimePanicFrames(t *testing.T) {
 			t.Fatalf("synthetic bounds-panic frames = %+v, want [indexCrash]", idxFrames)
 		}
 	})
+}
+
+// An observer gets every message any Tee writes, its time stamp cut off, whether or not reports are taken; of a
+// Reported write only the first line (a stack's paths stay out). Once stopped it gets nothing.
+func TestObserveLines(t *testing.T) {
+	var got []string
+	ObserveLines(func(message string) { got = append(got, message) })
+	defer ObserveLines(nil)
+	tee := &Tee{W: &bytes.Buffer{}}
+	fmt.Fprint(tee, "2026/12/18 10:00:00 hub: one\n2026/12/18 10:00:00 hub: two failed\n2026/12/18 10:00:00 hub: th")
+	fmt.Fprint(tee, "ree\n")
+	fmt.Fprintf(tee, "2026/12/18 10:00:00 %s handler GET /x: boom\ngoroutine 1 [running]:\n", Reported)
+	fmt.Fprint(tee, "[slot a] 2026/12/18 10:00:00 traffic minute=2026-12-18T10:00:00Z count=1\n")
+	ObserveLines(nil)
+	fmt.Fprint(tee, "2026/12/18 10:00:00 hub: four\n")
+	want := []string{"hub: one", "hub: two failed", "hub: three", Reported + " handler GET /x: boom",
+		"traffic minute=2026-12-18T10:00:00Z count=1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("observed %q, want %q", got, want)
+	}
+}
+
+// Stderr writes to os.Stderr as it is when written to, so replacing os.Stderr later still catches the lines.
+func TestStderrFollowsOsStderr(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stderr
+	os.Stderr = w
+	_, _ = fmt.Fprint(Stderr, "node: hello\n")
+	os.Stderr = saved
+	_ = w.Close()
+	got, _ := io.ReadAll(r)
+	if string(got) != "node: hello\n" {
+		t.Errorf("os.Stderr got %q", got)
+	}
 }

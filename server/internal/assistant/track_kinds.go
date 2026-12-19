@@ -34,9 +34,6 @@ var (
 // trackKindAll is a usage rule's category for every category, general and unknown information included.
 const trackKindAll = "*"
 
-// Kind warnings: what a kind asks that this manager does not do yet.
-const trackWarnSupervisionLeaders = "supervision_leaders" // leaders review the main chat only (a later step)
-
 // builtinKindConfigs contains only the core orchestration kind. Health keeps
 // its own headless policy kind. Domain-space kinds come from enabled extensions.
 func builtinKindConfigs() map[string]assistantwire.TrackKindConfig {
@@ -53,28 +50,6 @@ func builtinKindConfigs() map[string]assistantwire.TrackKindConfig {
 
 // builtinKindOrder lists the headless kinds the core owns.
 var builtinKindOrder = []string{trackKindOrchestration, trackKindHealth}
-
-// kindEntry is one kind: built in, or the user's (a row).
-type kindEntry struct {
-	Slug    string
-	Title   string
-	Config  assistantwire.TrackKindConfig
-	Builtin bool
-	// Extension marks a declarative contribution: like a built-in, it cannot be
-	// replaced through the user's custom-kind API.
-	Extension bool
-	// Owner is the extension contributing an Extension kind ("" for any other, and from a hub that does not say).
-	Owner    string
-	Revision int64
-	// Disabled says why the kind is not enabled (kindDisabledSchema, kindDisabledInvalid); its tracks are left out.
-	Disabled string
-}
-
-// Why a kind is not enabled (kindEntry.Disabled).
-const (
-	kindDisabledSchema  = "schema"
-	kindDisabledInvalid = "invalid"
-)
 
 // trackIconPattern is a design-system icon token's name: never an SF Symbol's (they have dots) or a color.
 var trackIconPattern = lazyre.New(`^[a-z][a-zA-Z0-9_]{0,63}$`)
@@ -123,14 +98,6 @@ func tightensUsage(u assistantwire.TrackUsageRule) error {
 	}
 	if rule < floor {
 		return errUsageLooser
-	}
-	return nil
-}
-
-// kindWarnings are what config c asks that this manager does not do yet, for a kind's tracks (never the main chat).
-func kindWarnings(c assistantwire.TrackKindConfig) []string {
-	if c.Supervision == "leaders" {
-		return []string{trackWarnSupervisionLeaders}
 	}
 	return nil
 }

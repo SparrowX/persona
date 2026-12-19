@@ -15,8 +15,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // maxFileBytes caps what the phone can pull in one request: a bigger text file comes in pages (`offset`, `next`).
@@ -268,9 +270,7 @@ func (n *Node) readFile(path, cwd string, offset int64, stream bool) (*FileConte
 	return fc, nil
 }
 
-func sameFileRead(a, b os.FileInfo) bool {
-	return os.SameFile(a, b) && a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
-}
+func sameFileRead(a, b os.FileInfo) bool { return nodekit.SameFileRead(a, b) }
 
 // A zero-byte read does not distinguish the end from an offset past it. Check the preceding byte, without reading
 // the whole file or assuming that the reported size is the true size.
@@ -372,18 +372,8 @@ func (n *Node) statPaths(paths []string, cwd string, detail ...bool) []PathStat 
 // the file panel opens; a /dev/vda1 block device (or a character device, socket or FIFO) exists but must not be turned
 // into a file card labelled with its basename ("vda1"). Callers that lstat a symlink first pass the resolved target's
 // mode, as statDetail does.
-func pathKindOf(mode fs.FileMode, isDir bool) string {
-	switch {
-	case isDir:
-		return "dir"
-	case mode.IsRegular():
-		return "file"
-	case mode&(fs.ModeDevice|fs.ModeCharDevice|fs.ModeSocket|fs.ModeNamedPipe) != 0:
-		return "device"
-	default:
-		return "other"
-	}
-}
+// pathKindOf forwards to the workspace classifier (W8-1a, #33387).
+func pathKindOf(mode fs.FileMode, isDir bool) string { return workspace.PathKindOf(mode, isDir) }
 
 func (n *Node) statPath(asked, cwd string) PathStat {
 	s := PathStat{Path: asked, Kind: "missing"}
@@ -459,15 +449,7 @@ func explainDeniedFor(path, home, via, exe string, err error) error {
 }
 
 // trimPartialRune drops a UTF-8 sequence cut in half at the end of a truncated read.
-func trimPartialRune(b []byte) []byte {
-	for i := 0; i < 4 && len(b) > 0; i++ {
-		if utf8.Valid(b) {
-			return b
-		}
-		b = b[:len(b)-1]
-	}
-	return b
-}
+func trimPartialRune(b []byte) []byte { return localws.TrimPartialRune(b) }
 
 // DirEntry is one row of the phone's file tree.
 type DirEntry struct {

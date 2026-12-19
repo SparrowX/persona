@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -89,13 +90,18 @@ func (slot Installation) currentRuntime() *hubExtension {
 	}
 	row, programs := slot.provider.Record, slot.host.extensions
 	runtime := programs.runtimeAt(row.ID)
-	if runtime == nil || runtime.proc == nil ||
-		!runtime.recallNotBefore.Equal(row.InstalledAt) || !runtime.recordUpdatedAt.Equal(row.UpdatedAt) ||
+	if runtime == nil || runtime.proc == nil || !runtime.recallNotBefore.Equal(row.InstalledAt) ||
 		runtime.settingsEpoch != nil && *runtime.settingsEpoch != slot.epoch ||
-		programs.reg.SettingsMoved(row.ID, slot.epoch) {
+		!runtime.matchesSettings(programs.reg, slot.provider, slot.epoch) {
 		return nil
 	}
 	return runtime
+}
+
+// Check the committed revision and reject an in-progress or superseded
+// snapshot. An installation binding also pins the epoch at process start.
+func (runtime *hubExtension) matchesSettings(reg *extension.Registry, provider *extension.Extension, epoch uint64) bool {
+	return runtime.recordUpdatedAt.Equal(provider.Record.UpdatedAt) && !reg.SettingsMoved(provider.Record.ID, epoch)
 }
 
 func (slot Installation) activeRuntime() *hubExtension {
@@ -320,6 +326,23 @@ func (manager *Manager) installationRequest(req *http.Request, path string) (*ht
 	return forward, nil
 }
 
+// answerStatusError is an extension's non-OK answer to CallJSON.
+type answerStatusError struct{ status int }
+
+func (failure answerStatusError) Error() string {
+	return fmt.Sprintf("extension request failed: %d", failure.status)
+}
+
+// AnswerStatus reports the HTTP status of an extension's non-OK answer to CallJSON, so an adapter can tell apart
+// the failures its extension distinguishes. It reports false for every other error.
+func AnswerStatus(err error) (int, bool) {
+	var failure answerStatusError
+	if errors.As(err, &failure) {
+		return failure.status, true
+	}
+	return 0, false
+}
+
 func (slot Installation) CallJSON(ctx context.Context, method, path string, data json.RawMessage, condition string, result any) (string, error) {
 	// Only this host-created request may originate without a relayed role.
 	// Keep an existing manager principal, including its restrictions.
@@ -338,8 +361,11 @@ func (slot Installation) CallJSON(ctx context.Context, method, path string, data
 	if answer.status == http.StatusConflict {
 		return "", extension.ErrSettingsMoved
 	}
-	if answer.status != http.StatusOK || answer.over {
+	if answer.over {
 		return "", fmt.Errorf("extension request failed: %d", answer.status)
+	}
+	if answer.status != http.StatusOK {
+		return "", answerStatusError{answer.status}
 	}
 	err = json.Unmarshal(answer.body.Bytes(), result)
 	if slot.runtime != nil && !slot.Current(ctx) {

@@ -13,6 +13,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -65,16 +66,16 @@ func (v Settings) autonomousOn() bool {
 }
 
 // retireModelLedPolicy moves a stored model_led to guided once on start (settings.RetireStoredModelLed, audited when
-// the store keeps the decision history), under the settings write lock so no change is lost. Reads never depend on it:
-// a model_led it could not rewrite already reads as guided.
+// the store keeps the decision history), and records the feature stages it sees (settings.SeeFeatureStages), under the
+// settings write lock so no change is lost. Reads never depend on it: a model_led it could not rewrite reads as guided.
 func (s *Service) retireModelLedPolicy(ctx context.Context) {
 	st := s.store()
 	if st == nil {
 		return
 	}
-	b := &s.prefs
-	b.change.Lock()
-	defer b.change.Unlock()
+	s.prefs.change.Lock()
+	defer s.prefs.change.Unlock()
+	settings.SeeFeatureStages(ctx, st, settingsKey, func() { s.prefs.profile.Invalidate(nil) }, s.logf)
 	moved, err := settings.RetireStoredModelLed(ctx, st, settingsKey, func() string { return "ix_" + randomHex(6) }, s.logf)
 	if err != nil {
 		s.logf("assistant: settings: retiring model_led: %v", err)
@@ -82,8 +83,8 @@ func (s *Service) retireModelLedPolicy(ctx context.Context) {
 	if !moved || err != nil {
 		return
 	}
-	b.profile.Invalidate(nil)
-	b.modelLedRetired.Store(true)
+	s.prefs.profile.Invalidate(nil)
+	s.prefs.modelLedRetired.Store(true)
 	s.logf("assistant: settings: orchestration_policy model_led was retired; it is guided now")
 }
 
@@ -180,6 +181,12 @@ func (s *Service) callerRestrictions(ctx context.Context, canon, session string)
 		failed: guestErr != nil || meetingErr != nil || inboxErr != nil}
 }
 
+// ownerTurnCaller: the owner's own conversation (extensionDiscoveryCaller) with none of callerRestrictions on it: all
+// extension_discover asks; meetings.OwnerOnly asks the turn too (a verified owner turn, not a background or unattended round).
+func (s *Service) ownerTurnCaller(ctx context.Context, machine, session string) bool {
+	return s.extensionDiscoveryCaller(ctx, machine, session) && s.callerRestrictions(ctx, s.canonical(machine), session) == callerRestrictions{}
+}
+
 // autonomyOriginRole: session on machine is, as the origin book noted at its start (never a backfill's guess, no
 // extension's token), an ordinary conversation the owner opened (owner) or the own run conversation of a saved owner
 // schedule task (sched), outside any privacy-space boundary; failed when the book or the schedule cannot be read.
@@ -251,7 +258,14 @@ func (s *Service) tryAutonomousPreparedCard(ctx context.Context, ix *proto.Inter
 			caller := s.autonomousCaller(ctx, ix.MachineID, ix.SessionID)
 			valid := !s.isPrivacySpaceOutbound(ctx, *ix) && s.ensureTodosLoaded(ctx) == nil
 			t, open := s.openTodoOfAgent(ix.MachineID, ix.SessionID)
-			return caller, t.ID, valid && (!open || !s.todoPolicyBlocked(ctx, ix.MachineID, t))
+			if !open || !valid {
+				return caller, "", valid
+			}
+			root, allowed := autonomy.MatterRoot(t.ID, func(id string) (string, bool) {
+				current, ok := s.todoNow(id)
+				return current.PartOf, ok && current.DoneAt == nil && !current.Cancelled() && !s.todoPolicyBlocked(ctx, ix.MachineID, current)
+			})
+			return caller, root, allowed
 		})
 	}
 	op := *operation
@@ -365,16 +379,16 @@ func (s *Service) autonomyCaptureHooks() autonomy.CaptureHooks {
 
 func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 	return autonomy.NewRollbackHooks(
-		func(ctx context.Context, mutate func([]byte) ([]byte, error)) error {
-			if _, err := s.updateSettings(ctx, func(v *Settings) error {
+		func(ctx context.Context, edit autonomy.ProfileRollback) error {
+			if _, err := s.updateSettingsSave(ctx, func(v *Settings) error {
 				var next Settings
-				if err := autonomy.MutateJSONStruct(*v, mutate, &next); err != nil {
+				if err := autonomy.MutateJSONStruct(*v, edit.Mutate, &next); err != nil {
 					return err
 				}
 				next.attentionDigest = v.attentionDigest
 				*v = next
 				return nil
-			}); err != nil {
+			}, autonomy.SaveProfileRollback[storedSettings](edit)); err != nil {
 				return err
 			}
 			s.settingsChanged(ctx)
@@ -427,7 +441,7 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 		func(ctx context.Context, action, taskID string, beforeRaw json.RawMessage, expectedAfterDigest string) error {
 			return s.schedule().RollbackTask(ctx, action, taskID, beforeRaw, expectedAfterDigest)
 		},
-	).WithExtensionConfig(s.ext)
+	).WithExtensionConfig(s.ext).WithLayout(s.layoutSetting(), &s.tasks.trustMu)
 }
 
 // setOrchestrationPolicy is assistant.orchestration_policy's persona_settings write. A write of the retired model_led
@@ -567,9 +581,7 @@ func reworkEscalationOnOff(l i18n.Lang, on bool) string {
 
 // coveredByTaskOn reports whether the opt-in covered-by relation (#31238) is enabled. Nil/false keeps the historical
 // follow-up and internal-date-park behavior exactly.
-func coveredByTaskOn(v Settings) bool {
-	return v.CoveredByTask != nil && *v.CoveredByTask
-}
+func coveredByTaskOn(v Settings) bool { return v.on(featurechannel.FeatureCoveredByTask()) }
 
 func (s *Service) verifiedOwnerRequestTurn(ctx context.Context, machine, session string) bool {
 	if machine == "" || session == "" || ctx.Value(asideCallerKey{}) != nil || isOutwardReader(ctx) ||

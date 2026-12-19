@@ -76,13 +76,25 @@ func (d *DB) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
 
 // Transaction runs fn in one transaction on the existing pool.
 func (d *DB) Transaction(ctx context.Context, fn func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, d.pool, fn)
+	lease := d.WriterLease()
+	if lease == nil {
+		return pgx.BeginFunc(ctx, d.pool, fn)
+	}
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		return fn(&writerTx{Tx: tx, db: d, lease: lease})
+	})
 }
 
 // TransactionContext is Transaction whose fn gets the transaction's ctx: a query through d on it (rather than on tx)
 // asks the pool for a second connection, which the pool guard counts as a re-entrant acquire (guardedpool.go).
 func (d *DB) TransactionContext(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
-	return d.pool.txFunc(ctx, pgx.TxOptions{}, fn)
+	lease := d.WriterLease()
+	if lease == nil {
+		return d.pool.txFunc(ctx, pgx.TxOptions{}, fn)
+	}
+	return d.pool.txFunc(ctx, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		return fn(ctx, &writerTx{Tx: tx, db: d, lease: lease})
+	})
 }
 
 // ReadSnapshot runs related reads against the same committed state.
@@ -630,6 +642,9 @@ func migrateSet(ctx context.Context, conn migrationConn, layout migrationLayout,
 			return applyMigration(ctx, tx, layout.relation(), part, f, func() error {
 				if err := layout.useMigrationSchema(ctx, tx); err != nil {
 					return err
+				}
+				if part == "manager" && f.name == "20261216101009_assistant_search_incremental.sql" {
+					return upgradeSearchFingerprints(ctx, tx, string(sql))
 				}
 				_, err := tx.Exec(ctx, string(sql))
 				return err

@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // runtimeOf is the runtime that runs launcher name in a terminal host's start: the one offering it, unless the login
@@ -123,6 +126,14 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 			return nil, nil, errGuestAgent
 		}
 	}
+	if h.agent() == agyAgent && (p.EnforceReadonly || (p.Resume != "" && n.isDispatchReadonly(p.Resume))) {
+		_, isDiscoveredWrapper := discoveredAgyWrapperEnv(p.Launcher)
+		if p.Shell || isDiscoveredWrapper {
+			return nil, nil, readonlyStartUnsupported()
+		}
+		p.EnforceReadonly = true
+		p.PermissionMode = proto.ModeDefault
+	}
 	if p.PermissionMode == "plan" {
 		// Only a runtime that promises read-only starts (caps.readonly) gets one: without that promise its provider
 		// may ignore the mode, or fall back to a writable one.
@@ -182,12 +193,8 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 			}
 			params["orchestrator"] = orch
 		}
-		ch, err := n.agyChannelForRuntime(ctx, h, p.Launcher)
-		if err != nil {
+		if err := n.applyAgySessionParams(ctx, h, "", p.Launcher, params, p.EnforceReadonly, true); err != nil {
 			return nil, nil, err
-		}
-		if ch != nil {
-			params["channel"] = ch
 		}
 	} else if !p.Orchestrator.Empty() {
 		return nil, nil, errRuntimeUnsupported(h.label(), "Orchestrator")
@@ -196,17 +203,17 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		Session json.RawMessage     `json:"session"`
 		Instead *proto.StartInstead `json:"instead"`
 	}
-	if b := backendLaunchFrom(ctx); b != nil {
+	if b := localws.LaunchFrom(ctx); b != nil {
 		h.mu.Lock()
 		supported := h.hello.Caps.BackendWorkspaceRoot
 		h.mu.Unlock()
-		if !supported && !b.taskDispatch {
+		if !supported && !b.TaskDispatch() {
 			return nil, nil, refusal("backend_workspace_unsupported", "This runtime cannot start in a prepared task directory.", nil)
 		}
 		if supported {
 			params["backend_workspace_root"] = true
 		}
-		if err := b.beforeDispatch(p.SessionID); err != nil {
+		if err := b.BeforeDispatch(p.SessionID); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -235,10 +242,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	}
 	// A workspace retry relies on the durable launch receipt. Keep its lock
 	// briefly after cancellation so a crossed success or refusal can settle it.
-	var grace time.Duration
-	if backendLaunchFrom(ctx) != nil {
-		grace = 2 * time.Second
-	}
+	grace := runtimeextras.BackendStartGrace(localws.LaunchFrom(ctx) != nil)
 	if err := h.peer.CallWithCancelGrace(ctx, "session.start", params, &res, grace); err != nil {
 		if grace > 0 && (errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)) {
 			return nil, nil, refusal("backend_workspace_start_refused", err.Error(), nil)
@@ -247,7 +251,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 			n.ttft.disarm(p.SessionID, sentAt)
 		}
 		n.logf("runtime %s session.start failed (reason=%s)", h.id(), creationFailureReason(err))
-		return nil, nil, err
+		return nil, nil, runtimeextras.NormalizeAgyAuthError(h.agent() == agyAgent, err, cmp.Or(p.Launcher, agyAgent))
 	}
 	var s proto.Session
 	var row struct {
@@ -297,11 +301,13 @@ func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtime
 		return
 	}
 	managedAgy := p.Launcher != "" && p.Launcher != agyAgent
-	if p.PermissionMode == "" && !managedAgy {
+	if p.PermissionMode == "" && !managedAgy && !p.EnforceReadonly {
 		return
 	}
 	mode := ""
-	if p.PermissionMode != "" {
+	if p.EnforceReadonly {
+		mode = proto.ModeDefault
+	} else if p.PermissionMode != "" {
 		mode = cmp.Or(s.PermissionMode, p.PermissionMode)
 	}
 	autoDegraded := p.PermissionMode == "auto" && s.PermissionMode == proto.ModeBypass
@@ -316,6 +322,10 @@ func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtime
 		changed := false
 		if mode != "" && st.AppMode != mode {
 			st.AppMode = mode
+			changed = true
+		}
+		if p.EnforceReadonly && !st.DispatchReadonly {
+			st.DispatchReadonly = true
 			changed = true
 		}
 		if p.PermissionMode != "" && st.AutoDegraded != autoDegraded {
@@ -335,14 +345,15 @@ func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtime
 		return
 	}
 	n.state.put(s.SessionID, sessionState{
-		Launcher:     launcher,
-		Cwd:          cmp.Or(s.Cwd, p.Cwd),
-		Model:        cmp.Or(s.Model, p.Model),
-		ModelEffort:  cmp.Or(s.Effort, p.Effort),
-		AppMode:      mode,
-		AutoDegraded: autoDegraded,
-		RemoteAgent:  h.remoteAgent(),
-		StartedAt:    time.Now().UTC(),
+		Launcher:         launcher,
+		Cwd:              cmp.Or(s.Cwd, p.Cwd),
+		Model:            cmp.Or(s.Model, p.Model),
+		ModelEffort:      cmp.Or(s.Effort, p.Effort),
+		AppMode:          mode,
+		AutoDegraded:     autoDegraded,
+		DispatchReadonly: p.EnforceReadonly,
+		RemoteAgent:      h.remoteAgent(),
+		StartedAt:        time.Now().UTC(),
 	})
 }
 
@@ -356,6 +367,10 @@ func (n *Node) recordRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeSta
 	effort := cmp.Or(strings.TrimSpace(s.Effort), strings.TrimSpace(p.Effort))
 	if n.state.update(s.SessionID, func(st *sessionState) bool {
 		changed := false
+		if p.EnforceReadonly && !st.DispatchReadonly {
+			st.DispatchReadonly = true
+			changed = true
+		}
 		if h.remoteAgent() && !st.RemoteAgent {
 			st.RemoteAgent = true
 			changed = true
@@ -385,12 +400,8 @@ func (n *Node) recordRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeSta
 	})
 }
 
-// listStarted lists a session h just started right away, before the runtime's next runtime.sessions, so the chat
-// that opens next finds it. Who answers for it is decided as for any list (recomputeOwners): a runtime that starts
-// sessions elsewhere (pi's companion starts them in pi-web) reports them offline, and the one running it, if it has
-// listed it already, keeps it. transcript: the Claude transcript the started row names as its conversation (a session
-// taken over keeps its own, runtimetranscript.go), taken as a list naming it would be: a watch right after the start
-// is the transcript's, and the next list naming it moves nothing (transcriptMoved).
+// listStarted records a newly started session immediately (before runtime.sessions) and runs recomputeOwners;
+// transcript is the Claude transcript the started row names (runtimetranscript.go, transcriptMoved).
 func (n *Node) listStarted(h *runtimeConn, started proto.Session, transcript string) (*proto.Session, error) {
 	list := n.normalizeRuntimeSessionsWithForkDenied(h, []proto.Session{started}, nil)
 	if len(list) == 0 {
@@ -401,15 +412,17 @@ func (n *Node) listStarted(h *runtimeConn, started proto.Session, transcript str
 	b := n.runtimes
 	b.mu.Lock()
 	h.mu.Lock()
+	sessions := slices.Clone(h.sessions)
 	found := false
-	for i := range h.sessions {
-		if h.sessions[i].SessionID == s.SessionID {
-			h.sessions[i], found = s, true
+	for i := range sessions {
+		if sessions[i].SessionID == s.SessionID {
+			sessions[i], found = s, true
 		}
 	}
 	if !found {
-		h.sessions = append(h.sessions, s)
+		sessions = append(sessions, s)
 	}
+	h.sessions = sessions
 	delete(h.stopCauses, s.SessionID)
 	delete(h.closed, s.SessionID)
 	if known {
@@ -470,8 +483,9 @@ func (n *Node) noteRuntimeWorking(h *runtimeConn, id string, before *proto.Sessi
 		if before != nil && (row.Status != before.Status || row.Rev != before.Rev || row.TurnError != before.TurnError || !row.UpdatedAt.Equal(before.UpdatedAt)) {
 			return
 		}
-		row.Status = proto.StatusWorking
-		row.UpdatedAt = time.Now().UTC()
+		next := slices.Clone(h.sessions)
+		next[index].Status, next[index].UpdatedAt = proto.StatusWorking, time.Now().UTC()
+		h.sessions = next
 		return
 	}
 }

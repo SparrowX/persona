@@ -31,9 +31,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // assistantOnRuntime is assistantAgent's answer for a launcher a runtime offers as an assistant launcher.
@@ -577,7 +579,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 					n.closeUnattestedRuntimeSession(ctx, h, attestedID)
 				}
 			}
-			return "", n.localizeSupervisionRefusal(ctx, err)
+			return "", n.localizeSupervisionRefusal(ctx, runtimeextras.NormalizeAgyAuthError(isAgy, err, cmp.Or(launcher, agyAgent)))
 		}
 		if origin == originInbox && !isGuest {
 			attestedID, attested := n.runtimes.attestedSessionOf(pendingOrigin)
@@ -645,7 +647,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		id = s.SessionID
 		bindCache(id)
 		if localAgy && id != "" {
-			defer n.typing.lock(id)()
+			defer n.execution().Writes().Take(id)()
 		}
 		if id == "" {
 			releaseEnv()
@@ -822,12 +824,8 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if len(images) > 0 {
 		params["images"] = images
 	}
-	// The message's own client_msg_id, none when it came without one (#5225): a runtime may put the id it is sent with
-	// on the message's line, and the apps match their pending bubble by the id a line carries, or by its words when it
-	// carries none. One of the node's own there showed the message twice (#5200).
-	if cm := clientMsgIDFrom(ctx); cm != "" {
-		params["client_msg_id"] = cm
-	}
+	// Forward explicit client_msg_id and independent relay once_id without mixing them (#5225, #33163).
+	runtimeextras.ApplyRuntimeSendIDs(ctx, params, clientMsgIDFrom(ctx))
 	for k, v := range turn {
 		params[k] = v
 	}
@@ -996,7 +994,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			return "", errors.New("antigravity inbox session failed origin re-attestation")
 		}
 	}
-	if err != nil {
+	if err = runtimeextras.NormalizeAgyAuthError(isAgy, err, cmp.Or(launcher, agyAgent)); err != nil {
 		n.logRuntimeSendErr(h, "session.send", id, err)
 		if origin == originInbox && !startedNew && originChanged && resumePendingOrigin != nil {
 			if attestedID, attested := n.runtimes.abortOriginStartIfUnattested(resumePendingOrigin); attested && attestedID == id {
@@ -1007,7 +1005,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			n.ttft.disarm(id, sentAt)
 		}
 		if isRPCError(err) {
-			return "", n.localizeSupervisionRefusal(ctx, err)
+			return "", n.localizeSupervisionRefusal(ctx, n.runtimeBackgroundRefusal(ctx, id, err))
 		}
 		return "", fmt.Errorf("%s: %w", h.label(), err)
 	}
@@ -1040,7 +1038,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if !command {
 			n.ttft.disarm(id, sentAt)
 		}
-		markSendQueued(ctx)
+		sessionexec.MarkQueued(ctx, runtimeAnswerFlag(said, "queued_durable"))
 	}
 	if !compactCommand && !queued && (st.AwaitingFirstMessage || beforeSend != nil) {
 		n.noteRuntimeWorking(h, id, beforeSend)
@@ -1116,12 +1114,18 @@ func isAgyAutoModeUnavailableErr(err error) bool {
 // assistantSendResult builds the assistant.send RPC payload, including the settled permission_mode when known so the
 // hub reflects runtime-side mode degradation (for example agy falling back from auto to bypassPermissions). Queued
 // means the runtime accepted the input behind its active turn; it is not yet a transcript delivery.
-func (n *Node) assistantSendResult(id string, queued bool) map[string]any {
+func (n *Node) assistantSendResult(id string, queued sessionexec.QueueReceipt) map[string]any {
 	res := map[string]any{"session_id": id}
-	if queued {
+	if queued.Queued() {
 		res["queued"] = true
+		if queued.Durable() {
+			res["queued_durable"] = true
+		}
 	}
 	if id != "" {
+		if n.codexAssistantTitle(id) != nil {
+			res["codex_title"] = true
+		}
 		if m := n.assistantModeOf(id); m != "" {
 			res["permission_mode"] = m
 		}
@@ -1160,9 +1164,7 @@ func (n *Node) assistantInterruptRuntime(ctx context.Context, id string) error {
 }
 
 // interruptRuntimeTurn asks the current owner to stop just the turn. Only
-// an explicit Stop revokes the conversation's startup authorizations. A
-// person's Stop (interactive) lets the runtime acknowledge the cancel before
-// the turn ends; programmatic callers keep the full settle wait.
+// an explicit Stop revokes the conversation's startup authorizations.
 func (n *Node) interruptRuntimeTurn(ctx context.Context, h *runtimeConn, id string, interactive bool) (bool, error) {
 	cctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
@@ -1170,11 +1172,7 @@ func (n *Node) interruptRuntimeTurn(ctx context.Context, h *runtimeConn, id stri
 	n.invalidateRuntimeReadFlights(id)
 	defer n.invalidateRuntimeReadFlights(id)
 	finishAgy := n.runtimes.agyWorkBegin(h, "session.interrupt", id)
-	params := map[string]any{"session_id": id}
-	if interactive {
-		params["interactive"] = true
-	}
-	err := h.peer.Call(cctx, "session.interrupt", params, &out)
+	err := h.peer.Call(cctx, "session.interrupt", nodekit.InterruptParams(id, interactive), &out)
 	settled := runtimeAnswerFlag(out, "settled")
 	finishAgy(err, settled)
 	return settled, err
@@ -1498,10 +1496,10 @@ const gateOutputNotice = "\n…（输出太长，后面的没有放进来；用 
 // (sleep 300 &) no longer keeps the call waiting past WaitDelay. On Unix the group is also stopped once the script has
 // exited, so what it left running does not outlive the call. Only the first gateOutputCap bytes are kept in memory.
 func runGateScript(ctx context.Context, name, script string, args []string, cwd string, env []string) proto.ToolResult {
-	cmd := exec.CommandContext(ctx, "bash", append([]string{script}, args...)...)
-	cmd.Dir = cwd
-	cmd.Env = append(withoutEnv(os.Environ(), []string{categoriesEnv}), env...)
+	cmd := osproc.BashCommand(ctx, append([]string{script}, args...)...) // Windows: Git Bash, never WSL's bash.exe
+	cmd.Dir, cmd.Env = cwd, append(withoutEnv(os.Environ(), []string{categoriesEnv}), env...)
 	killGroupOnCancel(cmd)
+	osproc.MSYSCmdLine(cmd) // after killGroupOnCancel replaced SysProcAttr: arguments as Git Bash splits them
 	out := &cappedBuffer{max: gateOutputCap}
 	cmd.Stdout, cmd.Stderr = out, out // the same comparable writer: exec calls it from one goroutine at a time
 	if err := cmd.Start(); err != nil {

@@ -190,6 +190,8 @@ def todo_boards():
     """Current manager and hub responses. The future-enum input is tested by consumers."""
     for where, c in domain_cases("todo-board"):
         expected = c["expected"]
+        if att := expected.get("owner_attestation"):
+            yield "TodoOwnerAttestation", f"{where}.owner_attestation", att
         if "list" not in expected:
             continue
         replies = {"merged": expected["list"], **c["input"].get("managers", {})}
@@ -333,6 +335,12 @@ def lark_meeting_join_values():
         yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
 
 
+def meetings_values():
+    """(definition, sample) of every value of the meetings the assistant joins and books, at any provider."""
+    for where, c in domain_cases("meetings"):
+        yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
+
+
 def map_tiles():
     """(definition, sample) of every answer GET /api/v1/map-tiles gives for a manager.json map-tiles pins (#20774)."""
     for c in cases("map-tiles/descriptors.json"):
@@ -395,6 +403,11 @@ def memory_dream_statuses():
         yield "MemoryDreamStatus", where, case["expected"]
 
 
+def memory_quality_values():
+    for where, case in domain_cases("memory-quality"):
+        yield case["expected"]["definition"], f"{where}.expected.value", case["expected"]["value"]
+
+
 def memory_dream_proposals():
     for where, case in domain_cases("memory-dream-proposals"):
         yield case["expected"]["definition"], f"{where}.expected.value", case["expected"]["value"]
@@ -432,7 +445,8 @@ SAMPLES = {"agent-engine-switch.schema.json": agent_engine_switch,
            "inbox-offers.schema.json": inbox_offers, "inbox-sources.schema.json": inbox_sources,
            "integrations-projection.schema.json": integrations_projections, "live-calls.schema.json": live_calls_values,
            "lark-meeting-join.schema.json": lark_meeting_join_values,
-           "machine-handoff.schema.json": machine_handoffs, "map-tiles.schema.json": map_tiles, "memory-dream.schema.json": memory_dream_statuses, "memory-dream-proposals.schema.json": memory_dream_proposals, "plan-start.schema.json": plan_starts, "prompt-cache.schema.json": prompt_caches,
+           "machine-handoff.schema.json": machine_handoffs, "meetings.schema.json": meetings_values, "map-tiles.schema.json": map_tiles, "memory-dream.schema.json": memory_dream_statuses, "memory-dream-proposals.schema.json": memory_dream_proposals, "plan-start.schema.json": plan_starts, "prompt-cache.schema.json": prompt_caches,
+           "memory-quality.schema.json": memory_quality_values,
            "model-inheritance.schema.json": model_inheritance,
            "model-switch-all.schema.json": model_switch_all,
            "recents.schema.json": recent_setups, "session-clear-support.schema.json": session_clear_support,

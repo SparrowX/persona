@@ -84,6 +84,37 @@ describe('MCP proxy (#7333)', { timeout: 15_000 }, () => {
     assert.deepEqual(JSON.parse(routed.result.content[0].text), { name: 'persona_call', args })
   })
 
+  it('retires a cached proxy without writing its exit into the replacement receipt', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    writeFileSync(receipt, '')
+    const { call, proc } = proxied(t, null, { proxyArgs: ['--receipt', receipt] })
+    await call('tools/list', {})
+    assert.equal(readFileSync(receipt, 'utf8'), proc.pid + '\n')
+    const exited = once(proc, 'exit')
+    rmSync(receipt)
+    writeFileSync(receipt, 'replacement\n')
+    await exited
+    assert.equal(readFileSync(receipt, 'utf8'), 'replacement\n')
+  })
+
+  it('exits at once when its receipt is already gone, so agy starts a fresh proxy on the next preload (#34063)', async (t) => {
+    // agy starts the proxy for a resume the companion already gave up on (its 30 s ACP timeout) and whose receipt it
+    // removed. A proxy left running without a receipt is reused by agy for every later resume of the session and never
+    // confirms one, so each of them failed with discovery_unconfirmed.
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    const { proc } = proxied(t, null, { proxyArgs: ['--receipt', receipt] })
+    const [code] = await Promise.race([
+      once(proc, 'exit'),
+      new Promise((resolve) => setTimeout(() => resolve(['still running']), 3_000).unref()),
+    ])
+    assert.equal(code, 1)
+    assert.equal(existsSync(receipt), false, 'the proxy never creates the receipt the companion owns')
+  })
+
   it('keeps a fresh empty catalog and its receipt when an older compact reply arrives late', async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))

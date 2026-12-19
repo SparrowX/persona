@@ -81,7 +81,7 @@ func supervisionSignalAllowed(mode string, g superviseSignal) bool {
 		return g.inboxForwardFailed()
 	case sigStalled:
 		return g.reportedBlock()
-	case sigForegroundStalled, sigNoProgress, sigLeaderStuck, sigEstimateDue, sigOverdue, sigReviewNudge, sigStarted,
+	case sigForegroundStalled, sigNoProgress, sigLeaderStuck, sigDirectionIdle, sigEstimateDue, sigOverdue, sigReviewNudge, sigStarted,
 		sigParkedSummary, sigPRConflict, sigDraftPR, sigPREvent, sigStaleTodo:
 		return false
 	}
@@ -104,6 +104,9 @@ func supervisionSignalsAllowed(mode string, list []superviseSignal) bool {
 // a supervision message is judged by the signals it carries, and one queued before messages carried them (legacy text
 // only) is dropped only by off.
 func supervisionRelayAllowed(mode string, msg relayMsg) bool {
+	if msg.Tool == "compact_audit" {
+		return mode != supervisionModeOff
+	}
 	if msg.Tool != superviseTool {
 		return true
 	}

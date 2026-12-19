@@ -94,6 +94,7 @@ func (h statusHost) HistoryAssets(context.Context) (assistantwire.KBHistoryAsset
 }
 func (h statusHost) Lang(context.Context) i18n.Lang        { return h.lang }
 func (statusHost) Location(context.Context) *time.Location { return time.UTC }
+func (statusHost) JobWake(string)                          {}
 func (statusHost) HistorySettings(context.Context) *assistantwire.KBHistory {
 	return &assistantwire.KBHistory{Enabled: true, Sources: []assistantwire.KBHistorySource{{Name: "chat"}}}
 }
@@ -158,5 +159,26 @@ func TestHistoryHintBinding(t *testing.T) {
 	h, e3 := s.Anchors(ctx, "example", connectorwire.HistoryAnchorsQuery{})
 	if e1 != nil || e2 != nil || e3 != nil || len(a) != 1 || a[0].HistoryPageLimit != 90 || !p.LocalOnly || h.MonotonicOrder != "desc" {
 		t.Fatalf("lost history hints: %+v %+v %+v", a, p, h)
+	}
+}
+
+type jobNoticeHost struct {
+	statusHost
+	source  string
+	notices int
+}
+
+func (h *jobNoticeHost) JobWake(source string)                  { h.source = source }
+func (h *jobNoticeHost) Notify(context.Context, string, string) { h.notices++ }
+
+func TestSupervisedJobsHistoryWakeAndSnapshot(t *testing.T) {
+	h := &jobNoticeHost{statusHost: statusHost{lang: i18n.En, data: t.TempDir()}}
+	source{h}.Stopped(t.Context(), "chat", kbhistory.NewReason("plan_changed", "count", "1"))
+	if h.source != "chat" || h.notices != 1 {
+		t.Fatal(h.source, h.notices)
+	}
+	jobs := New(h).JobSnapshots(t.Context())
+	if len(jobs) != 1 || jobs[0].JobKey != "chat" || jobs[0].State != "unknown" || jobs[0].ReasonCode != "needs_search_index" {
+		t.Fatal(jobs)
 	}
 }

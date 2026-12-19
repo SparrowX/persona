@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 func isReadonlyPersonaTool(name string) bool {
@@ -63,24 +64,37 @@ func (policy scope) safeReadonlyPersonaTool(args []string, cwd string) bool {
 	}
 }
 
+var (
+	findOptLevelRe  = lazyre.New(`^-O[0-3]$`)
+	findSignedNumRe = lazyre.New(`^[+-]?[0-9]+$`)
+	findSizeRe      = lazyre.New(`^[+-]?[0-9]+[bcwkMGTP]?$`)
+	findPermRe      = lazyre.New(`^[-/+]?(?:[0-7]{1,4}|[ugoa]*(?:=[rwxXstugo]*|[+-][rwxXstugo]+)(?:,[ugoa]*(?:=[rwxXstugo]*|[+-][rwxXstugo]+))*)$`)
+)
+
 // Parse a small common BSD/GNU find grammar. Unknown actions, output files,
 // follow modes and execution predicates never become path operands.
 func (policy scope) safeFind(args []string, cwd string) bool {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") || args[0] == "!" || args[0] == "(" {
-		if !policy.readPath(".", cwd, true) {
-			return false
-		}
+	// Reject -L / -H symlink-following flags; allow only -P (no-follow), -E (BSD extended regex), and -O[0-3].
+	for len(args) > 0 && (args[0] == "-P" || args[0] == "-E" || findOptLevelRe.MatchString(args[0])) {
+		args = args[1:]
 	}
-	depth := 0
+	hasPath := false
 	for len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		if args[0] == "!" || args[0] == "(" {
+		if args[0] == "!" || args[0] == "(" || args[0] == "," {
 			break
 		}
 		if args[0] == ")" || !policy.readPath(args[0], cwd, true) {
 			return false
 		}
+		hasPath = true
 		args = args[1:]
 	}
+	if !hasPath {
+		if !policy.readPath(".", cwd, true) {
+			return false
+		}
+	}
+	depth := 0
 	for len(args) > 0 {
 		switch args[0] {
 		case "(":
@@ -90,9 +104,43 @@ func (policy scope) safeFind(args []string, cwd string) bool {
 			if depth < 0 {
 				return false
 			}
-		case "-print", "-print0", "-empty", "-a", "-o", "!":
-		case "-name", "-iname", "-path", "-ipath", "-type", "-mindepth", "-maxdepth":
+		case "-print", "-print0", "-ls", "-empty", "-a", "-and", "-o", "-or", "!", "-not", ",",
+			"-prune", "-quit", "-depth", "-mount", "-xdev",
+			"-readable", "-writable", "-executable", "-true", "-false",
+			"-daystart", "-noleaf", "-nowarn", "-warn",
+			"-ignore_readdir_race", "-noignore_readdir_race",
+			"-nogroup", "-nouser":
+		case "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
+			"-lname", "-ilname", "-regex", "-iregex", "-regextype",
+			"-type", "-xtype", "-mindepth", "-maxdepth",
+			"-user", "-group", "-fstype", "-printf":
 			if len(args) < 2 || strings.HasPrefix(args[1], "-") {
+				return false
+			}
+			args = args[1:]
+		case "-newermt", "-newerat", "-newerct", "-newerBt":
+			if len(args) < 2 || args[1] == "" {
+				return false
+			}
+			args = args[1:]
+		case "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin",
+			"-links", "-inum", "-uid", "-gid", "-used":
+			if len(args) < 2 || !findSignedNumRe.MatchString(args[1]) {
+				return false
+			}
+			args = args[1:]
+		case "-size":
+			if len(args) < 2 || !findSizeRe.MatchString(args[1]) {
+				return false
+			}
+			args = args[1:]
+		case "-perm":
+			if len(args) < 2 || !findPermRe.MatchString(args[1]) {
+				return false
+			}
+			args = args[1:]
+		case "-samefile", "-newer", "-anewer", "-cnewer":
+			if len(args) < 2 || args[1] == "" || strings.HasPrefix(args[1], "-") || !policy.readPath(args[1], cwd, false) {
 				return false
 			}
 			args = args[1:]
@@ -107,10 +155,13 @@ func (policy scope) safeFind(args []string, cwd string) bool {
 // The zero scope is a permission card. Only the executing node can
 // interpret symlinks, home and state directories on its own filesystem.
 type scope struct {
-	stdinOnly                   bool
+	stdinOnly, strictWorkspace  bool
 	root, home, space, rootHint string
-	denied                      *bool
-	state                       []string
+	// logicalRoot is the caller-supplied cwd before physical resolution. cd -L
+	// processes ".." against this logical (PWD) path; root is the physical cwd.
+	logicalRoot string
+	denied      *bool
+	state       []string
 }
 
 func (policy scope) local() bool { return policy.root != "" }
@@ -128,31 +179,90 @@ func (policy scope) mask(name string) string {
 	if root == "" {
 		root = policy.rootHint
 	}
-	if !filepath.IsAbs(root) || !filepath.IsAbs(name) || !within(name, root) {
+	if !filepath.IsAbs(root) || !filepath.IsAbs(name) {
 		return name
 	}
-	prefix, tail, ok := strings.Cut(filepath.ToSlash(filepath.Clean(root)), "/.claude/worktrees/")
+	if state := managedState(root); state != "" && within(name, root) {
+		// Mask only the owning state component. Nested state and credential
+		// directories in the project remain protected.
+		rel, _ := filepath.Rel(state, name)
+		name = filepath.Join(filepath.Dir(state), "managed", rel)
+		rel, _ = filepath.Rel(state, root)
+		root = filepath.Join(filepath.Dir(state), "managed", rel)
+	}
+	rootPrefix, tail, ok := strings.Cut(filepath.ToSlash(filepath.Clean(root)), "/.claude/worktrees/")
 	if !ok || tail == "" {
 		return name
 	}
-	return strings.Replace(filepath.ToSlash(name), prefix+"/.claude/worktrees/", prefix+"/worktrees/", 1)
+	slash := filepath.ToSlash(name)
+	if within(name, root) {
+		return strings.Replace(slash, rootPrefix+"/.claude/worktrees/", rootPrefix+"/worktrees/", 1)
+	}
+	if !policy.local() {
+		return name
+	}
+	// A lexical or aliased path (for example via /var -> /private/var on macOS or a
+	// symlinked workspace mount) may reach the same physical worktree root under a
+	// different prefix before symlink resolution.
+	namePrefix, _, hasWT := strings.Cut(slash, "/.claude/worktrees/")
+	if !hasWT {
+		return name
+	}
+	candRoot := filepath.FromSlash(namePrefix + "/.claude/worktrees/" + tail)
+	if !within(name, candRoot) {
+		return name
+	}
+	if resolved, ok := physicalPath(candRoot); ok && resolved == policy.root {
+		return strings.Replace(slash, namePrefix+"/.claude/worktrees/", namePrefix+"/worktrees/", 1)
+	}
+	return name
 }
 func EvaluateForDispatch(raw json.RawMessage, cwd string, external ExternalClassifier, stateDirs ...string) Verdict {
-	denied := Verdict{Code: "deny_protected_path", Subject: "Bash"}
+	policy, ok := localScope(cwd, stateDirs...)
+	if !ok {
+		return Verdict{Code: "deny_protected_path", Subject: "Bash"}
+	}
+	policy.logicalRoot = cwd
+	return policy.evaluate(raw, policy.root, external)
+}
+
+// managedState identifies only the work subtree of a built-in space.
+// A directory merely named work cannot create an exemption.
+func managedState(root string) string {
+	for d := filepath.Clean(root); filepath.Dir(d) != d; d = filepath.Dir(d) {
+		if filepath.Base(d) != "work" {
+			continue
+		}
+		space := filepath.Dir(d)
+		if identity.SpaceOf(space) == "" {
+			continue
+		}
+		parent := filepath.Dir(space)
+		if identity.IsManagerDirName(filepath.Base(space), identity.SpaceHealth) {
+			return parent
+		}
+		if identity.IsManagerDirName(filepath.Base(parent), "tracks") && identity.ValidTrackSlug(filepath.Base(space)) {
+			return filepath.Dir(parent)
+		}
+	}
+	return ""
+}
+
+func localScope(cwd string, stateDirs ...string) (scope, bool) {
 	if !filepath.IsAbs(cwd) || protected(scope{root: cwd}.mask(cwd)) {
-		return denied
+		return scope{}, false
 	}
 	root, ok := physicalPath(cwd)
 	if !ok || protected(scope{root: root}.mask(root)) {
-		return denied
+		return scope{}, false
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return denied
+		return scope{}, false
 	}
 	h, ok := physicalPath(home)
 	if !ok {
-		return denied
+		return scope{}, false
 	}
 	policy := scope{root: root, home: h, space: identity.SpaceAt(root)}
 	if len(stateDirs) == 0 {
@@ -163,12 +273,12 @@ func EvaluateForDispatch(raw json.RawMessage, cwd string, external ExternalClass
 			continue
 		}
 		resolved, ok := physicalPath(dir)
-		if !ok || within(root, resolved) {
-			return denied
+		if !ok || within(root, resolved) && managedState(root) != resolved {
+			return scope{}, false
 		}
 		policy.state = append(policy.state, resolved)
 	}
-	return policy.evaluate(raw, root, external)
+	return policy, true
 }
 
 // Resolve before cleaning: link/.. is relative to the link's destination.
@@ -241,11 +351,14 @@ func (policy scope) resolve(arg, cwd string) (string, bool) {
 	if !ok || protected(policy.mask(physical)) {
 		return "", false
 	}
+	if policy.strictWorkspace && !within(physical, policy.root) {
+		return "", false
+	}
 	if sp := identity.SpaceAt(physical); sp != "" && sp != policy.space {
 		return "", false
 	}
 	for _, dir := range policy.state {
-		if within(physical, dir) {
+		if within(physical, dir) && !(managedState(policy.root) == dir && within(physical, policy.root)) {
 			return "", false
 		}
 	}

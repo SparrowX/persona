@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -83,7 +84,11 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 				}
 			}
 		}
-		if err := s.resolveApprovedAt(db.WithEndedBy(r.Context(), by), id, res, approver, expected); err != nil {
+		ctx := r.Context()
+		if !cardanswer.NotOwner(r.Header) {
+			ctx = actionbatchhost.FromApp(ctx)
+		}
+		if err := s.resolveApprovedAt(db.WithEndedBy(ctx, by), id, res, approver, expected); err != nil {
 			switch {
 			case errors.Is(err, errCodexAnswerQueued):
 				cardanswer.Record(s.store(), id, occurrence, answerer, s.logf) // taken: its delivery to Codex is on its way
@@ -305,7 +310,10 @@ func (s *Service) localFleetDeviceCall(ctx context.Context, p DeviceCall) (json.
 		if err := json.Unmarshal(p.Params, &a); err != nil {
 			return nil, true, err
 		}
-		sess, ok := s.fleetSessionRow(ctx, m, a.SessionID)
+		sess, ok, err := s.fleetSessionRow(ctx, m, a.SessionID)
+		if err != nil {
+			return nil, true, err
+		}
 		if ok {
 			s.nameAgentRow(m.ID, &sess)
 			// The node fills in no unified state: the callers that ask whether it works or waits for the user
@@ -331,10 +339,10 @@ func (s *Service) localFleetDeviceCall(ctx context.Context, p DeviceCall) (json.
 // session.get adds after (decoratedSession reads the deletion and archive ledgers and the snapshot's quiet marks), so a
 // caller that needs only where the session runs (its directory, space and hidden flag) reads this instead and waits on
 // neither the database nor a publishing snapshot.
-func (s *Service) fleetSessionRow(ctx context.Context, m fleetMachine, id string) (proto.Session, bool) {
-	sess, ok := s.nodeSession(m.ID, id)
-	if !ok {
-		return proto.Session{}, false
+func (s *Service) fleetSessionRow(ctx context.Context, m fleetMachine, id string) (proto.Session, bool, error) {
+	sess, ok, err := s.readNodeSession(m.ID, id)
+	if err != nil || !ok {
+		return proto.Session{}, false, err
 	}
 	if !sess.LogicalPlaceholder {
 		sess.Assistant = m.isAssistant(sess) || s.isStartedAssistant(ctx, m.ID, m, &sess)
@@ -348,7 +356,7 @@ func (s *Service) fleetSessionRow(ctx context.Context, m fleetMachine, id string
 			sess.Space = identity.SpaceOf(sess.Cwd)
 		}
 	}
-	return sess, true
+	return sess, true, nil
 }
 
 // localFleetAppCall answers the interaction queue's app methods (interactions.get, interactions.answer,
@@ -436,12 +444,11 @@ func (s *Service) channelResolveAt(ctx context.Context, ch, id string, r proto.R
 		return map[string]any{"ok": false, "status": "stale"}, nil
 	}
 	if len(ix.Fields) > 0 {
-		// What the card asks for (a password) is typed in the app, never in a channel: there it can only be declined.
-		// Refused before the press is used up, so the card stays as it was.
-		if r.Allow == nil || *r.Allow {
+		if r.Allow != nil && !*r.Allow {
+			r.Values = nil
+		} else if r.Allow == nil || r.Always || !channel.CanSubmitPermissionFields(ch, ix) {
 			return nil, i18n.Err("assistant-channels_plugin.fill_in_app")
 		}
-		r.Values = nil
 	}
 	if !editedAnswerAllowed(ix, r) {
 		return nil, errInvalidEditedAnswer

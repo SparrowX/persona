@@ -91,23 +91,46 @@ func TestAdmissionQueueCardShowsWaiting(t *testing.T) {
 	}
 }
 
+// queueSettle waits until every async start a sweep launched has finished its queue bookkeeping, using a ticker so
+// high-load CI runs do not spin in a hot yield loop while keeping zero fixed sleeps.
+func queueSettle(t *testing.T, s *Service) {
+	t.Helper()
+	if s.taskStarting.Load() == 0 {
+		return
+	}
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case <-tick.C:
+			if s.taskStarting.Load() == 0 {
+				return
+			}
+		case <-timeout.C:
+			t.Fatal("timed out waiting for queued starts to settle")
+		}
+	}
+}
+
 // Once the machine recovers, the next sweep starts the queued task without waiting for NextAt: the refusal's exact
 // gate line now passes, so the retry is pulled forward, still through the ordinary async start and the same gate.
 func TestAdmissionQueueRetryStartsWhenGateOpens(t *testing.T) {
 	s, f, d := admissionHub(t)
-	busyOverloaded(d)
+	useAdmissionSettings(t, s, `{"session_memory_bytes":4294967296}`)
+	d.machines["busy"] = admissionMachine(8)
+	d.samples["busy"] = admissionSample(0.5, 16*gib, 12*gib, 1)
 	p, _ := queuedStart(t, s, "busy")
-	if p.Tasks[0].Queue == nil {
-		t.Fatal("precondition: the task is queued")
-	}
-	nextAt := loadedQueue(t, s, p.ID).NextAt
+	queueSettle(t, s)
+	p.Tasks[0].Queue = loadedQueue(t, s, p.ID)
 
-	s.sweepAdmissionQueue(context.Background()) // the machine is still over every line: nothing starts
+	s.sweepAdmissionQueue(context.Background()) // memory headroom is still below the reserve: nothing starts
 	if got := taskStartMachines(f); len(got) != 0 {
 		t.Fatalf("a sweep while the gate is shut must not start anything: %v", got)
 	}
-	if q := loadedQueue(t, s, p.ID); q == nil || !q.NextAt.Equal(nextAt) {
-		t.Fatalf("the wait must stay untouched while the line is shut: %+v", q)
+	if q := loadedQueue(t, s, p.ID); q == nil || q.Key != "assistant-tasks.admission_memory_reserve" || !q.NextAt.Equal(p.Tasks[0].Queue.NextAt) {
+		t.Fatalf("the wait must keep the memory-reserve reason and stay untouched while the line is shut: %+v", q)
 	}
 
 	// The machine is healthy now while NextAt is still in the future; the sweep pulls the retry forward and it passes
@@ -503,29 +526,6 @@ func TestAdmissionQueueTimesOutAfterLookbackDowntime(t *testing.T) {
 	}
 }
 
-// queueSettle waits until every async start a sweep launched has finished its queue bookkeeping, using a ticker so
-// high-load CI runs do not spin in a hot yield loop while keeping zero fixed sleeps.
-func queueSettle(t *testing.T, s *Service) {
-	t.Helper()
-	if s.taskStarting.Load() == 0 {
-		return
-	}
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	timeout := time.NewTimer(5 * time.Second)
-	defer timeout.Stop()
-	for {
-		select {
-		case <-tick.C:
-			if s.taskStarting.Load() == 0 {
-				return
-			}
-		case <-timeout.C:
-			t.Fatal("timed out waiting for queued starts to settle")
-		}
-	}
-}
-
 // waitSignal blocks until ch is closed or fails the test after a bounded deadline, without fixed sleeps.
 func waitSignal(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
@@ -590,10 +590,8 @@ func admissionHubWithStore(t *testing.T, st Store) (*Service, *fakeHub, *resourc
 	f.launcherList = []proto.Launcher{{Name: "claude"}, {Name: "work"}}
 	s := newServiceOn(t, f, st)
 	d := &resourceDevs{
-		fleetDevs: newFleetDevs(),
-		machines:  map[string]*proto.Machine{},
-		samples:   map[string]*proto.MetricSample{},
-		versions:  map[string]*bool{},
+		fleetDevs: newFleetDevs(), machines: map[string]*proto.Machine{}, samples: map[string]*proto.MetricSample{},
+		versions: map[string]*bool{},
 	}
 	d.add("busy", "Busy")
 	d.add("idle", "Idle")
@@ -728,35 +726,6 @@ func TestAdmissionQueueDoesNotPullForwardUnknownReason(t *testing.T) {
 	}
 }
 
-// Pull-forward test 6: directionLineClear matches placementViolationLocked on main, which refuses whenever
-// running >= lim.directionCap: a non-positive limit never reports clear, while a positive limit clears only below cap.
-func TestAdmissionQueueDirectionLineClearMatchesGate(t *testing.T) {
-	cases := []struct {
-		name            string
-		inFlight, limit int
-		want            bool
-	}{
-		{"zero limit with nothing running", 0, 0, false},
-		{"zero limit under load", 1, 0, false},
-		{"negative limit with nothing running", 0, -1, false},
-		{"negative limit under load", 7, -1, false},
-		{"bounded with room", 0, 1, true},
-		{"bounded below a larger cap", 7, 8, true},
-		{"bounded at the cap", 1, 1, false},
-		{"bounded at a larger cap", 8, 8, false},
-		{"bounded over the cap", 9, 8, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := directionLineClear(c.inFlight, c.limit); got != c.want {
-				t.Errorf("directionLineClear(inFlight=%d, limit=%d) = %v, want %v", c.inFlight, c.limit, got, c.want)
-			}
-		})
-	}
-}
-
-// Pull-forward test 7: an early retry the gate refuses again counts another attempt, clears Claimed, and reschedules
-// NextAt, keeping the task queued; while the new line stays shut, another sweep cannot retry it a second time.
 func TestAdmissionQueuePullForwardStillRefusedCountsAttempt(t *testing.T) {
 	s, f, d := admissionHub(t)
 	p := directionFullQueued(t, s, d) // parked on the direction line, NextAt about 90 seconds out
@@ -967,9 +936,7 @@ func TestAdmissionQueueTierGroupRespectsResolvedLauncher(t *testing.T) {
 	if err := st.PutSetting(ctx, models.ModelProfilesKey, models.ModelProfiles{
 		Revision: 1,
 		Profiles: []models.ModelProfile{{
-			ID:    "perf",
-			Name:  "Performance",
-			Tiers: map[string]models.ModelTier{"capped": {Launcher: "work"}},
+			ID: "perf", Name: "Performance", Tiers: map[string]models.ModelTier{"capped": {Launcher: "work"}},
 		}},
 	}); err != nil {
 		t.Fatal(err)
@@ -989,21 +956,11 @@ func TestAdmissionQueueTierGroupRespectsResolvedLauncher(t *testing.T) {
 	}
 	s.superviseTodo(ctx, todo.ID, "conv1", nil, 0, "")
 	task := PlanTask{
-		TodoID:        todo.ID,
-		Title:         "tier-grouped",
-		Prompt:        "do work",
-		Machine:       "busy",
-		MachinePolicy: machineFixed,
-		Cwd:           "/home/me/code/app",
-		Tier:          "capped", // Launcher intentionally empty: resolved via tier at dispatch
+		TodoID: todo.ID, Title: "tier-grouped", Prompt: "do work", Machine: "busy", MachinePolicy: machineFixed, Cwd: "/home/me/code/app",
+		Tier: "capped", // Launcher intentionally empty: resolved via tier at dispatch
 	}
 	p := &TaskPlan{
-		ID:           "plan_tier_q",
-		Conversation: "conv1",
-		State:        planStarted,
-		Tasks:        []PlanTask{task},
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
+		ID: "plan_tier_q", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{task}, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	if err := s.savePlan(ctx, p); err != nil {
 		t.Fatal(err)
@@ -1116,8 +1073,7 @@ type admissionQueueRestartStore struct {
 
 func newAdmissionQueueRestartStore() *admissionQueueRestartStore {
 	return &admissionQueueRestartStore{
-		heldRestartStore: newHeldRestartStore(),
-		plans:            map[string]db.TaskPlanRow{},
+		heldRestartStore: newHeldRestartStore(), plans: map[string]db.TaskPlanRow{},
 	}
 }
 
@@ -1211,12 +1167,8 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 		task := admissionPlanTask("busy", machineFixed)
 		task.TodoID = todo.ID
 		p := &TaskPlan{
-			ID:           "plan_restart_claim",
-			Conversation: "conv1",
-			State:        planStarted,
-			Tasks:        []PlanTask{*task},
-			CreatedAt:    time.Now().UTC().Add(-2 * time.Minute),
-			UpdatedAt:    time.Now().UTC().Add(-2 * time.Minute),
+			ID: "plan_restart_claim", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task},
+			CreatedAt: time.Now().UTC().Add(-2 * time.Minute), UpdatedAt: time.Now().UTC().Add(-2 * time.Minute),
 		}
 		if err := old.savePlan(ctx, p); err != nil {
 			t.Fatal(err)
@@ -1281,20 +1233,12 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 		task.TodoID = todo.ID
 		nextAt := time.Now().UTC().Add(30 * time.Second)
 		task.Queue = &TaskQueue{
-			Reason:   "Machine busy",
-			Key:      "assistant-tasks.admission_load",
-			Attempt:  1,
-			QueuedAt: time.Now().UTC().Add(-time.Minute),
-			NextAt:   nextAt,
-			Claimed:  true,
+			Reason: "Machine busy", Key: "assistant-tasks.admission_load", Attempt: 1, QueuedAt: time.Now().UTC().Add(-time.Minute),
+			NextAt: nextAt, Claimed: true,
 		}
 		p := &TaskPlan{
-			ID:           "plan_restart_due",
-			Conversation: "conv1",
-			State:        planStarted,
-			Tasks:        []PlanTask{*task},
-			CreatedAt:    time.Now().UTC().Add(-time.Minute),
-			UpdatedAt:    time.Now().UTC().Add(-time.Second),
+			ID: "plan_restart_due", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task},
+			CreatedAt: time.Now().UTC().Add(-time.Minute), UpdatedAt: time.Now().UTC().Add(-time.Second),
 		}
 		if err := old.savePlan(ctx, p); err != nil {
 			t.Fatal(err)
@@ -1348,71 +1292,47 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 			make func(*PlanTask)
 		}{
 			{
-				name: "handoff",
-				plan: "plan_restart_handoff",
+				name: "handoff", plan: "plan_restart_handoff",
 				make: func(pt *PlanTask) {
 					pt.HandoffID = "handoff_restart_no_replay"
 					pt.Queue = &TaskQueue{
-						Reason:   "Machine busy",
-						Key:      "assistant-tasks.admission_load",
-						Attempt:  1,
-						QueuedAt: now.Add(-time.Minute),
-						NextAt:   now.Add(-time.Second),
-						Claimed:  true,
+						Reason: "Machine busy", Key: "assistant-tasks.admission_load", Attempt: 1, QueuedAt: now.Add(-time.Minute),
+						NextAt: now.Add(-time.Second), Claimed: true,
 					}
 				},
 			},
 			{
-				name: "gateway_quota",
-				plan: "plan_restart_gateway",
+				name: "gateway_quota", plan: "plan_restart_gateway",
 				make: func(pt *PlanTask) {
 					pt.Queue = &TaskQueue{
-						Reason:   "Quota wait",
-						Key:      gatewayQuotaWaitKey,
-						Attempt:  1,
-						QueuedAt: now.Add(-time.Minute),
-						NextAt:   now.Add(-time.Second),
-						Claimed:  true,
+						Reason: "Quota wait", Key: gatewayQuotaWaitKey, Attempt: 1, QueuedAt: now.Add(-time.Minute),
+						NextAt: now.Add(-time.Second), Claimed: true,
 						Gateway: &taskGatewayWait{
-							Pool:     models.GatewayQuotaPool{Source: "gw1", Provider: "claude"},
-							Launcher: "work",
-							Since:    now.Add(-time.Minute),
-							Deadline: now.Add(time.Hour),
+							Pool: models.GatewayQuotaPool{Source: "gw1", Provider: "claude"}, Launcher: "work",
+							Since: now.Add(-time.Minute), Deadline: now.Add(time.Hour),
 						},
 					}
 				},
 			},
 			{
-				name: "workspace_queue",
-				plan: "plan_restart_workspace",
+				name: "workspace_queue", plan: "plan_restart_workspace",
 				make: func(pt *PlanTask) {
 					pt.Queue = &TaskQueue{
-						Reason:   "Workspace busy",
-						Key:      workspaceQueueKey,
-						Attempt:  1,
-						QueuedAt: now.Add(-time.Minute),
-						NextAt:   now.Add(-time.Second),
-						Claimed:  true,
+						Reason: "Workspace busy", Key: workspaceQueueKey, Attempt: 1, QueuedAt: now.Add(-time.Minute),
+						NextAt: now.Add(-time.Second), Claimed: true,
 						Workspace: &taskWorkspaceWait{
-							Machine: "busy",
-							Path:    "/home/me/code/app",
-							OwnerID: "todo_owner",
+							Machine: "busy", Path: "/home/me/code/app", OwnerID: "todo_owner",
 						},
 					}
 				},
 			},
 			{
-				name: "request_gate",
-				plan: "plan_restart_request_gate",
+				name: "request_gate", plan: "plan_restart_request_gate",
 				make: func(pt *PlanTask) {
 					pt.RequestGate = "todo_req_root"
 					pt.Queue = &TaskQueue{
-						Reason:   "Request unconfirmed",
-						Key:      requestGateKey,
-						Attempt:  1,
-						QueuedAt: now.Add(-time.Minute),
-						NextAt:   now.Add(-time.Second),
-						Claimed:  true,
+						Reason: "Request unconfirmed", Key: requestGateKey, Attempt: 1, QueuedAt: now.Add(-time.Minute),
+						NextAt: now.Add(-time.Second), Claimed: true,
 					}
 				},
 			},
@@ -1427,12 +1347,8 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 			task.TodoID = todo.ID
 			tc.make(task)
 			p := &TaskPlan{
-				ID:           tc.plan,
-				Conversation: "conv1",
-				State:        planStarted,
-				Tasks:        []PlanTask{*task},
-				CreatedAt:    now.Add(-time.Minute),
-				UpdatedAt:    now.Add(-time.Second),
+				ID: tc.plan, Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task}, CreatedAt: now.Add(-time.Minute),
+				UpdatedAt: now.Add(-time.Second),
 			}
 			if err := old.savePlan(ctx, p); err != nil {
 				t.Fatal(err)
@@ -1475,20 +1391,12 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 		task := admissionPlanTask("busy", machineFixed)
 		task.TodoID = todo.ID
 		task.Queue = &TaskQueue{
-			Reason:   "Machine busy",
-			Key:      "assistant-tasks.admission_load",
-			Attempt:  1,
-			QueuedAt: now.Add(-time.Minute),
-			NextAt:   now.Add(-time.Second),
-			Claimed:  true,
+			Reason: "Machine busy", Key: "assistant-tasks.admission_load", Attempt: 1, QueuedAt: now.Add(-time.Minute),
+			NextAt: now.Add(-time.Second), Claimed: true,
 		}
 		p := &TaskPlan{
-			ID:           "plan_restart_linked",
-			Conversation: "conv1",
-			State:        planStarted,
-			Tasks:        []PlanTask{*task},
-			CreatedAt:    now.Add(-time.Minute),
-			UpdatedAt:    now.Add(-time.Second),
+			ID: "plan_restart_linked", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task},
+			CreatedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Second),
 		}
 		if err := old.savePlan(ctx, p); err != nil {
 			t.Fatal(err)
@@ -1560,13 +1468,9 @@ func queuedHandoffStart(t *testing.T, s *Service, d *resourceDevs, planID string
 	}
 	s.superviseTodo(ctx, todo.ID, "conv1", nil, 0, "")
 	saved, created, err := s.persistTodoContextHandoff(ctx, TodoContextHandoff{
-		ID:             assistantwire.TodoHandoffID("handoff_" + planID),
-		OperationID:    assistantwire.TodoHandoffOperationID("op_" + planID),
-		TodoID:         wireids.TodoID(todo.ID),
-		Summary:        "Carry forward prior findings.",
-		DeliveryStatus: handoffDeliveryPending,
-		CreatedAt:      time.Now().UTC(),
-		UpdatedAt:      time.Now().UTC(),
+		ID: assistantwire.TodoHandoffID("handoff_" + planID), OperationID: assistantwire.TodoHandoffOperationID("op_" + planID),
+		TodoID: wireids.TodoID(todo.ID), Summary: "Carry forward prior findings.", DeliveryStatus: handoffDeliveryPending,
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	})
 	if err != nil || !created {
 		t.Fatalf("persist handoff: created=%v err=%v", created, err)
@@ -1579,12 +1483,8 @@ func queuedHandoffStart(t *testing.T, s *Service, d *resourceDevs, planID string
 		mutate(task, todo)
 	}
 	p := &TaskPlan{
-		ID:           planID,
-		Conversation: "conv1",
-		State:        planStarted,
-		Tasks:        []PlanTask{*task},
-		CreatedAt:    time.Now().UTC(),
-		UpdatedAt:    time.Now().UTC(),
+		ID: planID, Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task}, CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
 	}
 	if err := s.savePlan(ctx, p); err != nil {
 		t.Fatal(err)

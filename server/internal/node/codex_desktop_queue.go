@@ -5,13 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // A message for a Codex App chat that is running a turn waits on the node and is delivered once, when the turn ends.
@@ -39,6 +44,7 @@ var (
 const codexDesktopDeliveryUnknownKey = "apierr-apierr.computer_delivery_unknown_here"
 
 type codexDesktopMessage struct {
+	onceID   assistantwire.RelayOnceID
 	text     string
 	paths    []string // the pictures, saved on this computer
 	clientID string   // stable clientUserMessageId carried across held/native-queue fallback
@@ -77,19 +83,11 @@ func (q *codexDesktopThreads) thread(src codexSource) *codexDesktopThread {
 	return t
 }
 
-type sendQueuedKey struct{}
-
-// withSendQueued lets a send say the message only waits behind the running turn (the session.send answer's `queued`).
 func withSendQueued(ctx context.Context) (context.Context, *bool) {
-	q := new(bool)
-	return context.WithValue(ctx, sendQueuedKey{}, q), q
+	return sessionexec.WithQueuedFlag(ctx)
 }
 
-func markSendQueued(ctx context.Context) {
-	if q, ok := ctx.Value(sendQueuedKey{}).(*bool); ok {
-		*q = true
-	}
-}
+func markSendQueued(ctx context.Context) { sessionexec.MarkQueued(ctx, false) }
 
 // sendOrHoldCodexDesktop starts a turn with m in src's thread, enqueues it through the native thread queue when the
 // legacy follower bus is absent, or holds m until the turn running on the legacy bus ends.
@@ -124,6 +122,12 @@ func (n *Node) sendOrHoldCodexDesktop(ctx context.Context, src codexSource, m co
 	}
 	working, mark := n.codexDesktopTurnState(ctx, src)
 	if len(t.held) > 0 || working || t.recentlyStarted(mark) {
+		// A busy turn can outlive the node receipt cache. Only suppress a retry while its copy is held.
+		m.onceID = runtimeextras.OnceIDFrom(ctx)
+		if m.onceID != "" && slices.ContainsFunc(t.held, func(held codexDesktopMessage) bool { return held.onceID == m.onceID }) {
+			markSendQueued(ctx)
+			return nil
+		}
 		m.lang = i18n.From(ctx)
 		t.held = append(t.held, m)
 		if !t.waiting {
@@ -215,14 +219,7 @@ func (n *Node) recordCodexHeldFailure(t *codexDesktopThread, msgs []codexDesktop
 			continue
 		}
 		ctx := i18n.With(context.Background(), m.lang)
-		receipt := &sendRecord{at: time.Now(), done: make(chan struct{}), err: codexDesktopDeliveryError(ctx, err)}
-		close(receipt.done)
-		n.sends.mu.Lock()
-		if n.sends.sent == nil {
-			n.sends.sent = make(map[string]*sendRecord)
-		}
-		n.sends.sent[m.clientID] = receipt
-		n.sends.mu.Unlock()
+		n.execution().Deliveries().Replace(m.clientID, codexDesktopDeliveryError(ctx, err))
 		if !maybeDelivered(err) {
 			if _, ok := n.echoes.record(id, m.clientID); ok {
 				n.echoes.forget(id, m.clientID)
@@ -236,7 +233,73 @@ func codexDesktopDeliveryError(ctx context.Context, err error) error {
 	if maybeDelivered(err) {
 		return uncertain(errors.New(i18n.T(i18n.From(ctx), codexDesktopDeliveryUnknownKey)))
 	}
+	if errors.Is(err, errCodexDesktopQueuePaused) {
+		return codexDesktopQueuePausedError(ctx)
+	}
 	return codexDesktopUnavailable(ctx)
+}
+
+var (
+	codexHistoryLastTurnsCache = codexdesktop.NewLastTurnCache()
+	codexHistoryLastTurnsQuery = querySQLite
+)
+
+func codexHistoryLastTurnsIn(home string, pass *codexListPass) map[string]string {
+	var names []string
+	var hasNames bool
+	if pass != nil {
+		if dir, err := pass.dirNames(home); err == nil {
+			names, hasNames = dir, true
+		}
+	}
+	return codexHistoryLastTurnsCache.ReadHome(home, names, hasNames, codexNumberedDBGlob, codexSQLiteStamp(), codexAppDBRefresh, codexHistoryLastTurnsQuery)
+}
+
+func codexHistoryTurnKey(src codexSource, pass *codexListPass) string {
+	if pass != nil {
+		if app, ok := pass.appThreads(src.home)[src.thread]; ok {
+			return codexdesktop.HistoryThreadKey(src.thread, app.RolloutPath)
+		}
+	} else if app, ok := codexAppThreadOf(src); ok {
+		return codexdesktop.HistoryThreadKey(src.thread, app.RolloutPath)
+	}
+	return src.thread
+}
+
+// codexDesktopQueuePausedIn reports whether src's latest turn ended as interrupted, which causes
+// Codex's native queue dispatcher to pause automatic draining until a new turn starts in the App.
+func (n *Node) codexDesktopQueuePausedIn(src codexSource, pass *codexListPass) bool {
+	if t, ok := pass.paginatedThreadOf(src); ok {
+		if status := pass.historyLastTurns(src.home)[codexdesktop.HistoryThreadKey(src.thread, t.RolloutPath)]; status != "" {
+			return status == "interrupted"
+		}
+	}
+	if s := withoutGoneRollout(src, pass); s.path != "" {
+		_, interrupted := n.codexDesktopTurnInfo(s.path)
+		return interrupted
+	}
+	return pass.historyLastTurns(src.home)[codexHistoryTurnKey(src, pass)] == "interrupted"
+}
+
+func (n *Node) codexDesktopQueuePaused(ctx context.Context, src codexSource) bool {
+	if t, ok := codexPaginatedThreadOf(src); ok {
+		key := codexdesktop.HistoryThreadKey(src.thread, t.RolloutPath)
+		if _, status, found := codexHistoryLastTurn(ctx, codexSource{home: src.home, thread: key}); found {
+			return status == "interrupted"
+		}
+		if status := codexHistoryLastTurnsIn(src.home, nil)[key]; status != "" {
+			return status == "interrupted"
+		}
+	}
+	if s := withoutGoneRollout(src, nil); s.path != "" {
+		_, interrupted := n.codexDesktopTurnInfo(s.path)
+		return interrupted
+	}
+	key := codexHistoryTurnKey(src, nil)
+	if _, status, ok := codexHistoryLastTurn(ctx, codexSource{home: src.home, thread: key}); ok {
+		return status == "interrupted"
+	}
+	return codexHistoryLastTurnsIn(src.home, nil)[key] == "interrupted"
 }
 
 // codexDesktopTurnState: whether the App runs a turn in src's thread now, and a mark that changes whenever the App

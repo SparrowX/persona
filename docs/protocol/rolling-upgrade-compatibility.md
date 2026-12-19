@@ -10,9 +10,12 @@ that would disconnect clients. Web, Android, HarmonyOS, iOS and native macOS all
 The Apple declarations are in [RequestClientMetadata.swift](../../apple/Shared/RequestClientMetadata.swift)
 and [HubCompatibility.swift](../../apple/Mac/Sources/PersonaMacKit/HubCompatibility.swift).
 
-`min_hub_protocol = 1` keeps these clients compatible with an N-1 Hub. The Hub still advertises `Protocol = 1`
-and leaves `MinClientProtocol = 0`, so older clients remain admitted. Raising `MinClientProtocol` to `2` and
-removing the legacy server fields require a separate cutover after real upgrade checks on all five clients.
+`min_hub_protocol = 1` keeps these clients compatible with an N-1 Hub. The Hub still advertises `Protocol = 1`.
+The verified stable bridge `v0.20.0` carries protocol 2 on all five clients; the release that retires the legacy
+server shells therefore sets `MinClientProtocol = 2` and pins `recommended_bridge` to `v0.20.0`. A client that
+declares protocol 1 or omits the declaration is refused with `409 app_too_old`; protocol 2 is admitted. The
+database read/write generation floors and cutover declarations are unchanged and must not be raised in the same
+release.
 
 ## Retirement checks
 
@@ -49,6 +52,29 @@ Once all conditions hold and no consumers remain, remove only the named provider
 Set `state` to `removed`, record the release in `removed_in` and keep the selectors to block reintroduction.
 The guard compares with the merge base and follows Git file renames under the same ID. Keep runtime
 preflight rules separate from this source audit.
+
+### Node shim classes and the N-1 exit condition (#33387)
+
+Wave 6 separates node-root compatibility shells into two classes. **B-class** shells are zero-conflict pure
+aliases or forwarders to an extracted leaf package; once every internal and test call site binds the leaf, they
+are deleted in the same refactor (W6-5 removed the generated Cursor alias surface, the AGY account forwarders
+and the Orca close forwarders). A file that instead performs a structural type conversion or resolves node-only
+context stays in the root even though it imports the leaf (`portscan_shim.go`, `claudepeer.go`).
+
+**A-class** shells preserve an actual N-1 runtime or on-disk contract and are not refactor targets. The `v1`
+record import and the hub/manager legacy deployment path (`devices/deploy_legacy.go`, the node-update legacy
+drain and busy-refusal flow) remain until BOTH hold: the fleet's oldest supported node is past the version that
+needs the legacy path (the V1 → V2 `session_host_v1` acceptance completes) AND the retirement ledger
+(`server/internal/upgrade/testdata/retirements.json`) records the provider with passing evidence and no
+consumers. Only then is the A-class provider removed in a reviewed change, with its ledger entry set to `removed`;
+a Wave 6 cleanup must not delete or weaken it to shrink the root package.
+
+The `assistant.todos-v2-boolean`, `assistant.integrations-v2-boolean`, `assistant.settings-v2-boolean`,
+`assistant.expected-todos-v2` and `assistant.expected-integrations-v2` shells are removed in `v0.21.0`
+together with the protocol-2 client floor. The L3 `Settings` fields, the six `todos_v2_*` attention
+preferences and the Node `assistant.prepare` `settings_v2` signal for nodes that have not advertised the
+settings-skill default are retained and recorded in `keep`. The mixed `/api/v1/todos` collection and
+`tasks_kernel` keep their own retirement tracks.
 
 ## Persona chat totals (#26180)
 
@@ -360,7 +386,7 @@ pure mapping `compat.FoldInnerCall` / `FoldCanonicalName` and builds the card fr
 arguments: the card title resolves through the hub's normal Persona-tool title catalog and the risk/decision
 classification sees the original action. The same canonical mapping is applied at the other display/tracking
 sites named in the design — tool-view correlation (`node/tool_views.go`), runtime permission interactions
-(`node/runtimes_events.go`) and the Codex live-tool reader (`node/codex_live_tools.go`) — with safe fallback for
+(`node/runtimes_events.go`) and the Codex live-tool reader (`node/codex_live_tools_shim.go`) — with safe fallback for
 empty names or non-object arguments.
 
 For an Agent session, choosing "Always" on such a card records only `foldGrants[sessionID][innerName]` in the
@@ -653,6 +679,17 @@ stored before may still carry `bindings` (`proto.LegacyChannelBinding`) and bare
 reads each binding's alias as the name of its runtime or direct API, its Base URL as its protocol's endpoint address,
 and a bare name as `{protocol}`, and never writes `bindings` again. Older computers and `personad launch <alias>` keep
 seeing one managed launcher per runtime and direct API (the channel's `aliases`, read-only), named as before.
+
+### Channel runtime settings and alias views
+
+A channel save takes `runtime_settings` (docs/assistant/execution-spec.md "Runtime settings"), and every launcher view
+carries `channel` for a channel's alias.
+
+| Combination | Behavior |
+| --- | --- |
+| Older client, new hub | It sends no `runtime_settings`: every stored setting stays, including the tuning of launchers folded in before. Its `bindings` keep the settings of their slots, as they kept a folded launcher's. It ignores `channel`, `runtime_settings` and `removed_models` in what it reads. A model list it saves without a model the owner removed keeps that model removed. |
+| New client, older hub | `GET /launchers` has no `channel`, so the Web shows an alias as before and the hub's refusal of its edit (`err_alias_read_only`) still offers the way to the channel. The channel view lists no `runtime_settings`, so the editor shows no Claude Code section; the Models section works, and a refresh may bring back a model the owner removed. |
+| New hub rolled back to an older one | The older hub reads alias names without the fields it does not know (the subagent model and its force, the tier models, max context, the `[1m]` opt-out), so its aliases start without them, and its first channel change writes the catalog back without them or `discovery_removed`; a refresh there brings removed models back. The default model, effort, small model, compact window and arguments stay. Set the others again after rolling forward, or roll back to a channel ledger point saved before the rollback. |
 
 ### Extension event scopes (#19435)
 
@@ -984,6 +1021,23 @@ setting key: it is stored in the existing `navigation` record.
 | Older iPhone, web, Android or HarmonyOS client, new manager | They never read or send `tabs`. Their `PUT`s carry only the fields they change (`start`, `pages`, `overview`), so they cannot clear the pins. |
 | Any client, manager rolled back | The older manager reads the record without `tabs` and drops it at the next write; a newer iPhone falls back to its own copy, as with an older manager. |
 
+## Node compatibility boundaries (#33387)
+
+These boundaries serve operators who upgrade or restore a computer independently of its hub.
+Keep the fixtures while any supported upgrade, rollback or restore still has the consumer in the middle column.
+
+| Edge | Current consumer and behavior | Exit condition |
+| --- | --- | --- |
+| [Session import](../../server/internal/node/session_state_compat.go) | Restored pre-Postgres computers read `sessions.json` and send ordinary `state.put` events. A failed write keeps the source for retry. A completed upload archives it as `.migrated`. Corrupt input goes to `.corrupt`. | Retire when every supported restore source has hub-backed session state or a separate importer. Never delete old files during startup. |
+| [Built-in RPC names](../../server/internal/node/builtin_compat.go) | Hubs predating `builtin_programs` use `computer.*`, `browser.*` and five `connector.*` calls. The last group keeps its method name and the installed package's live lease takes priority. | Retire direct names when all supported hub versions use `plugin.node.call`, including after rollback. Keep connector names inside its payload. |
+| [MCP registration](../../server/internal/node/hub_capability_snapshot.go) | Older hubs and resumed launchers need the historical server identifier. The last confirmed snapshot seeds restart. A full handshake without `persona_contracts_v1` restores both names. Partial updates preserve the policy. | Drop the alias only after all supported hubs advertise the capability and resumable tool permissions use the canonical namespace. |
+| [Route translation](../../server/internal/node/route_compat.go) | Older managers and single-route writers omit `route_epoch`. Supplied epochs are fenced against the canonical session. External runtimes receive their own session ID without manager lease fields. | Require the epoch only when every supported writer, including single-route calls, supplies it. Keep runtime translation until the runtime contract itself changes. |
+| [Closed task cleanup](../../server/internal/taskworkspace/local/worktree_reclaim.go) | Older managers send `worktree.reclaim` for a registered checkout on its exact task branch. The managed workspace deletion guard still applies. | Remove when all supported managers and outstanding cleanup requests use workspace receipts. |
+
+Regression coverage includes `TestLegacyStateRetryAndWireRoundTrip`, `TestBuiltinProgramsAnswerLikeTheirOldNames`,
+`TestConfigureHubFeaturesNarrowsSharedMCPConfig`, `TestRouteEpochCompatibilityAcrossVersions` and
+`TestNodeRouteEpochFencingOnResumeWakeAndAlias` in the node package.
+
 ## Start-defaults field convergence (#11719)
 
 The rule fields of `GET`/`PUT /api/v1/assistant/start-defaults` and of the nested `start_defaults` in `PUT /api/v1/assistant` converge on new names in #11719. This is extension-facing JSON, and the same structure is persisted in the Postgres settings, so dual-read must cover both live requests and already-stored policies.
@@ -1215,6 +1269,21 @@ Clients adopt the tray entry by entry (#25810 phases 2 to 4); the fallback goes 
 | New manager and an extension manager without `inbox.thread_page` | It answers an unknown method: `schedule_followup` refuses `wake_on` and says to schedule without it. A follow-up already waiting keeps its time and runs at it. |
 | Older manager reading a task list a newer one saved | The unknown `wake_on` is ignored and dropped when that manager saves the list: the follow-up runs at its time, without waiting for a reply. |
 | Older clients | They ignore `wake_on` on a task, and their edits keep it: no app route sets or clears it. |
+
+## Feature channels (`feature_channels`)
+
+The manager names `feature_channels` once it stores a feature channel and answers its fields on `GET` and `PUT
+/api/v1/assistant` ([feature channels](../architecture/feature-channels.md#api)). The hub lists the feature only for the
+default manager.
+
+- New client, older manager: no capability, so the client shows no channel and Labs works on the stored choices as
+  before. An older manager ignores `feature_channel` and `feature_overrides`, so a client sends them only with the
+  capability.
+- Older client, new manager: the Labs fields still carry the stored choice, so on `beta` or `dev` an older client shows
+  a feature nobody chose as off while the manager runs it. The view's per-feature booleans carry the effective value.
+- An older manager that writes the settings back keeps `feature_channel`, `feature_seen_stage` and
+  `feature_kept_previous`, as it keeps every field it does not know. It does not apply `feature_kept_previous`, so a
+  manager downgraded past it decides those features by their channel until it is upgraded again.
 
 ## Collaboration roles (`model_roles`)
 

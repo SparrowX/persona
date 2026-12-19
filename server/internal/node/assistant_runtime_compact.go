@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -49,7 +50,7 @@ func (n *Node) assistantCompactRuntime(ctx context.Context, id string, onlyRunni
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -178,7 +179,8 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 		return nil, err
 	}
 	var agyCompaction *agyCompactionCursor
-	if (isAssistant || isInbox) && !isGuest && localAgyCompactionRuntime(host) {
+	localAgy := localAgyCompactionRuntime(host)
+	if (isAssistant || isInbox) && !isGuest && localAgy {
 		agyCompaction = n.observeAgyCompactionsLocked(id, false)
 		defer n.observeAgyCompactionsLocked(id, false)
 	}
@@ -187,10 +189,7 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 	if (isAssistant || isInbox) && !isGuest {
 		compactText = n.assistantCompactCommand(id)
 	}
-	params := map[string]any{"session_id": id, "text": compactText}
-	if silent {
-		params["silent_compaction"] = true
-	}
+	params := nodekit.CompactParams(id, compactText, cwd, localAgy, silent)
 	if main && host != nil && host.agent() == agyAgent {
 		writeProfile.apply(params, host)
 	}
@@ -486,18 +485,18 @@ func (n *Node) agyRuntimeHandoffSummary(host *runtimeConn, id string, items []pr
 	}
 	defer root.Close()
 	h, _, err := n.agyRead(root, filepath.Join(dir, conversation), conversation, nil)
-	if err != nil || h.checkpointSummary == "" {
+	if err != nil || h.CheckpointSummary() == "" {
 		return "", 0
 	}
-	after := h.checkpointSeq
-	if h.checkpointSeqLatest {
+	after := h.CheckpointSeq()
+	if h.CheckpointSeqLatest() {
 		for _, it := range items {
 			if it.Compact != nil || (it.Kind == proto.KindNotice && it.Text == transcript.CompactedNotice) {
 				after = max(after, it.Seq)
 			}
 		}
 	}
-	return textfmt.ClipHandoffSummaryBytes(h.checkpointSummary, handoffSummaryMaxBytes), after
+	return textfmt.ClipHandoffSummaryBytes(h.CheckpointSummary(), handoffSummaryMaxBytes), after
 }
 
 func (n *Node) assistantHandoffRuntime(ctx context.Context, id string, skipBackground bool) (Handoff, error) {

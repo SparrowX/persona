@@ -254,10 +254,10 @@ written for a device may assume `/`:
 - **androidx `FileProvider` counts a file as inside a root only when its path starts with the root plus `/`**
   (`SimplePathStrategy.belongsToRoot`). On Windows `getUriForFile` finds no root ("Failed to find configured root that
   contains") and every open or delete through the provider throws "Resolved path jumped beyond configured root": 48
-  `:feature:chat` tests failed. The module registers `ShadowFileProviderPathStrategy` for all its tests in
-  `src/test/resources/persona/feature/chat/robolectric.properties`; it hands androidx's own check both paths with `\`
-  written as `/`, and passes them unchanged where the separator already is `/`. Another module whose tests go through a
-  `FileProvider` on Windows needs the same registration.
+  `:feature:chat` tests failed. `ShadowFileProviderPathStrategy` hands androidx's own check both paths with `\` written
+  as `/`, and passes them unchanged where the separator already is `/`. It was first registered for `:feature:chat`
+  alone, and 23 tests in `:feature:agents`, `:feature:files`, `:feature:assistant` and `:app` kept failing on Windows
+  the same way (#33144); it now sits with the shared shadows described next, so every module's tests have it.
 - **The framework's `AtomicFile` cannot replace its file on Windows** (#32501): `finishWrite` moves `<name>.new` over the
   file with `File.renameTo`, which on Windows refuses an existing target, and only logs `E/AtomicFile: Failed to rename …`.
   So under Robolectric every write after the first was dropped and the file kept its first contents (`AdaptiveProbeTest`
@@ -265,14 +265,24 @@ written for a device may assume `/`:
   the file, so product code is fine. `ShadowAtomicFile` moves the file over the target on Windows and calls the
   framework's own `rename` everywhere else. It lives in `android/build-logic/robolectric-shadows`, which the Android
   conventions compile into every module's tests and register for every `persona.*` test (`persona/robolectric.properties`;
-  Robolectric adds up the shadows of every package level). Put a shadow there when framework code misbehaves on a host
-  for every module; an androidx class that only one module's tests reach can keep its shadow in that module.
+  Robolectric adds up the shadows of every package level). Put a host shadow there, for framework and androidx classes
+  alike: a shadow kept in one module is missed by the next module whose tests reach the same class.
 - **Compare a host path as a `File`, not as text**: a `file:` URI of a Windows path reads `file:///C:%5C…%5CDownload/name`,
   so `endsWith("/Download/name")` never matches; `File(URI(uri.toString()))` is the file on every host.
+- **SQLite cannot open a database whose path is over 260 characters on Windows** (#33147), even with long paths switched
+  on: Room fails with `SQLiteCantOpenDatabaseException` (code 14, `SQLITE_CANTOPEN`), though `java.io.File` made its
+  folders without complaint. Robolectric's per-test folder, `robolectric-<class>_<method><19 digits>`, plus
+  `org.robolectric.default-dataDir\cache` already take 150 characters or more, so a database nested under `cacheDir` gets
+  there quickly. Give such a test's files a root of their own (`TemporaryFolder`, directly under `java.io.tmpdir`).
 - **Robolectric cannot load its native runtime from a Maven repository path with a space**, the default under
   `C:\Users\<first last>`: graphics tests fail with "Unable to load Robolectric native runtime library", caused by a
   `NoSuchFileException` for the android-all jar under `…\<first>%20<last>\.m2\…`. Give the test JVM the same repository by
   its 8.3 short path, for example `JAVA_TOOL_OPTIONS=-Dmaven.repo.local=<short path of %USERPROFILE%\.m2\repository>`.
+- **Windows cannot delete a file that is open through `FileOutputStream`** (#33149), which opens it without
+  `FILE_SHARE_DELETE`; Linux and Android unlink it and the writer goes on. So `deleteRecursively()` of a folder holding a
+  download's `.part` file returns false there, and the folders above the file stay. `InboxMailAttachmentsTest` deletes a
+  pairing while a download writes: on a host that keeps the open file it checks that only that file and its folders are
+  left, and deletes the rest once the download has closed and removed it.
 - **A Glass page costs about a second per draw** (#32514): its floating bars use Haze's Liquid glass, a `RuntimeShader`
   that Robolectric's native graphics renders on the CPU. On a Windows host one capture of the export preview window took
   0.8–1.5 s (Frosted about 0.15 s, Solid 0.03 s, Brief 0.01 s); Linux CI runs the same tests 3–6 times faster, so it is
@@ -634,7 +644,7 @@ Pitfalls in the new multi-module Android App (`android/`, `docs/android/android.
 
 - A shot diff against `main` needs the images' own noise first (2026-11-12, #4339). `android_shots_diff.py` on one run of `main` and one of a branch with no relevant change calls hundreds of the ~1,700 images different: live clocks ("21:30"), a shimmer, the dither of dark Brief and Board, text heights that jump by 4 px between two runs of the same code. Run each side at least twice (`clean…UnitTest` and `--no-build-cache`, or Gradle replays the results without redrawing a picture), take the pixels that differ between two runs of one side as that image's noise, and count only the differences outside it, with a pixel of margin; what is left is what the change drew, and it is looked at by eye. Shots drawn by tests whose class name does not end in `ShotsTest` need a `--tests` pattern of their own.
 
-- A fixture time fed to code that reads the real clock is a time bomb (2026-11-12, #5530). The Assistant's trays build In progress with `System.currentTimeMillis()`, and an open task that hasn't moved for 48 hours, with nothing running, is shelved (`SHELVE_AFTER_MS`). `AssistantTraysShotsTest` and `CloseoutShotsTest` pinned their tasks to `2026-11-10T08:00:00Z`. They passed on the day they merged and failed from 2026-11-12T08:00Z on every commit, so a bisect over the day's merges pointed at nothing. Build such times from `Instant.now()` (as the chat shot tests do), or pass the code a fixed `now` when it takes one (`TodosScreen(now = …)`). To see whether a test will break later, move its date literals back N days in a scratch copy and run it: to code that reads the real clock, that is the same test N days later.
+- A fixture time fed to code that reads the real clock is a time bomb (2026-11-12, #5530). The Assistant's trays build In progress with `System.currentTimeMillis()`, and an open task that hasn't moved for 48 hours, with nothing running, is shelved (`SHELVE_AFTER_MS`). `AssistantTraysShotsTest` and `CloseoutShotsTest` pinned their tasks to `2026-11-10T08:00:00Z`. They passed on the day they merged and failed from 2026-11-12T08:00Z on every commit, so a bisect over the day's merges pointed at nothing. Build such times from `Instant.now()` (as the chat shot tests do), or pass the code a fixed `now` when it takes one (the pure `TodoCalendar` and `TodoListFilter` rules take an explicit `now: Instant`; the old `TodosScreen(now = …)` example was retired with that shell in #34278 PR-4). To see whether a test will break later, move its date literals back N days in a scratch copy and run it: to code that reads the real clock, that is the same test N days later.
 
 ## Isolate retained screenshots by invocation
 
@@ -1236,11 +1246,18 @@ A cap can cut a label the uncapped bar showed whole: in a fixed 560dp the Japane
 the text size in Glass, 1.5 in Brief and Board (every label was whole at 370dp). Scale the cap with `LocalDensity.current.fontScale`, as `ToolDetails` does its `box120`.
 
 Test it with a method-level `@Config(qualifiers = "en-w840dp-h700dp-xhdpi")` (the window is what `PageFrame` measures) and the
-buttons' `getUnclippedBoundsInRoot()`, in every style and with a one-button state too (`TodoBottomBarWidthTest`). A label's cut is
+buttons' `getUnclippedBoundsInRoot()`, in every style and with a one-button state too. A label's cut is
 `isLineEllipsized(0)` on its text node's layout under `@GraphicsMode(NATIVE)`: `hasVisualOverflow` was true for every `JButton` label
 (`softWrap = false`), cut or not. Draw each language at each text size (`LocalDensity` with the font scale, not the configuration). To
 draw `main` for a side-by-side, run a shots test that does not name the new token in a worktree of `main`: the same file draws both
 sides, and `android_shots_diff.py` shows a phone's pictures identical and the difference on a wide one only inside the bar.
+
+## Preserve menu visibility on the first reorder (#28869)
+
+Adopting a binding with no previous visibility copies the recommendation into the saved layout. For
+an existing Android menu tool whose new binding recommends hidden, a reorder can therefore remove
+the tool or a visible neighbor. Include the native visibility in the same edit for newly adopted,
+visible peers only. Test both window sizes and a menu with an unranked navigation action between tools.
 
 ## PICO Space Pro: engine classes are on the headset, optional hardware stays optional, and API 37 builds (#21529)
 

@@ -388,3 +388,219 @@ func TestParallelMultiChannelStressNoRace(t *testing.T) {
 	wg.Wait()
 	_ = coord.Snapshot(clk.Now())
 }
+
+func TestAcquireDeferredWorkersAdmittedAtRetryAt(t *testing.T) {
+	t.Run("dispatch_pacing_normal", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
+		coord := channelpace.New(clk.Now, zeroRand)
+		key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
+		pol := &assistantwire.ChannelPacePolicy{DispatchPacing: true, PacingIntervalMs: 2000}
+
+		d1 := coord.Acquire(key, pol, clk.Now())
+		d2 := coord.Acquire(key, pol, clk.Now())
+		d3 := coord.Acquire(key, pol, clk.Now())
+		if d1.Action != assistantwire.ChannelPaceAdmit {
+			t.Fatalf("d1 = %+v, want admit", d1)
+		}
+		if d2.Action != assistantwire.ChannelPaceDefer || d3.Action != assistantwire.ChannelPaceDefer {
+			t.Fatalf("d2/d3 = %+v / %+v, want defer", d2, d3)
+		}
+		if !d3.RetryAt.After(d2.RetryAt) {
+			t.Fatalf("d3.RetryAt (%v) should stagger after d2.RetryAt (%v)", d3.RetryAt, d2.RetryAt)
+		}
+
+		// Retrying d2 at its own RetryAt must admit instead of deferring forever.
+		r2 := coord.Acquire(key, pol, d2.RetryAt)
+		if r2.Action != assistantwire.ChannelPaceAdmit {
+			t.Fatalf("retry d2 at %v = %+v, want admit", d2.RetryAt, r2)
+		}
+		// Retrying d3 at its own RetryAt must also admit.
+		r3 := coord.Acquire(key, pol, d3.RetryAt)
+		if r3.Action != assistantwire.ChannelPaceAdmit {
+			t.Fatalf("retry d3 at %v = %+v, want admit", d3.RetryAt, r3)
+		}
+	})
+
+	t.Run("pacing_after_isolated_429", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
+		coord := channelpace.New(clk.Now, zeroRand)
+		key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
+		pol := &assistantwire.ChannelPacePolicy{PacingIntervalMs: 2000}
+
+		coord.RecordRateLimit(key, "s1", clk.Now(), 0, pol, clk.Now())
+		d1 := coord.Acquire(key, pol, clk.Now())
+		d2 := coord.Acquire(key, pol, clk.Now())
+		if d1.Action != assistantwire.ChannelPaceDefer || d2.Action != assistantwire.ChannelPaceDefer {
+			t.Fatalf("d1/d2 = %+v / %+v, want defer", d1, d2)
+		}
+		if !d2.RetryAt.After(d1.RetryAt) {
+			t.Fatalf("d2.RetryAt (%v) should stagger after d1.RetryAt (%v)", d2.RetryAt, d1.RetryAt)
+		}
+
+		r1 := coord.Acquire(key, pol, d1.RetryAt)
+		if r1.Action != assistantwire.ChannelPaceAdmit {
+			t.Fatalf("retry d1 at %v = %+v, want admit", d1.RetryAt, r1)
+		}
+		r2 := coord.Acquire(key, pol, d2.RetryAt)
+		if r2.Action != assistantwire.ChannelPaceAdmit {
+			t.Fatalf("retry d2 at %v = %+v, want admit", d2.RetryAt, r2)
+		}
+	})
+
+	t.Run("ramp_up_after_probe_success", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
+		coord := channelpace.New(clk.Now, zeroRand)
+		key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
+		pol := &assistantwire.ChannelPacePolicy{PacingIntervalMs: 2000, CooldownInitialSeconds: 10}
+
+		coord.RecordRateLimit(key, "s1", clk.Now(), 0, pol, clk.Now())
+		coord.RecordRateLimit(key, "s2", clk.Now(), 0, pol, clk.Advance(time.Second))
+		clk.Advance(11 * time.Second)
+		probe := coord.Acquire(key, pol, clk.Now())
+		if probe.Action != assistantwire.ChannelPaceProbe {
+			t.Fatalf("probe = %+v, want probe", probe)
+		}
+		coord.RecordSuccess(key, clk.Now(), pol, clk.Now())
+
+		w1 := coord.Acquire(key, pol, clk.Now())
+		w2 := coord.Acquire(key, pol, clk.Now())
+		w3 := coord.Acquire(key, pol, clk.Now())
+		if w1.Action != assistantwire.ChannelPaceAdmit || w2.Action != assistantwire.ChannelPaceDefer || w3.Action != assistantwire.ChannelPaceDefer {
+			t.Fatalf("ramp acquire = %+v / %+v / %+v", w1, w2, w3)
+		}
+		if !w3.RetryAt.After(w2.RetryAt) {
+			t.Fatalf("w3.RetryAt (%v) should stagger after w2.RetryAt (%v)", w3.RetryAt, w2.RetryAt)
+		}
+		if r2 := coord.Acquire(key, pol, w2.RetryAt); r2.Action != assistantwire.ChannelPaceAdmit {
+			t.Fatalf("retry w2 at %v = %+v, want admit", w2.RetryAt, r2)
+		}
+		if r3 := coord.Acquire(key, pol, w3.RetryAt); r3.Action != assistantwire.ChannelPaceAdmit {
+			t.Fatalf("retry w3 at %v = %+v, want admit", w3.RetryAt, r3)
+		}
+	})
+
+	t.Run("positive_jitter_converges_without_livelock", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
+		var seq int64
+		jitter := func(n int64) int64 {
+			seq++
+			if n <= 1 {
+				return 0
+			}
+			return (seq * 137) % n
+		}
+		coord := channelpace.New(clk.Now, jitter)
+		key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
+		pol := &assistantwire.ChannelPacePolicy{DispatchPacing: true, PacingIntervalMs: 2000}
+
+		if d := coord.Acquire(key, pol, clk.Now()); d.Action != assistantwire.ChannelPaceAdmit {
+			t.Fatalf("w1 = %+v, want admit", d)
+		}
+		d2 := coord.Acquire(key, pol, clk.Now())
+		if d2.Action != assistantwire.ChannelPaceDefer {
+			t.Fatalf("w2 = %+v, want defer", d2)
+		}
+		// Single deferred worker retrying at its RetryAt must admit on the very first retry even under positive jitter.
+		if r2 := coord.Acquire(key, pol, d2.RetryAt); r2.Action != assistantwire.ChannelPaceAdmit {
+			t.Fatalf("w2 retry at %v = %+v, want admit", d2.RetryAt, r2)
+		}
+	})
+}
+
+func TestAllowFailoverUsesCurrentIncidentCooldownLevelNotLifetimeTrips(t *testing.T) {
+	t.Run("clean recovery resets failover trip threshold for subsequent incidents", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
+		coord := channelpace.New(clk.Now, zeroRand)
+		key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
+		pol := &assistantwire.ChannelPacePolicy{
+			CooldownInitialSeconds: 15,
+			RampUpSuccesses:        2,
+			FailoverCooldownTrips:  2,
+		}
+
+		// Incident 1 escalates through two sustained cooldown trips.
+		st1 := coord.RecordRateLimit(key, "s1", clk.Now(), 40*time.Second, pol, clk.Now())
+		if st1.CooldownLevel != 1 || st1.CooldownTrips != 1 {
+			t.Fatalf("incident 1 trip 1 = %+v", st1)
+		}
+		if coord.AllowFailover(key, false, false, pol, clk.Now()) {
+			t.Fatal("incident 1 trip 1 must not allow failover")
+		}
+		clk.Advance(41 * time.Second)
+		if probe := coord.Acquire(key, pol, clk.Now()); probe.Action != assistantwire.ChannelPaceProbe {
+			t.Fatalf("probe = %+v, want probe", probe)
+		}
+		st2 := coord.RecordRateLimit(key, "s2", clk.Now(), 40*time.Second, pol, clk.Now())
+		if st2.CooldownLevel != 2 || st2.CooldownTrips != 2 {
+			t.Fatalf("incident 1 trip 2 = %+v", st2)
+		}
+		if !coord.AllowFailover(key, false, false, pol, clk.Now()) {
+			t.Fatal("incident 1 trip 2 must allow failover")
+		}
+
+		// Clean probe + ramp-up returns the channel to normal (cooldownLevel=0, CooldownTrips remains 2).
+		clk.Advance(41 * time.Second)
+		if probe := coord.Acquire(key, pol, clk.Now()); probe.Action != assistantwire.ChannelPaceProbe {
+			t.Fatalf("recovery probe = %+v, want probe", probe)
+		}
+		coord.RecordSuccess(key, clk.Now(), pol, clk.Now())
+		coord.RecordSuccess(key, clk.Advance(time.Second), pol, clk.Now())
+		recovered := coord.RecordSuccess(key, clk.Advance(time.Second), pol, clk.Now())
+		if recovered.State != assistantwire.ChannelPaceNormal || recovered.CooldownLevel != 0 || recovered.CooldownTrips != 2 {
+			t.Fatalf("recovered status = %+v, want normal/level=0/trips=2", recovered)
+		}
+
+		// Later brand-new Incident 2 starts at cooldownLevel=1: must NOT prematurely allow failover.
+		clk.Advance(5 * time.Minute)
+		stNew1 := coord.RecordRateLimit(key, "s3", clk.Now(), 40*time.Second, pol, clk.Now())
+		if stNew1.State != assistantwire.ChannelPaceCooling || stNew1.CooldownLevel != 1 || stNew1.CooldownTrips != 3 {
+			t.Fatalf("incident 2 trip 1 = %+v, want cooling/level=1/trips=3", stNew1)
+		}
+		if coord.AllowFailover(key, false, false, pol, clk.Now()) {
+			t.Fatal("new incident's first cooldown trip after clean recovery must not allow premature failover")
+		}
+
+		// Escalating Incident 2 on a failed recovery probe reaches cooldownLevel=2 and allows failover.
+		clk.Advance(41 * time.Second)
+		if probe := coord.Acquire(key, pol, clk.Now()); probe.Action != assistantwire.ChannelPaceProbe {
+			t.Fatalf("incident 2 probe = %+v, want probe", probe)
+		}
+		stNew2 := coord.RecordRateLimit(key, "s4", clk.Now(), 40*time.Second, pol, clk.Now())
+		if stNew2.CooldownLevel != 2 || stNew2.CooldownTrips != 4 {
+			t.Fatalf("incident 2 trip 2 = %+v, want level=2/trips=4", stNew2)
+		}
+		if !coord.AllowFailover(key, false, false, pol, clk.Now()) {
+			t.Fatal("incident 2 trip 2 must allow failover")
+		}
+	})
+
+	t.Run("unrelated single-trip incidents separated past burst window do not trigger failover", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
+		coord := channelpace.New(clk.Now, zeroRand)
+		key := assistantwire.ChannelPaceKey{Channel: "pool:main:codex", Model: "gpt-5"}
+		pol := &assistantwire.ChannelPacePolicy{
+			CooldownInitialSeconds: 15,
+			BurstWindowSeconds:     60,
+			FailoverCooldownTrips:  2,
+		}
+
+		// First single-trip cooldown.
+		st1 := coord.RecordRateLimit(key, "s1", clk.Now(), 30*time.Second, pol, clk.Now())
+		if st1.CooldownLevel != 1 || st1.CooldownTrips != 1 {
+			t.Fatalf("first incident = %+v", st1)
+		}
+		if coord.AllowFailover(key, false, false, pol, clk.Now()) {
+			t.Fatal("first single trip must not allow failover")
+		}
+
+		// Advance past both cooldown and burstWindow without probing; RecordRateLimit resets cooldownLevel to 1.
+		clk.Advance(2 * time.Minute)
+		st2 := coord.RecordRateLimit(key, "s2", clk.Now(), 30*time.Second, pol, clk.Now())
+		if st2.CooldownLevel != 1 || st2.CooldownTrips != 2 {
+			t.Fatalf("second unrelated incident = %+v, want level=1/trips=2", st2)
+		}
+		if coord.AllowFailover(key, false, false, pol, clk.Now()) {
+			t.Fatal("unrelated single-trip incident past burst window must not allow premature failover")
+		}
+	})
+}

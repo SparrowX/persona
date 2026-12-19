@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -38,36 +39,7 @@ func (n *Node) codexAppServerScript(name string) string {
 // codexShell runs the launcher with `codex` turned into `codex <its flags> app-server <ours>`: the launcher's
 // function sets what it sets (env, -c model_provider, -m …) exactly as when it starts the TUI.
 // Use alias-safe definitions and calls: zsh expands aliases while parsing the script.
-func codexShell(launcher string) string { return codexShellWith(launcher, "app-server") }
-
-// codexShellWith is codexShell for another subcommand of the launcher's codex (`debug models`,
-// assistant_fallback_window.go).
-func codexShellWith(launcher, sub string) string {
-	if runtime.GOOS == "windows" {
-		if sub != "" {
-			return powerShellCodexPrelude + launcher + " " + sub
-		}
-		return powerShellCodexPrelude + launcher
-	}
-	return `__persona_args=("$@")
-function __persona_codex {
-  if [[ -n "${PERSONA_MODEL_SOURCE_BIN-}" && -n "${PERSONA_MODEL_SOURCE_HOSTS-}" ]]; then
-    "${PERSONA_MODEL_SOURCE_BIN}" model-source codex "$@" ` + sub + ` "${__persona_args[@]}"
-  else
-    builtin command codex "$@" ` + sub + ` "${__persona_args[@]}"
-  fi
-}
-if [[ -n "${ZSH_VERSION-}" ]] && (( $+functions[codex] )); then
-  # Keep a user-defined codex() launcher intact while routing its final command through the app-server wrapper.
-  # Copy it through the functions table: functions -c needs zsh 5.8, and a subscript never expands aliases.
-  functions[__persona_user_codex]=$functions[codex]
-  function codex { __persona_user_codex "$@"; }
-else
-  function codex { __persona_codex "$@"; }
-fi
-function command { if [[ "$1" == codex ]]; then shift; __persona_codex "$@"; else builtin command "$@"; fi; }
-` + launcher
-}
+func codexShell(launcher string) string { return nodekit.CodexShell(launcher, "app-server") }
 
 func (n *Node) spawnCodex(id, cwd, launcher string, resume, spare bool, options ...modelExecution) (*assistantProc, error) {
 	return n.spawnCodexWithMode(id, cwd, launcher, resume, spare, "", options...)
@@ -164,7 +136,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	}
 	var catalog string
 	if id != "" {
-		catalog = n.launchCatalog(context.Background(), id, cwd, "", false)
+		catalog = n.launchCatalog(context.Background(), id, cwd, "", false, false)
 	}
 	procOrigin := execution.Origin
 	if procOrigin == "" && !execution.OriginKnown && id != "" {
@@ -243,9 +215,11 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	stdin, stdout, stderr = runner, runner.stdout, runner.stderr
 	cmd.Process, _ = os.FindProcess(runner.childPID)
 	started = true
+	processExecution := execution
+	processExecution.StartupContext = nil // a live or resident process must never keep the completed RPC's context
 	p := &assistantProc{runner: runner, id: id, agent: agent, launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), exitDone: make(chan struct{}),
 		stderrDone: make(chan struct{}),
-		born:       time.Now(), lastActive: time.Now(), model: execution, fingerprint: n.executionFingerprint(launcher, execution), procKey: n.processKey(launcher, execution),
+		born:       time.Now(), lastActive: time.Now(), model: processExecution, fingerprint: n.executionFingerprint(launcher, processExecution), procKey: n.processKey(launcher, processExecution),
 		catalogDigest: catalog, instructions: instructions, personaMCPOnly: personaMCPOnly, categories: categories, origin: procOrigin,
 		pidStart: assistantPIDStart(cmd), writeLaunchPolicy: writePolicy}
 	proc.Store(p)
@@ -254,10 +228,10 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	p.cx = c
 	trackCodexProtocol(c)
 	n.mu.Lock()
-	n.akeys[key] = p
+	n.processes.Register("", key, p)
 	n.mu.Unlock()
 	go n.watchCodexStderr(p, agent, key, stderr)
-	p.owner.Store(n)
+	n.bindOwner(p)
 	liveAssistants.Store(p, struct{}{})
 	go c.read(stdout)
 	go n.watchCodexExit(p, c, key, wait, releaseGates)
@@ -270,15 +244,13 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	}
 	// A new thread receives its session ID in c.start.
 	if id == "" {
-		digest := n.launchCatalog(ctx, p.id, cwd, "", false)
+		digest := n.launchCatalog(ctx, p.id, cwd, "", false, false)
 		p.mu.Lock()
 		p.catalogDigest = digest
 		p.mu.Unlock()
 	}
 	if !spare {
-		n.mu.Lock()
-		n.procs[p.id] = p
-		n.mu.Unlock()
+		n.publishSession(p)
 		if agent == "codex" { // with its thread id, a new thread's too (write_boundary_starts.go)
 			n.recordWriteBoundaryStart(p.id, execution.IsMain, procOrigin == originInbox, writePolicy)
 		}
@@ -328,9 +300,7 @@ func (n *Node) watchCodexExit(p *assistantProc, c *codexConn, key string, wait f
 	forgetCodexLedger(c)
 	liveAssistants.Delete(p)
 	close(p.exited)
-	if n.keeper != nil {
-		n.keeper.forget(p) // kept by a handover while its group was being swept
-	}
+	n.retireAuthority(true, p, false) // kept by a handover while its group was being swept
 	if wasSpare || p.id == "" {
 		return
 	}
@@ -363,3 +333,18 @@ func (n *Node) realDir(dir string) string {
 	}
 	return real
 }
+
+// codexSparePort is one send's access to the node primitives codexspare needs
+// to reconcile a fresh Codex cold start after a recycled adopted spare.
+type codexSparePort struct{ n *Node }
+
+func (p codexSparePort) AbandonFreshStart(id string) {
+	p.n.state.delete(id)
+	p.n.mu.Lock()
+	delete(p.n.paths, id)
+	delete(p.n.pathsAt, id)
+	delete(p.n.modes, id)
+	p.n.mu.Unlock()
+}
+
+func (p codexSparePort) Lock(id string) func() { return p.n.assistantExec().Life().Take(id) }

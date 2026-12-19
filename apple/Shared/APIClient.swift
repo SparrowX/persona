@@ -48,11 +48,15 @@ nonisolated struct ServerConfig: Codable, Hashable, Sendable {
         return spkiPin.session
     }
 
-    /// What every request to the hub carries: this device's credential and, to the hub's own address only, its
+    /// What every request to the hub carries: this device's credential, its client compatibility metadata
+    /// (preserving any protocol declaration already set on the request), and, to the hub's own address only, its
     /// Cloudflare Access service token.
     func authorize(_ request: inout URLRequest) {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         CloudflareAccess.apply(access, to: &request, hub: url)
+        if request.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == nil {
+            RequestClientMetadata.current.apply(to: &request)
+        }
     }
 
     /// Demo Mode: the made-up hub inside the app (Persona/App/DemoHub.swift). Its host can never resolve, so nothing
@@ -76,16 +80,21 @@ nonisolated struct LocalRequest: Sendable {
     /// The real request keeps off cellular data and expensive networks (`URLRequest.keepOnWiFi`), exposed to
     /// transport-level tests as `timeout` is.
     var wifiOnly = false
+    /// Whether Low Data Mode (`allowsConstrainedNetworkAccess`) remains permitted when `wifiOnly` is true. Defaults to
+    /// `true` for live meeting transcription; background all-day audio uploads set `false`.
+    var allowConstrained = true
 }
 
 nonisolated extension URLRequest {
     /// **Hub transcription on Wi-Fi only** (#3862 phase 5): with `on`, the system itself refuses to send the request over
     /// cellular data or a network marked expensive (a phone's hotspot), whatever the app last saw of the network; a path
     /// that changes under it (Wi-Fi Assist on a weak Wi-Fi, Wi-Fi gone during a retry) fails the request instead.
-    mutating func keepOnWiFi(_ on: Bool) {
+    /// Background uploads may additionally pass `allowConstrained: false` to stay off Low Data Mode links.
+    mutating func keepOnWiFi(_ on: Bool, allowConstrained: Bool = true) {
         guard on else { return }
         allowsCellularAccess = false
         allowsExpensiveNetworkAccess = false
+        if !allowConstrained { allowsConstrainedNetworkAccess = false }
     }
 }
 
@@ -249,6 +258,46 @@ nonisolated struct APIClient: Sendable {
     var extensionsAPI = false
     /// Explicitly advertised by this hub's hello; absent/unknown stays compatible with pre-rename hubs.
     var personaNaming = false
+    /// Task and module route features the hub's authenticated hello aggregates (its default target before a manager
+    /// roster is read, or an older hub's only answer).
+    var helloTaskRouteFeatures = TaskRouteFeatures()
+    /// Each Manager's own route features from `GET /api/v1/managers`, by Manager id. A request targeting a Manager is
+    /// gated by that Manager's entry rather than the hub-wide hello aggregate (#34278).
+    var managerTaskRouteFeatures: [String: TaskRouteFeatures] = [:]
+    /// The roster's default Manager id.
+    var taskRouteDefaultManager: String?
+
+    /// The route features of this client's target Manager: an explicit Manager's roster entry, else the default
+    /// Manager's entry. Before a roster is read the hello aggregate applies to the default target; an explicit Manager
+    /// without a roster entry stays on the legacy route (a 409 `tasks_contracts_unavailable` write cannot be replayed).
+    var taskRouteFeatures: TaskRouteFeatures {
+        if let managerID, !managerID.isEmpty {
+            guard !managerTaskRouteFeatures.isEmpty else { return TaskRouteFeatures() }
+            return managerTaskRouteFeatures[managerID] ?? TaskRouteFeatures()
+        }
+        if !managerTaskRouteFeatures.isEmpty {
+            return taskRouteDefaultManager.flatMap { managerTaskRouteFeatures[$0] } ?? TaskRouteFeatures()
+        }
+        return helloTaskRouteFeatures
+    }
+
+    /// The target Manager advertises `tasks_write_routes_v1`.
+    var taskWriteRoutes: Bool {
+        get { taskRouteFeatures.writeRoutes }
+        set { helloTaskRouteFeatures.writeRoutes = newValue }
+    }
+
+    /// The target Manager advertises `module.personal-todos`.
+    var personalTodosModule: Bool {
+        get { taskRouteFeatures.personalTodos }
+        set { helloTaskRouteFeatures.personalTodos = newValue }
+    }
+
+    /// The target Manager advertises `module.task-workspace`.
+    var taskWorkspaceModule: Bool {
+        get { taskRouteFeatures.taskWorkspace }
+        set { helloTaskRouteFeatures.taskWorkspace = newValue }
+    }
     /// The hub's hello has `sessions_lookup`: one session's complete row can be asked for by machine and id.
     var sessionLookup = false
     /// The hub tracks archived Agents and supports opting them into exact reads and ranked search.
@@ -302,6 +351,13 @@ nonisolated struct APIClient: Sendable {
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: c, delegate: HubRedirects.shared, delegateQueue: nil)
     }()
+
+    /// Applies this client's hub credential, Cloudflare Access token (for the hub's own address), and client
+    /// compatibility metadata to a direct request or WebSocket handshake.
+    func authorize(_ request: inout URLRequest) {
+        config.authorize(&request)
+        clientMetadata.apply(to: &request)
+    }
 
     /// Where a request goes: under the hub's address, through its SSH tunnel when the app routes it there
     /// (HubTransport). `direct`: the hub's own address all the same (the probe that asks whether it answers there).
@@ -710,10 +766,11 @@ nonisolated struct APIClient: Sendable {
     /// answered as `request` is. The fake transport gets the bytes as the body. `wifiOnly`: the system sends it over
     /// neither cellular data nor an expensive network (**Hub transcription on Wi-Fi only**, `URLRequest.keepOnWiFi`).
     func putBytes(_ path: String, query: [String: String] = [:], data: Data, timeout: TimeInterval = 120,
-                  wifiOnly: Bool = false) async throws -> Data {
+                  wifiOnly: Bool = false, allowConstrained: Bool = true) async throws -> Data {
         if requestRoute != nil {
             let routed = try await preparedForRequest()
-            return try await routed.putBytes(path, query: query, data: data, timeout: timeout, wifiOnly: wifiOnly)
+            return try await routed.putBytes(path, query: query, data: data, timeout: timeout,
+                                             wifiOnly: wifiOnly, allowConstrained: allowConstrained)
         }
         let query = larkScoped(path, query)
         try Self.refuseReplayed(path, query)
@@ -722,7 +779,7 @@ nonisolated struct APIClient: Sendable {
         if let transport {
             do {
                 return try await transport(LocalRequest(method: "PUT", path: path, query: query, body: data, headers: headers, timeout: timeout,
-                                                        wifiOnly: wifiOnly))
+                                                        wifiOnly: wifiOnly, allowConstrained: allowConstrained))
             } catch var error as APIError {
                 error.requestPath = path
                 notifyIfIncompatible(error)
@@ -731,7 +788,7 @@ nonisolated struct APIClient: Sendable {
         }
         var req = URLRequest(url: url(path, query: query), timeoutInterval: timeout)
         req.httpMethod = "PUT"
-        req.keepOnWiFi(wifiOnly)
+        req.keepOnWiFi(wifiOnly, allowConstrained: allowConstrained)
         config.authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
         clientMetadata.apply(to: &req)
@@ -1469,6 +1526,31 @@ nonisolated struct APIClient: Sendable {
                                    timeout: 110, as: SessionResponse.self).session)
     }
 
+    struct ClaudeTakeoverInfo: Decodable, Sendable {
+        var running: Bool
+        var canResume: Bool
+        var reason: String?
+        var token: String?
+        enum CodingKeys: String, CodingKey {
+            case running, reason, token
+            case canResume = "can_resume"
+        }
+    }
+
+    private func claudeTakeoverPath(machine: String, session: String) -> String {
+        "/api/v1/machines/\(TodosLogic.pathComponent(machine))/claude/\(TodosLogic.pathComponent(session))/takeover"
+    }
+
+    func claudeTakeoverInfo(machine: String, session: String) async throws -> ClaudeTakeoverInfo {
+        try await get(claudeTakeoverPath(machine: machine, session: session))
+    }
+
+    func claudeTakeover(machine: String, session: String, token: String, confirmStop: Bool) async throws -> Session {
+        struct Body: Encodable { var token: String; var confirmStop: Bool; enum CodingKeys: String, CodingKey { case token; case confirmStop = "confirm_stop" } }
+        return stamp(try await post(claudeTakeoverPath(machine: machine, session: session), body: Body(token: token, confirmStop: confirmStop),
+                                   timeout: 110, as: SessionResponse.self).session)
+    }
+
     private func sp(_ k: SessionKey) -> String { "/api/v1/sessions/\(k.machineID)/\(k.sessionID)" }
 
     /// Answers the shell question a session's start stopped on. The hub keeps the same session and starts it in that tab.
@@ -1650,13 +1732,14 @@ nonisolated struct APIClient: Sendable {
         var todoID: String?
         var via: MessageVia?
         var waitForEffort: Bool?
+        var steer: Bool?
         var approvalReplyTo: String?
         var approvalReplyCreatedAt: String?
         var editGroupID: String?
         var reuseImagesFromItemID: String?
         enum CodingKeys: String, CodingKey {
             case text, images, launcher, model, via, clientMsgID = "client_msg_id", clearDraft = "clear_draft", todoID = "todo_id"
-            case waitForEffort = "wait_for_effort", approvalReplyTo = "approval_reply_to", approvalReplyCreatedAt = "approval_reply_created_at"
+            case steer, waitForEffort = "wait_for_effort", approvalReplyTo = "approval_reply_to", approvalReplyCreatedAt = "approval_reply_created_at"
             case editGroupID = "edit_group_id", reuseImagesFromItemID = "reuse_images_from_item_id"
         }
     }
@@ -1670,9 +1753,10 @@ nonisolated struct APIClient: Sendable {
     /// (the composer and the outbox flush) tells the user; the other callers drop it.
     @discardableResult
     func send(_ k: SessionKey, text: String, images: [ImagePayload] = [], launcher: String? = nil, model: String? = nil,
-              clientMsgID: String, clearDraft: String? = nil, todoID: String? = nil, via: MessageVia? = nil, opID: UUID? = nil) async throws -> Bool {
+              clientMsgID: String, clearDraft: String? = nil, todoID: String? = nil, via: MessageVia? = nil, opID: UUID? = nil,
+              steer: Bool? = nil) async throws -> Bool {
         try await sendReply(k, text: text, images: images, launcher: launcher, model: model, clientMsgID: clientMsgID,
-                            clearDraft: clearDraft, todoID: todoID, via: via, opID: opID).waitsOnComputer == true
+                            clearDraft: clearDraft, todoID: todoID, via: via, opID: opID, steer: steer).waitsOnComputer == true
     }
 
     /// The hub's answer to a message it took: whether it waits behind a question on the computer (#5890), or that it
@@ -1693,7 +1777,7 @@ nonisolated struct APIClient: Sendable {
     /// `send`, with the whole answer (`SendReply`).
     func sendReply(_ k: SessionKey, text: String, images: [ImagePayload] = [], launcher: String? = nil, model: String? = nil,
                    clientMsgID: String, clearDraft: String? = nil, todoID: String? = nil, via: MessageVia? = nil, opID: UUID? = nil,
-                   holdsAgentMessages: Bool = false, waitForEffort: Bool = false,
+                   holdsAgentMessages: Bool = false, waitForEffort: Bool = false, steer: Bool? = nil,
                    editGroupID: String? = nil, reuseImagesFromItemID: String? = nil) async throws -> SendReply {
         let normalizedClientMsgID = clientMsgID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedClientMsgID.isEmpty else {
@@ -1701,7 +1785,7 @@ nonisolated struct APIClient: Sendable {
         }
         let data = try await post(sp(k) + "/messages", body: SendBody(text: HubNaming.outbound(text, canonical: personaNaming), images: images.isEmpty ? nil : images, launcher: launcher,
                                                                       model: model, clientMsgID: normalizedClientMsgID, clearDraft: clearDraft, todoID: todoID, via: via,
-                                                                      waitForEffort: waitForEffort ? true : nil,
+                                                                      waitForEffort: waitForEffort ? true : nil, steer: steer,
                                                                       editGroupID: editGroupID, reuseImagesFromItemID: reuseImagesFromItemID),
                                   timeout: 100, opID: opID, extraHeaders: holdsAgentMessages ? ["X-Persona-Features": UndeliveredMessage.agentHoldFeature] : [:])
         return (try? JSON.decoder.decode(SendReply.self, from: data)) ?? SendReply()
@@ -2100,6 +2184,7 @@ nonisolated struct APIClient: Sendable {
     struct QueueEdit: Encodable {
         var keep: [Int]
         var expected_queue: [String]? = nil
+        var expected_unconfirmed: [Int]? = nil
     }
     struct QueueResponse: Decodable {
         var queue: [String]
@@ -2118,8 +2203,14 @@ nonisolated struct APIClient: Sendable {
         }
     }
     /// Pulls the queued input back out of claude and re-queues the indexes in `keep`; returns what was queued.
-    func editQueue(_ k: SessionKey, keep: [Int], expectedQueue: [String]? = nil) async throws -> QueueResponse {
-        try await post(sp(k) + "/queue", body: QueueEdit(keep: keep, expected_queue: expectedQueue), as: QueueResponse.self)
+    /// When reviewing unconfirmed entries (#31848, #32222), passes `expectedQueue` and `expectedUnconfirmed` so the
+    /// runtime rejects stale edits if a late receipt changed the queue in transit.
+    func editQueue(_ k: SessionKey, keep: [Int], expectedQueue: [String]? = nil, expectedUnconfirmed: [Int]? = nil) async throws -> QueueResponse {
+        try await post(
+            sp(k) + "/queue",
+            body: QueueEdit(keep: keep, expected_queue: expectedQueue, expected_unconfirmed: expectedUnconfirmed),
+            as: QueueResponse.self
+        )
     }
 
     /// Gives the agent what waits in its queue now (#6088, Claude Code's own send-now: a command it runs moves to the
@@ -2241,6 +2332,13 @@ nonisolated struct APIClient: Sendable {
         var meetingGlossary: [String]?
         var meetingTranscriptionExtension: String?
         var meetingTranscriptionReady: Bool?
+        /// Hub dictation (#18439, docs/protocol/protocol.md "Dictation"), all nil from a hub without it: where the
+        /// composer's mic transcribes (`auto`, `hub` or `device`), which contribution (`""` follows the meetings'), and
+        /// whether it can now (read-only). The mic streams to `GET /api/v1/assistant/dictation` only while not `device`
+        /// and ready (`HubDictationWire.available`), else it stays on the device.
+        var dictationTranscriptionMode: String?
+        var dictationTranscriptionExtension: String?
+        var dictationTranscriptionReady: Bool?
         /// The manager that answered (its identity, the default's included): what a write that must name its manager
         /// names (the session-name settings, #7005). nil from an older hub.
         var manager: String?
@@ -2299,7 +2397,7 @@ nonisolated struct APIClient: Sendable {
         var worktreeBuildCache: Bool?
         /// Collaboration roles are off by default. An older hub omits the field.
         var collaborationRoles: Bool?
-        /// Follow-up messages sent while the assistant is replying (#3278, #23266): false = queue (default), true = send immediately; nil from an older hub.
+        /// Follow-ups in Assistant and Agents. An older hub omits this setting and receives no steer field.
         var interjectBackground: Bool?
         /// Visual card presentation density (`"auto"`, `"compact"`, or `"text_only"`).
         var visualAnswersDensity: String?
@@ -2314,6 +2412,10 @@ nonisolated struct APIClient: Sendable {
         /// Whether this hub and manager support ordinary conversation pins (#31269).
         /// Missing or null decodes as `false`; clients gate pin UI and writes strictly on `true`.
         @DefaultFalse var conversationPinsSupported: Bool = false
+        /// Whether ordinary conversation pins and direction supervision are orthogonal (#32533):
+        /// conversation-backed direction leads can be pinned/unpinned independently without ending supervision.
+        /// Missing or null decodes as `false`; clients gate the 2-section orthogonal UI strictly on `true`.
+        @DefaultFalse var conversationPinsOrthogonal: Bool = false
         enum CodingKeys: String, CodingKey {
             case launcher, cwd, conversations, timezone, main, leaders, manager, dashboards
             case defaultPermissionMode = "default_permission_mode"
@@ -2329,6 +2431,9 @@ nonisolated struct APIClient: Sendable {
             case meetingTranscriptionDefault = "meeting_transcription_default", meetingGlossary = "meeting_glossary"
             case meetingTranscriptionExtension = "meeting_transcription_extension"
             case meetingTranscriptionReady = "meeting_transcription_ready"
+            case dictationTranscriptionMode = "dictation_transcription_mode"
+            case dictationTranscriptionExtension = "dictation_transcription_extension"
+            case dictationTranscriptionReady = "dictation_transcription_ready"
             case nextSuggestions = "next_suggestions", kbTopics = "kb_topics"
             case startRequestedTasks = "start_requested_tasks", taskWorkspacePreference = "task_workspace_preference"
             case agentTasks = "agent_tasks", idleCloseHours = "idle_close_hours", archiveClosedDays = "archive_closed_days"
@@ -2354,6 +2459,16 @@ nonisolated struct APIClient: Sendable {
             case followDefaultsAcrossAgents = "follow_defaults_across_agents"
             case pinnedConversations = "pinned_conversations"
             case conversationPinsSupported = "conversation_pins_supported"
+            case conversationPinsOrthogonal = "conversation_pins_orthogonal"
+        }
+
+        /// Strips read-only conversation pin capability flags before saving to or restoring from local disk snapshots
+        /// (#32533) so a cached snapshot from a newer hub never leaks capability bits on reload or hub downgrade.
+        func strippingReadOnlyPinCapabilities() -> AssistantState {
+            var copy = self
+            copy.conversationPinsSupported = false
+            copy.conversationPinsOrthogonal = false
+            return copy
         }
 
         /// Whether conversation `id` is the built-in background supervisor (#5083): listed with the scheduled tasks'
@@ -2592,7 +2707,7 @@ nonisolated struct APIClient: Sendable {
         var expectedWorktreeBuildCache: Bool?
         var collaborationRoles: Bool?
         var expectedCollaborationRoles: Bool?
-        /// Follow-up messages sent while the assistant is replying (#3278, #23266): false = queue (default), true = send immediately.
+        /// Follow-ups in Assistant and Agents. False queues by default, true requests immediate delivery.
         var interjectBackground: Bool?
         /// Visual card presentation density (`"auto"`, `"compact"`, or `"text_only"`).
         var visualAnswersDensity: String?
@@ -3208,6 +3323,23 @@ nonisolated struct APIClient: Sendable {
     /// Antigravity's options (~/.gemini/antigravity-cli/settings.json), the same shape as Claude's.
     func agySettings(machine: String) async throws -> [ClaudeSetting] {
         try await get("/api/v1/machines/\(machine)/agy-settings", as: ClaudeSettingsResponse.self).settings
+    }
+    private func agyProfilesPath(_ machine: String) -> String {
+        "/api/v1/machines/\(TodosLogic.pathComponent(machine))/agy-profiles"
+    }
+    func agyProfiles(machine: String) async throws -> AgyProfilesList {
+        try await getDecodedOffMain(agyProfilesPath(machine))
+    }
+    func addAgyProfile(machine: String, body: AgyProfileAddBody) async throws -> AgyProfilesList {
+        try await post(agyProfilesPath(machine), body: body)
+    }
+    func patchAgyProfiles(machine: String, body: AgyProfilesPatchBody) async throws -> AgyProfilesList {
+        let data = try await request("PATCH", agyProfilesPath(machine), body: body)
+        return try JSON.decoder.decode(AgyProfilesList.self, from: data)
+    }
+    func deleteAgyProfile(machine: String, id: String) async throws -> AgyProfilesList {
+        let data = try await request("DELETE", agyProfilesPath(machine), query: ["id": id])
+        return try JSON.decoder.decode(AgyProfilesList.self, from: data)
     }
     func setAgySetting(machine: String, key: String, value: JSONValue) async throws -> [ClaudeSetting] {
         try JSON.decoder.decode(ClaudeSettingsResponse.self, from: try await request("PUT", "/api/v1/machines/\(machine)/agy-settings",

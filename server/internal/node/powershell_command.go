@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // localShellQuote quotes a value for this node's login shell. POSIX quoting stays
@@ -74,18 +76,8 @@ func powerShellStartScript(path, command, prelude string) string {
 }
 
 func powerShellCodexCommand(command string, args []string) string {
-	return powerShellCodexPrelude + command + localShellArgs(args)
+	return nodekit.PowerShellCodexPrelude + command + localShellArgs(args)
 }
-
-const powerShellCodexPrelude = `
-if ($env:PERSONA_MODEL_SOURCE_BIN -and $env:PERSONA_MODEL_SOURCE_HOSTS) {
-  $personaCodexCommand = Get-Command codex -ErrorAction SilentlyContinue
-  if ($personaCodexCommand -and $personaCodexCommand.CommandType -eq 'Application') {
-    function codex { & $env:PERSONA_MODEL_SOURCE_BIN model-source codex @args }
-  }
-  function codex.exe { & $env:PERSONA_MODEL_SOURCE_BIN model-source codex @args }
-}
-`
 
 func localEnvironment(name, value, command string) string {
 	if runtime.GOOS == "windows" {
@@ -130,10 +122,10 @@ func localCallableCommand(command string) string {
 }
 
 func powerShellAgyFileSignIn(dataDir, command string) string {
-	if !agyKeepsFileSignIn(nil, dataDir) {
+	if !agy.KeepsFileSignIn(nil, dataDir) {
 		return command
 	}
-	return "if (-not (Test-Path Env:" + agyFileSignInEnv + ")) { $env:" + agyFileSignInEnv + " = '1' }; " + command
+	return "if (-not (Test-Path Env:" + agy.FileSignInEnv + ")) { $env:" + agy.FileSignInEnv + " = '1' }; " + command
 }
 
 func localEnvironmentRead(name, marker string) string {

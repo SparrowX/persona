@@ -16,13 +16,16 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convattention"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/convwork/convworkapply"
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -51,6 +54,8 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	fm, hasMachine := s.fleetMachine(machine)
 	_, hasInlineStore := s.store().(views.InlineViewStore)
 	now := time.Now()
+	turnCtx := models.WithFleetTurnInventory(withRequestDeviceMemo(context.Background()))
+	triage := s.triageCfg(context.Background())
 	for i := range list {
 		list[i].MachineID = machine
 		// A node from before titles were stripped first sends a clipped injected tag as the title.
@@ -62,19 +67,23 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		}
 		// Any agent (herdr or headless, started by Persona or not) finishing a turn may notify the phone.
 		was, key := before[sess.SessionID], machine+"/"+sess.SessionID
-		s.noteUpstreamRow(machine, sess, now)                                     // consecutive upstream 5xx / pool-exhaustion turns (fleet_upstream.go)
-		s.noteCapacityRow(machine, sess, now)                                     // short-lived per-model capacity cooldowns (fleet_upstream.go, #26409)
+		s.noteUpstreamRow(machine, sess, now) // consecutive upstream 5xx / pool-exhaustion turns (fleet_upstream.go)
+		s.models().ObserveFleetSessionTurn(turnCtx, machine, sess, was.CapacityTurn, triage, now)
 		s.availability().AvailSeen(machine, &sess, was.Status, was.LastText, now) // the owner's wait for a reply (availability/availability.go)
 		prev := was.Status
 		s.projectReviewSession(s.runCtx(), sess, prev)
 		wasWorking := prev == proto.StatusWorking || was.WorkingBeforeUnknown
+		if sess.Assistant && sess.Status == proto.StatusWorking && (reconnected || !wasWorking) && (s.a2aInTurn.HasMatching(sess.SessionID, nil) || s.queuedFor(sess.SessionID) > 0) {
+			s.signalInTurn(s.runCtx(), machine, sess.SessionID)
+		}
 		reconnectStop := reconnected || was.ReconnectedBeforeUnknown
+		lateRecovery := models.TurnErrorTransient(sess) || models.UpstreamInvalidArgument(sess) || sess.TurnErrorKind == proto.TurnErrorUsageLimit
 		if a2aIdle(sess) && (!was.A2AIdle || reconnected) {
 			a2aIdleRefs = append(a2aIdleRefs, a2aRef{machine, sess.SessionID})
 		}
 		// The turn stopped on background work and its report woke it again within one of the node's list ticks: the stop never showed, only the woken flag turning on. It is held work all the same (#4187, #4419). By the background seen during the turn, not only in the last list: the list's background and its woken flag are not always read together.
 		if wasWorking && sess.WokeByTask && !was.WokeByTask {
-			s.turnsBook().holdIfBackground(key)
+			s.turnsBook().HoldIfBackground(key)
 		}
 		switch {
 		case sess.Status == proto.StatusWorking && prev != proto.StatusWorking:
@@ -87,7 +96,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			}
 			s.takeTaskAnswerRetry(machine, sess.SessionID)
 			s.suggestDrop(machine, sess.SessionID) // a new turn: the last one's suggestion goes, a call on its way is cancelled
-			s.turnsBook().working(key, now)
+			s.turnsBook().Working(key, now)
 			s.replyWorked(machine, sess.SessionID) // answered: a question it asks next is a new one (agents_reply.go)
 			ref, row := SessionRef{MachineID: machine, SessionID: sess.SessionID}, startRow{Rev: sess.Rev, At: sess.UpdatedAt, NativeLoop: sess.Loop != nil || was.NativeLoop, GoalTurn: sess.GoalTurn() || was.GoalTurn}
 			// Every non-working -> working edge except unblocking an interactive blocked turn (StatusBlocked) or recovering from a transient Unknown blip during the same turn (wasWorking) starts a new clarification answer turn, including reaped/stopped/reopened StatusOffline sessions.
@@ -101,12 +110,12 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 				}
 				s.turnStartedObserved(context.Background(), ref, newTurn, row)
 			}) // after the items that came before it
-		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) && reconnectStop:
+		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle || taskapp.ProvenStoppedRow(sess)) && (reconnectStop || taskapp.ProvenStoppedRow(sess)):
 			unsure = append(unsure, sess) // reconnectedTurnEnd, once the list is kept
 		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle):
 			// After its finished push is decided against the mark; held while its background work runs.
 			defer s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
-			s.deliveryFollowupTurnEnded(sess.SessionID)
+			s.clearDeliveryFollowupTurn(sess.SessionID)
 			s.turnEndSeen(machine, sess, now)
 			s.noteAgentSendReplyObserved(machine, sess, now)
 		case (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) &&
@@ -114,6 +123,10 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			s.takeTaskAnswerRetry(machine, sess.SessionID):
 			ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 			s.inOrder(func() { s.scheduleTaskTurnSettle(context.Background(), ref.MachineID, ref.SessionID) })
+		}
+		if !wasWorking && prev != "" && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) && !was.LateRecovery && lateRecovery {
+			ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
+			s.inOrder(func() { go s.workTurnEnded(context.Background(), ref.MachineID, ref.SessionID) })
 		}
 		// Register inline persona-view blocks when an assistant session advances without a normal turn-end settle:   - stopped -> stopped (for example an unexported runtime turn flushing final persisted item ids), or   - working -> working / stopped -> working (continuous queued turns or wakes keeping StatusWorking).
 		isAsst := sess.Assistant || (hasMachine && fm.isAssistant(sess))
@@ -138,7 +151,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 				s.endSupervisionTurn(context.Background(), sess.SessionID, now, false)
 			}
 			// Stopped with no end seen (a restart, an interrupt, a card): a meeting turn there is over (meeting_turns.go).
-			s.deliveryFollowupTurnEnded(sess.SessionID)
+			s.clearDeliveryFollowupTurn(sess.SessionID)
 			s.meetingTurnStopped(machine, sess.SessionID, sess, prev == "")
 			if sess.Status == proto.StatusInterrupted || sess.Status == proto.StatusOffline {
 				s.clearAutopullQuietTurn(machine, sess.SessionID)
@@ -149,7 +162,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			}
 		}
 		if sess.Status == proto.StatusWorking && backgroundRunning(sess) && !s.meetingTurnNow(machine, sess.SessionID) {
-			s.turnsBook().sawBackground(key, now)
+			s.turnsBook().SawBackground(key, now)
 		}
 	}
 	s.availability().AvailSweep(machine, list, now) // the waits of conversations no longer listed (availability/availability.go)
@@ -167,7 +180,11 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		s.conversationAttention().Refresh(sess, mainSession, mainMachine)
 	}
 	if len(list) > 0 && (len(before) == 0 || reconnected) {
-		go s.recheckMissingReplies(context.Background(), machine, list, ownerTurnMax)
+		go s.missingReply().Recheck(context.Background(), machine, list, ownerTurnMax)
+	}
+	if len(list) > 0 && reconnected {
+		s.invalidateMachineProofs(machine)
+		go s.recheckReconnectedTaskTurns(machine, unsure)
 	}
 	for _, ref := range inlineUpdates {
 		s.inOrder(func() { go s.viewsComp().RegisterInlineTurn(context.Background(), ref) })
@@ -175,8 +192,20 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	for _, u := range workingInlineUpdates {
 		s.inOrder(func() { s.viewsComp().ReconcileWorkingInlineTurn(s.runCtx(), u.Ref, u.Agy, u.TurnBoundary) })
 	}
+	byTask := map[string][]proto.Session{}
+	var standalone []proto.Session
 	for _, sess := range unsure {
+		if t, ok := s.taskOf(context.Background(), machine, sess.SessionID); ok {
+			byTask[t.ID] = append(byTask[t.ID], sess)
+		} else {
+			standalone = append(standalone, sess)
+		}
+	}
+	for _, sess := range standalone {
 		go s.reconnectedTurnEnd(machine, sess, now)
+	}
+	for _, group := range byTask {
+		go s.reconnectedTaskEnd(machine, connected, group, now)
 	}
 	s.roundsSeen(list)      // whose round each conversation is on (owner_preempt.go)
 	s.ownerRoundsSeen(list) // the owner-turn gates end with their rounds (relay_drain.go, #6394)
@@ -192,6 +221,12 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 
 // turnEndSeen is what a working → stopped edge of sess starts: its finished push, the next message's suggestion and the turn's end for the conversations and tasks (TurnEnded). The caller ends a "just me" mark after it (justMeEnded).
 func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time) {
+	b := &s.relays
+	b.mu.Lock()
+	if len(b.st.Queue[sess.SessionID]) != 0 {
+		b.drainTurns.Settling(sess.SessionID, b.clock(), relayRetryGap)
+	}
+	b.mu.Unlock()
 	ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 	if s.meetingTurnEnded(machine, sess.SessionID) { // no finished push, and the other turns' stay as they were
 		s.inOrder(func() { go s.turnEnded(context.Background(), ref, true) })
@@ -201,7 +236,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 	background := backgroundRunning(sess)
 	s.onAutopullTurnEndSeen(machine, sess.SessionID, background)
 	end := s.endSupervisionTurn(ctx, sess.SessionID, now, background || limitTakenUp(sess, now))
-	s.notifyFinished(machine, sess.SessionID, s.turnsBook().ended(machine+"/"+sess.SessionID, now, background), end)
+	s.notifyFinished(machine, sess.SessionID, s.turnsBook().Ended(machine+"/"+sess.SessionID, now, background), end)
 	s.suggestTurnEnded(machine, sess) // the next message, when nothing else suggests it (suggest_next.go)
 	// A new assistant conversation is named after its first turn; a task from one may be done. After the items of the turn (a channel's answer is read from them). Advance approval clarification turn state synchronously inside inOrder so a delayed TurnEnded goroutine (for example blocked in A2AReady) cannot race out of order against a subsequent turn-start.
 	endCtx := context.WithValue(context.WithValue(ctx, supervisionEndKey{}, end), approvalEndHandledKey{}, true)
@@ -218,10 +253,16 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 
 // reconnectedTurnEnd is sess's stop in the first list of its node's new connection, taken as the end of its turn only once its transcript shows that turn closed (turnEndOf): a node that started again may not know yet that a turn still runs. Not closed or not read: no end. The next working → stopped edge is its end then, or the supervision sweep takes up one that ended unheard (task_turns.go).
 func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observedAt time.Time) {
-	items, read := s.lastTurnItems(context.Background(), machine, sess.SessionID)
-	if _, closed := turnEndOf(items); !read || !closed {
+	ctx := context.Background()
+	gen, conn := s.machineProofEpoch(machine)
+	items, read := s.lastTurnItems(ctx, machine, sess.SessionID)
+	_, closed := turnEndForSession(sess, items)
+	if !read || !closed || taskapp.TurnEndInterrupted(items) {
 		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(sess.SessionID))
 		return
+	}
+	if taskapp.ProvenStoppedRow(sess) || sess.Status == proto.StatusUnknown {
+		s.noteProofRowAt(sess, conn, gen, false)
 	}
 	if p, ok := s.fleetPrevious(machine)[sess.SessionID]; !ok || p.Status == proto.StatusWorking {
 		return // no longer listed, or working again: that is its turn now
@@ -231,19 +272,74 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 }
 
+// reconnectedTaskEnd aggregates all unsure reconnect stops for one open task on one machine connection batch so a
+// closed child cannot trigger settlement while its parent (or sibling) on the same reconnect batch is open, unreadable,
+// or interrupted.
+func (s *Service) reconnectedTaskEnd(machine string, conn time.Time, group []proto.Session, observedAt time.Time) {
+	ctx, now := context.Background(), time.Now()
+	for _, sess := range group {
+		if taskapp.SessionSettleVeto(sess, now) || taskapp.SessionPendingWorkVeto(sess) {
+			return
+		}
+	}
+	rep, _, ok := s.verifyReconnectRows(ctx, machine, conn, group, true)
+	if !ok {
+		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(group[0].SessionID))
+		return
+	}
+	if p, present := s.fleetPrevious(machine)[rep.SessionID]; !present || p.Status == proto.StatusWorking {
+		return
+	}
+	s.turnEndSeen(machine, rep, time.Now())
+	for _, sess := range group {
+		s.noteAgentSendReplyObserved(machine, sess, observedAt)
+		s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
+	}
+}
+
+func (s *Service) recheckReconnectedTaskTurns(machine string, unsure []proto.Session) {
+	if !s.todosLoaded() {
+		return
+	}
+	handled := make(map[string]bool, len(unsure))
+	for _, u := range unsure {
+		handled[u.SessionID] = true
+	}
+	ctx := context.Background()
+	lists := machineSessions{}
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.DoneAt == nil && t.Supervision != nil }) {
+		hasOnMachine, hasHandled := false, false
+		for _, a := range t.Agents {
+			if a.active() && a.MachineID == machine {
+				hasOnMachine = true
+				if handled[a.SessionID] {
+					hasHandled = true
+					break
+				}
+			}
+		}
+		if !hasOnMachine || hasHandled {
+			continue
+		}
+		s.watchTurn(ctx, t, s.taskAgentsIn(ctx, t, lists))
+	}
+}
+
 // turnPrev is what setSessions reads of a session's previous row: the turn's starts and ends are against it. Only these fields, not the whole row: a session is about 1.5 KB, and the manager would keep a copy of every list.
 type turnPrev struct {
-	NativeLoop bool
-	GoalTurn   bool
-	A2AIdle    bool
-	Status     string
-	WokeByTask bool
-	Rev        int64
-	LastText   string
-	UpdatedAt  time.Time
+	NativeLoop   bool
+	GoalTurn     bool
+	A2AIdle      bool
+	Status       string
+	WokeByTask   bool
+	Rev          int64
+	LastText     string
+	UpdatedAt    time.Time
+	CapacityTurn models.SessionTurnOutcome
 	// WorkingBeforeUnknown remembers that the session was working immediately before one or more transient StatusUnknown polls, so working -> unknown -> done|idle still triggers turnEndSeen without losing the turn-end edge. ReconnectedBeforeUnknown carries whether a reconnect occurred before or during that gap.
 	WorkingBeforeUnknown     bool
 	ReconnectedBeforeUnknown bool
+	LateRecovery             bool
 	// Launcher is what the session runs on: the admission gate's launcher groups count by it (admission.go).
 	Launcher string
 }
@@ -276,8 +372,9 @@ func (s *Service) fleetKeep(machine string, list []proto.Session, conn time.Time
 			next[sess.SessionID] = before[sess.SessionID]
 			continue
 		}
-		p := turnPrev{Status: sess.Status, NativeLoop: sess.Loop != nil, GoalTurn: sess.GoalTurn(), WokeByTask: sess.WokeByTask, Rev: sess.Rev,
-			LastText: sess.LastText, UpdatedAt: sess.UpdatedAt, Launcher: sess.Launcher, A2AIdle: a2aIdle(*sess)}
+		p := turnPrev{Status: sess.Status, NativeLoop: sess.Loop != nil, GoalTurn: sess.GoalTurn(), WokeByTask: sess.WokeByTask, Rev: sess.Rev, CapacityTurn: models.SessionTurnOutcomeOf(sess),
+			LastText: sess.LastText, UpdatedAt: sess.UpdatedAt, Launcher: sess.Launcher, A2AIdle: a2aIdle(*sess),
+			LateRecovery: models.TurnErrorTransient(*sess) || models.UpstreamInvalidArgument(*sess) || sess.TurnErrorKind == proto.TurnErrorUsageLimit}
 		if sess.Status == proto.StatusUnknown {
 			if was := before[sess.SessionID]; was.Status == proto.StatusWorking || was.WorkingBeforeUnknown {
 				p.WorkingBeforeUnknown = true
@@ -305,11 +402,11 @@ func (s *Service) fleetKeep(machine string, list []proto.Session, conn time.Time
 	s.fleet.prevConn[machine] = conn
 }
 
-func (s *Service) turnsBook() *turnTracker {
+func (s *Service) turnsBook() *donealert.Turns {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	if s.fleet.turns == nil {
-		s.fleet.turns = newTurnTracker()
+		s.fleet.turns = donealert.NewTurns()
 	}
 	return s.fleet.turns
 }
@@ -319,6 +416,8 @@ func (s *Service) sessionsChanged(machine string) {
 	if _, ok := s.fleetMachine(machine); !ok {
 		return
 	}
+	// A node (re)connected or republished its sessions: retry revocation stops that could not be delivered before.
+	_ = larkxComponent(s).ReconcileWorkspaceStops(context.Background(), machine)
 	list, known := s.publishListAtArchiveMark(machine)
 	s.syncPendingInteractionsToNode(machine)
 	if known {
@@ -404,13 +503,13 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 		s.tellArchived(machine, archived, hide)
 	}
 	// Whether told now or the same as told last: when its first Just finished row runs out (republishFinished), and the filtered awaiting-reply cache (shownList) in case hub deletion visibility changed while the wire payload did not.
-	s.noteFinishedDue(machine, finishedDue(list, justFinishedFor(s.triageCfg(context.Background()))))
+	s.noteFinishedDue(machine, fleetstate.FinishedDue(list, justFinishedFor(s.triageCfg(context.Background()))))
 	s.attachViews(machine, list) // Session.view (fleet_views.go)
 	f.shownMu.Lock()
 	if f.shown == nil {
 		f.shown = map[string][]proto.Session{}
 	}
-	f.shown[machine] = awaitingReply(s.withoutHubDeleted(machine, list))
+	f.shown[machine] = fleetstate.AwaitingReply(s.withoutHubDeleted(machine, list))
 	f.shownMu.Unlock()
 	event, payload := f.sent.Prepare(s.toldList(machine, list, &f.spaces), hello.SessionsPatch)
 	if event == "" {
@@ -504,22 +603,14 @@ func (s *Service) tellArchived(machine string, part archivedPart, hide map[[2]st
 	})
 }
 
-// awaitingReply are the rows of list the reply reminders can pick (replyWaits' first check), copied: only those are read of the list told last, and the whole decorated list is several KB a session. Never nil, even when none qualifies: a machine told once is not decorated again for the reminders (shownList).
-func awaitingReply(list []proto.Session) []proto.Session {
-	out := []proto.Session{}
-	for i := range list {
-		if list[i].AwaitsReply && list[i].State == proto.StateIdle {
-			out = append(out, list[i])
-		}
-	}
-	return out
-}
-
 // decoratedUnarchived returns a machine's sessions with the unified states, the pending interaction counts, what the assistant says of its conversations, the work and todos.
 func (s *Service) decoratedUnarchived(machine string, useLastGood bool, opts ...inventoryOption) ([]proto.Session, bool) {
-	list, known := s.nodeSessions(machine, nil, useLastGood)
+	list, known, listComplete := nodeSessionsSnapshot(s, machine, nil, useLastGood)
 	if !known {
 		return nil, false
+	}
+	if listComplete {
+		opts = append(slices.Clip(opts), completeSessionSnapshot)
 	}
 	return s.decorateInventory(machine, list, true, opts...), true
 }
@@ -569,9 +660,16 @@ func (s *Service) addHeldRows(machine string, list []proto.Session, held map[str
 	return list
 }
 
-type inventoryOption struct{ publish bool }
+type inventoryOption struct {
+	publish, pruneComplete, spacesResolved bool
+	round                                  *liveInventory
+}
 
-var markPublishedStates = inventoryOption{publish: true} // used only by publishListAtArchiveMark
+var (
+	resolvedAssistantSpaces = inventoryOption{spacesResolved: true} // assistantSessions verified this snapshot
+	markPublishedStates     = inventoryOption{publish: true}        // used only by publishListAtArchiveMark
+	completeSessionSnapshot = inventoryOption{pruneComplete: true}  // list was read atomically as complete
+)
 
 // decorateInventory owns list. Both full and partial reads reuse the publisher's marks.
 func (s *Service) decorateInventory(machine string, list []proto.Session, complete bool, opts ...inventoryOption) []proto.Session {
@@ -586,8 +684,11 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	} else {
 		mainSession, mainMachine = s.conversationAttention().MainRoute()
 	}
+	cutoffs := s.supersededCutoffs(opts...)
+	cutoffMachine := s.canonical(machine)
 	s.fleet.mu.Lock()
 	counts := map[string]int{}
+	freshCounts := map[string]int{} // NeedsAnswer cards created after the supersession cutoff
 	waiting := map[string]bool{}
 	asking := map[string]proto.Interaction{} // a session's card: its own before the manager's
 	for _, p := range s.fleet.interactions {
@@ -599,6 +700,14 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			continue
 		}
 		counts[p.ix.SessionID]++
+		cutoff, superseded := cutoffs[[2]string{cutoffMachine, p.ix.SessionID}]
+		stale := superseded && fleetstate.StaleWait(cutoff, fleetstate.EffectiveWaitAt(p.ix.CreatedAt, p.receivedAt))
+		if superseded && !stale {
+			freshCounts[p.ix.SessionID]++
+		}
+		if stale {
+			continue // a settled wait must not drive Work wording or awaits_reply
+		}
 		if cur, ok := asking[p.ix.SessionID]; !ok || cur.ToolName == assistantwire.WorkCardTool {
 			asking[p.ix.SessionID] = p.ix
 		}
@@ -629,23 +738,27 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	upstream := s.upstreamMarks(machine) // consecutive no-work upstream 5xx turns (fleet_upstream.go)
 	bgMatch := s.backgroundMatcher(context.Background(), machine)
 	startedMatch := s.startedAssistantMatcher(context.Background(), m)
+	if !slices.Contains(opts, resolvedAssistantSpaces) {
+		s.fillPlaceholderSpaces(machine, list, nil)
+	}
 	for i := range list {
 		list[i].MachineID = machine
 		list[i].PendingInteractions = counts[list[i].SessionID]
+		cutoff, supersededWait := cutoffs[[2]string{cutoffMachine, list[i].SessionID}]
+		freshCards := freshCounts[list[i].SessionID]
+		if supersededWait {
+			// Only waits created at/before the close/release are stale; a card the
+			// old session asked after that is live and keeps the full count.
+			list[i].PendingInteractions = freshCards
+		}
 		if !list[i].LogicalPlaceholder {
 			list[i].Assistant = isAssistantSession(&list[i], dir, m.manager) || startedMatch.Matches(&list[i])
 		}
 		if !list[i].Assistant && bgMatch.matches(&list[i]) {
 			list[i].Assistant = true
 		}
-		if list[i].Assistant && list[i].Space == "" {
-			if list[i].LogicalPlaceholder {
-				if sp, known := s.logicalRowSpace(context.Background(), list[i]); known {
-					list[i].Space = sp
-				}
-			} else {
-				list[i].Space = identity.SpaceOf(list[i].Cwd)
-			}
+		if list[i].Assistant && list[i].Space == "" && !list[i].LogicalPlaceholder {
+			list[i].Space = identity.SpaceOf(list[i].Cwd)
 		}
 		v := shown[list[i].SessionID] // none (the zero view) clears what an earlier decoration put on the row
 		if v.MachineID != "" && !s.sameMachine(machine, v.MachineID) {
@@ -696,7 +809,20 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		if launcherFailure && list[i].Status == proto.StatusBlocked {
 			list[i].Status = proto.StatusDone
 		}
-		list[i].State, list[i].BackgroundWorking = stateWithBackground(agentState(list[i], list[i].SeenAt), list[i])
+		state := agentState(list[i], list[i].SeenAt)
+		staleBlockedTerminal := false
+		if supersededWait && freshCards == 0 && state == proto.StateNeedsYou {
+			// A blocked terminal the node reported after the close/release is new
+			// activity on the resumed old session, not the stale confirmation.
+			freshBlocked := list[i].Status == proto.StatusBlocked && fleetstate.FreshActivity(cutoff, list[i].UpdatedAt)
+			if !freshBlocked {
+				state = fleetstate.DowngradeState(list[i], list[i].SeenAt)
+				// The raw blocked status still feeds Work/Awaits below; mask it for
+				// that projection only so the settled terminal stops saying "wait user".
+				staleBlockedTerminal = list[i].Status == proto.StatusBlocked
+			}
+		}
+		list[i].State, list[i].BackgroundWorking = stateWithBackground(state, list[i])
 		if waiting[list[i].SessionID] && list[i].PendingInteractions == 0 && list[i].State == proto.StateNeedsYou {
 			list[i].State = proto.StateWorking
 		}
@@ -724,11 +850,24 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 				list[i].TurnErrorKind = proto.TurnErrorUser
 			}
 		}
+		if staleBlockedTerminal {
+			list[i].Status = proto.StatusIdle // mask for workOf/decorateAwaits only; restored below
+		}
 		s.decorateWork(machine, &list[i], asking, finishedSince)
+		if staleBlockedTerminal {
+			list[i].Status = proto.StatusBlocked
+		}
 		if launcherFailure && list[i].Work != nil && list[i].Work.On == proto.WaitUser {
 			list[i].Work = nil
 		}
 		decorateAwaits(&list[i], asks)
+		if supersededWait && freshCards == 0 {
+			settledAt := time.Time{}
+			if e, ok := s.workEntry([2]string{cutoffMachine, list[i].SessionID}); ok {
+				settledAt = e.SettledTurnAt
+			}
+			fleetstate.ApplyStaleTurnSuppression(cutoff, &list[i], settledAt)
+		}
 		archiveread.Settle(&list[i])
 		if list[i].SessionID == mainSession && list[i].MachineID == mainMachine &&
 			(list[i].UnseenResult || convattention.Candidate(list[i].Assistant, list[i].Status, list[i].State, list[i].Starting, list[i].PendingInteractions)) {
@@ -739,7 +878,9 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	s.decorateSubagents(context.Background(), machine, list)
 	fleetinventory.BackfillSpawnParents(machine, list, s.sameMachine, s.canonical)
 	s.decorateTodos(machine, list)
-	s.applySupervisedQuietUnread(machine, list)
+	if len(list) > 0 && s.supervisedQuietUnreadEnabled() {
+		fleetinventory.ApplySupervisedQuietUnread(machine, list, s.supervisedSessionDigested)
+	}
 	s.schedule().ApplyQuietRunUnread(list) // a scheduled run with nothing to report (schedule_quiet.go)
 	for i := range list {
 		if list[i].ForegroundStalledSince != 0 && taskprojection.ForegroundStallSince(&list[i], time.Now()).IsZero() {
@@ -748,7 +889,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		// The todos' alone, stripped before push to client (#762).
 		list[i].SpawnFrom, list[i].Chat, list[i].Topic, list[i].Dispatched = "", "", "", nil
 	}
-	s.fillStateMarks(machine, list, time.Now(), complete && slices.Contains(opts, markPublishedStates))
+	s.fillStateMarks(machine, list, time.Now(), fleetstate.PublishMode(complete && slices.Contains(opts, markPublishedStates), slices.Contains(opts, completeSessionSnapshot)))
 	if !complete {
 		s.foldSubset(machine, list) // a complete list is folded once its archive is applied (archivedInventory)
 		s.decorateConversationWork(machine, list)
@@ -915,55 +1056,6 @@ func (s *Service) supervisedSessionDigested(machine, session string) bool {
 	return true
 }
 
-// clearStoppedAgentFromAssistant strips terminal stopped-agent read-only capabilities that an older node mistakenly applied to a non-default manager's offline assistant conversation (when the node's ownPersona.assistantProject did not recognize assistant-m-<hex> / health-m-<hex> directories).
 func clearStoppedAgentFromAssistant(row *proto.Session) {
-	if row == nil || !row.Assistant || row.LogicalPlaceholder || row.PaneID != "" || row.SourceKind != "" {
-		return
-	}
-	if row.Status != proto.StatusOffline && row.Status != proto.StatusInterrupted {
-		return
-	}
-	c := row.Capabilities
-	if c == nil || !c.Read || c.Send || !c.Terminal {
-		return
-	}
-	caps := *c
-	caps.Send = true
-	caps.Interrupt = true
-	caps.Approve = true
-	caps.Terminal = false
-	caps.StopCause = ""
-	row.Capabilities = &caps
-	row.ReadOnlyReason = ""
-}
-
-// applySupervisedQuietUnread keeps opt-in supervisor-digested task sessions out of Unread while preserving Needs you escalations, awaiting-reply questions, and sessions the owner personally replied to.
-func (s *Service) applySupervisedQuietUnread(mid string, list []proto.Session) {
-	if len(list) == 0 || !s.supervisedQuietUnreadEnabled() {
-		return
-	}
-	for i := range list {
-		row := &list[i]
-		if row.Assistant || row.SessionID == "" {
-			continue
-		}
-		if row.State == proto.StateNeedsYou || row.PendingInteractions > 0 || row.Status == proto.StatusBlocked || row.AwaitsReply {
-			continue
-		}
-		if !s.supervisedSessionDigested(mid, row.SessionID) {
-			continue
-		}
-		if row.State == proto.StateUnread {
-			row.State = proto.StateIdle
-		}
-		if row.Todo != nil {
-			t := *row.Todo
-			t.Supervised = true
-			row.Todo = &t
-		} else if ct := row.CompletedTodo(); ct != nil {
-			t := *ct
-			t.Supervised = true
-			row.SetCompletedTodo(&t)
-		}
-	}
+	fleetstate.ClearStoppedAgentFromAssistant(row)
 }

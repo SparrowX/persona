@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
@@ -52,7 +53,7 @@ func (s *Service) spaceCwd(ctx context.Context, d Device, space string) string {
 // healthPrompt is what the health space's CLAUDE.md for machine here is rendered from (prompts/assistant/health_claude_md.md).
 func (s *Service) healthPrompt(ctx context.Context, here string) prompts.AssistantHealthClaudeMD {
 	hello := s.hello(ctx)
-	d := prompts.AssistantHealthClaudeMD{Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Notes: s.notes(ctx), Language: answerLanguage(hello.Locale)}
+	d := prompts.AssistantHealthClaudeMD{AutoCompact: s.automaticCompactPolicy(ctx, answerLanguage(hello.Locale)), Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Notes: s.notes(ctx), Language: answerLanguage(hello.Locale)}
 	if items, present, err := s.healthItems(ctx); err != nil {
 		s.logf("health prompt: items unavailable: %v", err)
 	} else if present {
@@ -342,10 +343,7 @@ func (s *Service) ownedAgentFollowUp(ctx context.Context, machine, self string, 
 	if !open || task.Origin == "" {
 		return false
 	}
-	if task.Supervision != nil && task.Supervision.Supervisor != "" {
-		return task.Supervision.Supervisor == self
-	}
-	return task.Origin == self
+	return cmp.Or(supervisorOf(task), task.Origin) == self
 }
 
 // sameOwnerInternalAgentSend reports whether an agent_send from (machine, self) to (target, agent)

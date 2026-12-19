@@ -187,7 +187,7 @@ type busConn struct {
 	replaced bool // a newer connection of the identity took over
 	ended    bool
 	// The two reported views expire with the connection.
-	inboxNeedsYou *int
+	inboxNeedsYou inboxCounts
 	countsView    json.RawMessage
 
 	// roster is the managers event on its way to it (sendRoster): the newest list, its number and the one sent last.
@@ -266,7 +266,7 @@ func (h *Hub) busRoutes(mux *http.ServeMux) {
 // busCaller authenticates the header token and applies the public-ingress failure budget.
 func (h *Hub) busCaller(w http.ResponseWriter, r *http.Request, roles ...string) (db.BusIdentity, bool) {
 	public := h.sourceOf(r) == sourcePublic
-	if public && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext {
+	if public && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext && !h.managerProxyHTTPS(r) {
 		h.securityError(w, r, http.StatusForbidden, "tls_required", 0)
 		return db.BusIdentity{}, false
 	}

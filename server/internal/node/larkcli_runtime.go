@@ -37,10 +37,10 @@ func (n *Node) larkCLIRuntimeSession(session string) bool {
 }
 
 func larkCLIOnlyCommand(cfg proto.AssistantLark, v larkVerdict, command string) bool {
-	if !larkCLIRe.MatchString(command) || len(v.unread) > 0 {
+	if !larkCLIRe.MatchString(command) || len(v.Unread) > 0 {
 		return false
 	}
-	for _, c := range v.calls {
+	for _, c := range v.Calls {
 		if !c.CLI {
 			return false
 		}
@@ -71,10 +71,8 @@ func (n *Node) handleLarkCLIReadonlyCheck(ctx context.Context, c net.Conn, req s
 	if guest, _, _, _, _ := n.guestSessionInfo(req.SessionID, in.Cwd); guest {
 		return refuse("node-larkgate.runtime_denied")
 	}
-	n.assistantLarkKnown(ctx)
-	n.mu.Lock()
-	cfg, gen, valid := n.larkCfg, n.larkCfgGen, !n.larkCfgInvalid && !n.larkCfgAt.IsZero()
-	n.mu.Unlock()
+	snap := n.policySnapshot(ctx)
+	cfg, gen, valid := snap.Config(), snap.Generation(), snap.Verified()
 	if !valid || cfg.CLI == nil || larkGateRules() == nil || ctx.Err() != nil {
 		return refuse("node-larkgate.readonly_unavailable")
 	}
@@ -82,7 +80,7 @@ func (n *Node) handleLarkCLIReadonlyCheck(ctx context.Context, c net.Conn, req s
 	if _, err := exec.LookPath(bin); !filepath.IsAbs(bin) || err != nil {
 		return refuse("node-larkgate.readonly_unavailable")
 	}
-	if reason := proveLarkCLIReadOnlyArgs(in.Args, gatewayRequest{config: cfg, risk: n.larkCLIRiskIn(ctx, cfg, true)}, true); reason != "" {
+	if reason := proveLarkCLIReadOnlyArgs(cfg, in.Args, n.larkCLIRiskIn(ctx, cfg, true), false, true); reason != "" {
 		return refuse(reason)
 	}
 	reply := n.larkCLIReadonlyReply(ctx, cfg, gen, bin)
@@ -95,9 +93,8 @@ func (n *Node) handleLarkCLIReadonlyCheck(ctx context.Context, c net.Conn, req s
 // Resolution and risk probes can outlive a policy refresh.
 func (n *Node) larkCLIReadonlyReply(ctx context.Context, cfg proto.AssistantLark, gen uint64, bin string) nodeproto.CLIApproval {
 	n.observeAssistantLarkTransport()
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.larkCfgInvalid || n.larkCfgAt.IsZero() || n.larkCfgGen != gen || n.larkCfg.CLI != cfg.CLI ||
+	snap := n.policy.Snapshot()
+	if !snap.Verified() || snap.Generation() != gen ||
 		larkGateRules() == nil || ctx.Err() != nil {
 		return nodeproto.CLIApproval{}
 	}
@@ -134,7 +131,7 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 	}
 	command := "lark-cli " + shellJoinCLI(in.Args)
 	origin, _ := n.assistantOriginCwd(key.session)
-	if origin == originInbox && (!known || inboxLarkOutbound(cfg, larkVerdict{calls: []larkCall{c}}, command)) {
+	if origin == originInbox && (!known || inboxLarkOutbound(cfg, larkVerdict{Calls: []larkCall{c}}, command)) {
 		reply.Reason = inboxLarkRefusal
 		return
 	}
@@ -158,7 +155,7 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 	}
 	if decision != "allow" {
 		lang := i18n.From(r.Context())
-		v := larkVerdict{calls: []larkCall{c}, unknown: !known}
+		v := larkVerdict{Calls: []larkCall{c}, Unknown: !known}
 		ix := proto.Interaction{SessionID: key.session, Cwd: in.Cwd, ExecutionCwd: in.Cwd, Kind: proto.IxPermission, ToolName: callTitle(cfg.Gates, c), CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(nodeclient.HookTimeout).UTC()}
 		ix.ToolInput, _ = json.Marshal(map[string]any{"command": command})
 		ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
@@ -173,7 +170,7 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 		// Every outbound emit (including the documented --as bot shortcut) is excluded from a route-only session
 		// Always key: larkPattern carries no --as actor, so a remembered bot route must not later cover --as user.
 		// Guests never persist either scope.
-		if known && !confirmWrites && !bypass && !guest && !c.isCLIResourceDownload() && !larkCallOutboundMessage(c) {
+		if known && !confirmWrites && !bypass && !guest && !c.IsCLIResourceDownload() && !larkCallOutboundMessage(c) {
 			ix.AlwaysKeys = []string{"lark:" + larkPattern(c)}
 		}
 		// Global command-family grants apply to owner-local assistant calls; the helper withholds the

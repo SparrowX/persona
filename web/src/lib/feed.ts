@@ -8,7 +8,7 @@ import { api, credentialOwner, enc, getToken, onCredentialChange } from "./api";
 import { formatDate, t } from "../i18n";
 import { parseAPIError } from "./api-errors";
 import { getState, onHubEvent, todosPushed } from "./store";
-import { applySnapshot, clearConversationCardSnapshot } from "./assistant-views";
+import { applySnapshot, clearConversationCardSnapshot } from "./assistant-view-store";
 import type { AssistantView, ViewAction } from "./extension-wire";
 import { afterFirstMessages, isMainFirstScreenPending } from "./first-screen-gate";
 import { isResumed } from "./reconnect";
@@ -30,7 +30,7 @@ import { timeNs } from "./times";
 import { MountReferences } from "./mount-references";
 
 export type TaskWorkspace = "new" | "none" | { existing: string } | { new: { branch?: string } };
-export interface TaskWorkspaceResolved { machine: string; path: string; branch?: string; workspace_id?: string; created?: boolean }
+export interface TaskWorkspaceResolved { machine: string; path: string; branch?: string; workspace_id?: string; created?: boolean; reused?: boolean }
 
 export type PlanTaskDispatchReason =
   | "only"
@@ -58,10 +58,21 @@ export interface PlanTask {
   title: string;
   prompt: string;
   machine: string;
+  machine_policy?: string;
+  placement_constraints?: {
+    os?: string;
+    capabilities?: string[];
+    require_hub?: boolean;
+    workload?: string;
+    candidate_machines?: string[];
+  };
   cwd: string;
   workspace?: TaskWorkspace;
+  workspace_inferred?: boolean;
   workspace_resolved?: TaskWorkspaceResolved;
   launcher?: string;
+  host?: string;
+  pool?: string;
   model?: string;
   /** The hub's resolved launch, available before the Agent session appears. */
   resolved?: {
@@ -473,6 +484,7 @@ export interface FeedTail {
 // A live item or Today's card can arrive before the first HTTP snapshot. Null marks a legacy snapshot.
 const feedReads = new Map<string, FeedTail | null>();
 const clearFloors = new Map<string, bigint>();
+const clearFloorListeners = new Set<(conversation: string, floorAt: number) => void>();
 let clearScope = conversationDeletionScope();
 function feedClearFloor(conversation: string) {
   if (clearScope !== conversationDeletionScope()) {
@@ -481,6 +493,18 @@ function feedClearFloor(conversation: string) {
     clearScope = conversationDeletionScope();
   }
   return clearFloors.get(conversation);
+}
+
+/** The authoritative clear boundary of a conversation in epoch milliseconds, or undefined when none is known. */
+export function feedClearFloorAt(conversation: string): number | undefined {
+  const floor = feedClearFloor(conversation);
+  return floor === undefined ? undefined : Number(floor / 1_000_000n);
+}
+
+/** Called when a conversation's authoritative clear floor advances (from a feed page or a local clear). */
+export function onFeedClearFloor(listener: (conversation: string, floorAt: number) => void): () => void {
+  clearFloorListeners.add(listener);
+  return () => { clearFloorListeners.delete(listener); };
 }
 
 /** Reset the default and expanded cursors and snapshots when a newer clear boundary becomes known. */
@@ -498,6 +522,7 @@ export function setFeedClearFloor(conversation: string, at: string) {
   const after = (st.feeds[conversation] ?? []).filter((item) => (timeNs(item.at) ?? 0n) > next);
   feedChars.set(`after:${conversation}`, after.reduce((sum, item) => sum + feedItemChars(item), 0));
   set({ feeds: { ...st.feeds, [conversation]: after }, beforeClearFeeds, taskCards });
+  for (const listener of [...clearFloorListeners]) listener(conversation, Number(next / 1_000_000n));
 }
 let feedRevision = 0;
 let feedEpoch = 0;
@@ -1085,7 +1110,23 @@ export function setRoute(conversation: string, todoId: string | null, askedAt?: 
   set({ routes });
 }
 
-/** Sends text straight to a task, loading the mutation path only when the owner uses it. */
+/** Keep the lazy module so a warmed reply starts its request in the Send handler (#33046). */
+let feedActions: typeof import("./feed-actions") | undefined;
+let feedActionsLoad: Promise<typeof import("./feed-actions")> | undefined;
+
+/** Load the route while the owner can compose a reply. Send can retry a failed preload. */
+export function preloadRoutedAnswer() {
+  if (!feedActionsLoad) {
+    feedActionsLoad = import("./feed-actions");
+    void feedActionsLoad.then(
+      (actions) => { feedActions = actions; },
+      () => { feedActionsLoad = undefined; },
+    );
+  }
+  return feedActionsLoad;
+}
+
+/** Sends text straight to a task. */
 export async function sendRouted(conversation: string, text: string, decision?: { todoId: string; askedAt: string; manager?: string; verification?: boolean }): Promise<boolean> {
   return (await sendRoutedAnswer(conversation, text, decision)) !== undefined;
 }
@@ -1100,7 +1141,8 @@ export function sendRoutedAnswer(conversation: string, text: string, decision?: 
     setRoute(conversation, null);
     return Promise.resolve(undefined);
   }
-  return import("./feed-actions").then((m) => m.sendRoutedAnswer(conversation, text, decision, route, owner, token));
+  if (feedActions) return feedActions.sendRoutedAnswer(conversation, text, decision, route, owner, token);
+  return preloadRoutedAnswer().then((m) => m.sendRoutedAnswer(conversation, text, decision, route, owner, token));
 }
 
 export function feedItemManager(card: FeedItem): string | undefined {
@@ -1145,12 +1187,14 @@ export interface QuickResult {
   place?: string;
 }
 
+export type AutoSectionKind = "auto" | "reference" | "summary" | "none";
+
 export type DisplayLine =
   | { kind: "chat"; id: string; line: ChatLine }
   | { kind: "feed"; id: string; item: FeedItem }
   | { kind: "quick"; id: string; result: QuickResult }
   | { kind: "day"; id: string; date: Date }
-  | { kind: "auto_section"; id: string; divider: ReactElement };
+  | { kind: "auto_section"; id: string; divider: ReactElement; sectionKind?: AutoSectionKind };
 
 /** When the user sent the line's message (feed items go before the first message sent after them). */
 function inputTime(line: ChatLine): number | undefined {

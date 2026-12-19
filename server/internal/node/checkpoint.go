@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/node/checkpointrewind"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -44,6 +45,10 @@ var checkpointDefaults = checkpointLimits{
 // checkpointRefTimeout bounds each git step once the snapshot is published: the ref write, the prune, the repair.
 var checkpointRefTimeout = 10 * time.Second
 
+// checkpointMaxConcurrent bounds background turn-end checkpoint captures so startup does not spawn
+// dozens of concurrent Git and working-tree walks across large repositories.
+const checkpointMaxConcurrent = 2
+
 type checkpointTracker struct {
 	mu      sync.Mutex
 	status  map[string]string
@@ -51,6 +56,7 @@ type checkpointTracker struct {
 	pending map[string][]string
 	waiters map[string][]chan struct{}
 	repo    map[string]*sync.Mutex
+	sem     chan struct{}
 	limits  checkpointLimits
 	capture func(context.Context, string, string, int64) (checkpointResult, error)
 }
@@ -191,8 +197,14 @@ func (n *Node) captureTurnCheckpoint(session, cwd string) {
 		if n.checkpoints.capture != nil {
 			capture = n.checkpoints.capture
 		}
+		if n.checkpoints.sem == nil {
+			n.checkpoints.sem = make(chan struct{}, checkpointMaxConcurrent)
+		}
+		sem := n.checkpoints.sem
 		n.checkpoints.mu.Unlock()
+		sem <- struct{}{}
 		_, err := capture(context.Background(), cwd, session, 0)
+		<-sem
 		if err != nil {
 			n.logf("checkpoint %s: %v", checkpointSessionLabel(session), err)
 		}
@@ -305,30 +317,26 @@ func (n *Node) captureCheckpointRefLocked(ctx context.Context, cwd, session stri
 	if _, err := os.Stat(dir); err != nil {
 		return fail("folder is not there")
 	}
-	root, err := git(ctx, dir, "rev-parse", "--show-toplevel")
+	revOut, err := git(ctx, dir, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
 	if err != nil {
 		if ctx.Err() != nil {
 			return fail("timed out")
 		}
 		return fail("not a Git repository")
 	}
-	root = strings.TrimSpace(root)
+	revLines := strings.Split(strings.TrimRight(revOut, "\r\n"), "\n")
+	if len(revLines) < 3 {
+		return fail("not a Git repository")
+	}
+	root := strings.TrimSpace(revLines[0])
+	gitDir := strings.TrimSpace(revLines[1])
+	commonDir := strings.TrimSpace(revLines[2])
 	if root == "" {
 		return fail("not a Git repository")
 	}
-	gitDir, err := git(ctx, root, "rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return fail(checkpointErrReason(ctx, err))
-	}
-	gitDir = strings.TrimSpace(gitDir)
 	cleanupCheckpointTemps(gitDir)
-	commonDir, err := git(ctx, root, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return fail(checkpointErrReason(ctx, err))
-	}
-	commonDir = strings.TrimSpace(commonDir)
 	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(root, commonDir)
+		commonDir = filepath.Join(dir, commonDir)
 	}
 	commonDir = filepath.Clean(commonDir)
 	objectsDir := filepath.Join(commonDir, "objects")
@@ -365,7 +373,7 @@ func (n *Node) captureCheckpointRefLocked(ctx context.Context, cwd, session stri
 	if err != nil {
 		return fail(checkpointErrReason(ctx, err))
 	}
-	snapshotBytes, err := pathBytes(ctx, root, splitNul(allOut))
+	snapshotBytes, err := pathBytesLimit(ctx, root, splitNul(allOut), cfg.maxSnapshotBytes)
 	if err != nil {
 		return fail(checkpointErrReason(ctx, err))
 	}
@@ -388,7 +396,7 @@ func (n *Node) captureCheckpointRefLocked(ctx context.Context, cwd, session stri
 		}
 		changed = append(changed, splitNul(othersOut)...)
 	}
-	changedBytes, err := pathBytes(ctx, root, uniqueStrings(changed))
+	changedBytes, err := pathBytesLimit(ctx, root, uniqueStrings(changed), cfg.maxChangedBytes)
 	if err != nil {
 		return fail(checkpointErrReason(ctx, err))
 	}
@@ -399,7 +407,7 @@ func (n *Node) captureCheckpointRefLocked(ctx context.Context, cwd, session stri
 		return fail("timed out")
 	}
 
-	indexPath, err := seedCheckpointIndex(gitDir)
+	indexPath, err := checkpointrewind.SeedIndex(gitDir)
 	if err != nil {
 		return fail(checkpointErrReason(ctx, err))
 	}
@@ -407,7 +415,7 @@ func (n *Node) captureCheckpointRefLocked(ctx context.Context, cwd, session stri
 		_ = os.Remove(indexPath)
 		_ = os.Remove(indexPath + ".lock")
 	}()
-	tmpObjects, err := os.MkdirTemp(gitDir, checkpointTempPrefix("objects"))
+	tmpObjects, err := os.MkdirTemp(gitDir, checkpointrewind.TempPrefix("objects"))
 	if err != nil {
 		return fail(checkpointErrReason(ctx, err))
 	}
@@ -535,6 +543,10 @@ func (n *Node) captureCheckpointRefLocked(ctx context.Context, cwd, session stri
 }
 
 func pathBytes(ctx context.Context, root string, paths []string) (int64, error) {
+	return pathBytesLimit(ctx, root, paths, 0)
+}
+
+func pathBytesLimit(ctx context.Context, root string, paths []string, limit int64) (int64, error) {
 	var total int64
 	for i, p := range paths {
 		if i%64 == 0 {
@@ -556,57 +568,11 @@ func pathBytes(ctx context.Context, root string, paths []string) (int64, error) 
 			continue
 		}
 		total += st.Size()
+		if limit > 0 && total > limit {
+			return total, nil
+		}
 	}
 	return total, nil
-}
-
-func seedCheckpointIndex(gitDir string) (string, error) {
-	f, err := os.CreateTemp(gitDir, checkpointTempPrefix("index"))
-	if err != nil {
-		return "", err
-	}
-	path := f.Name()
-	if err := f.Close(); err != nil {
-		_ = os.Remove(path)
-		return "", err
-	}
-	src, err := os.Open(filepath.Join(gitDir, "index"))
-	if errors.Is(err, os.ErrNotExist) {
-		_ = os.Remove(path)
-		return path, nil
-	}
-	if err != nil {
-		_ = os.Remove(path)
-		return "", err
-	}
-	defer src.Close()
-	info, err := src.Stat()
-	if err != nil {
-		_ = os.Remove(path)
-		return "", err
-	}
-	dst, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
-	if err != nil {
-		_ = os.Remove(path)
-		return "", err
-	}
-	_, copyErr := io.Copy(dst, src)
-	closeErr := dst.Close()
-	if copyErr != nil {
-		_ = os.Remove(path)
-		return "", copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(path)
-		return "", closeErr
-	}
-	_ = os.Chmod(path, info.Mode().Perm())
-	_ = os.Chtimes(path, info.ModTime(), info.ModTime())
-	return path, nil
-}
-
-func checkpointTempPrefix(kind string) string {
-	return fmt.Sprintf("persona-checkpoint-%s-%d-", kind, os.Getpid())
 }
 
 // cleanupCheckpointTemps removes a crashed earlier node's private index/object directories in this repository. Names
@@ -756,6 +722,11 @@ func (p rewindPort) Backup(ctx context.Context, cwd, session, ref string) (strin
 	return backup.Ref, backup.Hash, err
 }
 
+func (p rewindPort) WorktreeBase(root string) string {
+	h, _ := p.n.hostOfKind("")
+	return filepath.Join(p.n.localWorkspace().CheckoutsDir(h, filepath.Base(filepath.Clean(root))), "forks")
+}
+
 // listCheckpoints reads the turn refs of a session, oldest first.
 func (n *Node) listCheckpoints(ctx context.Context, session, cwd string) ([]map[string]any, error) {
 	return checkpointrewind.List(ctx, n.checkpointRewindDeps(), session, cwd)
@@ -769,6 +740,8 @@ func (n *Node) restoreCheckpoint(ctx context.Context, session string, turn int64
 func init() {
 	nodeRPC("checkpoint.list", (*Node).checkpointListRPC)
 	nodeRPC("checkpoint.restore", (*Node).checkpointRestoreRPC)
+	nodeRPC("checkpoint.fork", (*Node).checkpointForkRPC)
+	nodeRPC("checkpoint.discard", (*Node).checkpointDiscardRPC)
 }
 
 // checkpointListRPC is checkpoint.list: the session's turn checkpoints, for the rewind menu.
@@ -796,4 +769,36 @@ func (n *Node) checkpointRestoreRPC(ctx context.Context, p struct {
 		return nil, errors.New("checkpoint.restore needs session_id and a positive turn")
 	}
 	return n.restoreCheckpoint(ctx, p.SessionID, p.Turn, p.Cwd)
+}
+
+// forkCheckpoint creates a managed worktree materialized from one turn's checkpoint on a new branch.
+func (n *Node) forkCheckpoint(ctx context.Context, session string, turn int64, cwd, branch string) (assistantwire.CheckpointForkNodeResult, error) {
+	return checkpointrewind.ForkToWorktree(ctx, n.checkpointRewindDeps(), session, turn, cwd, branch)
+}
+
+// discardCheckpointWorktree removes a verified managed fork worktree and its branch (idempotent).
+func (n *Node) discardCheckpointWorktree(ctx context.Context, path, branch, root string) (assistantwire.CheckpointDiscardNodeResult, error) {
+	p := proto.ExpandHome(strings.TrimSpace(path), n.home)
+	if filepath.IsAbs(p) {
+		if err := n.localWorkspace().GuardBackendDeletion(p); err != nil {
+			return assistantwire.CheckpointDiscardNodeResult{}, err
+		}
+	}
+	return checkpointrewind.DiscardWorktree(ctx, n.checkpointRewindDeps(), p, branch, root)
+}
+
+// checkpointForkRPC is checkpoint.fork: fork one turn's checkpoint into a new managed worktree and branch.
+func (n *Node) checkpointForkRPC(ctx context.Context, p assistantwire.CheckpointForkNodeRequest) (assistantwire.CheckpointForkNodeResult, error) {
+	if p.SessionID == "" || p.Turn <= 0 {
+		return assistantwire.CheckpointForkNodeResult{}, errors.New("checkpoint.fork needs session_id and a positive turn")
+	}
+	return n.forkCheckpoint(ctx, string(p.SessionID), p.Turn, p.Cwd, p.Branch)
+}
+
+// checkpointDiscardRPC is checkpoint.discard: remove a managed fork worktree and its temporary branch.
+func (n *Node) checkpointDiscardRPC(ctx context.Context, p assistantwire.CheckpointDiscardNodeRequest) (assistantwire.CheckpointDiscardNodeResult, error) {
+	if strings.TrimSpace(p.Path) == "" {
+		return assistantwire.CheckpointDiscardNodeResult{}, errors.New("checkpoint.discard needs path")
+	}
+	return n.discardCheckpointWorktree(ctx, p.Path, p.Branch, p.Root)
 }

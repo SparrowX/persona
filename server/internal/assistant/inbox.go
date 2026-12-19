@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -95,6 +96,7 @@ type InboxItem struct {
 	// lastText is the newest message's full text (InboxThing.LastText, cleaned) for that message's external Inbox event,
 	// lastTextOf the Last it belongs to; noteReceived drops both, so they are never stored or listed.
 	lastText, lastTextOf string
+	lastMentioned        bool
 	// Agent is the AI twin's work on the item: judged by model 2, handled and drafted by the agent (inbox_agent.go).
 	Agent *InboxAgent `json:"agent,omitempty"`
 	// TodoForward records deterministic PR/Issue auto-forwarding of this item to a bound open to-do (#12492, inbox_forward.go).
@@ -136,6 +138,7 @@ type InboxItem struct {
 	// and the items related to it across atoms.
 	Status             string                    `json:"status,omitempty"`
 	Urgent             bool                      `json:"urgent,omitempty"`
+	Mentioned          bool                      `json:"mentioned,omitempty"`
 	Recap              string                    `json:"recap,omitempty"`
 	Handling           *InboxHandling            `json:"handling,omitempty"`
 	Suggestion         *InboxSuggestion          `json:"suggestion,omitempty"`
@@ -161,6 +164,8 @@ type InboxItem struct {
 	BodyOf       string   `json:"body_of,omitempty"`       // mail: Last when the full text was read into Preview / Context
 	JudgedAt     string   `json:"judged_at,omitempty"`     // Last when model 2 looked at it
 	FolderOf     string   `json:"folder_of,omitempty"`     // Last when the model was asked for its folder
+	// LastAlias is the connector's current cursor for the same newest move after a connector update renamed it.
+	LastAlias string `json:"last_alias,omitempty"`
 	// Rules are the item's own triage rules, from its connector (InboxThing.Rules): they replace inbox.rules for it.
 	Rules string `json:"rules,omitempty"`
 	// TriageRev is the tier criteria's revision (inboxTriageRev) the model last sorted the item under: an open "Needs
@@ -332,6 +337,7 @@ func (it *InboxItem) listed() InboxItem {
 	c := *it
 	c.SuggestionAttempts = listedSuggestionAttempts(it.SuggestionAttempts)
 	c.Context, c.Last, c.TriagedAt, c.BodyOf, c.JudgedAt, c.Rules, c.ArrivedOf, c.FolderOf = "", "", "", "", "", "", "", ""
+	c.LastAlias = ""
 	c.TriageRev, c.SettledOf, c.TaskEventMarks, c.RuleOf, c.RepliedOf = 0, "", nil, "", ""
 	c.GroupSummaryPending = false
 	c.OwnerResponse = nil
@@ -354,6 +360,7 @@ func (it *InboxItem) listed() InboxItem {
 	c.ReplyContentSources, c.ReplyContextTruncated, c.MailBodyTruncated = nil, false, nil
 	c.ReplyInstruction, c.RejectedReplyDraft, c.RejectedReplyDrafts, c.HandedDrafts, c.HandedCards = nil, "", nil, nil, nil
 	c.Status = it.status()
+	c.Mentioned = inboxcontext.ItemMentioned(it.Kind, it.Lark, it.Doc, it.Moment)
 	c.Now, c.TitleBy = it.nowKey(), ""
 	if it.DoneBy == "replied" && it.DoneAt != nil && it.hasChainEventAt(ChainSelfReplied, *it.DoneAt) {
 		// Older clients treat "replied" as a sent receipt for every draft on the item.
@@ -381,7 +388,7 @@ func (it *InboxItem) listed() InboxItem {
 		g.Mentions, g.Changes, g.Links, g.Cwd = slices.Clone(g.Mentions), slices.Clone(g.Changes), slices.Clone(g.Links), ""
 		g.MailTarget = nil // the reply's internal conflict check, not a client's target to choose
 		g.Owner, g.SourceOf, g.ReplyInstruction, g.ToneCard = nil, "", "", proto.ToneCardRef{}
-		g.OnDemand, g.ReplyPublicationPending, g.ReplyPublicationFailed = false, false, false
+		g.OnDemand, g.ReplyPublicationPending, g.ReplyPublicationFailed, g.ComposeAnnotated = false, false, false, false
 		g.ReplyPolicy, g.TelemetryLintReport = nil, nil
 		g.InboxSuggestionOffers = suggestionOffers(&g)
 		c.Suggestion = &g
@@ -472,4 +479,9 @@ func (it *InboxItem) done(at time.Time, by string) {
 	it.DoneAt, it.DoneBy = &t, by
 }
 
-func (it *InboxItem) reopen() { it.DoneAt, it.DoneBy = nil, "" }
+func (it *InboxItem) reopen() {
+	if it.DoneAt != nil {
+		it.retireTurn(true)
+	}
+	it.DoneAt, it.DoneBy = nil, ""
+}

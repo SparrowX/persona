@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -97,7 +101,7 @@ func visibleSampleForLang(vals []string, policyFmt visiblewrite.ContentFormat) s
 // Layer 1 visible-write boundary. Write tools fail closed to AudienceHumanExternal unless explicitly
 // declared owner_internal/machine_or_admin; read tools are skipped unless they explicitly declare
 // AudienceHumanExternal (such as webpublishing_publish).
-func observeMCPToolWrite(name string, item extension.MCPToolItem, isWrite bool, args json.RawMessage, logf func(string, ...any)) visiblewrite.Result {
+func observeMCPToolWrite(extID, name string, item extension.MCPToolItem, isWrite bool, args json.RawMessage, logf func(string, ...any)) visiblewrite.Result {
 	if strings.TrimSpace(name) == "webpublishing_publish" && !isWebPublishingPublishAction(args) {
 		return visiblewrite.Result{}
 	}
@@ -120,7 +124,8 @@ func observeMCPToolWrite(name string, item extension.MCPToolItem, isWrite bool, 
 	policy := visiblewrite.ResolvePolicy(name, mp, isWrite)
 	res := visiblewrite.PrepareVisibleWrite(policy, visiblewrite.WithArgsJSON(args))
 	if res.HasFindings() && logf != nil {
-		logf("visiblewrite: %s", formatVisibleWriteLog("mcp_tool", "", name, res))
+		draftHash := visiblewrite.CanonicalToolRawJSONPayloadHash(name, args, visiblewrite.NewPayloadTarget(visiblewrite.ChannelGeneric, extID))
+		logf("visiblewrite: %s", formatVisibleWriteTelemetryLog("mcp_tool", "", name, res, draftHash, 0))
 	}
 	return res
 }
@@ -162,6 +167,13 @@ func observeExtensionSentText(connectorID, text string, handlePrefixes, autolink
 		opts = append(opts, visiblewrite.WithAutolinks(autolinks))
 	}
 	return visiblewrite.PrepareVisibleWrite(policy, opts...)
+}
+
+// ConnectorVisibleMeta returns cloned copies of connector-declared HandlePrefixes and Autolinks
+// from the live connector registry, falling back to the extension manifest registry when available.
+func (h *Manager) ConnectorVisibleMeta(connectorID string) (handlePrefixes, autolinks []string) {
+	prefixes, links := connectorVisibleMeta(h, nil, "", connectorID)
+	return slices.Clone(prefixes), slices.Clone(links)
 }
 
 // connectorVisibleMeta returns connector-declared HandlePrefixes and Autolinks from the live
@@ -226,8 +238,15 @@ func nodeSentVisiblePolicy(method, path string) (visiblewrite.ToolPolicy, bool) 
 		return visiblewrite.ToolPolicy{}, false
 	}
 	switch {
+	case trimmed == "documents/edit" || strings.HasPrefix(trimmed, "documents/edit/"):
+		return visiblewrite.LookupBuiltin("larkcli:docs.update")
+	case trimmed == "documents/comments" || strings.HasPrefix(trimmed, "documents/comments/"):
+		return visiblewrite.NewToolPolicy("larkcli:docs.comment", visiblewrite.AudienceHumanExternal, visiblewrite.WithFormat(visiblewrite.FormatPlain)), true
 	case strings.HasPrefix(trimmed, "open-apis/docx/") || strings.HasPrefix(trimmed, "open-apis/doc/") ||
 		trimmed == "docs" || strings.HasPrefix(trimmed, "docs/"):
+		if hasLowerPathSegment(trimmed, "comments") {
+			return visiblewrite.NewToolPolicy("larkcli:docs.comment", visiblewrite.AudienceHumanExternal, visiblewrite.WithFormat(visiblewrite.FormatPlain)), true
+		}
 		if strings.Contains(trimmed, "/blocks") || strings.Contains(trimmed, "+block-replace") || strings.Contains(trimmed, "block_replace") {
 			return visiblewrite.LookupBuiltin("larkcli:docs.block_replace")
 		}
@@ -255,9 +274,117 @@ func nodeSentVisiblePolicy(method, path string) (visiblewrite.ToolPolicy, bool) 
 	return visiblewrite.ToolPolicy{}, false
 }
 
+func hasLowerPathSegment(trimmed, want string) bool {
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == want {
+			return true
+		}
+	}
+	return false
+}
+
+const maxNodeDocObservePathBytes = 512
+
+func parseSafeObservePathSegments(rawPath string) ([]string, bool) {
+	if rawPath == "" || !utf8.ValidString(rawPath) || strings.ContainsAny(rawPath, "#\\") {
+		return nil, false
+	}
+	for _, r := range rawPath {
+		if unicode.IsControl(r) {
+			return nil, false
+		}
+	}
+	beforeQuery, _, _ := strings.Cut(rawPath, "?")
+	if !strings.HasPrefix(beforeQuery, "/") {
+		return nil, false
+	}
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(beforeQuery, "/"), "/")
+	if trimmed == "" {
+		return nil, false
+	}
+	rawSegs := strings.Split(trimmed, "/")
+	segs := make([]string, 0, len(rawSegs))
+	for _, rawSeg := range rawSegs {
+		if rawSeg == "" || rawSeg == "." || rawSeg == ".." {
+			return nil, false
+		}
+		unesc, err := url.PathUnescape(rawSeg)
+		if err != nil || unesc == "" || unesc == "." || unesc == ".." || strings.ContainsAny(unesc, "/\\") {
+			return nil, false
+		}
+		for _, r := range unesc {
+			if unicode.IsControl(r) {
+				return nil, false
+			}
+		}
+		segs = append(segs, unesc)
+	}
+	return segs, true
+}
+
+func isNodeDocObservePath(rawPath string) bool {
+	segs, ok := parseSafeObservePathSegments(rawPath)
+	if !ok {
+		return false
+	}
+	first := strings.ToLower(segs[0])
+	switch first {
+	case "open-apis":
+		if len(segs) < 2 {
+			return false
+		}
+		second := strings.ToLower(segs[1])
+		if second != "docx" && second != "doc" {
+			return false
+		}
+		if len(segs) >= 6 && strings.EqualFold(segs[3], "documents") &&
+			strings.EqualFold(segs[4], "blocks") && strings.EqualFold(segs[5], "convert") {
+			return false
+		}
+		if len(segs) >= 4 && strings.EqualFold(segs[3], "convert") {
+			return false
+		}
+		return true
+	case "docx", "docs", "documents":
+		return true
+	}
+	return false
+}
+
 // formatVisibleWriteLog formats strictly anonymous observation counters (never raw prose or raw IDs).
 func formatVisibleWriteLog(surface, connectorID, tool string, res visiblewrite.Result) string {
 	return formatObservationsWithLeaksLog(surface, connectorID, tool, res.Observations(), res.InternalKeyLeakCount())
+}
+
+func formatVisibleWriteTelemetryLog(surface, connectorID, tool string, res visiblewrite.Result, draftHash string, unresolvedEntities int) string {
+	base := formatVisibleWriteLog(surface, connectorID, tool, res)
+	var extra []string
+	if trimmed := strings.ToLower(strings.TrimSpace(draftHash)); isValidHexSHA256(trimmed) {
+		extra = append(extra, "draft_hash="+trimmed[:12])
+	}
+	if unresolvedEntities > 0 {
+		extra = append(extra, fmt.Sprintf("unresolved_entities=%d", unresolvedEntities))
+	}
+	if len(extra) == 0 {
+		return base
+	}
+	if base == "" {
+		return strings.Join(extra, " ")
+	}
+	return base + " " + strings.Join(extra, " ")
+}
+
+func isValidHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func formatObservationsLog(surface, connectorID, tool string, obs []proto.VoiceLintObservation) string {

@@ -1,6 +1,6 @@
 {
   "name": "task_plan",
-  "description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out (no wrong reply).",
+  "description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -9,16 +9,15 @@
     "properties": {
       "wait_seconds": {
         "type": "integer",
-        "minimum": 0,
-        "description": "0/omitted: normal receipt"
+        "minimum": 0
       },
       "supervisor": {
         "type": "string",
-        "description": "leader id; omit: planner"
+        "description": "leader; omit=self"
       },
       "preview_parents": {
         "type": "boolean",
-        "description": "Parent candidates + evidence"
+        "description": "candidates+evidence"
       },
       "tasks": {
         "type": "array",
@@ -35,16 +34,44 @@
             "why"
           ],
           "properties": {
+            "read_scopes": {
+              "type": "object",
+              "description": "New worker MCP reads only. Use connector:id, ext:id or group:id. No DMs or local scripts.",
+              "properties": {
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "chat_scope": {
+                  "type": "object",
+                  "properties": {
+                    "allowed_chats": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "title": {
               "type": "string",
-              "description": "Chinese card title, \u003c20 chars."
+              "description": "Chinese ≤19 chars"
             },
             "context": {
               "type": "string"
             },
             "prompt": {
-              "type": "string",
-              "description": "goal, bounds, facts"
+              "type": "string"
             },
             "agent_notes": {
               "type": "array",
@@ -57,13 +84,9 @@
               "type": "boolean",
               "description": "default false; no project/direction memory in prompt"
             },
-            "pool": {
-              "type": "string",
-              "description": "id/alias"
-            },
             "machine": {
               "type": "string",
-              "description": "omit for auto placement"
+              "description": "omit=auto"
             },
             "machine_policy": {
               "type": "string",
@@ -71,12 +94,11 @@
                 "fixed",
                 "flexible"
               ],
-              "description": "fixed (default) or flexible (overflow)"
+              "description": "default fixed; flexible=overflow"
             },
             "placement_constraints": {
               "type": "object",
               "additionalProperties": false,
-              "description": "if no machine",
               "properties": {
                 "os": {
                   "type": "string",
@@ -115,7 +137,7 @@
             },
             "cwd": {
               "type": "string",
-              "description": "绝对路径或 ~/；空间可省略"
+              "description": "abs/~/; Space opt."
             },
             "workspace": {
               "type": [
@@ -264,15 +286,13 @@
               ]
             },
             "launcher": {
-              "type": "string",
-              "description": "legacy alias"
+              "type": "string"
             },
             "host": {
               "type": "string"
             },
             "model": {
-              "type": "string",
-              "description": "id/alias"
+              "type": "string"
             },
             "model_aliases": {
               "type": "object",
@@ -309,8 +329,7 @@
                 "boost",
                 "goal",
                 "teamwork"
-              ],
-              "description": "agy only"
+              ]
             },
             "multi_issue_report": {
               "type": "boolean",
@@ -326,7 +345,7 @@
                 "research",
                 "coordinate"
               ],
-              "description": "default by readonly"
+              "description": "How the task is carried out. You MUST set \"research\" for every writable acceptance, review, investigation or research ticket testing or referencing another PR (must not report delivery_pr); \"coordinate\" for coordination. Omitted defaults to \"execute\" (only for implementation tickets producing this task's own delivery PR). The server does not infer the role from the prompt, so undeclared tickets keep execute and may be asked for delivery_pr."
             },
             "completion_mode": {
               "type": "string",
@@ -336,8 +355,7 @@
                 "ready",
                 "landed",
                 "verified"
-              ],
-              "description": "Omit by default"
+              ]
             },
             "user_requested": {
               "type": "boolean",
@@ -353,7 +371,7 @@
             },
             "why": {
               "type": "string",
-              "description": "Chinese reason: dir/model."
+              "description": "Chinese: dir/model"
             },
             "done_when": {
               "type": "array",
@@ -361,11 +379,11 @@
               "items": {
                 "type": "string"
               },
-              "description": "Checkable results (Chinese). Guided writes require; model-led optional."
+              "description": "Checkable (Chinese); only guided writes require"
             },
             "goal": {
               "type": "string",
-              "description": "Chinese outcome; readonly."
+              "description": "Chinese outcome; readonly"
             },
             "out_of_bounds": {
               "type": "array",
@@ -373,23 +391,22 @@
               "items": {
                 "type": "string"
               },
-              "description": "Forbidden bounds (Chinese)."
+              "description": "Forbidden (Chinese)"
             },
             "due": {
               "type": "string",
-              "description": "RFC3339 or 2h/3d"
+              "description": "RFC3339/2h/3d"
             },
             "continues": {
               "type": "string",
-              "description": "original todo id + continues_why"
+              "description": "prior todo+continues_why"
             },
             "scope_revision": {
               "type": "string",
-              "description": "task_scope revision"
+              "description": "scope rev"
             },
             "continues_why": {
-              "type": "string",
-              "description": "one-line reason"
+              "type": "string"
             },
             "distinct_from": {
               "type": "array",
@@ -410,24 +427,22 @@
                   }
                 }
               },
-              "description": "why each open todo differs"
+              "description": "per open todo: why"
             },
             "started_why": {
               "type": "string",
-              "description": "why start unrequested"
+              "description": "why unrequested"
             },
             "attachments": {
               "type": "array",
               "maxItems": 8,
               "items": {
                 "type": "string"
-              },
-              "description": "abs file paths"
+              }
             },
             "expect_minutes": {
               "type": "integer",
-              "minimum": 0,
-              "description": "0: auto"
+              "minimum": 0
             },
             "project": {
               "type": "string",
@@ -446,14 +461,14 @@
             },
             "part_of": {
               "type": "string",
-              "description": "matter root; separate acceptance"
+              "description": "matter root; own acceptance"
             },
             "after": {
               "type": "array",
               "items": {
                 "type": "string"
               },
-              "description": "start prerequisites only"
+              "description": "start prereqs only"
             },
             "todo_id": {
               "type": "string",
@@ -461,7 +476,7 @@
             },
             "inbox_item": {
               "type": "string",
-              "description": "Inbox id or none"
+              "description": "Inbox id/none"
             },
             "tier": {
               "type": "string",
@@ -474,7 +489,7 @@
                 "fast",
                 "ultrafast"
               ],
-              "description": "speed: standard/fast/ultrafast"
+              "description": "standard/fast/ultrafast speed"
             },
             "effort": {
               "type": "string"

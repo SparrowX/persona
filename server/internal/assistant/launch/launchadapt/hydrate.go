@@ -13,7 +13,7 @@ import (
 
 // BuildLaunchFacts translates a wire snapshot of hub execution facts into launch.LaunchFacts.
 func BuildLaunchFacts(snap assistantwire.LaunchFactsSnapshot) outcome.Of[launch.LaunchFacts, launch.Fail] {
-	var f Facts
+	f := Facts{signedInStandIn: snap.SignedInStandIn, preferHealthy: snap.DeferUnhealthyRefusal}
 	for _, rt := range snap.Runtimes {
 		f.addRuntimeFor(rt, snap)
 	}
@@ -38,11 +38,20 @@ func BuildLaunchFacts(snap assistantwire.LaunchFactsSnapshot) outcome.Of[launch.
 		f.MarkNotLoggedIn(nl.Machine, nl.Channel)
 	}
 	for _, up := range snap.Unhealthy {
-		f.MarkUnhealthyPair(up.Machine, up.Runtime, up.Channel)
+		if up.Deferrable {
+			f.MarkDeferrableUnhealthyPair(up.Machine, up.Runtime, up.Channel)
+		} else {
+			f.MarkUnhealthyPair(up.Machine, up.Runtime, up.Channel)
+		}
 	}
 	for machine, names := range snap.ReadonlyUnsupported {
 		for _, name := range names {
 			f.MarkReadonlyUnsupported(machine, name)
+		}
+	}
+	for machine, rts := range snap.ReadonlyEnforced {
+		for _, rt := range rts {
+			f.MarkReadonlyEnforced(machine, rt)
 		}
 	}
 	for _, pc := range snap.PairCatalogs {

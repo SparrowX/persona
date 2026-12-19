@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/builtin"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -156,7 +157,7 @@ func validModesFor(launcher, mode, effort string) error {
 	if mode != "" && !slices.Contains(permissionModes, mode) {
 		return fmt.Errorf("unknown permission mode %q", mode)
 	}
-	if !proto.ValidModelRunEffort(launcherAgentType(launcher), effort) {
+	if !builtin.EffortSupported(launcherAgentType(launcher), effort) {
 		return fmt.Errorf("unknown effort level %q", effort)
 	}
 	return nil
@@ -192,7 +193,7 @@ func (n *Node) validAssistantSessionModes(ctx context.Context, id, mode, effort 
 		return validModes(mode, effort)
 	}
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p != nil && p.alive() {
 		if p.agent == "codex" || p.agent == traexAgent {
@@ -528,6 +529,9 @@ func (n *Node) currentModesWithEffort(id string, m quickMeta, confirmed string, 
 	if observedAt.After(m.effortAt) {
 		effort = confirmed
 	}
+	if n.isDispatchReadonly(id) {
+		mode = proto.ModePlan
+	}
 	return mode, effort
 }
 
@@ -581,6 +585,10 @@ func (n *Node) setModes(ctx context.Context, id, mode, effort string) error {
 }
 
 func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending, changed *bool, appliedKind *string) error {
+	return n.updateModesWithInput(ctx, id, mode, effort, pending, changed, appliedKind, nil)
+}
+
+func (n *Node) updateModesWithInput(ctx context.Context, id, mode, effort string, pending, changed *bool, appliedKind *string, queued *queuedModel) error {
 	markChanged := func() {
 		if changed != nil {
 			*changed = true
@@ -638,7 +646,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 			return fmt.Errorf("Antigravity Inbox does not support %s mode", mode)
 		}
 		n.mu.Lock()
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		n.mu.Unlock()
 		if p != nil && p.alive() && p.agent == "claude" {
 			p.settingsMu.Lock()
@@ -729,14 +737,12 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 				} else if env := n.assistantEnvForRuntime(h, cwd, id); env != nil {
 					params["env"] = env
 				}
-				if h.agent() == agyAgent && st.Launcher != "" {
-					ch, err := n.agyChannelForRuntime(ctx, h, st.Launcher)
-					if err != nil {
-						return err
-					}
-					if ch != nil {
-						params["channel"] = ch
-					}
+				if h.agent() == agyAgent && n.isDispatchReadonly(id) && mode != "" {
+					return refusal(proto.CodeModesUnsupported, i18n.T(i18n.From(ctx), "rpc-errors.session_modes_unavailable"),
+						map[string]any{"delivered": "none", "reason": "session_modes_unavailable"})
+				}
+				if err := n.applyAgySessionParams(ctx, h, id, st.Launcher, params, false, true); err != nil {
+					return err
 				}
 				if isInbox {
 					modeToken := randHex(16)
@@ -831,7 +837,11 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 	if n.codexPath(id) != "" || n.traexPath(id) != "" { // not driven through an app-server: no way to set either
 		return refusal(proto.CodeModesUnsupported, "Codex / TRAE CLI 的会话不支持在手机上改权限模式和思考强度", map[string]any{"delivered": "none"})
 	}
-	if mode == "" && effort != "" {
+	if mode == proto.ModePlan && n.isDispatchReadonly(id) {
+		return refusal(proto.CodeModesUnsupported, i18n.T(i18n.From(ctx), "rpc-errors.session_modes_unavailable"),
+			map[string]any{"delivered": "none", "reason": "session_modes_unavailable"})
+	}
+	if queued == nil && mode == "" && effort != "" {
 		if handled, err := n.ccPluginSetSettings(ctx, id, "", effort); handled {
 			if err != nil {
 				return err
@@ -899,7 +909,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 			}
 		}
 	}
-	if effort != "" {
+	if effort != "" && queued == nil {
 		unlock, err := n.inputTurn(ctx, id)
 		if err != nil {
 			if applied {
@@ -909,8 +919,10 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 		}
 		defer unlock()
 	}
-	unlockModes := n.switches().modesInput.lock(id)
-	defer unlockModes()
+	if queued == nil {
+		unlockModes := n.switches().modesInput.Take(id)
+		defer unlockModes()
+	}
 	pane, err := n.paneFor(ctx, id)
 	if err != nil {
 		if !applied {
@@ -961,14 +973,22 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 		}
 	}
 	if effort != "" {
+		if queued != nil {
+			if _, err := n.queuedModelInputReady(ctx, id, pane, queued); err != nil {
+				return err
+			}
+		}
 		if c, ok := n.outsideClaude(id); ok && (c.Status == "busy" || c.Status == "waiting") {
 			err := refusal("agent_busy", "Agent 正在工作，这一轮结束后再改思考强度", map[string]any{"delivered": "none"})
+			if c.Status == "waiting" { // a dialog holds it, not a turn (as a send to it is refused)
+				err = refusal(screen.DialogOpen, dialogMessage, map[string]any{"delivered": "none"})
+			}
 			if applied {
 				return partialModesErr(err)
 			}
 			return err
 		}
-		if err := n.setTerminalEffort(ctx, id, pane, effort, pending); err != nil {
+		if err := n.setTerminalEffort(ctx, id, pane, effort, pending, queued != nil); err != nil {
 			if applied {
 				return partialModesErr(err)
 			}
@@ -979,7 +999,9 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 	if applied {
 		markChanged()
 	}
-	n.notifySessions()
+	if queued == nil {
+		n.notifySessions()
+	}
 	return nil
 }
 
@@ -1346,6 +1368,7 @@ func tuiPromptText(screen string) (string, bool) {
 type boxState struct {
 	text  string // the box's text as shown ("" for none)
 	draft bool   // nothing may be typed into the box: its text is typed, or may be
+	seen  bool   // the box was found on a read with colors (nothing hides it)
 	// How a draft was judged: plain, read without colors and not probed (any text counts, Claude's grey suggestion
 	// too, and the refusal says so); unclear, the probe could not tell. Neither: seen typed (colors, or the probe).
 	plain, unclear bool
@@ -1359,7 +1382,7 @@ func (n *Node) claudeBox(ctx context.Context, pane string, probe bool) (boxState
 	if !n.plainScreen(pane) {
 		if s, err := n.readPaneANSI(ctx, pane, "visible", 60); err == nil {
 			if in := screen.ClaudeInput(s); in.Box {
-				return boxState{text: in.Text, draft: in.Draft}, nil
+				return boxState{text: in.Text, draft: in.Draft, seen: true}, nil
 			}
 		}
 	}
@@ -1425,9 +1448,19 @@ func clipDraft(text string) string {
 	return text
 }
 
-// tuiSetEffort opens /effort, moves to the requested level and follows the picker's confirmation hints.
-func (n *Node) tuiSetEffort(ctx context.Context, pane, effort string) error {
+// tuiSetEffort opens /effort, moves to the requested level and follows the picker's confirmation hints. A picker left
+// open on the screen (an earlier change, or one opened at the computer) is closed first; once /effort is typed, every
+// way out that leaves the picker on the screen closes it (closeEffortPicker), so it never holds the terminal.
+func (n *Node) tuiSetEffort(ctx context.Context, pane, effort string) (err error) {
 	box, err := n.claudeBox(ctx, pane, true)
+	if err != nil || box.draft && !box.seen {
+		// No box seen with colors: a picker left open may hide it. Closed, the box is read again.
+		if closed, cerr := n.strayEffortPicker(ctx, pane); cerr != nil {
+			return cerr
+		} else if closed {
+			box, err = n.claudeBox(ctx, pane, true)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -1450,6 +1483,16 @@ func (n *Node) tuiSetEffort(ctx context.Context, pane, effort string) error {
 			return err
 		}
 	}
+	// From here the picker may be on the screen, or come up late: whatever went wrong, it is not left there.
+	pickerGone := false // seen closed after the confirm: what went wrong came after it
+	defer func() {
+		if err == nil || pickerGone {
+			return
+		}
+		if cerr := n.closeEffortPicker(ctx, pane); cerr != nil {
+			n.logf("pane %s: the /effort picker may still be open after %v: %v", pane, err, cerr)
+		}
+	}()
 	var picker string
 	var refreshConfirmKey bool
 	for range 15 {
@@ -1462,12 +1505,11 @@ func (n *Node) tuiSetEffort(ctx context.Context, pane, effort string) error {
 		}
 	}
 	if picker == "" {
-		_ = n.sendKeys(ctx, pane, "esc")
+		_ = n.sendKeys(ctx, pane, "esc") // as before; the picker may still come up, and is watched for below
 		return errEffortPickerNotOpen
 	}
 	if effort == effortAuto {
 		if err := n.tuiPickDefaultEffort(ctx, pane); err != nil {
-			_ = n.sendKeys(ctx, pane, "esc")
 			return err
 		}
 	} else if err := n.sendKeys(ctx, pane, effortPickerKeys(effort)...); err != nil {
@@ -1496,11 +1538,11 @@ func (n *Node) tuiSetEffort(ctx context.Context, pane, effort string) error {
 		time.Sleep(200 * time.Millisecond)
 		s, err := n.readPane(ctx, pane, "visible", 60)
 		if err == nil && effortPicker(s) == "" {
+			pickerGone = true
 			return effortOutcome(s, effort)
 		}
 	}
-	_ = n.sendKeys(ctx, pane, "esc")
-	return fmt.Errorf("思考强度的选择器没有关闭，已取消")
+	return errEffortPickerStuck
 }
 
 // effortPickerKeys moves the /effort picker from wherever it opened to a level: all the way left, then right.
@@ -1650,12 +1692,12 @@ func (n *Node) syncAssistantModes(ctx context.Context, p *assistantProc) error {
 }
 
 // stopIdleForModeRestart stops p only if no operation holds assistantLife and p is still the registered, idle process
-// for id. It reports whether p was stopped and whether n.procs[id] already moved on from p.
+// for id. It reports whether p was stopped and whether the process directory[id] already moved on from p.
 func (n *Node) stopIdleForModeRestart(id string, p *assistantProc) (stopped, replaced bool) {
-	unlock, ok := n.assistantLife.tryLock(id)
+	unlock, ok := n.assistantExec().Life().TryTake(id)
 	if !ok {
 		n.mu.Lock()
-		replaced = n.procs[id] != p
+		replaced = n.processes.Session(id) != p
 		n.mu.Unlock()
 		return false, replaced
 	}
@@ -1665,7 +1707,7 @@ func (n *Node) stopIdleForModeRestart(id string, p *assistantProc) (stopped, rep
 		return true, false
 	}
 	n.mu.Lock()
-	replaced = n.procs[id] != p
+	replaced = n.processes.Session(id) != p
 	n.mu.Unlock()
 	return false, replaced
 }

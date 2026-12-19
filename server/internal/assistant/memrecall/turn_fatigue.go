@@ -6,18 +6,19 @@ import (
 	"os"
 	"strings"
 	"unicode"
+
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
 )
 
 const (
-	envTurnFatigue        = "PERSONA_MEMORYLAB_TURN_FATIGUE"
 	turnFatigueCoolTurns  = 2
 	turnFatigueMaxEntries = 64
 )
 
-// turnFatigueEnabled keeps both experiment gates default-off.
+// turnFatigueEnabled resolves the saved owner control, or keeps both legacy gates default-off when none is saved.
 func turnFatigueEnabled(getenv func(string) string) bool {
-	return getenv != nil && strings.TrimSpace(getenv(envMemoryLab)) == "1" &&
-		strings.TrimSpace(getenv(envTurnFatigue)) == "1"
+	legacy := memorycontrols.ParseLegacyEnv(getenv).RepeatMemoryCooldown()
+	return memorycontrols.RepeatMemoryCooldownEnabled(legacy)
 }
 
 type turnFatigueKey struct {

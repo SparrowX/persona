@@ -7,11 +7,13 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -88,14 +90,16 @@ var (
 	errClarifyUnavailable = errors.New("this approval cannot take a question")
 	// clarificationPauseBudget is cumulative per card, not per question.
 	clarificationPauseBudget = 24 * time.Hour
-	clarifyQuestionRunes     = 1000
+	// clarifyQuestionRunes is the root name for the cardpolicy validation bound
+	// (#34788); the deny-note sanitizer and white-box tests name it here.
+	clarifyQuestionRunes = cardpolicy.ClarifyQuestionRunes
 	// approvalInitialWait bounds how long a prepared tool call holds its conversation's turn before returning the
 	// non-final waiting result. The owner still has the much longer waiting window to answer the retained card.
 	approvalInitialWait = 75 * time.Second
 	// approvalWaitingWindow is how long a prepared card stays pending after the original tool call returned unanswered.
 	approvalWaitingWindow = 24 * time.Hour
 	// approvalStaleNoticeAfter is how old a drafted prepared approval card must be before showing its drafted-age notice.
-	approvalStaleNoticeAfter = time.Hour
+	approvalStaleNoticeAfter = cardpolicy.DraftAgeAfter
 )
 
 // waitPreparedCard registers an authoritative prepared approval. The original
@@ -111,26 +115,7 @@ func (s *Service) waitPreparedCard(ctx context.Context, ix proto.Interaction, op
 	if out, ok, err := s.tryAutonomousPreparedCard(ctx, &ix, &op); ok {
 		return out, err
 	}
-	live := ix.MachineID != "" && ix.SessionID != ""
-	if live {
-		// Clarification needs an exact live conversation for the owner's question
-		// and its answer. Unavailable origins retain the older one-shot card instead.
-		// A deleted or unreadable origin stays prepared so clarify returns that exact
-		// error rather than disguising it as a different fallback.
-		if err := s.conversationAvailable(ctx, ix.MachineID, ix.SessionID); err == nil {
-			// The latest complete session list already answers the common case;
-			// ask the node only when that list does not contain the conversation.
-			s.fleet.mu.Lock()
-			_, listed := s.fleet.prev[ix.MachineID][ix.SessionID]
-			s.fleet.mu.Unlock()
-			if !listed {
-				if _, ok := s.session(ctx, ix.MachineID, ix.SessionID); !ok {
-					live = false
-				}
-			}
-		}
-	}
-	if !live {
+	if !s.preparedCardHasLiveOrigin(ctx, ix.MachineID, ix.SessionID) {
 		return s.waitOneShotPreparedCard(ctx, ix, op)
 	}
 	state := &preparedApproval{op: op, caller: ctx, release: make(chan struct{}), deliveries: map[string]clarifyDelivery{}}
@@ -152,6 +137,134 @@ func (s *Service) waitPreparedCard(ctx context.Context, ix proto.Interaction, op
 		return approvalops.Outcome{}, state.err
 	}
 	return state.outcome, nil
+}
+
+func (s *Service) preparedCardHasLiveOrigin(ctx context.Context, machine, session string) bool {
+	if machine == "" || session == "" {
+		return false
+	}
+	if err := s.conversationAvailable(ctx, machine, session); err == nil {
+		s.fleet.mu.Lock()
+		_, listed := s.fleet.prev[machine][session]
+		s.fleet.mu.Unlock()
+		if !listed {
+			if _, ok := s.session(ctx, machine, session); !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// publishDetachedPreparedCard registers and announces an already-frozen prepared approval card
+// once after background async composition finishes (clarified=true, waiting=true, closed release,
+// 24h approvalWaitingWindow). The caller must have pre-written the approval journal entry with
+// fixedCreatedAt before returning to the tool caller so crash/restart recovery remains lossless.
+func (s *Service) publishDetachedPreparedCard(ctx context.Context, ix proto.Interaction, op approvalops.Operation, fixedCreatedAt time.Time) error {
+	if reservedCard(ix) || ix.Kind != proto.IxPermission || op.Apply == nil {
+		return errClarifyUnavailable
+	}
+	if s.fleetOn() {
+		s.restoreInteractions(ctx)
+	}
+	unlockAdmission := s.lockInteractionAdmission(ix.ID)
+	admissionHeld := true
+	releaseAdmission := func() {
+		if admissionHeld {
+			admissionHeld = false
+			unlockAdmission()
+		}
+	}
+	defer releaseAdmission()
+	ix = screencard.CleanTitle(s.ownCard(ctx, ix))
+	ix.CanClarify, ix.NoHandBack = true, true
+	ix.Private = ix.Private || s.justMeNow(ix.MachineID, ix.SessionID)
+	ix.CreatedAt = fixedCreatedAt
+	deadline := time.Now().Add(approvalWaitingWindow).UTC()
+	ix.ExpiresAt = deadline
+	if !ix.MirrorMain {
+		if _, ok := s.mainApprovalMirror(ctx, ix); ok {
+			ix.MirrorMain = true
+		}
+	}
+	ix = s.bindInteractionTodo(ctx, ix)
+	if burst := s.cardBurstTracker().Observe(s.cardBurstScope(ctx, ix), ix); burst.Tripped() {
+		if res, ok := burst.FailClosedResolution(ix); ok {
+			s.noteCardBurstTripped(ix, burst)
+			return errors.New(res.Message)
+		}
+	} else if note := burst.CoalesceNote(); note != "" {
+		ix.Reason = strings.TrimSpace(ix.Reason + " " + note)
+	}
+	var durable *approvalops.Durable
+	if op.Durable != nil {
+		if d, ok := s.approvalDurable().Persist(ctx, ix, op); ok {
+			durable = d
+			ix.Resumable = true
+		}
+	}
+	var waitingUntil time.Time
+	if ix.Resumable && durable != nil {
+		waitingUntil = deadline
+	}
+	if err := s.startApprovalJournal(ctx, ix, waitingUntil); err != nil {
+		s.approvalDurable().Finish(ctx, ix, durable, db.PreparedApprovalCancelled)
+		return err
+	}
+	release := make(chan struct{})
+	close(release)
+	state := &preparedApproval{
+		op: op, durable: durable, caller: s.runCtx(), release: release,
+		deliveries: map[string]clarifyDelivery{}, clarified: true, waiting: true, decisionDeadline: deadline,
+	}
+	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), resolved: make(chan struct{}), prepared: state, deadlineChanged: make(chan struct{}, 1)}
+	var replaced *pending
+	for {
+		s.fleet.mu.Lock()
+		var attempt *clarifyAttempt
+		replaced, attempt = s.replaceClarifiedProposalLocked(ix, op.Replacement)
+		if attempt != nil {
+			s.fleet.mu.Unlock()
+			<-attempt.done
+			continue
+		}
+		s.ixMapLocked()[ix.ID] = p
+		state.decisionGen++
+		gen := state.decisionGen
+		state.decisionTimer = time.AfterFunc(max(0, time.Until(deadline)), func() { s.expirePreparedGen(p, gen) })
+		s.armPreparedStaleTimerLocked(p)
+		s.fleet.mu.Unlock()
+		releaseAdmission()
+		break
+	}
+	if replaced != nil {
+		s.finishPrepared(replaced, "cancelled")
+	}
+	s.record(ix)
+	s.announce(ix)
+	s.armPendingReminder(ix)
+	return nil
+}
+
+func (s *Service) replaceClarifiedProposalLocked(ix proto.Interaction, replacement string) (*pending, *clarifyAttempt) {
+	if replacement == "" {
+		return nil, nil
+	}
+	for _, old := range s.fleet.interactions {
+		if old.prepared != nil && old.prepared.clarified && !old.claimed && !old.prepared.terminal &&
+			old.prepared.op.Replacement == replacement && old.ix.MachineID == ix.MachineID && old.ix.SessionID == ix.SessionID {
+			if old.prepared.attempt != nil {
+				return nil, old.prepared.attempt
+			}
+			old.claimed, old.prepared.terminal, old.prepared.reportStatus = true, true, "replaced"
+			old.prepared.outcome = approvalops.Outcome{Text: fmt.Sprintf("Newer approval %s replaced this proposal. Nothing changed; a decision on the fresh card is required.", ix.ID)}
+			old.prepared.result = proto.Resolution{Dismiss: true, Reason: "replaced"}
+			old.resolution = &old.prepared.result
+			stopPreparedTimersLocked(old.prepared)
+			return old, nil
+		}
+	}
+	return nil, nil
 }
 
 // awaitPrepared releases only the original tool call on clarification. Final
@@ -477,31 +590,11 @@ func (s *Service) refreshPreparedStaleness(p *pending) {
 }
 
 func approvalDraftAgeNotice(lang i18n.Lang, createdAt, now time.Time) string {
-	if createdAt.IsZero() || approvalStaleNoticeAfter <= 0 {
-		return ""
-	}
-	age := now.Sub(createdAt)
-	if age < approvalStaleNoticeAfter {
-		return ""
-	}
-	hours := max(1, int(age/time.Hour))
-	return i18n.T(lang, "assistant-outbound.drafted_hours_ago", i18n.Args{"count": hours})
+	return cardpolicy.DraftAgeNotice(lang, createdAt, now)
 }
 
 func applyPreparedStalenessNotice(ix proto.Interaction, lang i18n.Lang, now time.Time) proto.Interaction {
-	notice := approvalDraftAgeNotice(lang, ix.CreatedAt, now)
-	if notice == "" {
-		return ix
-	}
-	if ix.Summary == "" {
-		ix.Summary = notice
-		return ix
-	}
-	if ix.Summary == notice || strings.HasPrefix(ix.Summary, notice+"\n") {
-		return ix
-	}
-	ix.Summary = notice + "\n\n" + ix.Summary
-	return ix
+	return cardpolicy.ApplyStalenessNotice(ix, lang, now)
 }
 
 func (s *Service) withPreparedStaleness(ix proto.Interaction) proto.Interaction {
@@ -750,14 +843,7 @@ func clarificationOriginKey(origin *clarificationOrigin) string {
 }
 
 func validateClarifyQuestion(text string) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return errors.New("question must not be blank")
-	}
-	if utf8.RuneCountInString(trimmed) > clarifyQuestionRunes {
-		return fmt.Errorf("question is too long (at most %d characters)", clarifyQuestionRunes)
-	}
-	return nil
+	return cardpolicy.ValidateClarifyQuestion(text)
 }
 
 // clarify delivers verbatim owner text to the exact originating conversation.

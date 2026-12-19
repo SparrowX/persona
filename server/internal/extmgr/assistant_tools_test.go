@@ -64,6 +64,8 @@ func serveMCPToolsExtensionForTest() {
 				case "call":
 					appendFixtureLine(logPath, p.Contribution)
 					switch p.Contribution {
+					case "mcptest_status":
+						return wire.MCPToolCallResult{Text: `{"state":"running","cursor":"42"}`}, nil
 					case "mcptest_find":
 						args := strings.TrimSpace(string(p.Args))
 						if args == "" {
@@ -150,11 +152,14 @@ func serveMCPToolsExtensionForTest() {
 // the read-call log path; the write do request-id log is <same directory>/mcp-tools-do.log.
 func installMCPToolsExtension(t *testing.T, h *Manager) string {
 	t.Helper()
+	return installMCPManifest(t, h, mcpToolsTestManifest(runtime.GOOS+"-"+runtime.GOARCH))
+}
+func installMCPManifest(t *testing.T, h *Manager, manifest string) string {
+	t.Helper()
 	callLog := filepath.Join(t.TempDir(), "mcp-tools-calls.log")
 	doLog := filepath.Join(filepath.Dir(callLog), "mcp-tools-do.log")
 	doCtxLog := filepath.Join(filepath.Dir(callLog), "mcp-tools-do-ctx.log")
-	platform := runtime.GOOS + "-" + runtime.GOARCH
-	dir := declarativePackage(t, mcpToolsTestManifest(platform))
+	dir := declarativePackage(t, manifest)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -1046,4 +1051,54 @@ func TestMCPToolsCallerScopeBoundary(t *testing.T) {
 		t.Fatalf("re-enable mcptest_find: HTTP %d %v", code, out)
 	}
 	waitLong(t, "mcptest_find offered again after the scope race", func() bool { return h.ExtensionAssistantTool("mcptest_find") })
+}
+
+func TestDelegatedExtensionRead(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	log := installMCPToolsExtension(t, h)
+	ctx := t.Context()
+	waitLong(t, "read available", func() bool { return h.ReadOffers(ctx)["mcptest_find"].Source == "ext:mcptest" })
+	if _, ok := h.ReadOffers(ctx)["mcptest_save"]; ok {
+		t.Fatal("offered a write")
+	}
+	for _, tc := range []struct {
+		name, source       string
+		main, guest, allow bool
+	}{
+		{"mcptest_save", "ext:mcptest", true, false, false},
+		{"mcptest_find", "ext:other", true, false, false},
+		{"mcptest_find", "ext:mcptest", false, false, false},
+		{"mcptest_find", "ext:mcptest", true, true, false},
+		{"mcptest_find", "ext:mcptest", true, false, true},
+	} {
+		call := connector.WithDelegatedRead(connector.WithToolCallScope(ctx, tc.main, tc.guest), tc.name, tc.source, false, nil, func(context.Context, string, string) bool { return true })
+		result, ok := h.CallTool(call, "server", "worker", tc.name, json.RawMessage(`{"query":"notes"}`), false)
+		if !ok || result.IsError == tc.allow {
+			t.Fatalf("%+v: %+v", tc, result)
+		}
+	}
+	if n := countMCPToolCalls(t, log, "mcptest_find"); n != 1 {
+		t.Fatalf("calls=%d", n)
+	}
+}
+
+func TestMCPToolsReadAssistantNamesOncePerListing(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	installMCPToolsExtension(t, h)
+	var calls atomic.Int32
+	h.opts.AssistantTools = func() []proto.Tool {
+		if calls.Add(1) == 1 {
+			return []proto.Tool{{Name: "mcptest_find"}}
+		}
+		return nil
+	}
+	for i := range 2 {
+		_, tools := h.AgentTools(t.Context(), true)
+		if got := calls.Load(); got != int32(i+1) {
+			t.Fatalf("listing %d: read assistant tools %d times in total", i+1, got)
+		}
+		if mcpTestHasTool(tools, "mcptest_find") != (i == 1) || !mcpTestHasTool(tools, "mcptest_err") {
+			t.Fatalf("listing %d did not use the current assistant tool names", i+1)
+		}
+	}
 }

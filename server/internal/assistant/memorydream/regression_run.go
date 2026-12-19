@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
 	"github.com/nwverse/persona/server/internal/assistant/outboundscan"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -21,8 +22,6 @@ const (
 	// RegressionMinimumExecutableCases is the minimum evidence required for a passing report.
 	RegressionMinimumExecutableCases = 20
 	regressionReportCap              = 128
-	regressionPromptVersionEnv       = "PERSONA_MEMORYLAB_REGRESSION_PROMPT_VERSION"
-	regressionModelVersionEnv        = "PERSONA_MEMORYLAB_REGRESSION_MODEL_VERSION"
 )
 
 var (
@@ -48,15 +47,13 @@ func WithRegressionGateVersions(
 }
 
 func regressionGateEnabled() bool {
-	return os.Getenv("PERSONA_MEMORYLAB") == "1" && os.Getenv("PERSONA_MEMORYLAB_REGRESSION_GATE") == "1"
+	legacy := memorycontrols.ParseLegacyEnv(os.Getenv).StyleRegressionGate()
+	return memorycontrols.StyleRegressionGateEnabled(legacy)
 }
 
 func withRegressionGateEnvironment(ctx context.Context) context.Context {
-	return WithRegressionGateVersions(
-		ctx,
-		assistantwire.MemoryDreamRegressionPromptVersion(strings.TrimSpace(os.Getenv(regressionPromptVersionEnv))),
-		assistantwire.MemoryDreamRegressionModelVersion(strings.TrimSpace(os.Getenv(regressionModelVersionEnv))),
-	)
+	prompt, model := memorycontrols.ParseLegacyEnv(os.Getenv).RegressionVersions()
+	return WithRegressionGateVersions(ctx, prompt, model)
 }
 
 // RegressionProposalFingerprint hashes all content and provenance that can affect an apply, excluding lifecycle state.
@@ -67,6 +64,7 @@ func RegressionProposalFingerprint(
 	rec.Status = assistantwire.MemoryDreamProposalStatusPending
 	rec.DecidedAt = ""
 	rec.AppliedRunID = ""
+	rec.Regression = nil // Response-only evidence never changes the content admitted by a replay.
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return "", err
@@ -249,6 +247,55 @@ func editRegressionReports(
 	return store.PutSetting(ctx, RegressionReportsKey, book)
 }
 
+func regressionGateSummary(
+	ctx context.Context,
+	store Store,
+	rec assistantwire.MemoryDreamProposalRecord,
+) (assistantwire.MemoryDreamRegressionSummary, error) {
+	summary := assistantwire.MemoryDreamRegressionSummary{RequiredExecutable: RegressionMinimumExecutableCases}
+	fingerprint, err := RegressionProposalFingerprint(rec)
+	if err != nil {
+		return summary, err
+	}
+	binding, _ := ctx.Value(regressionGateVersionsKey{}).(assistantwire.MemoryDreamRegressionBinding)
+	binding.ProposalFingerprint = fingerprint
+	if binding.PromptVersion == "" || binding.ModelVersion == "" {
+		summary.Status = assistantwire.MemoryDreamRegressionGateStatusStale
+		return summary, nil
+	}
+	report, found, err := loadRegressionReport(ctx, store, fingerprint)
+	if err != nil {
+		return summary, err
+	}
+	if !found {
+		summary.Status = assistantwire.MemoryDreamRegressionGateStatusMissing
+		return summary, nil
+	}
+	summary.Pass = report.PassCount
+	summary.Fail = report.FailCount
+	summary.Unverified = report.UnverifiedCount
+	summary.Executable = report.ExecutableCount
+	summary.HardBlock = report.HardBlockCount
+	switch {
+	case report.Binding != binding:
+		summary.Status = assistantwire.MemoryDreamRegressionGateStatusStale
+	case report.HardBlockCount > 0:
+		summary.Status = assistantwire.MemoryDreamRegressionGateStatusFailed
+	case report.ExecutableCount < RegressionMinimumExecutableCases || report.UnverifiedCount != 0 ||
+		report.Status == assistantwire.MemoryDreamRegressionStatusUnverified:
+		summary.Status = assistantwire.MemoryDreamRegressionGateStatusUnverified
+	case report.FailCount != 0 || report.Status == assistantwire.MemoryDreamRegressionStatusFail:
+		summary.Status = assistantwire.MemoryDreamRegressionGateStatusFailed
+	case report.Status == assistantwire.MemoryDreamRegressionStatusPass && report.PassCount == report.ExecutableCount &&
+		report.PassCount >= 0 && report.FailCount >= 0 && report.UnverifiedCount >= 0 && report.ExecutableCount >= 0 &&
+		report.HardBlockCount >= 0:
+		summary.Status = assistantwire.MemoryDreamRegressionGateStatusReady
+	default:
+		summary.Status = assistantwire.MemoryDreamRegressionGateStatusUnverified
+	}
+	return summary, nil
+}
+
 func regressionApprovalAllowed(
 	ctx context.Context,
 	store Store,
@@ -257,38 +304,18 @@ func regressionApprovalAllowed(
 	if !regressionGateEnabled() {
 		return nil
 	}
-	fingerprint, err := RegressionProposalFingerprint(rec)
+	summary, err := regressionGateSummary(ctx, store, rec)
 	if err != nil {
 		return err
 	}
-	binding, _ := ctx.Value(regressionGateVersionsKey{}).(assistantwire.MemoryDreamRegressionBinding)
-	binding.ProposalFingerprint = fingerprint
-	if binding.PromptVersion == "" || binding.ModelVersion == "" {
-		return ErrRegressionGateConflict
-	}
-	report, found, err := loadRegressionReport(ctx, store, fingerprint)
-	if err != nil {
-		return err
-	}
-	if !found || report.Binding != binding {
-		return ErrRegressionGateConflict
-	}
-	if report.HardBlockCount > 0 {
+	switch summary.Status {
+	case assistantwire.MemoryDreamRegressionGateStatusReady:
+		return nil
+	case assistantwire.MemoryDreamRegressionGateStatusFailed:
 		return ErrRegressionGateDenied
-	}
-	if report.ExecutableCount < RegressionMinimumExecutableCases ||
-		report.UnverifiedCount != 0 || report.Status == assistantwire.MemoryDreamRegressionStatusUnverified {
+	default:
 		return ErrRegressionGateConflict
 	}
-	if report.FailCount != 0 || report.Status == assistantwire.MemoryDreamRegressionStatusFail {
-		return ErrRegressionGateDenied
-	}
-	if report.Status != assistantwire.MemoryDreamRegressionStatusPass ||
-		report.PassCount != report.ExecutableCount || report.PassCount < 0 || report.FailCount < 0 ||
-		report.UnverifiedCount < 0 || report.ExecutableCount < 0 || report.HardBlockCount < 0 {
-		return ErrRegressionGateConflict
-	}
-	return nil
 }
 
 func loadRegressionReport(

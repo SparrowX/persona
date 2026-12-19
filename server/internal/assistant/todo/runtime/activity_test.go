@@ -78,3 +78,30 @@ func TestObserveJourneyRunsDoesNotReviveOldLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestCarriesWork(t *testing.T) {
+	running := proto.Session{State: proto.StateWorking}
+	stopped := proto.Session{State: proto.StateIdle}
+	if !todoruntime.CarriesWork(running, true, false) || todoruntime.CarriesWork(stopped, true, false) || todoruntime.CarriesWork(running, false, false) || todoruntime.CarriesWork(running, true, true) {
+		t.Fatal("worker must be active and making progress")
+	}
+}
+
+func TestStartingWithoutProgressTimestamp(t *testing.T) {
+	if !todoruntime.CarriesWork(proto.Session{Starting: true}, false, false) {
+		t.Fatal("launch lost before first activity")
+	}
+}
+
+func TestRecentlyActiveGrace(t *testing.T) {
+	now := time.Now()
+	const grace = 30 * time.Minute
+	recent := proto.Session{State: proto.StateIdle, Status: proto.StatusDone, UpdatedAt: now.Add(-time.Minute)}
+	stale := proto.Session{State: proto.StateIdle, Status: proto.StatusDone, UpdatedAt: now.Add(-grace)}
+	if !todoruntime.CleanlyStopped(recent) || !todoruntime.RecentlyActive(recent, now, grace) {
+		t.Fatal("recently stopped session should stay within grace")
+	}
+	if todoruntime.RecentlyActive(stale, now, grace) {
+		t.Fatal("stale stopped session should not stay within grace")
+	}
+}

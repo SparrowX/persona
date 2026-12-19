@@ -49,8 +49,11 @@ func TestHistoryRetryProgressAndSourceRestart(t *testing.T) {
 					if now.Sub(last) < 3*time.Second || now.Before(st.RetryAt) {
 						t.Fatal("pacing or deadline bypassed")
 					}
-					if n > 2 && estimates[n-2] < estimates[n-3] && (!st.RetryAt.IsZero() || st.Stalls != 0 || now.Sub(last) > 8*time.Second) {
-						t.Fatalf("decrease was delayed: %+v", st)
+					// A decrease releases the chat at once the first time; repeated empty answers back off per chat.
+					wait := historyProgressBackoff(st.Retries)
+					if n > 2 && estimates[n-2] < estimates[n-3] && (st.RetryAt.Sub(st.UpdatedAt) != wait && !(wait == 0 && st.RetryAt.IsZero()) ||
+						st.Stalls != 0 || now.Sub(last) > wait+8*time.Second) {
+						t.Fatalf("decrease waited the wrong time (want %v): %+v", wait, st)
 					}
 				}
 				last = now
@@ -104,8 +107,9 @@ func TestHistoryDeepCursorSurvivesRepeatedRestarts(t *testing.T) {
 		if seen > 0 {
 			last := estimates[seen-1]
 			stalled := seen == 1 || last >= estimates[seen-2]
+			wait := historyProgressBackoff(st.Retries)
 			if st.RetryLast != last || stalled && (st.Stalls != 1 || st.RetryAt.IsZero()) ||
-				!stalled && (st.Stalls != 0 || !st.RetryAt.IsZero()) {
+				!stalled && (st.Stalls != 0 || wait == 0 && !st.RetryAt.IsZero() || wait > 0 && st.RetryAt.Sub(st.UpdatedAt) != wait) {
 				t.Fatalf("wrong progress after %d retry answers: %+v", seen, st)
 			}
 		}
@@ -352,8 +356,16 @@ func TestHistoryErrorIsNotCompletion(t *testing.T) {
 		return history.HistoryPage{More: true, Older: "stuck"}, nil, true
 	}
 	ht.run()
+	ht.src.info.History = false
+	ht.run()
+	ht.src.info.History = true
+	// A scheduler restart drops the in-memory cache.
+	ht.d = NewDriver(testHost{ht.src, ht}, "restart").newRun(ht.data)
 	ht.run()
 	ss := readStatus(ht.data)[testSource]
+	if len(ht.notices) != 1 {
+		t.Fatalf("expected one error notice, got %v", ht.notices)
+	}
 	if ht.src.pages != 2 || ss.State != "error" || ss.ErrorChats != 1 || !strings.Contains(retryStatus(ht), "source:chat state:state_error") {
 		t.Fatalf("%+v %s", ss, retryStatus(ht))
 	}

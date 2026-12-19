@@ -7,37 +7,46 @@ import { isProgramError } from "../../lib/network-failure";
 import { sessionLoadError } from "../../lib/session-link";
 import { getState, listenSession, markConversationDeleted, send, type ItemsEvent } from "../../lib/store";
 import { afterPull, afterPush, FRESH_TALLY, newestItemAt, notLive as tallyNotLive, RevWatch, shouldPull, type StaleTally } from "../../lib/stale-page";
-import { insideFold, isUserInput, mergeItems, segments, withoutFolded } from "../../lib/turns";
+import { foldsNeedingBoundaryRecovery, insideFold, isUserInput, mergeItems, segments, viewFeedbackOnly, withoutFolded } from "../../lib/turns";
 import { isEcho, type Sent } from "../../lib/echo";
 import { chosenManager } from "../../lib/manager-choice";
-import { discardFeedCache, discardMemoryPage, feedCacheScope, readFeedCache, readMemoryPage, writeFeedCache, writeMemoryPage, type FeedCache } from "../../lib/feed-cache";
+import { discardFeedCache, discardMemoryPage, feedCacheAfterClear, feedCacheRunner, feedCacheScope, feedCacheStale, readFeedCache, readMemoryPage, writeFeedCache, writeMemoryPage, type FeedCache, type FeedCacheLive } from "../../lib/feed-cache";
+import type { CachedDeltaVerdict } from "../../lib/feed-cache-sync";
 import type { BranchSummary, Item, ItemsPage } from "../../lib/types";
 import { createTextThrottle, type TextThrottle } from "../../ui/stream/throttle";
 import { unlandedLive } from "../../lib/live-text";
+
+// The IndexedDB orchestration rides in the existing lazy reconcile chunk; register its runner when this view loads.
+const feedCacheIDBSupported = () => typeof globalThis.indexedDB !== "undefined";
+feedCacheRunner.run = (op, ...args) => op === 6 || feedCacheIDBSupported()
+  ? loadReconcile().then((m) => m?.runFeedCacheSync(op, ...args)) : undefined;
 import { injectedOf } from "../../lib/injected";
 import { clearLive } from "../../lib/live";
 import { endPull, pullKey as gateKeyOf, resetPullGatesForTests, startPull } from "../../lib/pull-gate";
 import { archivedNow } from "../../lib/agent-archives";
 import { createItemCoalescer, type ItemCoalescer } from "../../lib/item-coalescer";
 
-type ReconcileHistoryTail = typeof import("../../lib/transcript-reconcile").reconcileHistoryTail;
-let cachedReconcile: ReconcileHistoryTail | undefined;
-let reconcileLoad: Promise<ReconcileHistoryTail | undefined> | undefined;
+type ReconcileModule = typeof import("../../lib/transcript-reconcile");
+let cachedReconcile: ReconcileModule["reconcileHistoryTail"] | undefined;
+let reconcileLoad: Promise<ReconcileModule | undefined> | undefined;
 
-function preloadReconcile(): Promise<ReconcileHistoryTail | undefined> {
-  if (cachedReconcile) return Promise.resolve(cachedReconcile);
-  reconcileLoad ??= import("../../lib/transcript-reconcile").then(
+function loadReconcile(): Promise<ReconcileModule | undefined> {
+  return reconcileLoad ??= import("../../lib/transcript-reconcile").then(
     (m) => {
       cachedReconcile = m.reconcileHistoryTail;
-      return cachedReconcile;
+      return m;
     },
     () => {
       reconcileLoad = undefined;
       return undefined;
     },
   );
-  return reconcileLoad;
 }
+
+function preloadReconcile(): Promise<ReconcileModule["reconcileHistoryTail"] | undefined> {
+  return loadReconcile().then((m) => m?.reconcileHistoryTail);
+}
+
 
 /** How often a page checks whether it is behind (a pure comparison; nothing is asked unless it is, lib/stale-page.ts). */
 const STALE_TICK_MS = 2000;
@@ -56,6 +65,44 @@ const MAX_OVERLAP_FRAMES = 64;
 const MAX_OVERLAP_ITEMS = 2048;
 const MAX_OVERLAP_BYTES = 256 * 1024;
 const FOLLOWING_WINDOW_ITEMS = 128;
+const MAX_BOUNDARY_FOLD_RECOVERIES = 8;
+
+type RetiredPreview = { text: string; prior?: Item };
+const entryIdOf = (i: Item) => i.id?.split("#")[0] ?? "";
+const isLiveUserInput = (i: Item) => !i.withdrawn && !viewFeedbackOnly(i) && isUserInput(i);
+const isAssistantAnswer = (i: Item) => i.role === "assistant" && i.kind === "text" && Boolean(i.text?.trim());
+const tailItem = (rows: readonly Item[]) => rows.findLast((i) => isAssistantAnswer(i) || i.kind === "tool_use" ||
+  (i.kind === "thinking" && Boolean(i.text?.trim())) || i.kind === "fold" || i.wake || isLiveUserInput(i));
+const savedReply = (rows: readonly Item[], prior?: Item) => {
+  // Narration before later work belongs in the tool summary. A late tool result or empty thinking
+  // block by itself can follow a finished reply. The item cursor can also advance without carrying the reply.
+  const tail = tailItem(rows);
+  return tail && isAssistantAnswer(tail) && !tail.narration && !tail.codex_heartbeat_quiet &&
+    (tail.id !== prior?.id || tail.text !== prior?.text) ? tail : undefined;
+};
+function pruneRetiredMap(m: Map<string, RetiredPreview>, rows: readonly Item[]): boolean {
+  let changed = false;
+  for (const [entry, info] of [...m]) {
+    const idx = rows.findLastIndex((i) => isLiveUserInput(i) && entryIdOf(i) === entry);
+    if (idx < 0) continue;
+    const next = rows.findIndex((i, k) => k > idx && isLiveUserInput(i) && entryIdOf(i) !== entry);
+    const tail = tailItem(rows.slice(idx + 1, next < 0 ? rows.length : next));
+    if (tail && isAssistantAnswer(tail) && !tail.codex_heartbeat_quiet &&
+      (tail.id !== info.prior?.id || tail.text !== info.prior?.text) &&
+      (!tail.narration || !unlandedLive(info.text, [tail]))) {
+      m.delete(entry);
+      changed = true;
+    }
+  }
+  return changed;
+}
+function echoesPending(sent: Sent | undefined, input: Item, rows: readonly Item[]): boolean {
+  if (!sent) return false;
+  if (input.client_msg_id && sent.id) return input.client_msg_id === sent.id;
+  const record = entryIdOf(input);
+  const user = segments(rows.filter((item) => isLiveUserInput(item) && entryIdOf(item) === record)).at(-1)?.user;
+  return user !== undefined && isEcho(sent, user);
+}
 
 function overlapBytes(value: unknown, limit: number, depth = 0): number {
   if (typeof value === "string") return 8 + 2 * value.length;
@@ -281,6 +328,10 @@ export interface Transcript {
   /** The reply as it is written, before the transcript has it: the headless assistant's, or an agent's as Claude shows it
    *  (a Claude session Persona started; docs/integrations/claude-integration.md "Live replies"). "" for none. */
   streaming: string;
+  /** Entry id of the echoed user message that owns the active or ended streaming preview, if already bound. */
+  streamingInput?: string;
+  /** Unpersisted streaming previews retained per echoed user entry id when a newer input arrived before persistence. */
+  retiredPreviews?: Readonly<Record<string, string>>;
   /** The stream ended while its final transcript item is still on the way. */
   streamEnded?: boolean;
   /** Transcript cursor when the reply preview arrived. A newer user echo belongs to a different turn. */
@@ -291,9 +342,11 @@ export interface Transcript {
   reloading?: boolean;
   /** Detached rewound branches at the tail when no replacement message has been sent yet (#18238). */
   tailBranches?: BranchSummary[];
+  /** Cached items are older than the session list's rev/updated_at and the background sync has not settled yet. */
+  cacheRefreshing?: boolean;
   reload: () => void;
-  /** Silent background page read (no spinner or WS resubscribe unless history changed). */
-  refresh?: () => Promise<void> | void;
+  /** Silent background page read (no spinner or WS resubscribe unless history changed). Resolves true only when a fresh non-fallback page committed. */
+  refresh?: () => Promise<boolean | void> | void;
 }
 
 /** One delta: the reply so far is throttled; "" (the turn's end) goes out at once and drops what was pending. */
@@ -305,13 +358,22 @@ export function applyDelta(t: TextThrottle, text: string): void {
 export interface TranscriptCache {
   scope: string;
   manager?: string;
+  /** Main conversation: its page is also mirrored in localStorage (feed-cache.ts), while other conversations only
+   *  use the shared memory page and IndexedDB store. */
+  main?: boolean;
 }
 
-/** Without `cache` (any chat but the main conversation) the page comes from this tab's memory. */
+/** Without `cache` the page comes from this tab's memory, then its mirrored IndexedDB page. */
 function cachedPage(mid: string, sid: string, cache?: TranscriptCache): FeedCache | null {
   if (!cache) return readMemoryPage(feedCacheScope(), mid, sid);
-  const page = readFeedCache(cache.scope);
+  const page = readMemoryPage(cache.scope, mid, sid) ?? (cache.main !== false ? readFeedCache(cache.scope) : null);
   return page?.machineID === mid && page.sessionID === sid && (page.manager ?? "") === (cache.manager ?? "") ? page : null;
+}
+
+/** The sidebar store's live row for this session: rev, updated_at and any clear boundary known to the client. */
+function liveSessionMeta(mid: string, sid: string, opts: { rev?: number; updatedAt?: string; clearFloorSeq?: number }): FeedCacheLive {
+  const row = getState().sessions[mid]?.find((session) => session.session_id === sid) as { rev?: number; updated_at?: string; clear_floor_seq?: number } | undefined;
+  return { rev: opts.rev ?? row?.rev, updatedAt: opts.updatedAt ?? row?.updated_at, clearFloorSeq: opts.clearFloorSeq ?? row?.clear_floor_seq };
 }
 
 /** `updatedAt` and `rev`: the session's `updated_at` and `rev` from the list (a subagent's `updated_at` from its parent's;
@@ -324,6 +386,8 @@ export function useTranscript(mid: string, sid: string, opts: {
   starting?: boolean;
   updatedAt?: string;
   rev?: number;
+  /** The session's live clear boundary, when the sidebar store knows it. */
+  clearFloorSeq?: number;
   cache?: TranscriptCache;
   assistant?: boolean;
   idle?: boolean;
@@ -334,7 +398,13 @@ export function useTranscript(mid: string, sid: string, opts: {
   onFirstItemsRead?: () => void;
   isFollowing?: () => boolean;
 } = {}): Transcript {
-  const [initial] = useState(() => cachedPage(mid, sid, opts.cache));
+  const [initialState] = useState(() => {
+    const raw = cachedPage(mid, sid, opts.cache);
+    const page = raw ? feedCacheAfterClear(raw, liveSessionMeta(mid, sid, opts).clearFloorSeq) : null;
+    return { page, raw: page ? raw : null };
+  });
+  const initial = initialState.page;
+  const hydratedRaw = useRef<FeedCache | null>(initialState.raw);
   const [items, setItems] = useState<Item[]>(initial?.items ?? []);
   const [loading, setLoading] = useState(!initial);
   const [firstRead, setFirstRead] = useState(false);
@@ -363,9 +433,11 @@ export function useTranscript(mid: string, sid: string, opts: {
   const [pageEpoch, setPageEpoch] = useState(0);
   const [liveUpdatedAfterPage, setLiveUpdatedAfterPage] = useState(false);
   const [streaming, setStreaming] = useState("");
+  const [streamingInput, setStreamingInput] = useState<string>();
+  const [retiredPreviews, setRetiredPreviews] = useState<Record<string, string>>();
   const [streamEndedThrough, setStreamEndedThrough] = useState<number>();
   const settleIdlePreview = useRef<((preview: string) => void) | undefined>(undefined);
-  const reread = useRef<(silent?: boolean) => Promise<void>>(() => Promise.resolve());
+  const reread = useRef<(silent?: boolean) => Promise<boolean>>(() => Promise.resolve(false));
   const replacing = useRef(false);
   const [isReplacing, setIsReplacing] = useState(false);
   const setReplacing = useCallback((next: boolean) => {
@@ -377,7 +449,20 @@ export function useTranscript(mid: string, sid: string, opts: {
   const [tailBranches, setTailBranches] = useState<BranchSummary[]>(NO_TAIL_BRANCHES);
   const cacheScope = opts.cache?.scope;
   const cacheManager = opts.cache?.manager ?? "";
+  const cacheMain = opts.cache?.main !== false;
+  const cacheMainRef = useRef(cacheMain);
+  cacheMainRef.current = cacheMain;
+  const cacheMainPrev = useRef(cacheMain);
+  const clearedWhileNonMain = useRef(false);
   const memoryScope = cacheScope ? null : feedCacheScope();
+  const discardCached = () => {
+    if (!cacheScope) discardMemoryPage(memoryScope, mid, sid);
+    else if (cacheMainRef.current) discardFeedCache(cacheScope, mid, sid);
+    else {
+      clearedWhileNonMain.current = true;
+      discardMemoryPage(cacheScope, mid, sid);
+    }
+  };
   // This is only the latest page and its live additions, never older pages or expanded folds.
   const snapshot = useRef<{ scope: string; page: FeedCache } | null>(initial && cacheScope ? { scope: cacheScope, page: initial } : null);
   const updatedAt = useRef(opts.updatedAt);
@@ -400,6 +485,10 @@ export function useTranscript(mid: string, sid: string, opts: {
   following.current = opts.isFollowing;
   const pendingInput = useRef(opts.pendingInput);
   pendingInput.current = opts.pendingInput;
+  const idleRef = useRef(Boolean(opts.idle));
+  idleRef.current = Boolean(opts.idle);
+  const turnRef = useRef<{ gen: number; active?: string; seen?: string; idle: boolean }>({ gen: 0, idle: Boolean(opts.idle) });
+  const retiredRef = useRef(new Map<string, RetiredPreview>());
   const trimAfterPush = useRef(false);
   const trimmedSequence = useRef<number | undefined>(undefined);
   const recoverWindow = useRef<(sequence: number, recovered: Item[]) => void>(() => {});
@@ -413,6 +502,8 @@ export function useTranscript(mid: string, sid: string, opts: {
   const earlierInFlight = useRef<EarlierRead | null>(null);
   const expanded = useRef(new Map<string, NonNullable<Item["fold"]> & { seq: number }>());
   const foldReads = useRef(new Set<Promise<ItemsPage>>());
+  const foldControllers = useRef(new Set<AbortController>());
+  const autoExpandedFolds = useRef(new Set<string>());
   const rewrite = useRef<(history?: string) => void>(() => {}); // the effect's cache invalidation, shared with older-page reads below
   // The back-off after a failed older page: when loadEarlier may ask again, and how long the last wait was.
   const earlierRetryAt = useRef(0);
@@ -450,6 +541,9 @@ export function useTranscript(mid: string, sid: string, opts: {
   const invalidateHistoryReads = useCallback((clearExpanded = true) => {
     generation.current++;
     foldReads.current.clear();
+    for (const controller of foldControllers.current) controller.abort();
+    foldControllers.current.clear();
+    autoExpandedFolds.current.clear();
     if (clearExpanded) expanded.current.clear();
     const earlier = earlierInFlight.current;
     earlierInFlight.current = null;
@@ -458,12 +552,44 @@ export function useTranscript(mid: string, sid: string, opts: {
     earlierWait.current = 0;
   }, []);
 
+  const resetTurn = () => {
+    turnRef.current = { gen: generation.current, idle: idleRef.current };
+  };
+  const publishRetired = () => {
+    const m = retiredRef.current;
+    setRetiredPreviews(m.size ? Object.fromEntries([...m].map(([k, v]) => [k, v.text])) : undefined);
+  };
+  const clearRetired = () => {
+    if (!retiredRef.current.size) return;
+    retiredRef.current.clear();
+    setRetiredPreviews(undefined);
+  };
+  const syncTurn = (rows: readonly Item[], livePush = false) => {
+    const t = turnRef.current;
+    const lastUser = rows.findLast(isLiveUserInput);
+    const entry = lastUser ? entryIdOf(lastUser) : undefined;
+    const advanced = Boolean(entry && entry !== t.seen);
+    if (entry) t.seen = entry;
+    const idle = idleRef.current;
+    const wasIdle = t.idle;
+    t.idle = idle;
+    t.gen = generation.current;
+    if (!entry || savedReply(rows)) t.active = undefined;
+    else if (advanced && (livePush || !idle)) t.active = entry;
+    else if (idle) { if (!wasIdle) t.active = undefined; }
+    else {
+      const pending = pendingInput.current?.();
+      if (!pending || t.active === entry || echoesPending(pending, lastUser!, rows)) t.active = entry;
+    }
+  };
+
   useLayoutEffect(() => {
     // A caller arriving after HTTP completes but before these items commit still joins that page.
     if (earlierPage && earlierInFlight.current?.page === earlierPage) earlierInFlight.current = null;
   }, [earlierPage]);
 
   useLayoutEffect(() => {
+    clearedWhileNonMain.current = false;
     let dead = false;
     let pageRequest = 0;
     let firstPageRead = true;
@@ -575,13 +701,24 @@ export function useTranscript(mid: string, sid: string, opts: {
       setItems([]);
       setTailBranches(NO_TAIL_BRANCHES);
       setStreaming("");
+      setStreamingInput(undefined);
+      clearRetired();
+      resetTurn();
       deltas.current.cancel();
       if (!readOnly) send({ type: "unsubscribe", machine_id: mid, session_id: sid });
     });
     disownReads();
+    const live = liveSessionMeta(mid, sid, { rev: rev.current, updatedAt: updatedAt.current, clearFloorSeq: opts.clearFloorSeq });
+    const dropCachedPage = () => {
+      discardCached();
+      snapshot.current = null;
+    };
     const kept = snapshot.current;
-    const cached = cacheScope && kept?.scope === cacheScope && kept.page.machineID === mid && kept.page.sessionID === sid && (kept.page.manager ?? "") === cacheManager
+    const rawCached = cacheScope && kept?.scope === cacheScope && kept.page.machineID === mid && kept.page.sessionID === sid && (kept.page.manager ?? "") === cacheManager
       ? kept.page : cachedPage(mid, sid, opts.cache);
+    const cached = rawCached ? feedCacheAfterClear(rawCached, live.clearFloorSeq) : null;
+    if (rawCached && !cached) dropCachedPage();
+    hydratedRaw.current = cached ? rawCached : null;
     const sessionKey = `${cacheScope ?? memoryScope ?? feedCacheScope() ?? ""}\0${cacheManager}\0${mid}\0${sid}`;
     const sameSession = activeSessionKey.current === sessionKey && preservedSameSession.current?.key === sessionKey
       ? preservedSameSession.current : null;
@@ -595,6 +732,8 @@ export function useTranscript(mid: string, sid: string, opts: {
       cut: sameSession.cut,
     } : null;
     const seed = preserved ?? cached;
+    let seedPage: FeedCache | null = cached;
+    let seedItems: Item[] = seed?.items ?? [];
     trimmedSequence.current = preserved?.cut;
     setItems(seed?.items ?? []);
     setTailBranches(NO_TAIL_BRANCHES);
@@ -614,9 +753,12 @@ export function useTranscript(mid: string, sid: string, opts: {
     historyMissing.current = false;
     updateHasMore(seed?.hasMore ?? false);
     setStreamEndedThrough(undefined);
+    setStreamingInput(undefined);
+    clearRetired();
+    resetTurn();
     deltas.current.flush("");
     liveRaw.current = liveShown.current = "";
-    covered.current = 0;
+    covered.current = (seed as FeedCache | null)?.coveredSeq ?? 0;
     committedWatermark.current = undefined;
     history.current = seed?.history ?? "";
     clearFloor.current = seed?.clearFloorSeq;
@@ -628,7 +770,7 @@ export function useTranscript(mid: string, sid: string, opts: {
     let tally: StaleTally = FRESH_TALLY;
     let lastArrival = Date.now();
     let visibleSince = 0;
-    let reloadInFlight: Promise<void> | null = null;
+    let reloadInFlight: Promise<boolean> | null = null;
     let emptyConfirmTimer: number | undefined;
     let emptyConfirmKey = "";
     let hasTailBranches = false;
@@ -657,8 +799,11 @@ export function useTranscript(mid: string, sid: string, opts: {
     const revs = new RevWatch(mountedRev);
     revWatch.current = revs;
     const pullKey = `${mid}/${sid}`;
-    let latest = seed?.items ?? [];
+    let latest = seedItems;
     let latestMore = seed?.hasMore ?? false;
+    const forgetCachedPage = () => {
+      dropCachedPage();
+    };
     let prefixReplay: { through: number; nextFrom: number } | undefined;
     type PendingFrame = { items: Item[]; from?: number; to?: number; first?: number; last?: number; more?: boolean };
     let pendingFrames: (PendingFrame & { ticket: number; bytes: number })[] = [];
@@ -711,22 +856,29 @@ export function useTranscript(mid: string, sid: string, opts: {
     };
     // The newest page may start after everything the cached one holds, with turns missing between them: showing both
     // would hide that hole, so the page takes over and older history loads on scroll.
-    const skipsCached = (page: Item[]) => page.length > 0 && page[0].seq > (seed?.items.at(-1)?.seq ?? Infinity);
+    const skipsCached = (page: Item[]) => page.length > 0 && page[0].seq > (seedItems.at(-1)?.seq ?? Infinity);
     const save = () => {
       // A window cut inside one sequence is recoverable through Load earlier, but must not become a fresh cache page.
       if (trimmedSequence.current !== undefined) return;
-      if (!cacheScope) {
-        writeMemoryPage(memoryScope, { machineID: mid, sessionID: sid, items: latest, hasMore: latestMore, history: history.current || undefined, clearFloorSeq: clearFloor.current });
-        return;
+      const stampedAt = Date.now();
+      const page: FeedCache = {
+        machineID: mid, sessionID: sid, items: latest, hasMore: latestMore, history: history.current || undefined,
+        clearFloorSeq: clearFloor.current, coveredSeq: covered.current,
+        rev: revs.value ?? rev.current, updatedAt: stampedAt,
+      };
+      const scope = cacheScope ?? memoryScope;
+      if (!scope) return;
+      const assistantState = getState().assistant;
+      if (cacheScope) {
+        if ((chosenManager() ?? "") !== cacheManager
+          || (cacheMainRef.current && assistantState && (assistantState.main !== sid || assistantState.machine_id !== mid))) return;
+        page.manager = cacheManager;
+        snapshot.current = { scope: cacheScope, page };
+        if (page.items.length) clearedWhileNonMain.current = false;
       }
-      if ((chosenManager() ?? "") !== cacheManager) return;
-      // The store may have accepted a new main before React unmounts this chat. Its old request must not
-      // recreate the discarded cache in that interval, even though the credential scope is unchanged.
-      const assistant = getState().assistant;
-      if (assistant && (assistant.main !== sid || assistant.machine_id !== mid)) return;
-      const page: FeedCache = { machineID: mid, sessionID: sid, manager: cacheManager, items: latest, hasMore: latestMore, history: history.current || undefined };
-      snapshot.current = { scope: cacheScope, page };
-      writeFeedCache(cacheScope, page);
+      writeMemoryPage(scope, page);
+      void feedCacheRunner.run?.(4, scope, page, covered.current, page.rev, stampedAt);
+      if (cacheScope && cacheMainRef.current) writeFeedCache(cacheScope, page);
     };
     const flushSave = () => {
       const pending = savePending;
@@ -826,9 +978,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       pullCtl?.abort();
       clearTimeout(gapTimer.current);
       gapTimer.current = undefined;
-      if (cacheScope) discardFeedCache(cacheScope);
-      else discardMemoryPage(memoryScope, mid, sid);
-      snapshot.current = null;
+      dropCachedPage();
       void readPage(!subscribed);
     };
     rewrite.current = rewritten;
@@ -837,31 +987,34 @@ export function useTranscript(mid: string, sid: string, opts: {
     // its reply's item; an agent's shows what of its message the latest one does not hold (lib/live-text.ts).
     const isTurnWork = (i: Item) =>
       i.role === "assistant" || i.kind === "tool_use" || i.kind === "tool_result" || i.kind === "thinking" || i.kind === "fold";
-    const isAssistantAnswer = (i: Item) =>
-      i.role === "assistant" && i.kind === "text" && Boolean(i.text?.trim());
-    const savedReply = (rows: readonly Item[], prior?: Item) => {
-      // Narration before later work belongs in the tool summary. A late tool result by itself can
-      // follow a finished reply. The item cursor can also advance without carrying the reply.
-      const tail = rows.findLast((i) => isAssistantAnswer(i) || i.kind === "tool_use" ||
-        i.kind === "thinking" || i.kind === "fold" || i.wake || (!i.queued && !i.withdrawn && isUserInput(i)));
-      return tail && isAssistantAnswer(tail) && !tail.narration && !tail.codex_heartbeat_quiet &&
-        (tail.id !== prior?.id || tail.text !== prior?.text) ? tail : undefined;
-    };
     let liveThrough = 0;
     let liveEnded = false;
     let liveInput: string | undefined;
     let liveInputClientMsgId: string | undefined;
     let livePendingInput: Sent | undefined;
     let livePriorAnswer: Item | undefined;
-    const echoesPendingInput = (sent: Sent | undefined, input: Item, rows: Item[]) => {
-      if (!sent) return false;
-      if (input.client_msg_id && sent.id) return input.client_msg_id === sent.id;
-      // Without a tag on both sides, use the sending bubble's words, attachments and time check.
-      const record = input.id.split("#")[0];
-      const blocks = rows.filter((item) => !item.queued && !item.withdrawn &&
-        isUserInput(item) && item.id.split("#")[0] === record);
-      const user = segments(blocks).at(-1)?.user;
-      return user !== undefined && isEcho(sent, user);
+    let retiredDirty = false;
+    const syncRetired = () => {
+      if (!retiredDirty) return;
+      retiredDirty = false;
+      publishRetired();
+    };
+    const dropRetired = () => {
+      retiredDirty = false;
+      clearRetired();
+    };
+    const retireLive = (rows: readonly Item[]) => {
+      if (!liveInput || !liveShown.current) return;
+      const m = retiredRef.current;
+      m.set(liveInput, { text: liveShown.current, prior: livePriorAnswer });
+      if (m.size > 8) m.delete(m.keys().next().value!);
+      pruneRetiredMap(m, rows);
+      retiredDirty = true;
+    };
+    const pruneRetired = (rows: readonly Item[]) => {
+      if (!retiredRef.current.size || !pruneRetiredMap(retiredRef.current, rows)) return false;
+      retiredDirty = true;
+      return true;
     };
     const forgetLive = () => {
       liveEnded = false;
@@ -874,6 +1027,8 @@ export function useTranscript(mid: string, sid: string, opts: {
     const publishLive = () => {
       deltas.current.flush(liveShown.current);
       setStreamEndedThrough(liveEnded ? liveThrough : undefined);
+      setStreamingInput(liveShown.current && !livePendingInput ? liveInput : undefined);
+      syncRetired();
     };
     const commitLiveWithItems = (batch: Item[]) => {
       afterCoalescedItems = publishLive;
@@ -915,13 +1070,20 @@ export function useTranscript(mid: string, sid: string, opts: {
     // Preserve an active or ended live preview across a history rotation (such as tail graduation)
     // when the replacement page still ends on the same unanswered turn.
     const reconcileLiveOnReplace = (nextItems: Item[], pageToSeq: number, cleared: boolean) => {
+      if (cleared) {
+        dropRetired();
+        resetTurn();
+      } else {
+        pruneRetired(nextItems);
+        syncTurn(nextItems);
+      }
       if (cleared || !liveRaw.current || !nextItems.length || pendingDelta) return endLive();
-      const lastInputIdx = nextItems.findLastIndex((i) => !i.queued && !i.withdrawn && isUserInput(i));
+      const lastInputIdx = nextItems.findLastIndex(isLiveUserInput);
       if (lastInputIdx < 0) return endLive();
       const lastInput = nextItems[lastInputIdx];
-      const inputMessage = lastInput.id.split("#")[0];
+      const inputMessage = entryIdOf(lastInput);
       const tail = nextItems.slice(lastInputIdx + 1);
-      const pendingEcho = echoesPendingInput(livePendingInput, lastInput, nextItems);
+      const pendingEcho = echoesPending(livePendingInput, lastInput, nextItems);
       if (livePendingInput !== undefined && !pendingEcho) {
         if (lastInput.seq <= liveThrough) return;
         return endLive();
@@ -930,28 +1092,36 @@ export function useTranscript(mid: string, sid: string, opts: {
         ? (!liveEnded || pendingEcho || tail.some(isTurnWork))
         : (inputMessage === liveInput || (liveInputClientMsgId !== undefined && lastInput.client_msg_id === liveInputClientMsgId));
       const answered = assistant ? savedReply(tail, livePriorAnswer) : !unlandedLive(liveRaw.current, nextItems);
-      if (!matchesInput || answered) return endLive();
+      if (!matchesInput || answered) {
+        if (!matchesInput) retireLive(nextItems);
+        return endLive();
+      }
       liveInput = inputMessage;
       liveInputClientMsgId = lastInput.client_msg_id ?? (pendingEcho ? livePendingInput?.id : undefined);
       livePendingInput = undefined;
       livePriorAnswer = savedReply(tail);
       liveThrough = Math.max(pageToSeq, nextItems.at(-1)?.seq ?? lastInput.seq);
+      setStreamingInput(liveShown.current ? liveInput : undefined);
       if (liveEnded) setStreamEndedThrough(liveThrough);
+      syncRetired();
     };
     // Update the projection now; its publication shares the items' React priority.
-    const matchLiveItems = (batch: Item[]): boolean => {
-      if (!liveRaw.current || !batch.length) return false;
-      let updated = false;
-      // A preview without an input can claim a late echo. Once bound, the next input supersedes it,
-      // even when the previous turn's end marker has not arrived yet.
-      const input = batch.findLast((i) => i.seq > liveThrough && !i.queued && !i.withdrawn && isUserInput(i));
+    const matchLiveItems = (batch: Item[], livePush = false): boolean => {
+      if (!batch.length) return false;
+      syncTurn(latest, livePush);
+      let updated = pruneRetired(latest);
+      if (!liveRaw.current) return updated;
+      // A preview without an input can claim a late echo. Once bound, the next input supersedes it
+      // (retaining any unpersisted preview on the prior input), even when the previous turn's end marker has not arrived yet.
+      const input = batch.findLast((i) => i.seq > liveThrough && isLiveUserInput(i));
       if (input) {
-        const message = input.id.split("#")[0];
-        const pendingEcho = echoesPendingInput(livePendingInput, input, latest);
+        const message = entryIdOf(input);
+        const pendingEcho = echoesPending(livePendingInput, input, latest);
         const anotherInput = livePendingInput !== undefined ? !pendingEcho :
           message !== liveInput && (liveInput !== undefined ||
             (liveEnded && !batch.some((i) => i.seq >= input.seq && i.id !== input.id && isTurnWork(i))));
         if (anotherInput) {
+          retireLive(latest);
           forgetLive();
           return true;
         }
@@ -960,7 +1130,7 @@ export function useTranscript(mid: string, sid: string, opts: {
         livePendingInput = undefined;
         livePriorAnswer = undefined;
         liveThrough = input.seq;
-        updated = liveEnded;
+        updated = true;
       }
       if (assistant) {
         const reply = savedReply(latest, livePriorAnswer);
@@ -1001,12 +1171,17 @@ export function useTranscript(mid: string, sid: string, opts: {
       if (liveEnded && text === liveRaw.current) return;
       if (!liveRaw.current || liveEnded) {
         liveThrough = Math.max(covered.current, latest.at(-1)?.seq ?? 0);
-        const boundary = latest.findLast((item) => !item.queued && !item.withdrawn &&
-          (isUserInput(item) || isAssistantAnswer(item)));
-        livePendingInput = pendingInput.current?.();
-        liveInput = !livePendingInput && boundary && isUserInput(boundary) ? boundary.id.split("#")[0] : undefined;
-        liveInputClientMsgId = liveInput ? boundary?.client_msg_id : undefined;
-        livePriorAnswer = boundary && !isUserInput(boundary) ? boundary : undefined;
+        const settled = savedReply(latest);
+        const lastUser = settled ? undefined : latest.findLast(isLiveUserInput);
+        const lastEntry = lastUser ? entryIdOf(lastUser) : undefined;
+        const wakeStartsNewTurn = Boolean(lastUser && latest.some((item) => item.wake && item.seq > lastUser.seq));
+        const pending = pendingInput.current?.();
+        const t = turnRef.current;
+        const bindLast = Boolean(lastEntry && !wakeStartsNewTurn && (!pending || (t.active === lastEntry && t.gen === generation.current) || echoesPending(pending, lastUser!, latest)));
+        livePendingInput = bindLast ? undefined : pending;
+        liveInput = bindLast ? lastEntry : undefined;
+        liveInputClientMsgId = liveInput ? lastUser?.client_msg_id : undefined;
+        livePriorAnswer = settled;
       }
       liveEnded = false;
       setStreamEndedThrough(undefined);
@@ -1019,6 +1194,7 @@ export function useTranscript(mid: string, sid: string, opts: {
         if (want !== shown) commitLiveWithItems([]);
         else itemCoalescer.flush();
       } else if (want !== shown) {
+        setStreamingInput(!livePendingInput ? liveInput : undefined);
         applyDelta(deltas.current, want);
       }
     };
@@ -1026,8 +1202,8 @@ export function useTranscript(mid: string, sid: string, opts: {
       // The replacement page can already contain the reply whose terminal snapshot was buffered during the read.
       if (text) {
         const outgoing = pendingInput.current?.();
-        const input = outgoing && read.findLast((item) => !item.queued && !item.withdrawn && isUserInput(item));
-        const sameTurn = !outgoing || (input && echoesPendingInput(outgoing, input, read));
+        const input = outgoing && read.findLast(isLiveUserInput);
+        const sameTurn = !outgoing || (input && echoesPending(outgoing, input, read));
         const reply = ended && assistant && sameTurn ? savedReply(read) : undefined;
         if (!reply || unlandedLive(text, [reply])) onDelta(text);
       }
@@ -1399,7 +1575,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       }
       recordPending(e);
       remember(e.items ?? [], gap || partialPage);
-      const liveHandoff = matchLiveItems(batch);
+      const liveHandoff = matchLiveItems(batch, e.has_more === undefined);
       if (commitReplay) {
         const commitItems = commitReplay;
         const commit = () => {
@@ -1408,6 +1584,8 @@ export function useTranscript(mid: string, sid: string, opts: {
         };
         if (isLargeItemsBatch(visible)) startTransition(commit);
         else commit();
+      } else if (e.has_more !== undefined && liveHandoff) {
+        publishLive();
       }
       lastArrival = Date.now();
       if (e.items?.length && tally !== FRESH_TALLY) {
@@ -1467,7 +1645,7 @@ export function useTranscript(mid: string, sid: string, opts: {
         expandedClear.current = false;
         beforeClearCursor.current = undefined;
         setBeforeClear(false);
-        discardMemoryPage(memoryScope, mid, sid);
+        dropCachedPage();
       }
       if (!clearChanged && isFallback && itemsRef.current.length > 0 && (
         changed ||
@@ -1713,6 +1891,10 @@ export function useTranscript(mid: string, sid: string, opts: {
         ? resolveSpans(Math.max(replace ? 0 : covered.current, pageTo), spans)
         : { nextCovered: Math.max(replace ? 0 : covered.current, pageTo), pendingGap: false };
       let pendingGap = resolvedPendingGap;
+      // A cached cold delta can name more_after even when its spans are contiguous. That continuation is part of the
+      // unified commit result: the normal branch must not clear pendingGapFill or save this partial window as the last
+      // complete snapshot before the follow-up fetch closes the backlog.
+      const continuesAfter = !isFallback && Boolean(p.more_after);
       if (replace) {
         prefixReplay = pendingReplayNext !== undefined && pendingReplayNext < nextCovered
           ? { through: nextCovered, nextFrom: pendingReplayNext }
@@ -1720,13 +1902,13 @@ export function useTranscript(mid: string, sid: string, opts: {
       } else if (pendingReplayNext !== undefined && pendingReplayNext < nextCovered) {
         prefixReplay = { through: nextCovered, nextFrom: pendingReplayNext };
       }
-      if (!isFallback && !replace && !hadAuthoritativeHistory && !active && seed?.items.some((i) => i.seq <= nextCovered) && latest.some((i) => i.seq > nextCovered + 1)) pendingGap = true;
+      if (!isFallback && !replace && !hadAuthoritativeHistory && !active && seedItems.some((i) => i.seq <= nextCovered) && latest.some((i) => i.seq > nextCovered + 1)) pendingGap = true;
       if (isFallback) {
         setNotLive(true);
         cancelSave();
         covered.current = nextCovered;
         if (covered.current > 0) queueGapFill();
-      } else if (gap || pendingGap) {
+      } else if (gap || pendingGap || continuesAfter) {
         if (!gap) covered.current = nextCovered;
         cancelSave();
         queueGapFill();
@@ -1771,9 +1953,12 @@ export function useTranscript(mid: string, sid: string, opts: {
       }
     });
 
-    async function readPage(openWatch = true, options?: { forceResubscribe?: boolean; autoRetry?: boolean }) {
+    async function readPage(openWatch = true, options?: { forceResubscribe?: boolean; autoRetry?: boolean }): Promise<boolean> {
       const isFirstPageRead = firstPageRead;
       firstPageRead = false;
+      const cachedCursor = isFirstPageRead && !options?.autoRetry && !replacing.current && seedPage?.history && seedPage.coveredSeq !== undefined
+        ? { history: seedPage.history, covered: seedPage.coveredSeq } : undefined;
+      let reconciling = false;
       const before = history.current;
       const version = ++pageRequest;
       const ticket = ++nextPageReadTicket;
@@ -1803,18 +1988,19 @@ export function useTranscript(mid: string, sid: string, opts: {
       clearTimeout(gapTimer.current);
       gapTimer.current = undefined;
       historyMissing.current = true;
-      if (!options?.autoRetry && !itemsRef.current.length && !liveRaw.current) setLoading(true);
+      if (!options?.autoRetry && !itemsRef.current.length && !seedItems.length && !liveRaw.current) setLoading(true);
       clearTimeout(refused);
       refused = undefined;
       if (dead) {
         ctl.signal.removeEventListener("abort", onOuterAbort);
         if (activePageCtl === pageCtl) activePageCtl = undefined;
         if (autoRetryCtl === pageCtl) autoRetryCtl = undefined;
-        return;
+        return false;
       }
       if (replacing.current || history.current) void preloadReconcile();
       let autoAborted = false;
       let receivedItems = false;
+      let confirmed = false;
       pageHub.latestTicket = ticket;
       pageHub.reading.add(pageCtl.signal);
       try {
@@ -1834,23 +2020,57 @@ export function useTranscript(mid: string, sid: string, opts: {
           if (pageCtl.signal.aborted) throw error;
           usedEarly = false;
           return read();
-        }) : read();
+        }) : cachedCursor ? (reconciling = true, (() => {
+          sent = revs.sending();
+          asked = updatedAt.current;
+          return api<ItemsPage>(`${pageReadKey}/items?after_seq=${cachedCursor.covered}&lazy_images=1`, { signal: pageCtl.signal, dedupe: false });
+        })()) : read();
         const requested = onNewestItemsRequested;
         onNewestItemsRequested = undefined;
         requested?.();
-        const p = await page;
-        if (dead || version !== pageRequest) return;
+        let p = await page;
+        if (dead || version !== pageRequest) return false;
+        if (reconciling && cachedCursor) {
+          // Null is a durable fallback page; undefined means the lazy reconcile chunk failed to load.
+          const verdict = await feedCacheRunner.run!(6, cachedCursor, p, clearFloor.current, latest, latestMore) as
+            CachedDeltaVerdict | null | undefined;
+          if (dead || version !== pageRequest) return false;
+          if (verdict === null) {
+            // Keep the fallback delta and let commitPage apply its partial semantics.
+          } else if (verdict?.status === "merged") {
+            p = verdict.page;
+            // Fold the continuation into the commit result: commitPage keeps pendingGapFill set and does not save a
+            // partial snapshot before more_after catch-up closes.
+            if (p.more_after) queueGapFill();
+          } else {
+            const hardReset = verdict?.status === "authoritative" && (verdict.reason === "history" || verdict.reason === "clear");
+            if (hardReset) {
+              // History rotated or the clear boundary advanced: hide the stale frame immediately and take a full page.
+              forgetCachedPage();
+              seedItems = []; latest = []; latestMore = false;
+              history.current = ""; clearFloor.current = undefined; covered.current = 0;
+              setItems([]); updateHasMore(false);
+            } else {
+              // Untrusted range, same-generation shrink, impossible cursor or a failed lazy module: keep the rendered
+              // frame visible and replace it once the authoritative newest page commits.
+              setReplacing(true);
+            }
+            p = await read();
+            if (dead || version !== pageRequest) return false;
+          }
+        }
         if (ticket <= pageHub.invalidThrough) {
           if (openWatch && !subscribed) subscribe();
-          return;
+          return false;
         }
         receivedItems = Boolean(p.items?.length);
         publishPageRead(pageReadKey, ticket, p);
-        if (dead || version !== pageRequest) return;
+        if (dead || version !== pageRequest) return false;
         if (p.fallback || emptyConfirmTimer !== undefined) {
           setNotLive(true);
           if (p.fallback && hasPageError && autoRetryEligible && needsTailRecovery()) scheduleAutoRetry();
         } else {
+          confirmed = true;
           if (usedEarly) {
             // The early request may predate even the revision known at mount. Check it once regardless of timestamps.
             if (mountedRev !== undefined) revs.markUnread(Date.now());
@@ -1862,12 +2082,12 @@ export function useTranscript(mid: string, sid: string, opts: {
           setNotLive(false);
         }
       } catch (e) {
-        if (dead || version !== pageRequest) return;
+        if (dead || version !== pageRequest) return false;
         if (options?.autoRetry && pageCtl.signal.aborted) {
           autoAborted = true;
         } else if (e instanceof ApiError && e.code === "conversation_deleted") {
           if (!pageReadSuperseded(pageReadKey, ticket)) markConversationDeleted(mid, sid);
-          return;
+          return false;
         } else if (ticket > pageHub.invalidThrough && !pageReadSuperseded(pageReadKey, ticket)) {
           if (opts.starting) recovered();
           // A subscribe may already have supplied the page while the HTTP read was pending.
@@ -1910,6 +2130,7 @@ export function useTranscript(mid: string, sid: string, opts: {
         if (activePageCtl === pageCtl) activePageCtl = undefined;
         if (autoRetryCtl === pageCtl) autoRetryCtl = undefined;
         if (!dead && version === pageRequest) {
+          hydratedRaw.current = null;
           if (onFirstItemsRead && !pageCtl.signal.aborted) {
             if (!receivedItems || historyMissing.current) finishFirstItemsRead();
             else {
@@ -1930,17 +2151,18 @@ export function useTranscript(mid: string, sid: string, opts: {
         }
         subscribe();
       }
+      return confirmed;
     }
     let pendingSilent = false;
-    let pendingSilentPromise: Promise<void> | null = null;
-    let resolvePendingSilent: (() => void) | null = null;
+    let pendingSilentPromise: Promise<boolean> | null = null;
+    let resolvePendingSilent: ((ok: boolean) => void) | null = null;
     reread.current = (silent = false) => {
-      if (dead) return Promise.resolve();
+      if (dead) return Promise.resolve(false);
       if (reloadInFlight) {
         if (silent) {
           pendingSilent = true;
           if (!pendingSilentPromise) {
-            pendingSilentPromise = new Promise<void>((resolve) => {
+            pendingSilentPromise = new Promise<boolean>((resolve) => {
               resolvePendingSilent = resolve;
             });
           }
@@ -1961,18 +2183,37 @@ export function useTranscript(mid: string, sid: string, opts: {
           const done = resolvePendingSilent;
           pendingSilentPromise = null;
           resolvePendingSilent = null;
-          void reread.current(true).finally(() => done?.());
+          void reread.current(true).then((ok) => done?.(ok), () => done?.(false));
         } else if (resolvePendingSilent) {
           const done = resolvePendingSilent;
           pendingSilentPromise = null;
           resolvePendingSilent = null;
-          done();
+          done(false);
         }
       });
       reloadInFlight = run;
       return run;
     };
-    void readPage();
+    const idbScope = cacheScope ?? memoryScope;
+    if ((seed as FeedCache | null)?.coveredSeq === undefined && idbScope && feedCacheIDBSupported()) {
+      void (feedCacheRunner.run!(5, idbScope, mid, sid, cacheManager ?? "") as Promise<FeedCache | null>).then((page) => {
+        if (dead) return;
+        const resolvedLive = liveSessionMeta(mid, sid, { rev: rev.current, updatedAt: updatedAt.current, clearFloorSeq: opts.clearFloorSeq });
+        const livePage = page ? feedCacheAfterClear(page, resolvedLive.clearFloorSeq) : null;
+        if (page && !livePage) dropCachedPage();
+        if (page && livePage) {
+          seedPage = livePage; seedItems = latest = livePage.items ?? []; latestMore = livePage.hasMore ?? false;
+          setItems(seedItems); setLoading(false); updateHasMore(latestMore);
+          history.current = livePage.history ?? ""; clearFloor.current = livePage.clearFloorSeq; covered.current = livePage.coveredSeq ?? 0;
+          hydratedRaw.current = page;
+        }
+        void readPage();
+      }, () => {
+        if (!dead) void readPage();
+      });
+    } else {
+      void readPage();
+    }
 
     return () => {
       trimAfterPush.current = false;
@@ -1993,7 +2234,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       stopAutoRetry(true);
       clearTimeout(emptyConfirmTimer);
       emptyConfirmTimer = undefined;
-      resolvePendingSilent?.();
+      resolvePendingSilent?.(false);
       pendingSilentPromise = null;
       resolvePendingSilent = null;
       invalidateHistoryReads();
@@ -2011,6 +2252,8 @@ export function useTranscript(mid: string, sid: string, opts: {
       clearTimeout(refused);
       itemCoalescer.cancel();
       settleIdlePreview.current = undefined;
+      dropRetired();
+      resetTurn();
       if (coalescer.current === itemCoalescer) coalescer.current = null;
       deltas.current.cancel();
       clearTimeout(gapTimer.current);
@@ -2026,7 +2269,30 @@ export function useTranscript(mid: string, sid: string, opts: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mid, sid, cacheScope, memoryScope, cacheManager, assistant, readOnly, invalidateHistoryReads, updateHasMore]);
 
-  useLayoutEffect(() => { trimVisible.current?.(items); }, [items]);
+  // A direct link resolves the main conversation after ChatView mounted with `main: false`: mirror the kept page into
+  // the main localStorage snapshot once it is known to be main, or drop whatever stale main snapshot stands there.
+  useEffect(() => {
+    const flipped = !cacheMainPrev.current;
+    cacheMainPrev.current = cacheMain;
+    if (!cacheScope || !cacheMain) return;
+    if (clearedWhileNonMain.current) {
+      clearedWhileNonMain.current = false;
+      discardFeedCache(cacheScope, mid, sid);
+      return;
+    }
+    const kept = snapshot.current;
+    if (!flipped || kept?.scope !== cacheScope || kept.page.machineID !== mid || kept.page.sessionID !== sid || !kept.page.items.length) return;
+    const assistantState = getState().assistant;
+    if ((chosenManager() ?? "") !== cacheManager
+      || (assistantState && (assistantState.main !== sid || assistantState.machine_id !== mid))) return;
+    writeFeedCache(cacheScope, kept.page);
+  }, [cacheScope, cacheManager, cacheMain, mid, sid]);
+
+  useLayoutEffect(() => {
+    trimVisible.current?.(items);
+    syncTurn(items);
+    if (retiredRef.current.size && pruneRetiredMap(retiredRef.current, items)) publishRetired();
+  }, [items, opts.idle, mid, sid]);
 
   useLayoutEffect(() => {
     if (!opts.idle || !streaming || streamEndedThrough !== undefined) return;
@@ -2120,30 +2386,40 @@ export function useTranscript(mid: string, sid: string, opts: {
     return read.promise;
   }, [mid, sid, apply, updateHasMore]);
 
-  const expandFold = useCallback(
-    async (fold: Item): Promise<boolean> => {
+  const readFold = useCallback(
+    async (fold: Item, recoveryOnly = false): Promise<boolean> => {
       if (replacing.current) return false;
       if (!fold.fold) return true;
       const gen = generation.current;
+      const controller = new AbortController();
+      foldControllers.current.add(controller);
       let from = fold.seq;
       const out: Item[] = [];
       let complete = false;
-      for (let n = 0; n < 20; n++) {
-        const include = clearFloor.current !== undefined && fold.seq <= clearFloor.current ? "&include_before_clear=1" : "";
-        const read = api<ItemsPage>(`${sessionPath(mid, sid)}/items?from_seq=${from}&through_seq=${fold.fold.through_seq}&lazy_images=1${include}`);
-        foldReads.current.add(read);
-        const p = await read.finally(() => foldReads.current.delete(read));
-        if (gen !== generation.current) return false;
-        const batch = p.items ?? [];
-        out.push(...batch);
-        if (!p.more || !batch.length) {
-          complete = !p.more;
-          break;
+      try {
+        for (let n = 0; n < 20; n++) {
+          const include = clearFloor.current !== undefined && fold.seq <= clearFloor.current ? "&include_before_clear=1" : "";
+          const read = api<ItemsPage>(`${sessionPath(mid, sid)}/items?from_seq=${from}&through_seq=${fold.fold.through_seq}&lazy_images=1${include}`, { signal: controller.signal });
+          foldReads.current.add(read);
+          const p = await read.finally(() => foldReads.current.delete(read));
+          if (gen !== generation.current) return false;
+          const batch = p.items ?? [];
+          out.push(...batch);
+          if (!p.more || !batch.length) {
+            complete = !p.more;
+            break;
+          }
+          from = batch[batch.length - 1].seq + 1;
         }
-        from = batch[batch.length - 1].seq + 1;
+      } finally {
+        foldControllers.current.delete(controller);
       }
       // from_seq..through_seq is line-granular, so boundary lines can carry blocks of an adjacent fold (#13859).
       const expandedItems = out.filter((i) => insideFold(i, fold));
+      if (recoveryOnly && !expandedItems.some((i) => isAssistantAnswer(i) || isLiveUserInput(i)) &&
+        !itemsRef.current.some((i) => isLiveUserInput(i) && insideFold(i, fold))) {
+        return false;
+      }
       const resolved = complete && expandedItems.length > 0;
       if (resolved) expanded.current.set(fold.id, { ...fold.fold, seq: fold.seq });
       if (expandedItems.length) {
@@ -2156,7 +2432,27 @@ export function useTranscript(mid: string, sid: string, opts: {
     },
     [mid, sid, apply],
   );
+  const expandFold = useCallback((fold: Item) => readFold(fold), [readFold]);
 
+  // Silently recover folds that span a real user follow-up boundary or hide a prior user-facing reply before a
+  // follow-up on reload (#32887). Blank-thinking-only folds stay collapsed; work drawers stay collapsed by default (Rule 2).
+  useEffect(() => {
+    if (!anchored || isReplacing || !items.length) return;
+    if (autoExpandedFolds.current.size >= MAX_BOUNDARY_FOLD_RECOVERIES) return;
+    const candidates = foldsNeedingBoundaryRecovery(items);
+    if (!candidates.length) return;
+    const gen = generation.current;
+    for (const fold of candidates) {
+      if (autoExpandedFolds.current.size >= MAX_BOUNDARY_FOLD_RECOVERIES) break;
+      const key = `${gen}:${fold.id}:${fold.seq}:${fold.fold?.through_seq ?? ""}:${fold.fold?.through_id ?? ""}`;
+      if (autoExpandedFolds.current.has(key)) continue;
+      autoExpandedFolds.current.add(key);
+      void readFold(fold, true).catch(() => {});
+    }
+  }, [items, anchored, isReplacing, readFold]);
+
+  const cacheRefreshing = hydratedRaw.current !== null && feedCacheStale(hydratedRaw.current, liveSessionMeta(mid, sid, { rev: rev.current, updatedAt: updatedAt.current, clearFloorSeq: opts.clearFloorSeq }));
   return { items, history: history.current, clearFloorSeq: clearFloor.current, beforeClear, applyClear, replaceEpoch, reconcileEpoch, pageEpoch, liveUpdatedAfterPage, replacing: isReplacing, loading, firstRead, onFirstVisibleItems, partial, error, pageError, pageErrorKind, anchored, retrying, autoRetryPending, hasMore, loadingEarlier, earlierPage,
-    loadEarlier, expandFold, streaming, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, tailBranches, reload: () => { void reread.current(false); }, refresh: () => reread.current(true) };
+    loadEarlier, expandFold, streaming, streamingInput, retiredPreviews, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, tailBranches, cacheRefreshing,
+    reload: () => { void reread.current(false); }, refresh: () => reread.current(true) };
 }

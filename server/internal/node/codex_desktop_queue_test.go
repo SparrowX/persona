@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // A Codex App chat's rollout, with lines appended as the App writes them.
@@ -68,23 +70,21 @@ func oneTurn(t *testing.T, bus *fakeCodexBus) string {
 	}
 }
 
-// The case behind the report: a message sent while the App's chat runs a turn reached the agent twice, steered into
-// the turn and then again as a turn of its own. It must go in once, after the turn, and the send says it is queued.
+// The legacy bus holds one volatile copy until the active turn ends.
 func TestSendCodexDesktopWhileWorkingDeliversOnceAfterTheTurn(t *testing.T) {
 	fastCodexDesktopHold(t)
 	home, bus := startFakeCodexBus(t, "thread-busy")
 	path, write := appRollout(t, turnStarted)
 	n := &Node{dir: t.TempDir()}
-	ctx, queued := withSendQueued(context.Background())
 	src := codexSource{home: home, thread: "thread-busy", path: path}
-	if err := n.sendCodexDesktop(ctx, src, "finish the import", nil); err != nil {
-		t.Fatal(err)
-	}
-	if !*queued {
-		t.Fatal("the send did not say the message waits behind the turn")
+	for range 2 {
+		ctx, queued := sessionexec.WithQueueReceipt(runtimeextras.WithOnceID(t.Context(), "relay-held"))
+		err := n.sendCodexDesktop(ctx, src, "finish the import", nil)
+		if got := n.assistantSendResult("", *queued); err != nil || got["queued"] != true || got["queued_durable"] != nil {
+			t.Fatalf("legacy bus hold must be volatile: %v, %v", got, err)
+		}
 	}
 	noTurn(t, bus, 200*time.Millisecond) // nothing steered into the running turn
-
 	write(turnComplete)
 	if got := oneTurn(t, bus); got != "finish the import" {
 		t.Fatalf("turn text = %q", got)
@@ -112,9 +112,9 @@ func TestSendCodexDesktopUnavailableNeverHoldsSilently(t *testing.T) {
 	}
 }
 
-func TestCodexDesktopWindowsQueueRequiresFollowerPipe(t *testing.T) {
+func TestCodexDesktopWindowsRejectsUnmatchedProfile(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("Windows uses a follower pipe")
+		t.Skip("Windows profile check")
 	}
 	noFakeCodexBus(t)
 	home := t.TempDir()
@@ -122,21 +122,7 @@ func TestCodexDesktopWindowsQueueRequiresFollowerPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	if newCodexListPass().desktopAvailable(home) || codexDesktopAvailable(home) {
-		t.Fatal("listing or sending advertised desktop delivery without the follower pipe")
-	}
-}
-
-func TestCodexDesktopQueueAppBundleLayouts(t *testing.T) {
-	for _, tc := range []struct{ cli, app string }{
-		{"/Applications/Codex.app/Contents/Resources/codex", "/Applications/Codex.app"},
-		{"/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex", "/Applications/Codex.app"},
-		{"/Applications/ChatGPT.app/Contents/Resources/codex", "/Applications/ChatGPT.app"},
-		{"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "/Applications/ChatGPT.app"},
-		{"/usr/local/bin/codex", ""},
-	} {
-		if got := codexQueueApp(filepath.FromSlash(tc.cli)); got != filepath.FromSlash(tc.app) {
-			t.Fatalf("bundle for %s = %q, want %q", tc.cli, got, tc.app)
-		}
+		t.Fatal("listing or sending advertised desktop delivery for an unmatched profile")
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
+	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -347,7 +348,7 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 	}
 	if t.Responsible != nil {
 		fmt.Fprintf(&b, "responsible: %s %q", t.Responsible.Kind, clip(oneLine(t.Responsible.Name), 120))
-		if hints := formatResponsibleHints(t.Responsible); hints != "" {
+		if hints := todolist.FormatResponsibleHints(t.Responsible); hints != "" {
 			fmt.Fprintf(&b, " (%s)", hints)
 		}
 		b.WriteString("\n")
@@ -526,7 +527,7 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		}
 		plan.ItemType = &it
 	}
-	a.Project = s.archived.projects.Inherited(ctx, convProjectHost{s}, self, a.Project) // #31854
+	a.Project = s.inheritedProject(ctx, self, a.Project) // #31854
 	if err := s.setTodoProject(ctx, &a.Project, &plan); err != nil {
 		return "", err
 	}
@@ -676,8 +677,9 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 		{"direction_id", a.DirectionID, func(v string) error {
 			dir := strings.TrimSpace(v)
 			e.DirectionID = &dir
-			if seat, _ := s.activeSupervisor(ctx, dir); a.TransferSupervision && (seat.IsSpace() || s.isMain(ctx, dir)) {
-				return nil
+			seat, _ := s.activeSupervisor(ctx, dir)
+			if a.TransferSupervision && (seat.IsSpace() || s.isMain(ctx, dir) || s.restoreOriginAllowed(ctx, self, t, dir)) {
+				return nil // #33509 live origin-side return
 			}
 			return s.checkTodoDirectionLabel(ctx, dir)
 		}},
@@ -790,11 +792,16 @@ func (s *Service) checkTodoDirectionLabel(ctx context.Context, dir string) error
 
 func (s *Service) planTodoSupervisionMove(ctx context.Context, self string, t Todo, label *string) (tododir.MovePlan, error) {
 	cfg := s.settings(ctx)
+	check := func(target string) error {
+		if err := s.transferTarget(ctx, cfg, target); err == nil || s.restoreOriginAllowed(ctx, self, t, target) {
+			return nil
+		}
+		return s.transferTarget(ctx, cfg, target)
+	}
 	return tododir.PlanSupervisionMove(self, cfg.Main, todoDirRef(t).WithinScope(s.governsSpaceTask(ctx, self, t)), label,
 		func(id string) bool { return s.isMain(ctx, id) },
 		func(id string) bool { return s.supervisionRoleOf(ctx, id).IsLeader() },
-		func(id string) string { return s.conversationPhrase(ctx, id) },
-		func(target string) error { return s.transferTarget(ctx, cfg, target) })
+		func(id string) string { return s.conversationPhrase(ctx, id) }, check)
 }
 
 func (s *Service) moveTodoSupervision(ctx context.Context, t Todo, move tododir.MovePlan) (out Todo, notMoved string) {

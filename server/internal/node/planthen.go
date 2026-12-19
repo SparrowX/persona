@@ -3,17 +3,24 @@ package node
 import (
 	"context"
 	"log"
-	"sync/atomic"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/readonlyguard"
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 )
 
 func planThenOf(mode, then string) string {
-	return readonlyguard.PlanThenOf(mode, then, permissionModes)
+	return secgate.PlanThenOf(mode, then, permissionModes)
 }
 func planThenFlags(mode, then string) string {
-	return readonlyguard.PlanThenFlags(mode, then, permissionModes)
+	return secgate.PlanThenFlags(mode, then, permissionModes)
+}
+func (n *Node) isDispatchReadonly(id string) bool {
+	if n.state != nil {
+		st, ok := n.state.get(id)
+		return ok && st.DispatchReadonly
+	}
+	return false
 }
 
 // planThen is the mode session id goes on in after its plan, "" when its start named none.
@@ -37,9 +44,9 @@ const planThenSet = 20 * time.Second
 
 // terminalDecided marks an ask whose question the terminal's own dialog answered: its card is withdrawn as dismissed
 // (decided on the computer), where a hook that merely went away is cancelled.
-type terminalDecided struct{ atomic.Bool }
+type terminalDecided = hooks.TerminalDecision
 
-type terminalDecidedKey struct{}
+type terminalDecidedKey = hooks.TerminalKey
 
 // planAfterTerminal watches the TUI footer while a plan card is open: when the terminal decides the plan it calls
 // decidedHere once and moves the session to the recorded PlanThen mode if the terminal picked another.

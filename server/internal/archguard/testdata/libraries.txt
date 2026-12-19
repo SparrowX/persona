@@ -4,8 +4,11 @@
 # libraries of this list (TestLibrariesAreLeaves), so a module that uses one reaches no manager, hub, node, store or
 # other module. Add one only when a module needs it and it passes that test; never add a business package.
 internal/apierr
+internal/assistant/supervisepure
 internal/botcard
+internal/botcard/diagramimage
 internal/botcard/overviewcard
+internal/browsersite
 internal/channel
 internal/clitext
 internal/compat
@@ -21,9 +24,11 @@ internal/osproc
 internal/procinfo
 internal/prompts
 internal/secretkey
+internal/secretref
 internal/textfmt
 internal/tokenuse
 internal/transcript
+internal/transcript/diskindex
 internal/visiblewrite
 internal/voicelint
 github.com/nwverse/persona/sdk/go/textfmt
@@ -33,3 +38,18 @@ internal/deeplink
 internal/screen
 internal/textfmt
 internal/transcribejob
+internal/assistant/safetyrefusal
+internal/assistant/startfailure
+internal/assistant/turnrecovery
+internal/pushrefuse
+internal/turnerr
+internal/assistant/reqbody
+internal/shellcmd
+internal/protectedapps
+internal/lcuconfirm
+internal/mcpwait
+internal/node/displays
+internal/testkit/fakeexe
+internal/moduleswitch
+internal/node/screenport
+internal/streams

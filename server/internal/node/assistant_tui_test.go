@@ -558,6 +558,7 @@ func TestATmuxThatRefusesToStartSaysWhy(t *testing.T) {
 
 // The pane's script runs the command word for word, whatever its arguments hold.
 func TestTUIScriptQuotesEveryArgument(t *testing.T) {
+	skipPOSIXOnWindows(t, "the pane script run by /bin/sh")
 	args := []string{"printf", `%s|`, "it's", `$HOME`, "a b", "`id`", "", "line\nbreak"}
 	out, err := exec.Command("/bin/sh", "-c", tuiScript(args, "", false)).Output()
 	if err != nil {
@@ -611,7 +612,7 @@ func TestInteractiveClaudeCodeDescendsFromTheBridge(t *testing.T) {
 	}
 	n := codexTestNode(t)
 	n.mu.Lock()
-	n.procs["main-chat"] = &assistantProc{id: "main-chat", cmd: &exec.Cmd{Process: self}}
+	n.processes.Register("main-chat", "", &assistantProc{id: "main-chat", cmd: &exec.Cmd{Process: self}})
 	n.mu.Unlock()
 	for _, path := range []string{os.Getenv("PATH"), slow + string(os.PathListSeparator) + os.Getenv("PATH")} {
 		t.Setenv("PATH", path)

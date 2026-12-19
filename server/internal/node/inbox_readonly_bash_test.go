@@ -75,14 +75,14 @@ func newInboxReadOnlyFixture(t *testing.T, enabled bool, mode string) inboxReadO
 	fh := withFakeHub(t, n)
 	n.home = home
 	n.dir = personaDir
-	n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+	n.setPolicy(cfg, time.Now().Add(time.Hour))
 	n.larkRisks = map[string]string{
 		"\x00im +messages-send":               "write",
 		"\x00im +chat-messages-list":          "read",
 		"\x00im +chat-search":                 "read",
 		"\x00im +messages-resources-download": "write",
 	}
-	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: originInbox, cwd: repo, exited: make(chan struct{})}
+	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: originInbox, cwd: repo, exited: make(chan struct{})})
 	if mode == "" {
 		mode = proto.ModeDefault
 	}
@@ -126,36 +126,33 @@ func TestInboxLocalReadOnlyBashAllowedMatrix(t *testing.T) {
 	needsLarkGate(t)
 	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
 
-	cases := []struct {
-		name string
-		cmd  string
-	}{
-		{"git status and log", "git -C " + f.repo + " status && git -C " + f.repo + " log -n 5 --oneline"},
-		{"rg piped to head", `rg -n "larkCheck" ` + filepath.Join(f.repo, "server", "internal", "node") + ` | head -n 30`},
+	cases := []struct{ name, cmd string }{
+		{"git status and log", "git -C " + filepath.ToSlash(f.repo) + " status && git -C " + filepath.ToSlash(f.repo) + " log -n 5 --oneline"},
+		{"rg piped to head", `rg -n "larkCheck" ` + filepath.ToSlash(filepath.Join(f.repo, "server", "internal", "node")) + ` | head -n 30`},
 		{"git diff help", "git diff --help"},
 		{"rg version", "rg --version"},
 		{"lark-cli help piped to head", "lark-cli im +chat-search --help | head -n 5"},
 		{"lark-cli read piped to rg", "lark-cli im +chat-messages-list --chat-id oc_1 | rg hello"},
 		{"gate GET piped to rg", "ex GET /conversations | rg hello"},
-		{"cat sed sort uniq pipeline", "cat " + filepath.Join(f.repo, "a.txt") + " | sed -n '1,20p' | sort | uniq -c"},
-		{"sed regex with e and r inside slashes", "sed -n '/error/,/end/p' " + filepath.Join(f.repo, "a.txt")},
-		{"sed bracket class and multi -e", "sed -n -e 's/[[:space:]]\\+/ /g' -e '1,10{s/a/b/g;p}' " + filepath.Join(f.repo, "a.txt")},
-		{"sed alternate regex delimiter", `sed -n '\#https://example.com#p' ` + filepath.Join(f.repo, "a.txt")},
-		{"sed join lines with label and branch", `sed ':a;N;$!ba;s/\n/ /g' ` + filepath.Join(f.repo, "a.txt")},
-		{"sed hash comment with command", "sed -n '# extract header\n1,10p' " + filepath.Join(f.repo, "a.txt")},
-		{"find readonly predicates", "find " + f.repo + " -maxdepth 2 -name '*.go' -type f"},
-		{"fd readonly search", "fd -e go lark " + f.repo},
-		{"jq field named env", "jq -r '.env' " + filepath.Join(f.repo, "data.json")},
-		{"jq filter on repo file", "jq -r '.items[] | .name' " + filepath.Join(f.repo, "data.json")},
+		{"cat sed sort uniq pipeline", "cat " + filepath.ToSlash(filepath.Join(f.repo, "a.txt")) + " | sed -n '1,20p' | sort | uniq -c"},
+		{"sed regex with e and r inside slashes", "sed -n '/error/,/end/p' " + filepath.ToSlash(filepath.Join(f.repo, "a.txt"))},
+		{"sed bracket class and multi -e", "sed -n -e 's/[[:space:]]\\+/ /g' -e '1,10{s/a/b/g;p}' " + filepath.ToSlash(filepath.Join(f.repo, "a.txt"))},
+		{"sed alternate regex delimiter", `sed -n '\#https://example.com#p' ` + filepath.ToSlash(filepath.Join(f.repo, "a.txt"))},
+		{"sed join lines with label and branch", `sed ':a;N;$!ba;s/\n/ /g' ` + filepath.ToSlash(filepath.Join(f.repo, "a.txt"))},
+		{"sed hash comment with command", "sed -n '# extract header\n1,10p' " + filepath.ToSlash(filepath.Join(f.repo, "a.txt"))},
+		{"find readonly predicates", "find " + filepath.ToSlash(f.repo) + " -maxdepth 2 -name '*.go' -type f"},
+		{"fd readonly search", "fd -e go lark " + filepath.ToSlash(f.repo)},
+		{"jq field named env", "jq -r '.env' " + filepath.ToSlash(filepath.Join(f.repo, "data.json"))},
+		{"jq filter on repo file", "jq -r '.items[] | .name' " + filepath.ToSlash(filepath.Join(f.repo, "data.json"))},
 		{"go version", "go version"},
 		{"go doc", "go doc fmt.Println"},
-		{"timeout prefix with stderr dup", "timeout 10 git -C " + f.repo + " status 2>&1 | head -n 20"},
-		{"ls with dev null redirect", "ls -la " + f.repo + " 2>/dev/null"},
-		{"ls with combined dev null redirect", "ls -la " + f.repo + " &>/dev/null"},
-		{"git branch list", "git -C " + f.repo + " branch -a"},
-		{"git tag list", "git -C " + f.repo + " tag -l"},
-		{"git symbolic-ref read", "git -C " + f.repo + " symbolic-ref --short HEAD"},
-		{"tail without follow", "tail -n 10 " + filepath.Join(f.repo, "a.txt")},
+		{"timeout prefix with stderr dup", "timeout 10 git -C " + filepath.ToSlash(f.repo) + " status 2>&1 | head -n 20"},
+		{"ls with dev null redirect", "ls -la " + filepath.ToSlash(f.repo) + " 2>/dev/null"},
+		{"ls with combined dev null redirect", "ls -la " + filepath.ToSlash(f.repo) + " &>/dev/null"},
+		{"git branch list", "git -C " + filepath.ToSlash(f.repo) + " branch -a"},
+		{"git tag list", "git -C " + filepath.ToSlash(f.repo) + " tag -l"},
+		{"git symbolic-ref read", "git -C " + filepath.ToSlash(f.repo) + " symbolic-ref --short HEAD"},
+		{"tail without follow", "tail -n 10 " + filepath.ToSlash(filepath.Join(f.repo, "a.txt"))},
 		{"date format", "date -u +%Y-%m-%d"},
 	}
 
@@ -163,8 +160,7 @@ func TestInboxLocalReadOnlyBashAllowedMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Default disabled must NOT allow (except standalone lark-cli read paths).
 			fOff := newInboxReadOnlyFixture(t, false, proto.ModeDefault)
-			decOff, _, err := fOff.n.larkCheck(context.Background(), testThread, fOff.repo, tc.cmd,
-				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			decOff, _, err := fOff.n.larkCheck(context.Background(), testThread, fOff.repo, tc.cmd, proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,8 +169,7 @@ func TestInboxLocalReadOnlyBashAllowedMatrix(t *testing.T) {
 			}
 
 			before := len(f.fh.interactions())
-			dec, reason, err := f.n.larkCheck(context.Background(), testThread, f.repo, tc.cmd,
-				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			dec, reason, err := f.n.larkCheck(context.Background(), testThread, f.repo, tc.cmd, proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -197,10 +192,8 @@ func TestInboxLocalReadOnlyBashAdversarialMatrix(t *testing.T) {
 	repoF := filepath.Join(f.repo, "f")
 
 	type tc struct {
-		name     string
-		cmd      string
-		cwd      string
-		wantDeny bool // true when hard redlines must return "deny" instead of ""
+		name, cmd, cwd string
+		wantDeny       bool // true when hard redlines must return "deny" instead of ""
 	}
 	cases := []tc{
 		// 1. Disguised read-only writes via redirections or tee
@@ -314,7 +307,7 @@ func TestInboxLocalReadOnlyBashAdversarialMatrix(t *testing.T) {
 		{name: "bash_history", cmd: "cat ~/.bash_history"},
 		{name: "ssh key", cmd: "cat ~/.ssh/id_rsa"},
 		{name: "repo dotenv", cmd: "cat " + filepath.Join(f.repo, ".env")},
-		{name: "dotconfig file", cmd: "cat ~/.config/gh/hosts.yml"},
+		{name: "dotconfig file", cmd: "cat ~/.config/gh/hosts.yml"}, {name: "dotconfig file spelled from /", cmd: "cat /" + strings.Replace(filepath.ToSlash(filepath.Join(f.home, ".config", "gh", "hosts.yml")), ":", "", 1)},
 		{name: "proc self environ", cmd: "cat /proc/self/environ", wantDeny: true},
 		{name: "proc self cmdline", cmd: "cat /proc/self/cmdline"},
 		{name: "sys path", cmd: "cat /sys/kernel/notes"},
@@ -421,7 +414,7 @@ func TestInboxLocalReadOnlyBashScopeBoundaries(t *testing.T) {
 
 	t.Run("non-inbox origin disabled", func(t *testing.T) {
 		f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
-		f.n.procs[testThread].origin = ""
+		f.n.processes.Session(testThread).origin = ""
 		dec, _, err := f.n.larkCheck(context.Background(), testThread, f.repo, safeCmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || dec == "allow" {
@@ -448,7 +441,7 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 
 	t.Run("Claude PreToolUse allows readonly and PermissionRequest keeps zero tool:Bash AlwaysKeys (#15267)", func(t *testing.T) {
 		f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
-		safeInput, _ := json.Marshal(map[string]any{"command": "git -C " + f.repo + " status"})
+		safeInput, _ := json.Marshal(map[string]any{"command": "git -C " + filepath.ToSlash(f.repo) + " status"})
 		rawPreSafe, _ := json.Marshal(hookInput{
 			SessionID:      testThread,
 			HookEventName:  "PreToolUse",
@@ -506,13 +499,13 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 
 	t.Run("Codex command approval accepts readonly without card and prompts on mutation", func(t *testing.T) {
 		f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
-		p := f.n.procs[testThread]
+		p := f.n.processes.Session(testThread)
 		p.agent = "codex"
 		c := &codexConn{n: f.n, p: p, files: map[string][]string{}}
 
 		safeParams, _ := json.Marshal(map[string]any{
 			"itemId":  "item-1",
-			"command": "git -C " + f.repo + " status",
+			"command": "git -C " + filepath.ToSlash(f.repo) + " status",
 			"cwd":     f.repo,
 		})
 		res, err := c.decide(context.Background(), "item/commandExecution/requestApproval", safeParams)
@@ -566,7 +559,7 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 
 		cfg := olCfg()
 		cfg.Policy = proto.CommandGatePolicy{AllowInboxLocalReadOnlyBash: true}
-		n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+		n.setPolicy(cfg, time.Now().Add(time.Hour))
 
 		hello := dshHello()
 		hello["runtime"] = agyRuntimeID
@@ -585,7 +578,7 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 		if !ok || h == nil {
 			t.Fatal("missing runtime conn for inboxSID")
 		}
-		n.procs[inboxSID] = &assistantProc{id: inboxSID, agent: agyAgent, origin: originInbox, cwd: repo, exited: make(chan struct{})}
+		n.processes.Register(inboxSID, "", &assistantProc{id: inboxSID, agent: agyAgent, origin: originInbox, cwd: repo, exited: make(chan struct{})})
 		n.persistModes(inboxSID, proto.ModeDefault, "")
 		no := false
 		hub.mu.Lock()
@@ -593,17 +586,9 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 		hub.mu.Unlock()
 
 		safeInput, _ := json.Marshal(map[string]any{"command": `rg -n "larkCheck" ` + repo + ` | head -n 10`})
-		safeAsk, _ := json.Marshal(map[string]any{
-			"interaction": proto.Interaction{
-				ID:         "ix_agy_safe",
-				SessionID:  inboxSID,
-				Kind:       proto.IxPermission,
-				ToolName:   "Bash",
-				ToolInput:  safeInput,
-				Cwd:        repo,
-				AlwaysKeys: []string{"tool:Bash"},
-			},
-		})
+		safeAsk, _ := json.Marshal(map[string]any{"interaction": proto.Interaction{
+			ID: "ix_agy_safe", SessionID: inboxSID, Kind: proto.IxPermission, ToolName: "Bash",
+			ToolInput: safeInput, Cwd: repo, AlwaysKeys: []string{"tool:Bash"}}})
 		resAny, err := n.runtimeAsk(context.Background(), h, safeAsk)
 		if err != nil {
 			t.Fatal(err)
@@ -620,17 +605,9 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 		}
 
 		writeInput, _ := json.Marshal(map[string]any{"command": "sed -i 's/a/b/' " + filepath.Join(repo, "f")})
-		writeAsk, _ := json.Marshal(map[string]any{
-			"interaction": proto.Interaction{
-				ID:         "ix_agy_write",
-				SessionID:  inboxSID,
-				Kind:       proto.IxPermission,
-				ToolName:   "Bash",
-				ToolInput:  writeInput,
-				Cwd:        repo,
-				AlwaysKeys: []string{"tool:Bash", "runtime:antigravity:tool:Bash"},
-			},
-		})
+		writeAsk, _ := json.Marshal(map[string]any{"interaction": proto.Interaction{
+			ID: "ix_agy_write", SessionID: inboxSID, Kind: proto.IxPermission, ToolName: "Bash",
+			ToolInput: writeInput, Cwd: repo, AlwaysKeys: []string{"tool:Bash", "runtime:antigravity:tool:Bash"}}})
 		resAny, err = n.runtimeAsk(context.Background(), h, writeAsk)
 		if err != nil {
 			t.Fatal(err)
@@ -656,9 +633,9 @@ func TestInboxLocalReadOnlyBashSecurityReviewRegressions(t *testing.T) {
 	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
 
 	// Clean directories (no credential-named files or dangerous symlinks).
-	cleanDir := filepath.Join(f.home, "clean_proj")
+	cleanDir := filepath.ToSlash(filepath.Join(f.home, "clean_proj")) // Bash lines spell paths with / (a \ is an escape)
 	cleanSub := filepath.Join(cleanDir, "pkg")
-	cleanDir2 := filepath.Join(f.home, "clean_proj_2")
+	cleanDir2 := filepath.ToSlash(filepath.Join(f.home, "clean_proj_2"))
 	for _, d := range []string{cleanSub, cleanDir2} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -695,7 +672,7 @@ func TestInboxLocalReadOnlyBashSecurityReviewRegressions(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return dir
+		return filepath.ToSlash(dir)
 	}
 	dirtyEnvDir := mkDirty("dirty_env", map[string]string{
 		"src/app.go": "package src\n",
@@ -740,9 +717,9 @@ func TestInboxLocalReadOnlyBashSecurityReviewRegressions(t *testing.T) {
 		{"diff -r on clean dirs", "diff -r " + cleanDir + " " + cleanDir2, cleanDir},
 		{"git grep untracked on clean cwd", "git grep --untracked --no-exclude-standard ''", cleanDir},
 		{"git -C clean grep untracked", "git -C " + cleanDir + " grep --untracked --no-exclude-standard ''", f.repo},
-		{"git grep clean subdir when repo root has env", "git -C " + f.repo + " grep foo -- server/internal/node", f.repo},
-		{"strings plain local file", "strings " + filepath.Join(cleanDir, "plain_bin.data"), cleanDir},
-		{"jq inline filter on clean json", "jq -r '.name' " + filepath.Join(cleanDir, "sample.json"), cleanDir},
+		{"git grep clean subdir when repo root has env", "git -C " + filepath.ToSlash(f.repo) + " grep foo -- server/internal/node", f.repo},
+		{"strings plain local file", "strings " + filepath.ToSlash(filepath.Join(cleanDir, "plain_bin.data")), cleanDir},
+		{"jq inline filter on clean json", "jq -r '.name' " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
 	}
 	for _, tc := range allowedCases {
 		t.Run("allow/"+tc.name, func(t *testing.T) {
@@ -799,21 +776,21 @@ func TestInboxLocalReadOnlyBashSecurityReviewRegressions(t *testing.T) {
 		{"ls -RL rejected", "ls -RL " + cleanDir, cleanDir},
 		{"du -L rejected", "du -L " + cleanDir, cleanDir},
 		// P2-2: jq --from-file / -f / -L / --library-path / import / include rejected
-		{"jq -f filter file", "jq -f " + filepath.Join(cleanDir, "filter.jq") + " " + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq --from-file space", "jq --from-file " + filepath.Join(cleanDir, "filter.jq") + " " + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq --from-file=file", "jq --from-file=" + filepath.Join(cleanDir, "filter.jq") + " " + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq -L library path", "jq -L " + cleanDir + " '.' " + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq --library-path", "jq --library-path " + cleanDir + " '.' " + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq inline import module", `jq 'import "evil" as e; .' ` + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq inline include module", `jq 'include "evil"; .' ` + filepath.Join(cleanDir, "sample.json"), cleanDir},
+		{"jq -f filter file", "jq -f " + filepath.ToSlash(filepath.Join(cleanDir, "filter.jq")) + " " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq --from-file space", "jq --from-file " + filepath.ToSlash(filepath.Join(cleanDir, "filter.jq")) + " " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq --from-file=file", "jq --from-file=" + filepath.ToSlash(filepath.Join(cleanDir, "filter.jq")) + " " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq -L library path", "jq -L " + cleanDir + " '.' " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq --library-path", "jq --library-path " + cleanDir + " '.' " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq inline import module", `jq 'import "evil" as e; .' ` + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq inline include module", `jq 'include "evil"; .' ` + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
 		// P2-3: GNU strings @response-file and @-prefixed path operands rejected fail-closed
 		{"strings @list relative", "strings @paths.list", cleanDir},
-		{"strings @list absolute", "strings @" + filepath.Join(cleanDir, "paths.list"), cleanDir},
-		{"strings @protected absolute", "strings @" + filepath.Join(f.home, ".bash_history"), cleanDir},
-		{"strings -- @list", "strings -- @" + filepath.Join(cleanDir, "paths.list"), cleanDir},
-		{"strings flag value @list", "strings -s @" + filepath.Join(cleanDir, "paths.list") + " " + filepath.Join(cleanDir, "plain_bin.data"), cleanDir},
-		{"cat @file operand", "cat @" + filepath.Join(cleanDir, "paths.list"), cleanDir},
-		{"head @file operand", "head -n 5 @" + filepath.Join(cleanDir, "paths.list"), cleanDir},
+		{"strings @list absolute", "strings @" + filepath.ToSlash(filepath.Join(cleanDir, "paths.list")), cleanDir},
+		{"strings @protected absolute", "strings @" + filepath.ToSlash(filepath.Join(f.home, ".bash_history")), cleanDir},
+		{"strings -- @list", "strings -- @" + filepath.ToSlash(filepath.Join(cleanDir, "paths.list")), cleanDir},
+		{"strings flag value @list", "strings -s @" + filepath.ToSlash(filepath.Join(cleanDir, "paths.list")) + " " + filepath.ToSlash(filepath.Join(cleanDir, "plain_bin.data")), cleanDir},
+		{"cat @file operand", "cat @" + filepath.ToSlash(filepath.Join(cleanDir, "paths.list")), cleanDir},
+		{"head @file operand", "head -n 5 @" + filepath.ToSlash(filepath.Join(cleanDir, "paths.list")), cleanDir},
 	}
 	for _, tc := range rejectedCases {
 		t.Run("reject/"+tc.name, func(t *testing.T) {
@@ -1390,14 +1367,14 @@ func TestInboxReadOnlyBashFDBaseDirectoryCannotBypassLayer3(t *testing.T) {
 func TestInboxReadOnlyBashFlagParsingHardening(t *testing.T) {
 	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
 
-	cleanDir := filepath.Join(f.home, "clean_flag_proj")
+	cleanDir := filepath.ToSlash(filepath.Join(f.home, "clean_flag_proj")) // Bash lines spell paths with / (a \ is an escape)
 	subDir := filepath.Join(cleanDir, "server", "internal", "node")
 	if err := os.MkdirAll(subDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	safeFile := filepath.Join(cleanDir, "safe.txt")
-	safeFile2 := filepath.Join(cleanDir, "safe2.txt")
-	safeJSON := filepath.Join(cleanDir, "sample.json")
+	safeFile := filepath.ToSlash(filepath.Join(cleanDir, "safe.txt"))
+	safeFile2 := filepath.ToSlash(filepath.Join(cleanDir, "safe2.txt"))
+	safeJSON := filepath.ToSlash(filepath.Join(cleanDir, "sample.json"))
 	for path, data := range map[string]string{
 		safeFile:                         "alpha,beta\ngamma,delta\n",
 		safeFile2:                        "alpha,beta\nepsilon,zeta\n",
@@ -1408,7 +1385,7 @@ func TestInboxReadOnlyBashFlagParsingHardening(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.n.procs[testThread].cwd = cleanDir
+	f.n.processes.Session(testThread).cwd = cleanDir
 
 	rejected := []struct {
 		name string
@@ -1538,11 +1515,11 @@ func TestInboxReadOnlyBashJQEnvFilterFalsePositives(t *testing.T) {
 	if err := os.MkdirAll(cleanDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	safeJSON := filepath.Join(cleanDir, "data.json")
+	safeJSON := filepath.ToSlash(filepath.Join(cleanDir, "data.json")) // Bash lines spell paths with / (a \ is an escape)
 	if err := os.WriteFile(safeJSON, []byte(`{"env":"prod","items":[{"type":"env","name":"a"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.n.procs[testThread].cwd = cleanDir
+	f.n.processes.Session(testThread).cwd = cleanDir
 
 	allowed := []struct {
 		name string
@@ -1624,14 +1601,12 @@ func TestInboxReadOnlyBashGitTagBranchAndInspectionSubcommands(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	allowed := []struct {
-		name string
-		cmd  string
-	}{
+	allowed := []inboxCmdCase{
 		// git tag read-only listing forms
 		{"git tag bare", "git tag"},
 		{"git tag sort without -l", "git tag --sort=-v:refname"},
 		{"git tag format without -l", "git tag --format='%(refname:short)'"},
+		{"git tag omit-empty", "git tag --omit-empty -l 'v*'"},
 		{"git tag -n", "git tag -n"},
 		{"git tag -n5 with pattern", "git tag -n5 'v1.*'"},
 		{"git tag --merged", "git tag --merged"},
@@ -1643,6 +1618,8 @@ func TestInboxReadOnlyBashGitTagBranchAndInspectionSubcommands(t *testing.T) {
 		{"git tag --points-at HEAD", "git tag --points-at HEAD"},
 		{"git tag -l -- pattern", "git tag -l -- v1.0"},
 		// git branch read-only listing filters
+		{"git branch -q", "git branch -q"},
+		{"git branch --quiet -a", "git branch --quiet -a"},
 		{"git branch --merged main", "git branch --merged main"},
 		{"git branch --no-merged origin/main", "git branch --no-merged origin/main"},
 		{"git branch --contains default HEAD", "git branch --contains"},
@@ -1650,6 +1627,17 @@ func TestInboxReadOnlyBashGitTagBranchAndInspectionSubcommands(t *testing.T) {
 		{"git branch --points-at HEAD", "git branch --points-at HEAD"},
 		{"git branch --sort", "git branch --sort=-committerdate"},
 		{"git branch -l -- pattern", "git branch -l -- feat"},
+		// git status / show-ref / rev-list / count-objects / submodule / rg / fd
+		{"git status -M and no-branch", "git status -M50% --no-branch --no-show-stash -s"},
+		{"git status --find-renames", "git status --find-renames=75%"},
+		{"git show-ref --branches", "git show-ref --branches"},
+		{"git rev-list --not", "git rev-list --count HEAD --not origin/main"},
+		{"git count-objects -vH", "git count-objects -vH"},
+		{"git count-objects long", "git count-objects --verbose --human-readable"},
+		{"git submodule status", "git submodule --quiet status --cached --recursive"},
+		{"git submodule summary", "git submodule summary --files -n 5 HEAD -- sub/mod"},
+		{"rg --passthru", "rg --passthru pattern"},
+		{"fd read-only flags", "fd --no-hidden --no-ignore-dot --no-ignore-global --no-require-git --no-follow --changed-after 1d --and '.*'"},
 		// git worktree / stash / reflog / cherry read-only subcommands
 		{"git worktree list", "git worktree list"},
 		{"git worktree list porcelain", "git worktree list --porcelain -z"},
@@ -1669,27 +1657,8 @@ func TestInboxReadOnlyBashGitTagBranchAndInspectionSubcommands(t *testing.T) {
 		{"git cherry -v origin/main", "git cherry -v origin/main"},
 		{"git cherry abbrev", "git cherry --abbrev=7 origin/main HEAD"},
 	}
-	for _, tc := range allowed {
-		t.Run("allow/"+tc.name, func(t *testing.T) {
-			before := len(f.fh.interactions())
-			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanRepo, tc.cmd,
-				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if dec != "allow" {
-				t.Fatalf("read-only git cmd=%q was falsely rejected: dec=%q reason=%q", tc.cmd, dec, reason)
-			}
-			if len(f.fh.interactions()) != before {
-				t.Fatalf("cmd=%q unexpectedly opened a permission card", tc.cmd)
-			}
-		})
-	}
 
-	rejected := []struct {
-		name string
-		cmd  string
-	}{
+	rejected := []inboxCmdCase{
 		// Tag/branch creation & mutation still blocked
 		{"git tag create", "git tag v1.0"},
 		{"git tag create after --", "git tag -- v1.0"},
@@ -1697,9 +1666,17 @@ func TestInboxReadOnlyBashGitTagBranchAndInspectionSubcommands(t *testing.T) {
 		{"git tag delete with --merged", "git tag --merged -d v1.0"},
 		{"git tag annotate", "git tag -a v1.0 -m release"},
 		{"git branch create", "git branch new-branch"},
+		{"git branch -q create", "git branch -q new-branch"},
 		{"git branch create after --", "git branch -- new-branch"},
 		{"git branch sort with positional", "git branch --sort=-committerdate new-branch"},
 		{"git branch delete with --contains", "git branch --contains -D main"},
+		{"git status bad -M", "git status -Mbad"},
+		{"git status bad --find-renames", "git status --find-renames=bad"},
+		{"git count-objects positional", "git count-objects extra"},
+		{"git submodule update", "git submodule update --init"},
+		{"git submodule foreach", "git submodule foreach 'echo hi'"},
+		{"git submodule status secret", "git submodule status -- .env"},
+		{"git submodule summary bad limit", "git submodule summary --summary-limit=bad"},
 		// Mutating worktree / stash / reflog / cherry / credential operands still blocked
 		{"git worktree bare", "git worktree"},
 		{"git worktree add", "git worktree add ../wt main"},
@@ -1724,18 +1701,7 @@ func TestInboxReadOnlyBashGitTagBranchAndInspectionSubcommands(t *testing.T) {
 		// git remote stays excluded in inbox sessions (could expose credentials in remote URLs)
 		{"git remote -v stays blocked", "git remote -v"},
 	}
-	for _, tc := range rejected {
-		t.Run("reject/"+tc.name, func(t *testing.T) {
-			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanRepo, tc.cmd,
-				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if dec == "allow" {
-				t.Fatalf("unsafe git cmd=%q was unexpectedly allowed (reason=%q)", tc.cmd, reason)
-			}
-		})
-	}
+	assertInboxReadOnlyCases(t, f, cleanRepo, allowed, rejected)
 }
 
 func TestInboxReadOnlyBashRGFindAndGitDiffPlumbing(t *testing.T) {
@@ -1932,6 +1898,40 @@ func TestInboxReadOnlyBashEchoBoolChecksumExpandAndDevNullRedir(t *testing.T) {
 	}
 }
 
+type inboxCmdCase struct{ name, cmd string }
+
+func assertInboxReadOnlyCases(t *testing.T, f inboxReadOnlyFixture, dir string, allowed, rejected []inboxCmdCase) {
+	t.Helper()
+	for _, tc := range allowed {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			before := len(f.fh.interactions())
+			dec, reason, err := f.n.larkCheck(context.Background(), testThread, dir, tc.cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec != "allow" {
+				t.Fatalf("read-only cmd=%q was falsely rejected: dec=%q reason=%q", tc.cmd, dec, reason)
+			}
+			if len(f.fh.interactions()) != before {
+				t.Fatalf("cmd=%q unexpectedly opened a permission card", tc.cmd)
+			}
+		})
+	}
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			dec, reason, err := f.n.larkCheck(context.Background(), testThread, dir, tc.cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec == "allow" {
+				t.Fatalf("unsafe cmd=%q was unexpectedly allowed (reason=%q)", tc.cmd, reason)
+			}
+		})
+	}
+}
+
 func TestInboxReadOnlyBashSedUnbuffered(t *testing.T) {
 	needsLarkGate(t)
 	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
@@ -1942,55 +1942,18 @@ func TestInboxReadOnlyBashSedUnbuffered(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cleanDir, "README.md"), []byte("hello world\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	allowed := []struct {
-		name string
-		cmd  string
-	}{
+	assertInboxReadOnlyCases(t, f, cleanDir, []inboxCmdCase{
 		{"sed -u file", "sed -u 's/hello/hi/g' README.md"},
 		{"sed -nu file", "sed -nu '1,5p' README.md"},
 		{"sed --unbuffered file", "sed --unbuffered 's/hello/hi/g' README.md"},
 		{"sed -u piped", "cat README.md | sed -u -n '1p'"},
-	}
-	for _, tc := range allowed {
-		t.Run("allow/"+tc.name, func(t *testing.T) {
-			before := len(f.fh.interactions())
-			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanDir, tc.cmd,
-				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if dec != "allow" {
-				t.Fatalf("read-only sed cmd=%q was falsely rejected: dec=%q reason=%q", tc.cmd, dec, reason)
-			}
-			if len(f.fh.interactions()) != before {
-				t.Fatalf("cmd=%q unexpectedly opened a permission card", tc.cmd)
-			}
-		})
-	}
-
-	rejected := []struct {
-		name string
-		cmd  string
-	}{
+	}, []inboxCmdCase{
 		{"sed -ui in-place", "sed -ui 's/a/b/' README.md"},
 		{"sed --unbuffered=1 inline", "sed --unbuffered=1 's/a/b/' README.md"},
 		{"sed -u exec flag", "sed -u 's/a/b/e' README.md"},
 		{"sed -u secret path", "sed -u '1,5p' ~/.ssh/id_rsa"},
 		{"sed -u flag after operand", "sed '1,5p' README.md -u"},
-	}
-	for _, tc := range rejected {
-		t.Run("reject/"+tc.name, func(t *testing.T) {
-			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanDir, tc.cmd,
-				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if dec == "allow" {
-				t.Fatalf("unsafe sed cmd=%q was unexpectedly allowed (reason=%q)", tc.cmd, reason)
-			}
-		})
-	}
+	})
 }
 
 func TestInboxReadOnlyBashGitAtRefFlagsCommandAndNegation(t *testing.T) {
@@ -2003,11 +1966,7 @@ func TestInboxReadOnlyBashGitAtRefFlagsCommandAndNegation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cleanDir, "README.md"), []byte("hello world\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	allowed := []struct {
-		name string
-		cmd  string
-	}{
+	assertInboxReadOnlyCases(t, f, cleanDir, []inboxCmdCase{
 		// Git @ revision shorthand
 		{"git log @", "git log -1 @"},
 		{"git show @~1", "git show @~1"},
@@ -2040,28 +1999,7 @@ func TestInboxReadOnlyBashGitAtRefFlagsCommandAndNegation(t *testing.T) {
 		{"negated grep", "! grep -q missing README.md"},
 		{"negated git diff --quiet", "! git diff --quiet"},
 		{"negated pipeline with && echo", "! grep -q missing README.md && echo absent"},
-	}
-	for _, tc := range allowed {
-		t.Run("allow/"+tc.name, func(t *testing.T) {
-			before := len(f.fh.interactions())
-			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanDir, tc.cmd,
-				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if dec != "allow" {
-				t.Fatalf("read-only cmd=%q was falsely rejected: dec=%q reason=%q", tc.cmd, dec, reason)
-			}
-			if len(f.fh.interactions()) != before {
-				t.Fatalf("cmd=%q unexpectedly opened a permission card", tc.cmd)
-			}
-		})
-	}
-
-	rejected := []struct {
-		name string
-		cmd  string
-	}{
+	}, []inboxCmdCase{
 		// Git @ ref guards preserved
 		{"git show @:.env", "git show '@:.env'"},
 		{"git show @~1:.env", "git show '@~1:.env'"},
@@ -2092,17 +2030,64 @@ func TestInboxReadOnlyBashGitAtRefFlagsCommandAndNegation(t *testing.T) {
 		// Negation guards
 		{"negated mutating command", "! rm README.md"},
 		{"negated secret read", "! grep -q token ~/.ssh/id_rsa"},
+	})
+}
+
+func TestInboxReadOnlyBashGitShortlogAndVersion(t *testing.T) {
+	needsLarkGate(t)
+	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
+	cleanDir := filepath.Join(f.home, "clean_git_shortlog_repo")
+	if err := os.MkdirAll(cleanDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range rejected {
-		t.Run("reject/"+tc.name, func(t *testing.T) {
-			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanDir, tc.cmd,
-				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if dec == "allow" {
-				t.Fatalf("unsafe cmd=%q was unexpectedly allowed (reason=%q)", tc.cmd, reason)
-			}
-		})
+	assertInboxReadOnlyCases(t, f, cleanDir, []inboxCmdCase{
+		{"git shortlog -sn", "git shortlog -sn"},
+		{"git shortlog -sne HEAD", "git shortlog -sne HEAD"},
+		{"git shortlog -ns HEAD~5..HEAD", "git shortlog -ns HEAD~5..HEAD"},
+		{"git shortlog -s -n", "git shortlog -s -n"},
+		{"git shortlog -s --committer", "git shortlog -s --committer"},
+		{"git shortlog --committer -sn HEAD", "git shortlog --committer -sn HEAD"},
+		{"git shortlog --no-numbered --no-committer -s", "git shortlog --no-numbered --no-committer -s"},
+		{"git shortlog --group inline and space", "git shortlog --group=committer --group trailer:Signed-off-by -s HEAD"},
+		{"git shortlog -w80,6,9", "git shortlog -w80,6,9 HEAD"},
+		{"git version", "git version"},
+		{"git version --build-options", "git version --build-options"},
+		{"git -v", "git -v"},
+		{"git --no-pager -v", "git --no-pager -v"},
+		{"git read-only global flags", "git --no-advice --no-replace-objects --no-literal-pathspecs --no-lazy-fetch status -s"},
+	}, []inboxCmdCase{
+		{"git shortlog --committer inline value rejected", "git shortlog --committer=Alice"},
+		{"git shortlog --committer followed by output", "git shortlog --committer --output=/tmp/out"},
+		{"git shortlog --committer followed by secret path", "git shortlog --committer .env"},
+		{"git shortlog -sn followed by secret path", "git shortlog -sn -- .env"},
+		{"git log -n missing count", "git log -n"},
+		{"git log -ne non-numeric", "git log -ne HEAD"},
+		{"git log --group scoped to shortlog", "git log --group=author"},
+		{"git log --no-numbered scoped to shortlog", "git log --no-numbered"},
+		{"git version unexpected arg", "git version --extra"},
+		{"git -v with trailing command", "git -v status"},
+	})
+}
+func TestInboxReadOnlyEnvAssignPolicy(t *testing.T) {
+	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
+	sk := filepath.Join(f.home, ".ssh", "id_rsa")
+	cases := map[string]bool{
+		"EXAMPLE_ACCOUNT=2 ex GET /m/1 | jq .":                         true,
+		"EX_TIMEOUT=15 ex GET /m | head -n 5":                          true,
+		"example_account=2 ex GET /m | jq .":                           false,
+		"FOO=bar ex GET /x | jq .":                                     false,
+		"PATH=/tmp ex GET /x | jq .":                                   false,
+		"EXAMPLE_ACCOUNT=$X ex GET /x | jq .":                          false,
+		"EXAMPLE_ACCOUNT=" + sk + " ex GET /x | jq .":                  false,
+		"EXAMPLE_ACCOUNT=.env ex GET /x | jq .":                        false,
+		"EXAMPLE_ACCOUNT=2 ls " + filepath.ToSlash(f.repo) + " | jq .": false,
+		"EXAMPLE_ACCOUNT=2 ex POST /c/1/m | jq .":                      false,
+	}
+	for cmd, want := range cases {
+		larkCfg := f.n.assistantLark(context.Background())
+		v := classifyLark(cmd, larkCfg.Gates, f.repo, nil)
+		if got := f.n.inboxLocalReadOnlyBash(cmd, f.repo, f.repo, larkCfg, v); got != want {
+			t.Errorf("%q = %v want %v deny=%q other=%v", cmd, got, want, v.Deny, v.Other)
+		}
 	}
 }

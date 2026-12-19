@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
@@ -156,14 +157,79 @@ func (s *draftServiceMemStore) StoredInboxSourceLabels(context.Context) ([]db.In
 func (s *draftServiceMemStore) DeleteInboxSource(context.Context, string, []string) ([]string, error) {
 	return nil, nil
 }
-func (s *draftServiceMemStore) DoneInboxItems(context.Context, db.InboxDoneQuery) ([]db.InboxRow, error) {
-	return nil, nil
+func (s *draftServiceMemStore) DoneInboxItems(_ context.Context, q db.InboxDoneQuery) ([]db.InboxRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	type entry struct {
+		row db.InboxRow
+		it  assistant.InboxItem
+	}
+	var all []entry
+	for id, raw := range s.inbox {
+		d := s.done[id]
+		if d == nil {
+			continue
+		}
+		var it assistant.InboxItem
+		if json.Unmarshal(raw, &it) != nil || it.ID == "" {
+			continue
+		}
+		cp := *d
+		all = append(all, entry{
+			row: db.InboxRow{ID: id, Data: append([]byte(nil), raw...), UpdatedAt: it.UpdatedAt, DoneAt: &cp},
+			it:  it,
+		})
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	picked := inboxcontext.SelectDoneItems(all, limit, q.Before, q.BeforeID, func(e entry) bool {
+		return (q.Connectors || e.it.Connector == nil) && q.Matches(e.it.Source, e.it.SourceLabel)
+	}, func(e entry) time.Time { return *e.row.DoneAt }, func(e entry) string { return e.row.ID })
+	out := make([]db.InboxRow, len(picked))
+	for i, e := range picked {
+		out[i] = e.row
+	}
+	return out, nil
 }
-func (s *draftServiceMemStore) DoneInboxDays(context.Context, string, bool) ([]db.InboxDay, error) {
-	return nil, nil
+
+func (s *draftServiceMemStore) DoneInboxDays(_ context.Context, zone string, connectors bool) ([]db.InboxDay, error) {
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var times []time.Time
+	for id, raw := range s.inbox {
+		d := s.done[id]
+		if d == nil {
+			continue
+		}
+		var it assistant.InboxItem
+		if json.Unmarshal(raw, &it) != nil {
+			continue
+		}
+		if connectors || it.Connector == nil {
+			times = append(times, *d)
+		}
+	}
+	return inboxcontext.CountDoneDays(times, loc, func(day string, count int) db.InboxDay {
+		return db.InboxDay{Day: day, Count: count}
+	}), nil
 }
-func (s *draftServiceMemStore) DoneInboxItemsByID(context.Context, []string) ([][]byte, error) {
-	return nil, nil
+
+func (s *draftServiceMemStore) DoneInboxItemsByID(_ context.Context, ids []string) ([][]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out [][]byte
+	for _, id := range ids {
+		if raw, ok := s.inbox[id]; ok && s.done[id] != nil {
+			out = append(out, append([]byte(nil), raw...))
+		}
+	}
+	return out, nil
 }
 func (s *draftServiceMemStore) PurgeInboxItems(context.Context, time.Time) (int64, error) {
 	return 0, nil
@@ -282,7 +348,24 @@ func newDraftServiceHarness(t *testing.T, owner, locale, reply string, cfg w.Inb
 		Modules: []modapi.Module{},
 		Logf:    func(string, ...any) {},
 	})
+	stopAssistant(t, svc)
 	return svc, kbStore, st, capLLM
+}
+
+// stopAssistant stops svc when the test ends, before kbDir is removed: cleanups run last-registered first, and this
+// one is registered after kbDir's t.TempDir(). The knowledge base holds <kbDir>/.lock open while it is open, and
+// Windows does not let t.TempDir()'s cleanup delete an open file (#33275). It is the manager's own shutdown:
+// BusHub.Serve stops the service's modules as it returns, and the knowledge module's stop hook ends the knowledge
+// base. The context has ended already, so Serve dials nothing and returns at once.
+func stopAssistant(t *testing.T, svc *assistant.Service) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := assistant.NewBusHub(assistant.BusOptions{}).Serve(ctx, svc); !errors.Is(err, context.Canceled) {
+			t.Errorf("stop the assistant: Serve = %v, want context.Canceled", err)
+		}
+	})
 }
 
 func seedInboxItem(t *testing.T, st *draftServiceMemStore, it *assistant.InboxItem) {
@@ -291,7 +374,7 @@ func seedInboxItem(t *testing.T, st *draftServiceMemStore, it *assistant.InboxIt
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutInboxItem(t.Context(), it.ID, raw, it.UpdatedAt, nil); err != nil {
+	if err := st.PutInboxItem(t.Context(), it.ID, raw, it.UpdatedAt, it.DoneAt); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -548,7 +631,7 @@ func TestServiceDraftSparseGroupNoDMLeakAndCasualGroupSuppression(t *testing.T) 
 			ID: personID, Source: "chatconn", SourceID: "user_3001", Name: "Taylor",
 			Note: "graph 内核分析，负责引擎侧排查",
 		})
-		_ = kbStore.PutSummary(kb.KindPerson, personID, "# Taylor\n\n## 和我的私聊\n私聊里的绝密内容不应泄露到群聊")
+		_ = kbStore.PutSummary(kb.KindPerson, personID, "# Taylor\n\n## 和 Alex 的私聊\n私聊里的绝密内容不应泄露到群聊")
 
 		group := &kb.Chat{ID: groupID, Source: "chatconn", SourceID: "chat_3001", Kind: "group", Name: "search-index 压测", People: []string{personID}, LastAt: now}
 		_ = kbStore.PutChat(group)
@@ -807,6 +890,7 @@ func TestServiceDraftFallbackOwnerStyleWithoutLedger(t *testing.T) {
 		Modules: []modapi.Module{},
 		Logf:    func(string, ...any) {},
 	})
+	stopAssistant(t, svc)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/inbox/"+it.ID+"/draft", strings.NewReader(`{}`))
 	req.Header.Set(assistant.RoleHeader, "full")
 	rec := httptest.NewRecorder()

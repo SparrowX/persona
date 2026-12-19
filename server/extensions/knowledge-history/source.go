@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"time"
 
@@ -100,13 +99,13 @@ func (d *historyDriver) completion(source string, p Plan, info *history.ArchiveS
 	if info != nil && info.HistoryAnchors {
 		u := unlistedNeed(sel, source)
 		if personal || u.Read {
-			cache, err := loadHistoryAnchors(d.data, source)
-			if err != nil || !cache.Done || (u.Read && u.Days > 0 && e != nil && !cache.covers(e.CutoffFor(u.Days))) {
+			summary, err := loadHistoryAnchorsSummary(d.data, source)
+			if err != nil || !summary.Done || (u.Read && u.Days > 0 && e != nil && !summary.covers(e.CutoffFor(u.Days))) {
 				return ""
 			}
 			// The last search page can be durable before the plan update,
 			// even if every listed chat already finished.
-			if u.Read && len(unlistedChats(p, cache.Anchors)) > 0 {
+			if u.Read && len(summary.unlistedChats(p)) > 0 {
 				return ""
 			}
 		}
@@ -142,16 +141,26 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	var approved []history.KBHistorySource
 	for _, src := range cfg.Sources {
 		why, p := d.historyBlock(src, nil, e, sel)
-		if why == "widened" {
-			d.source = src.Name
-			if n, err := p.RevokeIfWidened(); err == nil && n > 0 {
-				h := halt(false, "plan_changed", "count", strconv.Itoa(n))
-				d.log(logLine{Event: "end", historyReason: h.why})
-				if d.notify != nil {
-					d.notify(ctx, src.Name, h.why)
+		switch why {
+		case "widened":
+			n, err := p.RevokeIfWidened()
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
+				// A failed withdrawal blocks this source only. No connector
+				// calls are allowed for it until the next successful check.
+				if !errors.Is(err, history.ErrHistorySelectionUnavailable) {
+					d.blocked(ctx, src.Name, NewReason("plan_save_failed", "class", errClass(err)))
+				}
+				continue
 			}
-			d.source = ""
+			if n > 0 {
+				d.blocked(ctx, src.Name, NewReason("plan_changed", "count", strconv.Itoa(n)))
+			}
+			continue
+		case "not_approved", "plan_unreadable", "no_plan":
+			d.blocked(ctx, src.Name, NewReason(why))
 			continue
 		}
 		if why == "" || why == "done" || why == "deferred" || why == "error" {
@@ -175,11 +184,20 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	for i, src := range approved {
 		info, ok := infos[src.Name]
 		if !ok {
-			d.setStatus(src.Name, func(st *sourceStatus) { st.State = "unavailable" })
+			// Keep the last terminal error across a temporary connector
+			// outage, including a manager restart during the outage.
+			d.setStatus(src.Name, func(st *sourceStatus) {
+				if st.State != "error" {
+					st.State = "unavailable"
+				}
+			})
 			states[i].State = "unavailable"
 			continue
 		}
 		states[i] = d.sourceState(src, &info, e, sel)
+		if states[i].State == "error" {
+			d.blocked(ctx, src.Name, NewReason("error"))
+		}
 	}
 	order, err := d.schedule(ctx, states)
 	if err != nil || len(order) == 0 {
@@ -235,10 +253,12 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 			case h.stop:
 				d.stopAll(ctx, h.why)
 			default:
-				d.log(logLine{Event: "end", historyReason: h.why})
-				if h.why.Code == "plan_changed" && d.notify != nil {
-					d.notify(ctx, d.source, h.why)
+				switch h.why.Code {
+				case "plan_changed", "not_approved", "plan_gone":
+					d.blocked(ctx, src.Name, h.why)
+					continue
 				}
+				d.log(logLine{Event: "end", historyReason: h.why})
 				stop, stopped := readStop(e)
 				d.setStatus(src.Name, func(st *sourceStatus) {
 					st.State, st.Until = "idle", time.Time{}
@@ -259,6 +279,22 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	return nil
 }
 
+// blocked records a source-level halt without stopping other sources. The
+// scheduler sees a withdrawn plan as not_approved on every subsequent poll.
+func (d *historyDriver) blocked(ctx context.Context, source string, why historyReason) {
+	if !d.recordBlock(source, why) {
+		return
+	}
+	event := "end"
+	if why.Code == "error" {
+		event = "error"
+	}
+	d.log(logLine{Source: source, Event: event, historyReason: why})
+	if d.notify != nil {
+		d.notify(context.WithoutCancel(ctx), source, why)
+	}
+}
+
 // stopAll stops the whole import for a person to look: STOP, a log line, the status and a push.
 func (d *historyDriver) stopAll(ctx context.Context, why historyReason) {
 	now := d.now()
@@ -276,7 +312,7 @@ func (d *historyDriver) stopAll(ctx context.Context, why historyReason) {
 		d.savePaceStates(st)
 	})
 	if d.notify != nil {
-		d.notify(ctx, d.source, why)
+		d.notify(context.WithoutCancel(ctx), d.source, why)
 	}
 }
 
@@ -284,17 +320,24 @@ func (d *historyDriver) stopAll(ctx context.Context, why historyReason) {
 
 // historyWork is a chat the run imports, with what the selection reads of it (as of the step).
 type historyWork struct {
+	cache    *historyAnchorsCache // complete search snapshot, scoped to one positional step
 	chat     planChat
 	id       string // the knowledge-base chat id
 	need     history.ReadPlan
 	retryAt  time.Time
 	retrying bool
 	verified bool // current run received a usable page for this chat
+	// Scheduling hints from the checkpoint the chat was queued from (queued): the previous run stopped in the middle
+	// of its turn, and the messages per page expected before this run has read one.
+	interrupted bool
+	seed        float64
 }
 
-func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySource, info history.ArchiveSource) error {
+func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySource, info history.ArchiveSource) (retErr error) {
 	d.source, d.info, d.halted, d.pausedSince, d.lastOK = src.Name, info, nil, time.Time{}, false
 	d.sourceCfg = src
+	d.pageOverride = src.PageLimit            // The first window can be planned before the first gate.
+	d.runLast = normalizeRunLast(src.RunLast) // so is the first pick, and nothing carries over from another source
 	name := src.Name
 	d.running.Store(&name)
 	status := d.status(src.Name)
@@ -310,13 +353,21 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 	d.localAnchorSeedDisabled = false
 	d.dualTrack = false
 	d.verifiedChats = map[string]bool{}
+	d.yields, d.lastTurn, d.resumeTurn = map[string]float64{}, "", status.Turn
 	d.droppedMentions = map[string]map[int64]bool{}
 	d.unreadableDuringSearch = map[string]bool{}
 	defer func() {
+		// A resume note is useful only when the run was cut off between calls. Keep it for a gate refusal, an
+		// ended context or the source's own stop; a failure at a committed boundary, a long pause or another halt
+		// must not make that chat jump the queue on the next run.
+		if !historyKeepTurnNote(ctx, retErr) {
+			d.clearTurnNote()
+		}
 		d.pollDeferred = nil
 		d.localAnchorSeedDisabled = false
 		d.dualTrack = false
 		d.verifiedChats = nil
+		d.yields, d.lastTurn, d.resumeTurn = nil, "", ""
 		d.droppedMentions = nil
 		d.unreadableDuringSearch = nil
 	}()
@@ -345,6 +396,7 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 		}
 	}
 	d.log(logLine{Event: "start", historyReason: NewReason("start", "profile", d.remotePacer.pace.Profile)})
+	d.alerts.clear(d.data, src.Name)
 	d.setStatus(src.Name, func(st *sourceStatus) { st.State = "running"; st.Since = now.UTC() })
 	if err := d.beat(true); err != nil {
 		return err
@@ -365,6 +417,18 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 		if err != nil {
 			return halt(true, "anchors_unreadable")
 		}
+		defer func() {
+			anchors.releaseActiveChat()
+			if anchors.evicted {
+				var evictedChats, evictedEntries int64
+				if anchors.lru != nil {
+					evictedChats = anchors.lru.evictedChats
+					evictedEntries = anchors.lru.evictedEntries
+				}
+				d.logf("kbhistory: anchors lru resident_entries=%d resident_bytes=%d evicted_chats=%d evicted_entries=%d reloads=%d full_scans=%d",
+					anchors.residentAnchorCount(), anchors.residentAnchorBytes(), evictedChats, evictedEntries, anchors.reloadCount, anchors.fullScanReloads)
+			}
+		}()
 	}
 	work, days, err := d.sourceWork(ctx, e, anchors, requeueAll, info.HistoryFill)
 	if err != nil {
@@ -393,19 +457,38 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 			// Keep the full status mirror, scheduling whole chats plus personal chats that already have unread
 			// numeric anchor windows. Personal chats without ready anchors wait for stepAnchors to feed them or
 			// for finishSearch once the anchor search completes.
-			work = slices.DeleteFunc(work, func(w historyWork) bool {
-				return !w.need.Whole && !d.personalReadyDuringSearch(e, w, anchors)
-			})
+			filtered := work[:0]
+			for _, w := range work {
+				if w.need.Whole {
+					filtered = append(filtered, w)
+					continue
+				}
+				ready, err := d.personalReadyDuringSearch(e, w, anchors)
+				if err != nil {
+					return halt(true, "anchors_unreadable")
+				}
+				if ready {
+					filtered = append(filtered, w)
+				}
+			}
+			work = filtered
 		} else {
-			if err := d.addUnlisted(ctx, anchors); err != nil {
+			added, err := d.addUnlisted(ctx, anchors)
+			if err != nil {
 				return err
+			}
+			if added {
+				work, _, err = d.sourceWork(ctx, e, anchors, false, "")
+				if err != nil {
+					return err
+				}
 			}
 		}
 	}
 	d.rng.Shuffle(len(work), func(i, j int) { work[i], work[j] = work[j], work[i] })
 	anchorTurn := false
 	finishSearch := func() ([]historyWork, error) {
-		if err := d.addUnlisted(ctx, search.cache); err != nil {
+		if _, err := d.addUnlisted(ctx, search.cache); err != nil {
 			return nil, err
 		}
 		if err := d.gate(ctx); err != nil {
@@ -484,7 +567,15 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 			return false, failed(ctx, "state_save_failed", err)
 		}
 		for _, w := range released {
-			if search == nil || w.need.Whole || d.personalReadyDuringSearch(e, w, anchors) {
+			if search == nil || w.need.Whole {
+				pending = append(pending, w)
+				continue
+			}
+			ready, err := d.personalReadyDuringSearch(e, w, anchors)
+			if err != nil {
+				return false, halt(true, "anchors_unreadable")
+			}
+			if ready {
 				pending = append(pending, w)
 			}
 		}
@@ -528,7 +619,7 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 			var next int
 			var delay time.Duration
 			if !needLocalSeed {
-				next, delay = nextHistoryWork(work, i, now)
+				next, delay = nextHistoryWork(work, i, now, d.lastFilter(), d.rank, d.lastTurn)
 			}
 			remoteAt, remoteHold := d.preparePacer(d.remotePacer, now)
 			localAt, localHold := d.preparePacer(d.localPacer, now)
@@ -577,16 +668,25 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 						anchors.reach(d.now(), e.CutoffFor(need.Days), e.Zone())
 						search = &historyAnchorSearch{cache: anchors, zone: e.Zone()}
 					}
-					if !d.personalReadyDuringSearch(e, historyWork{chat: c, id: w.id, need: need}, anchors) {
+					ready, err := d.personalReadyDuringSearch(e, historyWork{chat: c, id: w.id, need: need}, anchors)
+					if err != nil {
+						return halt(true, "anchors_unreadable")
+					}
+					if !ready {
 						work = append(work[:i], work[i+1:]...)
 						continue
 					}
 				}
 				w.chat, w.need = c, need
+				d.beginTurn(w)
 				done, err := d.step(ctx, w, anchors)
+				if anchors != nil {
+					anchors.releaseActiveChat()
+				}
 				if err != nil {
 					return err
 				}
+				d.endTurn(w)
 				if done {
 					work = append(work[:i], work[i+1:]...)
 					continue
@@ -601,7 +701,7 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 		var next int
 		var delay time.Duration
 		if len(work) > 0 && !anchorTurn {
-			next, delay = nextHistoryWork(work, i, d.now())
+			next, delay = nextHistoryWork(work, i, d.now(), d.lastFilter(), d.rank, d.lastTurn)
 		}
 		if search != nil && (anchorTurn || len(work) == 0 || delay > 0) {
 			if err := advanceAnchors(); err != nil {
@@ -619,6 +719,7 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 		}
 		i = next
 		w := &work[i]
+		d.beginTurn(w)
 		pages := d.pagePacer().switchPages()
 		if search != nil {
 			anchorTurn = true
@@ -649,7 +750,11 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 					anchorTurn = true
 					restartedSearch = true
 				}
-				if !d.personalReadyDuringSearch(e, historyWork{chat: c, id: w.id, need: need}, anchors) {
+				ready, err := d.personalReadyDuringSearch(e, historyWork{chat: c, id: w.id, need: need}, anchors)
+				if err != nil {
+					return halt(true, "anchors_unreadable")
+				}
+				if !ready {
 					gone = true
 					break
 				}
@@ -673,6 +778,18 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 			if w.retrying || d.useLocalHistoryPace() != wasLocal || len(pending) > 0 || n+1 < pages && d.status(name).RequeueDeferred {
 				break
 			}
+			// A run_last chat's batch yields as soon as another chat is ready again.
+			if last := d.lastFilter(); last != nil && last(*w) && otherReady(work, d.now(), last) {
+				break
+			}
+			// So does a turn that gives under two messages a page, once a better ranked chat is ready.
+			if d.betterReady(work, *w, d.now()) {
+				break
+			}
+		}
+		d.endTurn(w)
+		if anchors != nil {
+			anchors.releaseActiveChat()
 		}
 		if gone {
 			work = append(work[:i], work[i+1:]...)
@@ -687,13 +804,48 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 		return nil
 	}
 	if status.ErrorChats > 0 {
-		d.log(logLine{Event: "error"})
-		d.setStatus(src.Name, func(st *sourceStatus) { st.State, st.Until = "error", time.Time{} })
+		d.blocked(ctx, src.Name, NewReason("error"))
 		return nil
 	}
 	d.log(logLine{Event: "done"})
 	d.setStatus(src.Name, func(st *sourceStatus) { st.State = "done" })
 	return nil
+}
+
+// beginTurn notes in status.json that w's turn has started: a run that ends before endTurn leaves the note, and the
+// next run reads w first. Best effort, like every status update.
+func (d *historyDriver) beginTurn(w *historyWork) {
+	ref := historyHash(d.key, w.chat.FiledAs, w.chat.ID)
+	d.setStatus(d.source, func(st *sourceStatus) { st.Turn = ref })
+}
+
+// endTurn clears the note beginTurn left and remembers w as the chat whose turn just ended (nextHistoryWork's avoid).
+func (d *historyDriver) endTurn(w *historyWork) {
+	d.lastTurn = w.id
+	d.clearTurnNote()
+}
+
+// clearTurnNote removes the best-effort resume reference without changing lastTurn. updateStatus skips the write
+// when it is already empty.
+func (d *historyDriver) clearTurnNote() {
+	if d.source == "" {
+		return
+	}
+	d.setStatus(d.source, func(st *sourceStatus) { st.Turn = "" })
+}
+
+// historyKeepTurnNote says whether an unfinished turn may stay marked for the next run. Only an interruption before
+// the next call qualifies: a gate/authorization refusal, the run context ending, or a source-requested stop. Other
+// halts end at a boundary and clear the note in runSource's defer.
+func historyKeepTurnNote(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var h *Halt
+	return errors.As(err, &h) && (h.fromGate || h.why.Code == "source_stop")
 }
 
 // carriedPauseUntil returns the latest active source-level "paused" deadline persisted in status.json (e.g. a
@@ -727,7 +879,7 @@ func (d *historyDriver) sourceWork(ctx context.Context, e Assets, anchors *histo
 	mirror := map[string]historyChatStatus{}
 	for _, r := range planReading(p, sel) {
 		w := historyWork{chat: r.chat, id: archiveID(r.chat.FiledAs, r.chat.ID), need: r.need}
-		st, err := d.loadState(e, w)
+		st, interrupted, err := d.loadCheckpoint(e, w)
 		if err != nil {
 			return nil, 0, halt(true, "state_unreadable", "chat", historyHash(d.key, w.chat.FiledAs, w.chat.ID))
 		}
@@ -749,6 +901,7 @@ func (d *historyDriver) sourceWork(ctx context.Context, e Assets, anchors *histo
 		if !active {
 			continue
 		}
+		w = queued(w, st, interrupted || d.resumeTurn != "" && ref == d.resumeTurn)
 		w.retryAt = st.RetryAt
 		work = append(work, w)
 	}
@@ -795,9 +948,14 @@ func (d *historyDriver) enqueueReadyPersonalChats(e Assets, work []historyWork, 
 		if err != nil {
 			return nil, halt(true, "state_unreadable", "chat", historyHash(d.key, w.chat.FiledAs, w.chat.ID))
 		}
-		if !d.personalStateReadyDuringSearch(e, w, st, anchors) {
+		ready, err := d.personalStateReadyDuringSearch(e, w, st, anchors)
+		if err != nil {
+			return nil, halt(true, "anchors_unreadable")
+		}
+		if !ready {
 			continue
 		}
+		w = queued(w, st, false)
 		w.retryAt = st.RetryAt
 		w.verified = d.verifiedChats[w.id]
 		work = append(work, w)

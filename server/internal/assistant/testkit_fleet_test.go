@@ -25,14 +25,15 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/codexq/codexqtest"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools/pooltest"
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/sessionreview"
 	"github.com/nwverse/persona/server/internal/assistant/sharedresources"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/chatsearch"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -96,6 +97,7 @@ type fleetNode struct {
 	// has given no list on this connection yet (Shown's Listed false).
 	shownUntil time.Time
 	unlisted   bool
+	incomplete bool
 	// call answers the node's methods (nil: {}); calls are the ones it got.
 	call  func(method string, params json.RawMessage) (any, error)
 	calls []fleetCall
@@ -107,6 +109,18 @@ type fleetCall struct {
 }
 
 func newFleetDevs() *fleetDevs { return &fleetDevs{machines: map[string]*fleetNode{}} }
+
+// boxInventory is a service on one computer, box (home /home/u), with an in-memory fleet store.
+func boxInventory() (*Service, *fakeHub, *fleetDevs) {
+	f := newFakeHub()
+	f.hello.Assistant.MachineID = "box"
+	f.hello.Assistant.Machines = []string{"box"}
+	f.devices = []Device{{ID: "box", Home: "/home/u"}}
+	d := newFleetDevs()
+	d.add("box", "Computer")
+	st := newFleetMem()
+	return New(Options{Hub: f, Devices: d, Store: func() Store { return st }}), f, d
+}
 
 // add puts a machine on the devices.
 func (d *fleetDevs) add(id, name string) *fleetNode {
@@ -255,26 +269,32 @@ func (d *fleetDevs) Shown(id string) (devices.Shown, bool) {
 	return devices.Shown{Listed: !n.unlisted, Until: n.shownUntil}, true
 }
 
-func (d *fleetDevs) Sessions(id string) ([]proto.Session, bool) {
+func (d *fleetDevs) AtomicSessionsSnapshot(dst []proto.Session, id string) ([]proto.Session, bool, bool) {
+	return d.snapshot(dst, id, dst == nil)
+}
+
+func (d *fleetDevs) snapshot(dst []proto.Session, id string, count bool) ([]proto.Session, bool, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	n := d.machines[id]
 	if n == nil {
-		return nil, false
+		return dst, false, false
 	}
-	n.lists++
-	return append([]proto.Session(nil), n.sessions...), true
+	if count {
+		n.lists++
+	}
+	return append(dst, n.sessions...), true, !n.away && !n.unlisted && n.shownUntil.IsZero() && !n.incomplete
+}
+
+func (d *fleetDevs) Sessions(id string) ([]proto.Session, bool) {
+	list, ok, _ := d.snapshot(nil, id, true)
+	return list, ok
 }
 
 // AppendSessions copies the list into dst's array, as the devices do.
 func (d *fleetDevs) AppendSessions(dst []proto.Session, id string) ([]proto.Session, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	n := d.machines[id]
-	if n == nil {
-		return dst, false
-	}
-	return append(dst, n.sessions...), true
+	list, ok, _ := d.snapshot(dst, id, false)
+	return list, ok
 }
 
 // SessionsWhere copies out only what keep accepts, as the devices do: a benchmark of a view then counts no copy of the
@@ -994,8 +1014,8 @@ type fleetTest struct {
 	cancel context.CancelFunc
 }
 
-func (s *Service) snapshot(ctx context.Context) Snapshot {
-	return s.addSnapshotCards(ctx, s.buildSnapshot(ctx))
+func (s *Service) snapshotWithCards(ctx context.Context) Snapshot {
+	return s.addSnapshotCards(ctx, s.snapshot(ctx))
 }
 
 func (s *Service) fleetTakeSnapshot(snap Snapshot) {
@@ -1181,6 +1201,15 @@ func (o *devsOver) Follow(ctx context.Context, machine, session string, on bool)
 }
 func (o *devsOver) List() []devices.Summary                    { return o.list() }
 func (o *devsOver) Sessions(id string) ([]proto.Session, bool) { return o.sessions(id) }
+func (o *devsOver) AtomicSessionsSnapshot(dst []proto.Session, id string) ([]proto.Session, bool, bool) {
+	_, _, complete := o.fleetDevs.snapshot(nil, id, false)
+	if dst == nil {
+		list, ok := o.sessions(id)
+		return list, ok, ok && complete
+	}
+	list, ok := o.appendSessions(dst, id)
+	return list, ok, ok && complete
+}
 func (o *devsOver) UsageAccounts(ctx context.Context) []proto.UsageAccount {
 	return o.usageAccounts(ctx)
 }
@@ -2100,7 +2129,7 @@ func waitAgentTabNaming(t *testing.T, s *Service) {
 // agentTasksOn turns assistant.agent_tasks on.
 func agentTasksOn(t *testing.T, s *Service) {
 	t.Helper()
-	setSettings(t, s, func(v *Settings) { v.AgentTasks = new(true) })
+	setSettings(t, s, func(v *Settings) { v.AgentTasks = ptr(true) })
 }
 
 func closeOnEnd(t *testing.T, s *Service, on bool) {
@@ -2661,15 +2690,7 @@ func (s *failingDeferredWorkStore) PutSessionWork(ctx context.Context, w db.Sess
 	return s.workMemStore.PutSessionWork(ctx, w)
 }
 
-func workEventsOf(s *Service, kind string) []map[string]any {
-	var out []map[string]any
-	for _, e := range testEvents(s) {
-		if e.Kind == kind {
-			out = append(out, e.Detail)
-		}
-	}
-	return out
-}
+func workEventsOf(s *Service, kind string) []map[string]any { return availEvents(s, kind) }
 
 const (
 	recoveryFirstError = "API Error: 529 Overloaded"
@@ -3622,17 +3643,11 @@ func (e *supervisedEnv) holdDone() {
 // check that follows does not depend on the delay's timer firing in time.
 func (e *supervisedEnv) finishNow() {
 	e.t.Helper()
-	book := e.s.turnsBook()
 	gen := 0
 	waitFor(e.t, "the turn's end tracked", func() bool {
-		book.mu.Lock()
-		defer book.mu.Unlock()
-		tr := book.turns["mac/"+supAgent]
-		if tr == nil {
-			return false
-		}
-		gen = tr.gen
-		return true
+		var ok bool
+		gen, ok = donealert.TurnGen(e.s.turnsBook(), "mac/"+supAgent)
+		return ok
 	})
 	e.s.notifyFinishedNow("mac", supAgent, gen, e.s.notifyTimings(), supervisionEnd{})
 	// A push and a Feishu card the decision made go out on goroutines of their own (deliver, feishuAgentDone), and
@@ -4002,7 +4017,7 @@ func (s *logicalRouteMemStore) BeginConversationSwitch(ctx context.Context, m, i
 	return s.logical.BeginConversationSwitch(ctx, m, id, sw)
 }
 
-func (s *logicalRouteMemStore) PrepareConversationSegment(ctx context.Context, m, id, op string, seg conversationlog.Segment, route db.SegmentRoute, frozen int) error {
+func (s *logicalRouteMemStore) PrepareConversationSegment(ctx context.Context, m, id, op string, seg logwire.Segment, route db.SegmentRoute, frozen int) error {
 	return s.logical.PrepareConversationSegment(ctx, m, id, op, seg, route, frozen)
 }
 
@@ -4241,7 +4256,7 @@ func (st *logicalSpaceMemStore) BeginConversationSwitch(context.Context, string,
 	return nil
 }
 
-func (st *logicalSpaceMemStore) PrepareConversationSegment(context.Context, string, string, string, conversationlog.Segment, db.SegmentRoute, int) error {
+func (st *logicalSpaceMemStore) PrepareConversationSegment(context.Context, string, string, string, logwire.Segment, db.SegmentRoute, int) error {
 	return nil
 }
 
@@ -4283,11 +4298,9 @@ func (st *logicalSpaceMemStore) ResolveConversationInput(context.Context, string
 	return nil
 }
 
-// placeholderSegment is one segment of switchedLogical, built from the documented zero (archguard's out-literal rule).
-func placeholderSegment(id string, ordinal int, machine, session, engine, state string) conversationlog.Segment {
-	var s conversationlog.Segment
-	s.ID, s.Ordinal, s.MachineID, s.SessionID, s.Engine, s.State = id, ordinal, machine, session, engine, state
-	return s
+// placeholderSegment is one segment of switchedLogical.
+func placeholderSegment(id string, ordinal int, machine, session, engine, state string) logwire.Segment {
+	return logwire.Segment{ID: id, Ordinal: ordinal, MachineID: machine, SessionID: session, Engine: engine, State: state}
 }
 
 // agyTurn is a conversation switched from Claude Code (segment one, frozen at line 6) to agy (segment two, from
@@ -4369,7 +4382,7 @@ func (x *agyTurn) renumber() {
 
 func (x *agyTurn) searchHits(t *testing.T, word string) int {
 	t.Helper()
-	rows, err := x.d.SearchAssistantItems(t.Context(), []string{"server"}, []string{"side-chat"}, chatsearch.Words(word), 10)
+	rows, err := x.d.SearchAssistantItems(t.Context(), []string{"server"}, []string{"side-chat"}, searchtext.Words(word), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4454,8 +4467,8 @@ func logicalPair(t *testing.T, engine string, source ...string) (*Service, *fake
 	return s, f, d, c
 }
 
-func logicalFixtureTarget(engine string) conversationlog.Segment {
-	return conversationlog.Segment{ID: "two", MachineID: "server", SessionID: "target-chat", Engine: engine, SourceHistory: "h2", Launcher: engine, Model: "target-model", Effort: "medium"}
+func logicalFixtureTarget(engine string) logwire.Segment {
+	return logwire.Segment{ID: "two", MachineID: "server", SessionID: "target-chat", Engine: engine, SourceHistory: "h2", Launcher: engine, Model: "target-model", Effort: "medium"}
 }
 
 func activatePair(t *testing.T, d *db.DB) *db.LogicalConversation {

@@ -57,6 +57,7 @@ type historyDriver struct {
 	rng       *mrand.Rand
 	logf      func(string, ...any)
 	notify    func(ctx context.Context, source string, why historyReason)
+	alerts    *historyAlerts
 	calls     *sync.Mutex
 	instance  string
 	running   *atomic.Pointer[string]
@@ -78,7 +79,8 @@ type historyDriver struct {
 	// localPaceUsed tracks whether localPacer was restored or used, so non-local runs omit local_pace from status.json.
 	localPaceUsed bool
 	lastStepLocal bool
-	pageOverride  int // refreshed at the gate, separate from the anchor limit
+	pageOverride  int      // refreshed at the gate, separate from the anchor limit
+	runLast       []string // kb.history run_last, refreshed at the gate: chats read only when no other is ready
 	// localAnchorSeedDisabled disables fast local anchor seeding for the remainder of the current runSource execution
 	// after a connector returns fill != "local" or refuses local paging (without persisting LocalSeed.Done).
 	localAnchorSeedDisabled bool
@@ -94,6 +96,13 @@ type historyDriver struct {
 	// Preserving this across finishSearch avoids redundant visibility rechecks for chats already read in this run,
 	// while a fresh run still rechecks restored checkpoints before emitting omission lines.
 	verifiedChats map[string]bool
+	// yields holds messages per page observed for each kb chat ID in the current runSource execution (observeYield),
+	// and lastTurn the chat whose turn ended last: together they decide which ready chat reads next (nextHistoryWork).
+	yields   map[string]float64
+	lastTurn string
+	// resumeTurn is the chat reference the previous run left in sourceStatus.Turn: it was stopped in the middle of
+	// that chat's turn, so the chat is queued as interrupted.
+	resumeTurn string
 	// droppedMentions tracks mention-only anchor positions excluded by selection rules (bot sender / @all) during
 	// the current runSource execution so subsequent syncPositions merges do not re-insert them.
 	droppedMentions map[string]map[int64]bool
@@ -131,6 +140,9 @@ func (d *historyDriver) droppedMentionsFor(chatID string) map[int64]bool {
 type Halt struct {
 	stop bool
 	why  historyReason
+	// fromGate marks a refusal returned by gate (or an equivalent pre-call authorization check). A turn ended by
+	// one keeps its resume note; other halts clear it before the run exits.
+	fromGate bool
 }
 
 func (h *Halt) Error() string { return h.why.String() }
@@ -138,6 +150,13 @@ func (h *Halt) Error() string { return h.why.String() }
 // halt is a Halt for the reason code, with its arguments as key, value pairs (historyReason).
 func halt(stop bool, code string, kv ...string) *Halt {
 	return &Halt{stop: stop, why: NewReason(code, kv...)}
+}
+
+// gateRefusal is a pre-call authorization/availability refusal outside gate itself, with the same resume semantics.
+func gateRefusal(code string, kv ...string) *Halt {
+	h := halt(false, code, kv...)
+	h.fromGate = true
+	return h
 }
 
 func HaltWhy(stop bool, why historyReason) *Halt { return &Halt{stop: stop, why: why} }
@@ -178,6 +197,7 @@ type Reason = historyReason
 type Driver struct {
 	host     Host
 	instance string
+	alerts   historyAlerts
 	calls    sync.Mutex
 	running  atomic.Pointer[string]
 }
@@ -192,7 +212,7 @@ func (s *Driver) newRun(data string) *historyDriver {
 		data: data, src: h, assets: h.Assets, cfg: h.History, connected: h.Connected,
 		now: time.Now, sleep: sleepCtx,
 		rng:  mrand.New(mrand.NewPCG(mrand.Uint64(), mrand.Uint64())),
-		logf: h.Logf, notify: h.Stopped, calls: &s.calls, instance: s.instance, running: &s.running,
+		logf: h.Logf, notify: h.Stopped, alerts: &s.alerts, calls: &s.calls, instance: s.instance, running: &s.running,
 		timeout: CallTimeout,
 	}
 }

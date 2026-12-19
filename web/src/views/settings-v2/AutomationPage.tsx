@@ -13,6 +13,8 @@ import { MANAGER_HEADER, useKnownDefault } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { momentLabel, upcoming, type Task } from "../../lib/routines";
 import { integrationHref } from "../../lib/settings-href";
+import { githubAuthSettingsHref } from "../../lib/delivery-verification";
+import { useDeliveryGateAuthStatus } from "../../lib/useDeliveryGateAuthStatus";
 import { refreshAssistant, useStore } from "../../lib/store";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
 import { WORKSPACE_NAMING_VERSION } from "../../lib/workspace-naming";
@@ -21,8 +23,9 @@ import { PageBoundary } from "../PageBoundary";
 import { AgentAutoNaming, supportsAgentAutoNaming, type AgentAutoNamingState } from "../settings/AgentAutoNaming";
 import type { AutoCompactProfile } from "../settings/AutoCompactSettings";
 import { AutoFreshSegmentControl } from "../settings/AutoFreshSegmentControl";
-import type { AutoFreshSegmentSettings, TodosV2AttentionPrefs } from "../../lib/types";
+import type { AutoFreshSegmentSettings, GitHubAuthStatus, TodosV2AttentionPrefs } from "../../lib/types";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
+import { DeliveryGateAuthStatus } from "../../ui/DeliveryGateAuthStatus";
 import { Group, Row, settingsFieldClass, SettingsHint, settingsInputClass, Switch } from "../settings/SettingsParts";
 import { TaskAttentionSettingsCard } from "../settings/TaskAttentionSettingsCard";
 import { TaskTrust } from "../settings/TaskTrust";
@@ -31,6 +34,7 @@ import { AutonomousConfirmDialog, OrchestrationPolicyRow, type OrchestrationPoli
 import { hasPromptSlim, PromptSlimRows, type PromptSlimInfo } from "../settings/PromptSlimSwitches";
 import { resolveWorkspaceCleanupRetention, WorkspaceCleanupRetentionRow } from "../settings/WorkspaceCleanupRetention";
 import { ParkWatchAutoApprove } from "../settings/ParkWatchAutoApprove";
+import { WatchStallSettings } from "../settings/WatchStallSettings";
 import { ReworkEscalationCard } from "../settings/ReworkEscalationCard";
 import {
   SupervisionDigestRows,
@@ -68,6 +72,7 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
   inbox_signals?: boolean;
   inbox_todo_forward?: boolean;
   idle_close_hours?: number;
+  done_close_minutes?: number;
   archive_closed_days?: number;
   main_supervises_own_tasks?: boolean;
   auto_supervision_messages?: boolean;
@@ -78,6 +83,7 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
   stale_todo_brief_after_minutes?: number;
   stale_todo_owner_after_minutes?: number;
   delivery_gate?: string;
+  github_auth_status?: GitHubAuthStatus;
   orchestration_policy?: string;
   /** "model_led_retired" when the hub moved the retired model_led tier to guided. */
   orchestration_policy_notice?: string;
@@ -97,6 +103,7 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
 
 const MAX_ARCHIVE_DAYS = 3650;
 const MAX_IDLE_HOURS = 8760;
+const MAX_DONE_MINUTES = 525600;
 const DELIVERY_GATES = ["off", "merged", "live"] as const;
 const SUPERVISION_MODES = ["all", "outcomes", "off"] as const;
 const LEGACY_SUPERVISION_MODES = ["all", "off"] as const;
@@ -197,6 +204,7 @@ function AutomationPageInner({
     (path, init) => api(path, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), [MANAGER_HEADER]: manager } }),
     [manager],
   );
+  const githubAuthStatus = useDeliveryGateAuthStatus(manager, info, scopedApi);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -391,6 +399,7 @@ function AutomationPageInner({
       || typeof info.inbox_signals === "boolean"
       || typeof info.inbox_todo_forward === "boolean"
       || typeof info.idle_close_hours === "number"
+      || typeof info.done_close_minutes === "number"
       || typeof info.archive_closed_days === "number"
     ),
   );
@@ -462,6 +471,7 @@ function AutomationPageInner({
       </Group>
 
       <ParkWatchAutoApprove manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
+      <WatchStallSettings manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
 
       {/* 2. Conversation & follow-up flow: consolidates legacy single-switch cards & footers */}
       {!info && !error ? (
@@ -904,6 +914,22 @@ function AutomationPageInner({
               <span className="whitespace-nowrap">{t("settings-assistantsettings.idle_close_unit")}</span>
             </Row>
           )}
+          {typeof info.done_close_minutes === "number" && (
+            <Row
+              label={t("settings-assistantsettings.done_close")}
+              hint={t("settings-assistantsettings.done_close_hint")}
+              wrapHint
+            >
+              <IntegerField
+                value={info.done_close_minutes}
+                max={MAX_DONE_MINUTES}
+                label={t("settings-assistantsettings.done_close")}
+                disabled={busyField === "done_close_minutes"}
+                onCommit={(minutes) => void patchOptimistic("done_close_minutes", { done_close_minutes: minutes })}
+              />
+              <span className="whitespace-nowrap">{t("settings-assistantsettings.done_close_unit")}</span>
+            </Row>
+          )}
           {typeof info.archive_closed_days === "number" && (
             <Row
               label={t("settings-assistantsettings.archive_closed")}
@@ -1063,36 +1089,43 @@ function AutomationPageInner({
             );
           })}
           {typeof info.delivery_gate === "string" && (
-            <Row
-              anchor="delivery-gate"
-              label={t("settings-assistantsettings.delivery_gate")}
-              hint={t("settings-assistantsettings.delivery_gate_hint")}
-              wrapHint
-              stackOnNarrow
-            >
-              <select
-                aria-label={t("settings-assistantsettings.delivery_gate")}
-                value={info.delivery_gate}
-                disabled={readOnly || busyField === "delivery_gate"}
-                className={settingsFieldClass}
-                onChange={(e) => {
-                  const gate = e.target.value;
-                  void patchConfirmed(
-                    "delivery_gate",
-                    { delivery_gate: gate },
-                    (r) => r.delivery_gate === gate,
-                    "settings-assistantsettings.delivery_gate_unconfirmed",
-                  );
-                }}
+            <>
+              <Row
+                anchor="delivery-gate"
+                label={t("settings-assistantsettings.delivery_gate")}
+                hint={t("settings-assistantsettings.delivery_gate_hint")}
+                wrapHint
+                stackOnNarrow
               >
-                {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && (
-                  <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>
-                )}
-                {DELIVERY_GATES.map((gate) => (
-                  <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>
-                ))}
-              </select>
-            </Row>
+                <select
+                  aria-label={t("settings-assistantsettings.delivery_gate")}
+                  value={info.delivery_gate}
+                  disabled={readOnly || busyField === "delivery_gate"}
+                  className={settingsFieldClass}
+                  onChange={(e) => {
+                    const gate = e.target.value;
+                    void patchConfirmed(
+                      "delivery_gate",
+                      { delivery_gate: gate },
+                      (r) => r.delivery_gate === gate,
+                      "settings-assistantsettings.delivery_gate_unconfirmed",
+                    );
+                  }}
+                >
+                  {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && (
+                    <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>
+                  )}
+                  {DELIVERY_GATES.map((gate) => (
+                    <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>
+                  ))}
+                </select>
+              </Row>
+              <DeliveryGateAuthStatus
+                deliveryGate={info.delivery_gate}
+                authStatus={githubAuthStatus}
+                githubAuthHref={githubAuthSettingsHref(manager !== defaultId ? manager : undefined)}
+              />
+            </>
           )}
           {typeof info.accept_goal_landing_check === "boolean" && (
             <Row

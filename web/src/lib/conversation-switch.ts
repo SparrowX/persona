@@ -9,7 +9,8 @@ import { MANAGER_HEADER } from "./manager-choice";
 import { executionMachineId } from "./mesh";
 import type { Launcher, ModelPick, Session } from "./types";
 
-export const ASSISTANT_SEGMENTS_FEATURE = "assistant_segments";
+import { ASSISTANT_SEGMENTS_FEATURE } from "./compaction";
+export { ASSISTANT_SEGMENTS_FEATURE };
 export interface ConversationSwitchRequest {
   operation_id: string;
   expected_epoch: number;
@@ -32,7 +33,10 @@ export interface ConversationSwitchOperationStatus {
   error?: string;
 }
 export const conversationAPIPath = (session: Pick<Session, "session_id">) => `/assistant/conversations/${encodeURIComponent(session.session_id)}`;
+export type FreshSessionBoundary = { ordinal: number; after_seq: number; started_at?: string; kind: "auto" | "summary" | "reference" | "none" };
 export interface ConversationSwitchState {
+  reference_carry?: boolean;
+  fresh_sessions?: FreshSessionBoundary[];
   enabled: boolean;
   epoch: number;
   supervision_required?: boolean;
@@ -94,14 +98,14 @@ export async function waitForConversationSwitch(
   session: Pick<Session, "machine_id" | "session_id">,
   operationId: string,
   signal?: AbortSignal,
-  opts?: { pollMs?: number; timeoutMs?: number },
+  opts?: { pollMs?: number; timeoutMs?: number; manager?: string },
 ): Promise<void> {
   const pollMs = opts?.pollMs ?? FRESH_SEGMENT_POLL_MS;
   const deadline = Date.now() + (opts?.timeoutMs ?? FRESH_SEGMENT_TIMEOUT_MS);
   const path = `${conversationAPIPath(session)}/switch/${encodeURIComponent(operationId)}?machine_id=${encodeURIComponent(session.machine_id)}`;
   while (Date.now() < deadline) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const status = await api<ConversationSwitchOperationStatus>(path, { signal, dedupe: false });
+    const status = await api<ConversationSwitchOperationStatus>(path, { signal, dedupe: false, headers: opts?.manager ? { [MANAGER_HEADER]: opts.manager } : undefined });
     if (status.phase === "active" || status.phase === "accepted") return;
     if (status.phase === "rejected") {
       throw new Error(status.error || t("chat-modelpanel.switch_unavailable"));

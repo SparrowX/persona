@@ -11,7 +11,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/reviewgate"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -28,7 +29,7 @@ const (
 )
 
 type ownerResultWakeSearchStore interface {
-	ConversationItemsContaining(ctx context.Context, machine, session, history string, after, through int, needle []byte, limit int) ([]conversationlog.Item, error)
+	ConversationItemsContaining(ctx context.Context, machine, session, history string, after, through int, needle []byte, limit int) ([]logwire.Item, error)
 }
 
 var errOwnerResultNeedsReview = errors.New("bare accepted refused: the owner needs this task's result; use accepted with user_check: true to show the result, or needs_user if the owner has a decision to make")
@@ -101,7 +102,7 @@ func (s *Service) checkOwnerResultBeforeAccept(ctx context.Context, self string,
 	if err != nil {
 		return nil, fmt.Errorf("read task assignment before accepting: %w", err)
 	}
-	if !p.Tasks[i].Readonly || (!p.Tasks[i].UserRequested && t.Audience != db.AudienceHuman) {
+	if !p.Tasks[i].Readonly || (!p.Tasks[i].UserRequested && !p.Tasks[i].OwnerDelivery && t.Audience != db.AudienceHuman) {
 		return nil, nil
 	}
 	if state := t.Supervision.state(t); state == reviewUserCheck || state == reviewNeedsUser {
@@ -145,7 +146,7 @@ func (s *Service) ownerResultDelivery(ctx context.Context, self string, t Todo, 
 	}
 	turn, _ := s.turnOf(ctx, t.ID)
 	agents, gone, archived, ok := s.ownerResultAgents(ctx, t, turn)
-	if !ok || !taskAgentsSettledCurrent(t, s.rowsProven(agents), gone) {
+	if !ok || !taskAgentsSettledCurrent(t, s.proveStoppedAgents(ctx, currentTaskAgents(agents, gone)), gone) {
 		return nil
 	}
 	delivery.archived = archived
@@ -519,7 +520,7 @@ func (s *Service) ownerResultDurableWakeReply(ctx context.Context, machine, conv
 
 func (s *Service) ownerResultDurableTargetReady(ctx context.Context, target ownerResultDurableTarget, h *db.ConversationHistory) bool {
 	if target.retired {
-		return h.History == target.history && conversationlog.Covers(h.Coverage, 0, *target.frozenEnd)
+		return h.History == target.history && logread.Covers(h.Coverage, 0, *target.frozenEnd)
 	}
 	if s.historyMachineOffline(ctx, target.machine) {
 		return false
@@ -527,7 +528,7 @@ func (s *Service) ownerResultDurableTargetReady(ctx context.Context, target owne
 	if target.history != "" && h.History != target.history {
 		return false
 	}
-	if h.TailSeq == nil || !conversationlog.Covers(h.Coverage, 0, *h.TailSeq) {
+	if h.TailSeq == nil || !logread.Covers(h.Coverage, 0, *h.TailSeq) {
 		return false
 	}
 	if c, ok := s.historySession(ctx, target.machine, target.session); ok {
@@ -575,8 +576,10 @@ func (s *Service) ownerResultRoundReply(ctx context.Context, machine, conversati
 					if accumulated[i].Seq > wakeSeq {
 						break
 					}
-					if accumulated[i].Seq == wakeSeq && transcript.IsSupervisionRoundInput(accumulated, i) &&
-						ownerResultMatchesWakeItem(accumulated[i], conversation, after, turn) {
+					if accumulated[i].Seq == wakeSeq &&
+						slices.ContainsFunc(transcript.SupervisionRoundOpeningInput(accumulated, i), func(part proto.Item) bool {
+							return ownerResultMatchesWakeItem(part, conversation, after, turn)
+						}) {
 						wakeIdx = i
 						break
 					}
@@ -751,7 +754,7 @@ func ownerResultIncompleteItemSafe(it proto.Item, uses map[string]proto.Item, ch
 	case proto.KindThinking:
 		return true
 	case proto.KindImage, proto.KindVisualization:
-		return it.FullSize == 0 && it.Stored != nil && it.Stored.SourceBytes <= conversationlog.MaxItemBytes
+		return it.FullSize == 0 && it.Stored != nil && it.Stored.SourceBytes <= logwire.MaxItemBytes
 	default:
 		return false
 	}

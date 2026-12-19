@@ -2,6 +2,8 @@ package nodeclient
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"log"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +30,42 @@ const (
 	ReportSubmit = "report.submit"
 	BoundReport  = "report.bound"
 )
+
+// BoundReportArgs replaces caller-supplied receipt fields with the node's own
+// binding and occurrence time.
+func BoundReportArgs(args json.RawMessage, op, todo string, at time.Time) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args, &fields) != nil || fields == nil {
+		return nil
+	}
+	for k := range fields {
+		if strings.EqualFold(k, "report_id") || strings.EqualFold(k, "reported_at") || strings.EqualFold(k, "report_todo_id") {
+			delete(fields, k)
+		}
+	}
+	if len(op) != 36 || !ValidSessionID(op) {
+		op = NewAttempt()
+	}
+	fields["report_id"], _ = json.Marshal(op)
+	fields["reported_at"], _ = json.Marshal(at.UTC())
+	if todo != "" {
+		fields["report_todo_id"], _ = json.Marshal(todo)
+	}
+	raw, _ := json.Marshal(fields)
+	return raw
+}
+
+func BoundReportTag(r Request, machine, key string) ([]byte, error) {
+	r.Input = nil
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte("persona-worker-report-v1\x00" + machine + "\x00"))
+	mac.Write(raw)
+	return mac.Sum(nil), nil
+}
 
 // DurableReportCall keeps a worker report until delivery is acknowledged or permanently refused.
 // Only stable pane/thread bindings can be replayed: raw claimed session IDs are not credentials.
@@ -149,10 +188,16 @@ func sendStoredReport(ctx context.Context, r Request, path string, send Dialer) 
 		return line, err
 	}
 	if reportPermanentlyRefused(line, err) {
-		if err := deadLetterReport(path); err != nil {
-			log.Printf("worker report %s: could not move to dead-letter: %v", filepath.Base(path), err)
+		moved, dlErr := deadLetterReport(path)
+		if dlErr != nil {
+			log.Printf("worker report %s: could not move to dead-letter: %v", filepath.Base(path), dlErr)
+			return line, nil
 		}
-		return line, nil
+		recordDeadLetter(r, path, line, moved)
+		// Replace the bare hub rejection with an explicit not-delivered result and
+		// the correction path, so the worker never mistakes a dead-lettered
+		// report for one the supervisor received.
+		return permanentRefusalResult(line, r), nil
 	}
 	message := "Report saved in the local delivery queue. Delivery is unconfirmed. The node will retry with the same report ID."
 	if errors.Is(err, ErrNoNode) {
@@ -173,19 +218,22 @@ func reportPermanentlyRefused(line []byte, err error) bool {
 		res.ErrorKind != proto.ToolErrorUnavailable && res.ErrorKind != proto.ToolErrorRateLimited
 }
 
-func deadLetterReport(path string) error {
+// deadLetterReport moves one refused record into the dead-letter directory.
+// moved is false when a concurrent call already settled the record (the source
+// file is gone), so callers raise visibility exactly once per report.
+func deadLetterReport(path string) (moved bool, err error) {
 	dir := filepath.Join(filepath.Dir(path), "dead-letter")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Rename(path, filepath.Join(dir, filepath.Base(path))); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil // a concurrent call already settled the record
+			return false, nil // a concurrent call already settled the record
 		}
-		return err
+		return false, err
 	}
 	log.Printf("worker report %s: permanently refused, moved to dead-letter", filepath.Base(path))
-	return nil
+	return true, nil
 }
 
 // ReplayReports retries unsettled reports. Callers provide scoped delivery.
@@ -246,9 +294,11 @@ func ReplayReports(ctx context.Context, send Dialer) error {
 				return err
 			}
 		} else if reportPermanentlyRefused(line, err) {
-			if err := deadLetterReport(report.path); err != nil {
-				return err
+			moved, dlErr := deadLetterReport(report.path)
+			if dlErr != nil {
+				return dlErr
 			}
+			recordDeadLetter(report.req, report.path, line, moved)
 		}
 	}
 	return nil

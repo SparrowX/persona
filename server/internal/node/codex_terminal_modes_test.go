@@ -14,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // Model and effort of a Codex on the terminal route (codex_terminal_modes.go), against a fake herdr whose Codex answers
@@ -576,9 +578,7 @@ func resetCodexVersionTestHooks(t *testing.T) {
 	oldExec, oldArgv, oldRun := codexProcessExecPath, codexProcessArgv, codexRunVersion
 	oldTimeout, oldRetry := codexBinaryVersionTimeout, codexBinaryVersionRetry
 	clearCache := func() {
-		codexBinaryVersions.Lock()
-		codexBinaryVersions.byPath = map[string]codexBinaryVersionEntry{}
-		codexBinaryVersions.Unlock()
+		codexdiscovery.ResetBinaryVersionCache()
 	}
 	clearCache()
 	t.Cleanup(func() {
@@ -595,6 +595,9 @@ func writeFakeCodexBin(t *testing.T, path, body string) string {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if strings.HasPrefix(body, "#!") {
+		return fakeexe.Write(t, path, body) // <path>.exe on Windows (#32726)
 	}
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)

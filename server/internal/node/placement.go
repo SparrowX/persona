@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -129,7 +130,7 @@ func withoutPane(agents []host.Agent, pane string) []host.Agent {
 func (n *Node) evictHerdrPane(h *herdrHost, pane string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	h.named.evictPane(pane)
+	h.NamedSessions().EvictPane(pane)
 	if agents, ok := n.hostAgents[host.Herdr]; ok {
 		n.hostAgents[host.Herdr] = withoutPane(agents, pane)
 	}
@@ -332,11 +333,11 @@ func (n *Node) refreshHostInventoryWithFailures(ctx context.Context, strict bool
 }
 
 type paneStrictSnapshotter interface {
-	snapshotForPaneStrict(context.Context, string) (*host.Layout, error)
+	SnapshotForPaneStrict(context.Context, string) (*host.Layout, error)
 }
 
 type allStrictSnapshotter interface {
-	snapshotStrictAll(context.Context) (*host.Layout, error)
+	SnapshotStrictAll(context.Context) (*host.Layout, error)
 }
 
 // refreshHostForPaneStrict refreshes host h with a guaranteed fresh (non-cached) snapshot for the server or
@@ -438,12 +439,12 @@ func (n *Node) lookAtSnapshotWithRaw(ctx context.Context, h host.Host, epoch, se
 	if strict {
 		if targetPane != "" {
 			if ps, ok := h.(paneStrictSnapshotter); ok {
-				snap, serr = ps.snapshotForPaneStrict(ctx, targetPane)
+				snap, serr = ps.SnapshotForPaneStrict(ctx, targetPane)
 			} else {
 				snap, serr = h.Snapshot(ctx)
 			}
 		} else if as, ok := h.(allStrictSnapshotter); ok {
-			snap, serr = as.snapshotStrictAll(ctx)
+			snap, serr = as.SnapshotStrictAll(ctx)
 		} else {
 			snap, serr = h.Snapshot(ctx)
 		}
@@ -658,7 +659,7 @@ func (n *Node) setAgentsAt(agents []host.Agent, epoch uint64, heard map[string]b
 // merge was written already, and says when the engine changed since (epochChanged).
 func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[string]bool) (committed, epochChanged bool) {
 	m, onList := map[string]host.Agent{}, map[string]bool{}
-	var unknown, codex, family, opencode, cursor, botmux []host.Agent
+	var unknown, codex, family, opencode, cursorAgents, botmux []host.Agent
 	cursorBound := map[string]string{}
 	other := map[string]host.Agent{} // terminal-only agents by their row id (opencode.go)
 	contested := contest{}           // sessions live in two hosts at once: an owner is picked below (ownership.go)
@@ -703,7 +704,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 			continue
 		}
 		if a.Agent == cursorAgent { // its native conversation id (cursor-cli-<uuid>), falling back to cursor-<pane> (cursor_pane.go)
-			cursor = append(cursor, a)
+			cursorAgents = append(cursorAgents, a)
 			if a.PaneID != "" {
 				cursorBound[a.PaneID] = n.panes[a.PaneID]
 			}
@@ -794,7 +795,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 			}
 		}
 	}
-	for _, a := range cursor {
+	for _, a := range cursorAgents {
 		id := n.cursorPaneSessionID(a, cursorBound[a.PaneID])
 		if id == "" || liveTaken(m, id) {
 			id = otherSession(a)
@@ -991,7 +992,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 		}
 		live[a.PaneID] = true
 		if old := was[a.PaneID]; old != "" && old != id &&
-			(!validID(old) && piFamily(a.Agent) || a.Agent == cursorAgent && !isCursorSessionID(old) && isCursorSessionID(id)) {
+			(!validID(old) && piFamily(a.Agent) || a.Agent == cursorAgent && !cursor.EIsCursorSessionID(old) && cursor.EIsCursorSessionID(id)) {
 			prevBound := n.panes[a.PaneID]
 			n.idAlias[old] = paneAlias{id: id, pane: a.PaneID}
 			// The pane is the session's now: herdr's restore and a later send find the real id (herdrresume.go stays
@@ -1049,7 +1050,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 				}
 				n.launches[a.PaneID] = l
 			}
-		} else if a.Agent == cursorAgent && isCursorSessionID(id) && n.panes[a.PaneID] != id {
+		} else if a.Agent == cursorAgent && cursor.EIsCursorSessionID(id) && n.panes[a.PaneID] != id {
 			// Keep n.panes and persisted pane binding pointing at the pane's current Cursor conversation (first link
 			// or /new / /resume). Never carry over task/model/history metadata from a different prior conversation.
 			prevBound := n.panes[a.PaneID]

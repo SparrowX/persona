@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -32,6 +33,15 @@ func (s *Service) automaticReleasePlans(ctx context.Context, conversation string
 	return plans, nil
 }
 
+// Leader dispatches are internal attempts, never owner confirmation cards.
+// Use the persisted reference even after the original session has disappeared.
+func (p *TaskPlan) directWorkerPlan() bool {
+	_, _, leader := parseLeaderRef(p.Conversation)
+	return slices.ContainsFunc(p.Tasks, func(t PlanTask) bool {
+		return cardpolicy.DirectWorker(leader, t.Parent, t.ReuseTodo, t.Continues, t.TodoID)
+	})
+}
+
 // openTaskPlans uses only this manager's store; managers have independent databases.
 func (s *Service) openTaskPlans(ctx context.Context) ([]*TaskPlan, error) {
 	if st := s.store(); st != nil {
@@ -45,7 +55,9 @@ func (s *Service) openTaskPlans(ctx context.Context) ([]*TaskPlan, error) {
 		}
 		out := make([]*TaskPlan, 0, len(rows))
 		for _, row := range rows {
-			out = append(out, planFromRow(row))
+			if p := planFromRow(row); !p.directWorkerPlan() {
+				out = append(out, p)
+			}
 		}
 		return out, nil
 	}
@@ -53,7 +65,7 @@ func (s *Service) openTaskPlans(ctx context.Context) ([]*TaskPlan, error) {
 	defer s.tasks.mu.Unlock()
 	var out []*TaskPlan
 	for _, p := range s.tasks.plans {
-		if p.State != planOpen {
+		if p.State != planOpen || p.directWorkerPlan() {
 			continue
 		}
 		cp := *p
@@ -86,8 +98,8 @@ func (s *Service) feedMainPendingPlans(ctx context.Context, tail bool, ids []str
 	}
 	plans := make([]*TaskPlan, 0, len(rows))
 	for _, row := range rows {
-		if row.State == planOpen {
-			plans = append(plans, planFromRow(row))
+		if p := planFromRow(row); row.State == planOpen && !p.directWorkerPlan() {
+			plans = append(plans, p)
 		}
 	}
 	return s.filterMainPendingPlans(ctx, plans)
@@ -192,7 +204,7 @@ func (s *Service) planWithSpace(ctx context.Context, p *TaskPlan) *TaskPlan {
 // planStartPresentation keeps Start These Directly tied to a rule Start can actually remember. The start authorization
 // itself stays in taskPlanFrom/startPlan: this read-time projection only explains their outcome to the clients.
 func (s *Service) planStartPresentation(ctx context.Context, p *TaskPlan) *assistantwire.PlanStartView {
-	if p == nil || p.State != planOpen {
+	if p == nil || p.State != planOpen || p.directWorkerPlan() {
 		return nil
 	}
 	overlaps := s.planOverlaps(ctx, p)
@@ -208,4 +220,23 @@ func (s *Service) planStartPresentation(ctx context.Context, p *TaskPlan) *assis
 		start.Remember = slices.DeleteFunc(start.Remember, func(i int) bool { return trustedTask(covered, p.Tasks[i]) })
 	}
 	return start
+}
+
+func (s *Service) retireOpenPlans(ctx context.Context, rotation string) {
+	st, ok := s.store().(interface {
+		RetireOpenPlans(context.Context, string, time.Time) ([]db.TaskPlanRow, error)
+	})
+	if !ok {
+		return
+	}
+	rows, err := st.RetireOpenPlans(ctx, rotation, time.Now().UTC())
+	if err != nil {
+		s.logf("idle plan retirement unavailable")
+		return
+	}
+	for _, row := range rows {
+		s.logf("event=%s reason=%s plan=%s", taskPlanWithdrawnEvent, db.PlanRetirementReason(rotation), row.ID)
+		s.planPushOver(row.ID)
+		s.publishTaskPlan(ctx, planFromRow(row))
+	}
 }

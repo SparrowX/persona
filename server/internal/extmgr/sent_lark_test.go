@@ -81,7 +81,7 @@ func TestRecordNodeSentWritesARow(t *testing.T) {
 	if origin := objectOf(t, r.Origin); origin["machine_id"] != "box" || origin["session_id"] != "conv1" || len(origin) != 2 {
 		t.Fatalf("origin %s", r.Origin)
 	}
-	if through := objectOf(t, r.LetThrough); through["kind"] != "card" || through["interaction_id"] != "ix_9" || through["answered_by"] != "assistant" || through["edited_from"] != "original text" || len(through) != 4 {
+	if through := objectOf(t, r.LetThrough); through["kind"] != "card" || through["interaction_id"] != "ix_9" || through["answered_by"] != "assistant" || through["edited_from"] != "original text" || !hasValidSentEventID(through) || len(through) != 5 {
 		t.Fatalf("let through %s", r.LetThrough)
 	}
 
@@ -91,7 +91,7 @@ func TestRecordNodeSentWritesARow(t *testing.T) {
 	if origin := objectOf(t, rows[1].Origin); origin["session_id"] != nil || len(origin) != 1 {
 		t.Fatalf("a write the node knew no conversation of: origin %s", rows[1].Origin)
 	}
-	if through := objectOf(t, rows[1].LetThrough); through["kind"] != "conversation_always" || len(through) != 1 {
+	if through := objectOf(t, rows[1].LetThrough); through["kind"] != "conversation_always" || !hasValidSentEventID(through) || len(through) != 2 {
 		t.Fatalf("let through %s", rows[1].LetThrough)
 	}
 
@@ -146,7 +146,7 @@ func TestRecordNodeSentTrustsTheConnectionOnly(t *testing.T) {
 	if origin := objectOf(t, rows[0].Origin); origin["machine_id"] != "box" || len(origin) != 1 {
 		t.Fatalf("origin %s", rows[0].Origin)
 	}
-	if through := objectOf(t, rows[0].LetThrough); through["kind"] != "conversation_always" || len(through) != 1 {
+	if through := objectOf(t, rows[0].LetThrough); through["kind"] != "conversation_always" || !hasValidSentEventID(through) || len(through) != 2 {
 		t.Fatalf("let through %s", rows[0].LetThrough)
 	}
 }
@@ -681,5 +681,36 @@ func TestSentLedgerRecordsEntityObservationsIndependentlyOfVoiceGate(t *testing.
 	}
 	if extRows[2].LintHits != nil {
 		t.Fatalf("extensionSentRecord bot send must keep LintHits nil, got %+v", extRows[2].LintHits)
+	}
+}
+
+func TestBatchLedgerRequiresApprovedCardInSameConversation(t *testing.T) {
+	h, st := larkSentManager(t)
+	yes := true
+	rec := &db.InteractionRecord{Interaction: proto.Interaction{ID: "card", MachineID: "box", SessionID: "s", OwnerProposal: true, ToolName: "propose_external_actions"}, Resolution: &proto.Resolution{Allow: &yes}}
+	h.store = &nodeSentInteractionMemStore{sentLedgerStore: st, recs: map[string]*db.InteractionRecord{"card": rec}}
+	msg := proto.LarkSent{Method: "POST", Path: "/messages/M/replies", SessionID: "s", Text: "reply", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughCard, InteractionID: "card", BatchItem: 2}}
+	record := func() error { _, err := h.RecordNodeSent(t.Context(), "box", larkSentParams(t, msg, nil)); return err }
+	if err := record(); err != nil {
+		t.Fatal(err)
+	}
+	if through := objectOf(t, st.all()[0].LetThrough); through["interaction_id"] != "card" || through["batch_item"] != float64(2) {
+		t.Fatal(through)
+	}
+	for _, session := range []string{"", "other"} {
+		msg.SessionID = session
+		if record() == nil {
+			t.Fatal("accepted mismatched session")
+		}
+	}
+	msg.SessionID = "s"
+	rec.Interaction.MachineID = "elsewhere"
+	if record() == nil {
+		t.Fatal("accepted mismatched machine")
+	}
+	rec.Interaction.MachineID = "box"
+	yes = false
+	if record() == nil || len(st.all()) != 1 {
+		t.Fatal("accepted denied card")
 	}
 }

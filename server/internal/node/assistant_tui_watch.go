@@ -10,14 +10,12 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
 // screenCheck is screen.CheckClaude's refusal code for typing into the box now ("" when it may).
 func screenCheck(ansi string) (string, screen.Input) { return screen.CheckClaude(ansi) }
-
-// screenDraft: the input box holds something (a paste placeholder counts).
-func screenDraft(ansi string) bool { return screen.ClaudeInput(ansi).Draft }
 
 // saveTUIImage writes a message's base64 image into dir, private to the bridge, and returns its path.
 func saveTUIImage(c map[string]any, dir string, n, i int) (string, error) {
@@ -155,9 +153,10 @@ func (b *tuiBridge) screenState(plain string) {
 	// The translator is also touched by readTranscript and the undelivered path, so its idle
 	// predicate and state transition must stay under b.mu; only the emits happen outside it.
 	var idleEvents []map[string]any
-	if b.tr.busy && time.Since(b.rowAt) > tuiIdleQuiet && inputBoxVisible(plain) && !screen.Choosing(plain) &&
-		!screen.ClaudeSpinnerRunning.MatchString(plain) {
+	quiet := b.interruptMark.ScreenQuiet(tuiIdleQuiet, time.Now()) // short window after Esc (#33624 R2-Q3)
+	if b.tr.busy && time.Since(b.rowAt) > quiet && inputBoxVisible(plain) && !screen.Choosing(plain) && !screen.ClaudeSpinnerRunning.MatchString(plain) {
 		idleEvents = b.tr.idle()
+		steerrest.BindIdleSettle(idleEvents, &b.interruptMark) // keep the short window when idle() is nil (#33624 R3-P2)
 	}
 	b.mu.Unlock()
 	if emitTasks {

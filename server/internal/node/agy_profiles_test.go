@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -72,7 +73,7 @@ func TestAgyProfileHomeMatrix(t *testing.T) {
 		virtual := agyProfileHome(home, id)
 		env, err := enabledAgyProfileEnv(home, id)
 		if err != nil || env["HOME"] != virtual || env["ANTIGRAVITY_CLI_CONFIG_DIR"] != agyProfileData(virtual) ||
-			env["PERSONA_AGY_PROFILE"] != id || env[agyFileSignInEnv] != "1" {
+			env["PERSONA_AGY_PROFILE"] != id || env[agy.FileSignInEnv] != "1" {
 			t.Fatalf("profile %s env = %v, %v", id, env, err)
 		}
 		if st, err := os.Lstat(virtual); err != nil || !st.IsDir() || st.Mode().Perm() != 0o700 {
@@ -165,7 +166,7 @@ func TestAgyProfileLauncherAndUsage(t *testing.T) {
 	original := []proto.Launcher{{Name: "agy", Source: "zshrc", Agent: "agy"}}
 	cacheAgyUsageLaunchers(t, original, nil, now)
 	home := t.TempDir()
-	n := &Node{home: home}
+	n := &Node{home: home, dir: t.TempDir()}
 	if got := n.withAgyProfileLaunchers(original); !reflect.DeepEqual(got, original) {
 		t.Fatalf("zero-profile launcher discovery changed: %+v", got)
 	}
@@ -178,7 +179,7 @@ func TestAgyProfileLauncherAndUsage(t *testing.T) {
 	for _, id := range []string{"alpha", "beta"} {
 		addAgyProfileFixture(t, home, id)
 		token := filepath.Join(agyProfileData(agyProfileHome(home, id)), agyProfileToken)
-		writeAgyProfileFixture(t, token, fmt.Sprintf(`{"refresh_token":"fixture-%s"}`, id))
+		writeAgyProfileFixture(t, token, fmt.Sprintf(`{"token":{"refresh_token":"fixture-%s","expiry":"2999-01-01T00:00:00Z"}}`, id))
 	}
 	list := n.withAgyProfileLaunchers(original)
 	if len(list) != 3 || list[1].Name != "agy@alpha" || list[1].Source != "agy-profile" ||
@@ -198,6 +199,7 @@ func TestAgyProfileLauncherAndUsage(t *testing.T) {
 	}
 	bin := filepath.Join(t.TempDir(), "agy")
 	script := `#!/bin/sh
+test "$1" = --gemini_dir && test -L "$2/antigravity-cli/antigravity-oauth-token" && shift 2 || exit 17 # usage-only dir
 test "$1 $2" = 'usage --json' || exit 11
 test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 || exit 12
 test "$ANTIGRAVITY_CLI_CONFIG_DIR" = "$HOME/.gemini/antigravity-cli" || exit 13
@@ -336,7 +338,7 @@ func TestAgyProfileWarmWorkersUseIndependentHomes(t *testing.T) {
 		if err != nil || target != filepath.Join(worker.key.realDataRoot, agyProfileToken) {
 			t.Fatalf("worker %s token link = %q, %v", key.launcherKey, target, err)
 		}
-		seen[key.launcherKey] = worker.isoHome
+		seen[key.launcherKey] = worker.isoData
 	}
 	if len(seen) != 2 || seen["agy-profile:alpha"] == "" || seen["agy-profile:beta"] == "" ||
 		seen["agy-profile:alpha"] == seen["agy-profile:beta"] {

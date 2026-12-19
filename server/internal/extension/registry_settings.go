@@ -340,12 +340,25 @@ var ErrSecretNotCleared = i18n.Err("extension-status.secret_not_cleared")
 // SetConfigClearing is SetConfig saying which secrets the change deleted. Entry-list removals and address changes
 // commit their secret deletions with the configuration. BoundSecrets retains its legacy fail-closed cleanup.
 func (r *Registry) SetConfigClearing(ctx context.Context, id string, raw json.RawMessage, actor string) (cleared []string, err error) {
-	return r.saveConfig(ctx, id, raw, actor, false, false, nil, nil)
+	return r.saveConfig(ctx, id, raw, actor, nil, nil, nil)
 }
 
 // SaveConfig commits a draft at its expected revision and checks it under the operation lock. An empty revision
 // never matches a saved configuration.
 func (r *Registry) SaveConfig(ctx context.Context, id string, raw json.RawMessage, actor string, preserveLists bool, expected string) ([]string, error) {
+	return r.saveDraft(ctx, id, raw, actor, listSelector(preserveLists, preserveLists), expected)
+}
+
+func listSelector(entries, objects bool) func(*Schema) map[string]bool {
+	return func(s *Schema) map[string]bool { return s.preservedLists(entries, objects) }
+}
+
+// SaveConfigPreservingFields restores the named lists from the revision being edited.
+func (r *Registry) SaveConfigPreservingFields(ctx context.Context, id string, raw json.RawMessage, actor string, preserved map[string]bool, expected string) ([]string, error) {
+	return r.saveDraft(ctx, id, raw, actor, func(*Schema) map[string]bool { return preserved }, expected)
+}
+
+func (r *Registry) saveDraft(ctx context.Context, id string, raw json.RawMessage, actor string, selectLists func(*Schema) map[string]bool, expected string) ([]string, error) {
 	if program := r.Snapshot(id); program != nil && program.Schema.HasMeetingSwitch() {
 		var err error
 		raw, _, err = meetingDraft(raw)
@@ -353,7 +366,7 @@ func (r *Registry) SaveConfig(ctx context.Context, id string, raw json.RawMessag
 			return nil, err
 		}
 	}
-	return r.saveConfig(ctx, id, raw, actor, preserveLists, preserveLists, &expected, nil)
+	return r.saveConfig(ctx, id, raw, actor, selectLists, &expected, nil)
 }
 
 // SaveConfigPreserving commits a draft like SaveConfig while preserving secret entry lists and plain object lists
@@ -368,10 +381,13 @@ func (r *Registry) SaveConfigPreserving(ctx context.Context, id string, raw json
 			return nil, err
 		}
 		if want != nil && (r.MeetingTranscription == nil || !program.SpeechAllowed()) {
+			if program.PendingSpeechPermission() {
+				return nil, ErrPendingPermissions
+			}
 			return nil, ErrSettingsMoved
 		}
 	}
-	cleared, err := r.saveConfig(ctx, id, raw, actor, preserveEntryLists, preserveObjectLists, &expected, nil)
+	cleared, err := r.saveConfig(ctx, id, raw, actor, listSelector(preserveEntryLists, preserveObjectLists), &expected, nil)
 	if err == nil && want != nil {
 		_, err = r.MeetingTranscription(ctx, program, want)
 	}
@@ -381,11 +397,11 @@ func (r *Registry) SaveConfigPreserving(ctx context.Context, id string, raw json
 // SaveRuntimeConfig returns the exact commit revision while the operation lock is held.
 func (r *Registry) SaveRuntimeConfig(ctx context.Context, id string, raw json.RawMessage, expected string) (string, error) {
 	var committed string
-	_, err := r.saveConfig(ctx, id, raw, "assistant", true, true, &expected, &committed)
+	_, err := r.saveConfig(ctx, id, raw, "assistant", listSelector(true, true), &expected, &committed)
 	return committed, err
 }
 
-func (r *Registry) saveConfig(ctx context.Context, id string, raw json.RawMessage, actor string, preserveEntryLists, preserveObjectLists bool, expected *string, committed *string) (cleared []string, err error) {
+func (r *Registry) saveConfig(ctx context.Context, id string, raw json.RawMessage, actor string, selectLists func(*Schema) map[string]bool, expected *string, committed *string) (cleared []string, err error) {
 	p, err := r.editableSnapshot(id)
 	if err != nil {
 		return nil, err
@@ -393,7 +409,11 @@ func (r *Registry) saveConfig(ctx context.Context, id string, raw json.RawMessag
 	if expected != nil && *expected != configRevision(p) {
 		return nil, ErrSettingsMoved
 	}
-	prepared, err := prepareEntryConfig(p, raw, preserveEntryLists, preserveObjectLists)
+	var preserved map[string]bool
+	if selectLists != nil {
+		preserved = selectLists(p.Schema)
+	}
+	prepared, err := prepareEntryConfig(p, raw, preserved)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +432,7 @@ func (r *Registry) saveConfig(ctx context.Context, id string, raw json.RawMessag
 	}
 	id = p.Record.ID
 	current, currentRevision := r.savedSnapshot(p)
-	if (expected != nil && *expected != currentRevision) || !sameJSON(compactConfig(current), prepared.base) {
+	if (expected != nil && *expected != currentRevision) || !bytes.Equal(compactConfig(current), prepared.base) {
 		return nil, ErrSettingsMoved
 	}
 	if err := r.stillChecked(p, checked); err != nil {
@@ -421,7 +441,7 @@ func (r *Registry) saveConfig(ctx context.Context, id string, raw json.RawMessag
 	if committed != nil && (p.Schema.HasMeetingSwitch() || len(prepared.deleted) > 0 || (r.BoundSecrets != nil && len(r.BoundSecrets(p, r.Config(p), p.Schema.Effective(prepared.raw))) > 0)) {
 		return nil, ErrSettingsMoved
 	}
-	if expected != nil && sameJSON(prepared.raw, prepared.base) {
+	if expected != nil && bytes.Equal(compactConfig(prepared.raw), prepared.base) {
 		return nil, nil
 	}
 	var had map[string]string
@@ -709,6 +729,9 @@ func (r *Registry) Secrets(ctx context.Context, id string) (map[string]string, e
 	if p == nil {
 		return nil, nil
 	}
+	if p.PendingSpeechPermission() {
+		return nil, ErrPendingPermissions
+	}
 	if !p.SpeechAllowed() || p.SpeechProvider() != nil && epoch%2 != 0 {
 		return nil, ErrSettingsMoved
 	}
@@ -745,6 +768,9 @@ func (r *Registry) Secrets(ctx context.Context, id string) (map[string]string, e
 	}
 	if p.SpeechProvider() != nil {
 		live, latest := r.SnapshotExactWithSettingsEpoch(id)
+		if live.PendingSpeechPermission() {
+			return nil, ErrPendingPermissions
+		}
 		if epoch != latest || live == nil || !live.SpeechAllowed() || !p.sameProvider(live) {
 			return nil, ErrSettingsMoved
 		}
@@ -813,11 +839,14 @@ func (r *Registry) MissingWithReadError(ctx context.Context, p *Extension) ([]st
 // ErrSettingsMoved: the settings changed while a change of them was being checked (settings_check); nothing saved.
 var ErrSettingsMoved = i18n.Err("extension-status.settings_moved")
 
+// ErrPendingPermissions: an updated built-in extension is waiting for the owner to approve expanded permissions.
+var ErrPendingPermissions = i18n.Err("extension-status.pending_permissions")
+
 // checkConfigSettings checks exactly the post-cleanup state: no removed entry secret and no credential whose bound
 // address is changing is given to the extension together with the proposed configuration.
 func (r *Registry) checkConfigSettings(ctx context.Context, p *Extension, prepared preparedConfig) (*settingsChecked, error) {
 	checked := &settingsChecked{config: r.Config(p), manifest: slices.Clone(p.Record.Manifest), provider: p}
-	if !p.Manifest.SettingsCheck || r.SettingsCheck == nil || p.Schema.HasMeetingSwitch() && sameJSON(prepared.raw, prepared.base) {
+	if !p.Manifest.SettingsCheck || r.SettingsCheck == nil || p.Schema.HasMeetingSwitch() && bytes.Equal(compactConfig(prepared.raw), prepared.base) {
 		return checked, nil
 	}
 	secrets, err := r.Secrets(ctx, p.Record.ID)
@@ -857,6 +886,9 @@ type settingsChecked struct {
 
 func (r *Registry) checkSettings(ctx context.Context, id string, expected *Extension, name, value string) (*settingsChecked, error) {
 	p := r.Snapshot(id)
+	if p.PendingSpeechPermission() {
+		return nil, ErrPendingPermissions
+	}
 	if expected != nil && (p == nil || !p.sameProvider(expected) || !p.SpeechAllowed()) {
 		return nil, ErrSettingsMoved
 	}
@@ -899,6 +931,10 @@ func (r *Registry) stillChecked(p *Extension, c *settingsChecked) error {
 		return nil
 	}
 	r.mu.Lock()
+	if p.PendingSpeechPermission() {
+		r.mu.Unlock()
+		return ErrPendingPermissions
+	}
 	if c.provider != nil && c.provider.SpeechProvider() != nil && (!c.provider.sameProvider(p) || !p.SpeechAllowed()) {
 		r.mu.Unlock()
 		return ErrSettingsMoved

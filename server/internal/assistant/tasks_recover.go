@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -47,24 +48,12 @@ func (s *Service) recoverTaskStarts(ctx context.Context, before time.Time) error
 		plans[t.PlanID] = p
 	}
 	for conversation := range conversations {
-		if st := s.store(); st != nil {
-			rows, err := st.TaskPlans(ctx, conversation)
-			if err != nil {
-				return err
-			}
-			for _, row := range rows {
-				plans[row.ID] = planFromRow(row)
-			}
-		} else {
-			s.tasks.mu.Lock()
-			for id, p := range s.tasks.plans {
-				if p.Conversation == conversation {
-					cp := *p
-					cp.Tasks = append([]PlanTask(nil), p.Tasks...)
-					plans[id] = &cp
-				}
-			}
-			s.tasks.mu.Unlock()
+		group, err := s.conversationPlans(ctx, conversation)
+		if err != nil {
+			return err
+		}
+		for _, p := range group {
+			plans[p.ID] = p
 		}
 	}
 	queuePlans, queueErr := s.readQueueCandidatePlans(ctx)
@@ -75,6 +64,10 @@ func (s *Service) recoverTaskStarts(ctx context.Context, before time.Time) error
 			continue
 		}
 		for i, pt := range p.Tasks {
+			if pt.StandingHoldPlanID != "" {
+				s.ensureStandingHoldPlan(ctx, p, i, pt)
+				continue
+			}
 			// A queued task is deliberately waiting for the admission queue loop: leave it for that loop, do not fail
 			// it as an interrupted start (#6909).
 			if pt.TodoID == "" || pt.Error != "" || pt.Start != nil && pt.startAttempt == nil || pt.Queue != nil {
@@ -89,6 +82,15 @@ func (s *Service) recoverTaskStarts(ctx context.Context, before time.Time) error
 				}
 				pt.planID, pt.planIndex = p.ID, i
 				if pt.canWaitForReconnect() && s.parkReconnectStart(ctx, pt, false) {
+					continue
+				}
+			} else if startsWithPersonalAgent(pt) {
+				keep, err := rolepipeline.PreservePersonalStart(ctx, personalHost{s, Todo{ID: pt.TodoID}})
+				if err != nil {
+					failures = append(failures, err)
+					continue
+				}
+				if keep {
 					continue
 				}
 			}

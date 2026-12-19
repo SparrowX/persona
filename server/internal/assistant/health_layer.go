@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 
 	"github.com/nwverse/persona/sdk/go/wire"
-	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -174,7 +174,7 @@ func (s *Service) healthStrengthAtlasView(v Settings) *bool {
 	if !s.healthOn() {
 		return nil
 	}
-	on := settings.BoolOn(v.HealthStrengthAtlas)
+	on := v.on(featurechannel.FeatureHealthStrengthAtlas())
 	return &on
 }
 
@@ -187,7 +187,7 @@ func (s *Service) healthStrengthAtlasChanged(ctx context.Context) {
 func (h healthHost) RunCtx() context.Context { return h.s.runCtx() }
 
 func (h healthHost) StrengthAtlasEnabled(ctx context.Context) bool {
-	return settings.BoolOn(h.s.settings(ctx).HealthStrengthAtlas)
+	return h.s.settings(ctx).on(featurechannel.FeatureHealthStrengthAtlas())
 }
 
 func (h healthHost) StrengthStore() healthhost.StrengthStore {
@@ -206,7 +206,7 @@ func (h healthHost) CardShown(ctx context.Context, c assistantwire.StrengthCard)
 		h.s.logf("Health card: %v", err)
 		return
 	}
-	h.s.broadcastFeedItem(ctx, c.Conversation, FeedItem{ID: c.FeedID, Conversation: c.Conversation, At: c.At, Kind: views.FeedView, Ref: c.ID, Body: body})
+	h.s.broadcastFeedItem(ctx, c.Conversation, FeedItem{ID: c.FeedID, Conversation: c.Conversation, At: c.At, Kind: assistantwire.FeedView, Ref: c.ID, Body: body})
 }
 func (h healthHost) CardChanged(ctx context.Context, c assistantwire.StrengthCard) {
 	if c.CreatedAt.IsZero() {

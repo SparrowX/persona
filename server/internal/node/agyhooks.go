@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -341,6 +342,41 @@ func pathUnder(dir, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
+// agyHookClearedLocked checks whether conversation (or extraParent) is excluded by session.clear on pane,
+// temporarily dropping n.mu only to probe unchecked cleared parents' subagent chains. Returns with n.mu held.
+func (n *Node) agyHookClearedLocked(pane, conversation, extraParent string, checked *map[string]bool) bool {
+	for {
+		if n.agyIsClearedLocked(pane, conversation) || (extraParent != "" && n.agyIsClearedLocked(pane, extraParent)) {
+			return true
+		}
+		var unchecked map[string]bool
+		for parent := range n.agyCleared[pane] {
+			if !(*checked)[parent] {
+				if unchecked == nil {
+					unchecked = map[string]bool{}
+				}
+				unchecked[parent] = true
+			}
+		}
+		if len(unchecked) == 0 {
+			return false
+		}
+		n.mu.Unlock()
+		sub := n.agyBindEnv(n.agyRootKnownFor).IsSubagentOfCleared(conversation, unchecked)
+		if sub {
+			n.mu.Lock()
+			return true
+		}
+		if *checked == nil {
+			*checked = map[string]bool{}
+		}
+		for parent := range unchecked {
+			(*checked)[parent] = true
+		}
+		n.mu.Lock()
+	}
+}
+
 // agyHookKind handles an agy.hook request: it records which conversation the pane is in. A report without a pane or a
 // conversation id, or whose transcript is outside agy's data directory, is dropped.
 func (n *Node) agyHookKind(req sockRequest) map[string]any {
@@ -352,41 +388,49 @@ func (n *Node) agyHookKind(req sockRequest) map[string]any {
 	if !ok || !n.agyValidTranscriptPath(req.Pane, identity.TranscriptPath) {
 		return map[string]any{"ok": false}
 	}
-	n.mu.Lock()
 	var checked map[string]bool
-	for {
-		if n.agyIsClearedLocked(req.Pane, identity.Conversation) {
-			n.mu.Unlock()
-			return map[string]any{"ok": true}
-		}
-		var unchecked map[string]bool
-		for parent := range n.agyCleared[req.Pane] {
-			if !checked[parent] {
-				if unchecked == nil {
-					unchecked = map[string]bool{}
-				}
-				unchecked[parent] = true
-			}
-		}
-		if len(unchecked) == 0 {
-			break
-		}
+	n.mu.Lock()
+	if n.agyHookClearedLocked(req.Pane, identity.Conversation, "", &checked) {
 		n.mu.Unlock()
-		if n.agyIsSubagentOfCleared(identity.Conversation, unchecked) {
-			return map[string]any{"ok": true}
-		}
-		if checked == nil {
-			checked = map[string]bool{}
-		}
-		for parent := range unchecked {
-			checked[parent] = true
-		}
-		n.mu.Lock()
+		return map[string]any{"ok": true}
+	}
+	prevAtProbe := n.agyReports[req.Pane].conversation
+	boundAtProbe := n.agyBound[req.Pane].conversation
+	n.mu.Unlock()
+
+	probe := n.agyBindEnv(n.agyRootKnownFor).InspectHookSubagent(identity.Conversation, boundAtProbe, prevAtProbe)
+
+	n.mu.Lock()
+	if n.agyHookClearedLocked(req.Pane, identity.Conversation, probe.Parent(), &checked) {
+		n.mu.Unlock()
+		return map[string]any{"ok": true}
 	}
 	if n.agyReports == nil {
 		n.agyReports = map[string]agyHookReport{}
 	}
 	prev := n.agyReports[req.Pane]
+	switch act, parent := panebind.DecideSubagentHook(probe, identity.Conversation, prev.conversation, prevAtProbe); act {
+	case panebind.HookDrop:
+		n.mu.Unlock()
+		return map[string]any{"ok": true}
+	case panebind.HookSeedParent:
+		next := agyHookReport{
+			conversation: parent, event: "PostToolUse", at: time.Now(),
+			loopbackAddr: prev.loopbackAddr, pid: prev.pid,
+		}
+		if addr := nodeclient.AgyLoopbackAddr(rep.LoopbackAddr); addr != "" {
+			next.loopbackAddr = addr
+		}
+		if rep.PID > 0 {
+			next.pid = rep.PID
+		}
+		n.agyReports[req.Pane] = next
+		n.mu.Unlock()
+		if sig, ok := n.watcherSignal(host.ParsePane(req.Pane).Kind); ok {
+			sig.poke(false)
+		}
+		return map[string]any{"ok": true}
+	}
 	next := agyHookReport{conversation: identity.Conversation, path: identity.TranscriptPath, event: identity.Event, at: time.Now(),
 		promptDigest: rep.PromptDigest}
 	if next.conversation == prev.conversation {

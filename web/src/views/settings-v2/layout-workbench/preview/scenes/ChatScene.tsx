@@ -6,7 +6,7 @@ import { t } from "../../../../../i18n";
 import { formatCost, type TurnCost, type UsageSummary } from "../../../../../lib/turn-cost";
 import { IconButton, Menu, Pill, cx, useMenu, type MenuItem } from "../../../../../ui/atoms";
 import { Icon } from "../../../../../ui/icons";
-import { ChatHeaderActions } from "../../../../chat/ChatHeaderActions";
+import { useChatSurface } from "../../../../chat/chat-surface";
 import { isMenuAction, isStatusControl, meterVariant, type ComposerEntry } from "../../../../chat/composer-layout/resolve";
 import { ContextMeter } from "../../../../chat/ContextMeter";
 import {
@@ -91,6 +91,7 @@ export function ChatScene({
   onSelectZone,
   onSelectItem,
 }: ChatSceneProps) {
+  const { ChatHeaderActions } = useChatSurface();
   const headerMoreMenu = useMenu();
   const replyMoreMenu = useMenu();
   const composerPlusMenu = useMenu();
@@ -282,7 +283,8 @@ export function ChatScene({
   const chromeGoalBar = entryOf(chatChromeRegion, "core/conversation.goal-bar");
   const chromeRunningBar = entryOf(chatChromeRegion, "core/conversation.running-status-bar");
   const chromeQueueStrip = entryOf(chatChromeRegion, "core/conversation.queue-strip");
-  const topChromeShown = shown(chromeRelationBar) || shown(chromeTopicsBar) || shown(chromePinnedAnchor);
+  const chromeLeaderTimeline = entryOf(chatChromeRegion, "core/conversation.leader-timeline");
+  const topChromeShown = shown(chromeRelationBar) || shown(chromeTopicsBar) || shown(chromePinnedAnchor) || shown(chromeLeaderTimeline);
   const dockChromeShown = shown(chromeGoalBar) || shown(chromeRunningBar) || shown(chromeQueueStrip);
 
   const taskTrayBarEntry = entryOf(chatTaskTrayRegion, "core/conversation.task-tray-bar");
@@ -452,6 +454,19 @@ export function ChatScene({
               >
                 <Icon name="pin" size={11} className="shrink-0 text-ink-3" />
                 <span className="truncate">{t("settings-ui-layout.sample_pinned_anchor")}</span>
+              </button>
+            )}
+            {shown(chromeLeaderTimeline) && (
+              <button
+                type="button"
+                className="uil-chat-chrome-chip"
+                data-ui-placement="core/conversation.leader-timeline"
+                data-ui-focused={focusedItemId === "core/conversation.leader-timeline" ? "true" : undefined}
+                data-ui-ghost={showHidden && chromeLeaderTimeline?.visibility === "hidden" ? "true" : undefined}
+                onClick={pickItem("core/conversation.chrome", "core/conversation.leader-timeline")}
+              >
+                <Icon name="sliders" size={11} className="shrink-0 text-ink-3" />
+                <span className="truncate">{t("settings-ui-layout.sample_leader_timeline")}</span>
               </button>
             )}
           </div>

@@ -1,4 +1,6 @@
 /// <reference types="vitest/config" />
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, minify, normalizePath, type Logger, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
@@ -28,7 +30,7 @@ const adminStrings = /\/src\/i18n\/locales\/[^/]+\/(?:admin-[\w-]+\.json|_meta\.
 const adminOnly = (ids: string[]) =>
   ids.length > 0 && ids.every((id) => id.includes("/src/admin/") || id.endsWith("/admin/index.html") || (adminStrings.test(id) || id.startsWith("\0i18n-catalog:admin:")));
 
-const markdownParser = /\/node_modules\/(?:react-markdown|unified|remark-[^/]+|micromark[^/]*|mdast-[^/]+|hast-[^/]+)\/|\/src\/(?:ui\/(?:Markdown|stream\/Chunk)|views\/extensions\/ViewMarkdown)\.tsx$/;
+const markdownParser = /\/node_modules\/(?:react-markdown|unified|remark-[^/]+|micromark[^/]*|mdast-[^/]+|hast-[^/]+)\/|\/src\/(?:ui\/(?:Markdown|stream\/Chunk|markdown-compile)\.tsx?|ui\/markdown\.worker\.ts|views\/extensions\/ViewMarkdown\.tsx)$/;
 
 // Dev only: /admin and its client-side routes get admin/index.html (Vite's own fallback is the root index.html).
 const adminFallback: Plugin = {
@@ -137,10 +139,11 @@ function startupPreload(idle: Set<string>): Plugin {
     },
     async writeBundle({ dir }, bundle) {
       if (!startup) this.error("startup-preload: index.html was not transformed, so the first screen's files are unknown");
-      await brotliCopies(dir!, [...new Set([...startup, ...earlyFiles])]);
-      // The Web development updater gates on compilation. Release builds retain
-      // their performance budgets; all modes still validate modules and resources.
+      // Vite copies public/ verbatim. Keep the local build cache out of the deployed client.
+      await rm(join(dir!, "pake/.pake-build-stamp.json"), { force: true });
+      // Development updates still validate modules and resources, but skip release compression and budgets.
       if (!enforceBudgets) return;
+      await brotliCopies(dir!, [...new Set([...startup, ...earlyFiles])]);
       const bytes = await firstScreenBytes(dir!, screens, Object.keys(bundle));
       const overBudget = firstScreenOverBudget(bytes);
       if (overBudget) this.error(overBudget);
@@ -374,6 +377,7 @@ export default defineConfig({
           idle: IDLE_PAGES,
           standalone: STANDALONE_CHUNK,
           mermaid: normalizePath(fileURLToPath(import.meta.resolve("mermaid"))),
+          named: { "agent-embed": [src("ui/ReplyBlocks.tsx"), src("lib/agent-embed.ts")] },
         }),
         assetFileNames: (asset) => ((asset.names ?? []).some((n) => n.startsWith("admin")) ? "admin/assets/[name]-[hash][extname]" : "assets/[name]-[hash][extname]"),
       },

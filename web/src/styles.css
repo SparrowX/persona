@@ -387,8 +387,8 @@
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-spring: cubic-bezier(0.22, 1.16, 0.36, 1);
   --ease-link: cubic-bezier(0.16, 1, 0.3, 1);
-  --sidebar-fold-open: 250ms;
-  --sidebar-fold-close: 200ms;
+  --sidebar-fold-open: 150ms;
+  --sidebar-fold-close: 120ms;
   --sidebar-fold-open-ease: ease-out;
   --sidebar-fold-close-ease: ease-in;
 
@@ -426,14 +426,14 @@ body {
 @layer components {
   .button-press {
     /* Tailwind v4 sets scale independently of transform. */
-    transition: scale var(--press, 220ms var(--ease-spring)),
-      background-color 150ms var(--default-transition-timing-function), color 150ms var(--default-transition-timing-function),
-      opacity 150ms var(--default-transition-timing-function), filter 150ms var(--default-transition-timing-function),
-      transform 150ms var(--default-transition-timing-function);
+    transition: scale var(--press, 110ms var(--ease-out-strong)),
+      background-color 80ms var(--default-transition-timing-function), color 80ms var(--default-transition-timing-function),
+      opacity 80ms var(--default-transition-timing-function), filter 80ms var(--default-transition-timing-function),
+      transform 80ms var(--default-transition-timing-function);
   }
 }
-.button-press:active { --press: 80ms var(--ease-out-strong); }
-.card-interactive { transition: box-shadow .15s, background-color .15s, transform .15s var(--ease-out-strong); }
+.button-press:active { --press: 60ms var(--ease-out-strong); }
+.card-interactive { transition: box-shadow 90ms, background-color 90ms, transform 90ms var(--ease-out-strong); }
 @media (hover: hover) {
   .card-interactive:hover:not(:focus-visible,:has(:focus-visible),:has(a:focus-visible)) { box-shadow: var(--shadow-btn); }
   .dark .card-interactive:hover { background-color: var(--hover); }
@@ -444,8 +444,8 @@ body {
 /* The Unread / Just finished dot is the documented state color (DESIGN_SYSTEM.md "Agent state colors", StatusPalette
    .unread.dot, #27865): light --green is a text green, too dark to tell from the idle dot at mark size. Dark keeps
    --green, which already reads clearly against --ink-3. */
-[data-terminal-scheme="light"], :root { --status-working: var(--orange); --status-waiting: color-mix(in srgb, var(--status-working) 55%, var(--ink-3)); --status-arc: #bf600e; --status-unread: #218653; --status-idle: color-mix(in srgb, var(--ink-3) 78%, var(--canvas)); --neutral-bubble: #e8e8ed; --term-magenta: #a347ba; --term-cyan: #0f8a9c; --term-bg: #1b1c1f; --term-fg: #e6e7e9; }
-[data-terminal-scheme="dark"], .dark { --status-arc: var(--status-working); --status-unread: var(--green); --status-idle: var(--ink-3); --neutral-bubble: #222226; --term-magenta: #c678dd; --term-cyan: #4fb6c4; --term-bg: #141517; --term-fg: #e6e7e9; }
+[data-terminal-scheme="light"], :root { --status-working: var(--orange); --status-waiting: color-mix(in srgb, var(--status-working) 55%, var(--ink-3)); --status-arc: #bf600e; --status-unread: #218653; --status-idle: color-mix(in srgb, var(--ink-3) 78%, var(--canvas)); --neutral-bubble: #e8e8ed; --term-magenta: #8b31a3; --term-cyan: #0a6877; --term-bg: #1b1c1f; --term-fg: #e6e7e9; }
+[data-terminal-scheme="dark"], .dark { --status-arc: var(--status-working); --status-unread: var(--green); --status-idle: var(--ink-3); --neutral-bubble: #222226; --term-magenta: #d896ec; --term-cyan: #5ac3d1; --term-bg: #141517; --term-fg: #e6e7e9; }
 
 /* Tones (#19395, src/ui/tone.ts): each scheme's neutral palette, chosen separately for light and dark. They apply to the
    page; terminals with their own scheme keep the base palettes above. --tone-canvas / --tone-page are what frosted glass
@@ -863,8 +863,8 @@ body {
 ::highlight(persona-comment-flash) { background-color: var(--accent-ink); color: var(--page); }
 /* The chat's trace (aligned with cindy's defaults, #1963): tool rows and their chevrons, the work group's rail, thought
    text, diff counts and the running status bar's accent. */
-[data-terminal-scheme="light"], :root { --tool-ink: #525252; --tool-rail: #ddd6cb; --thinking-ink: #a3a3a3; --diff-add-fg: #22863a; --diff-del-fg: #b31d28; --diff-add-bg: #e6ffec; --diff-del-bg: #ffebe9; --diff-add-word: #abf2bc; --diff-del-word: #ffcecb; --tool-hover: #ececec; }
-[data-terminal-scheme="dark"], .dark { --tool-ink: #a3a3a3; --tool-rail: #404040; --thinking-ink: #737373; --diff-add-fg: #7ee787; --diff-del-fg: #ff7b72; --diff-add-bg: #2ea04326; --diff-del-bg: #f8514926; --diff-add-word: #2ea04366; --diff-del-word: #f8514966; --tool-hover: #333436; }
+[data-terminal-scheme="light"], :root { --tool-ink: var(--ink-2); --tool-rail: #ddd6cb; --thinking-ink: var(--ink-3); --diff-add-fg: #146c2e; --diff-del-fg: #b31d28; --diff-add-bg: #e6ffec; --diff-del-bg: #ffebe9; --diff-add-word: #abf2bc; --diff-del-word: #ffcecb; --tool-hover: var(--hover); }
+[data-terminal-scheme="dark"], .dark { --tool-ink: var(--ink-2); --tool-rail: #404040; --thinking-ink: var(--ink-3); --diff-add-fg: #7ee787; --diff-del-fg: #ff8a82; --diff-add-bg: #2ea04326; --diff-del-bg: #f8514926; --diff-add-word: #2ea04366; --diff-del-word: #f8514966; --tool-hover: var(--hover); }
 :root, .dark { --work-step-ink: color-mix(in srgb, var(--ink) 74%, var(--ink-2)); }
 @theme inline { --color-tool-ink: var(--tool-ink); --color-work-step-ink: var(--work-step-ink); --color-tool-rail: var(--tool-rail); --color-thinking-ink: var(--thinking-ink); --color-diff-add-fg: var(--diff-add-fg); --color-diff-del-fg: var(--diff-del-fg); --color-diff-add-bg: var(--diff-add-bg); --color-diff-del-bg: var(--diff-del-bg); --color-diff-add-word: var(--diff-add-word); --color-diff-del-word: var(--diff-del-word); --color-tool-hover: var(--tool-hover); }
 /* The least a sidebar agent row's title keeps behind a tab's or an agent's name (Sidebar ROW_TITLE_MIN): about 4.5
@@ -1107,7 +1107,7 @@ button:disabled { cursor: default; }
 }
 
 /* Assistant prose (react-markdown): reading first, no bubble. */
-.prose-j { font-size: 14px; line-height: 1.7; color: var(--ink); overflow-wrap: anywhere; }
+.prose-j { min-width: 0; max-width: 100%; font-size: 14px; line-height: 1.7; color: var(--ink); overflow-wrap: anywhere; }
 [data-work-detail] [data-answer] .prose-j { color: var(--ink-3); }
 [data-work-detail] [data-answer] .prose-j code { color: var(--ink-2); }
 [data-work-detail] [data-answer] .prose-j :is(a, pre) code { color: inherit; }
@@ -1138,7 +1138,8 @@ a.path-link { text-decoration-color: transparent; }
   .prose-j [data-reply-quote] { padding-right: max(2em, --spacing(11)); }
 }
 [data-export-sheet] .prose-j [data-reply-quote] { padding-right: 2em; }
-[data-export-sheet] .prose-j .md-table th:last-child { padding-right: 10px; }
+[data-export-sheet] .prose-j .md-table th:last-child,
+[data-export-sheet] .prose-j .md-table:has([data-table-share]) th:last-child { padding-right: 10px; }
 .share-ellipsis { color: var(--ink-3); user-select: none; }
 .share-list-shell { list-style: none; }
 .share-selection-body > :first-child { margin-top: 0; }
@@ -1152,9 +1153,9 @@ a.path-link { text-decoration-color: transparent; }
 .prose-j pre { margin: .7em 0; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); padding: 10px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; }
 .prose-j pre code { font-family: var(--font-mono); font-size: inherit; }
 /* A code block with its title bar (#2984, CodeBar): the box is the wrap's, the pre sits in it. */
-.prose-j .code-block { margin: .7em 0; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); overflow: clip; }
+.prose-j .code-block { margin: .7em 0; max-width: 100%; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); overflow: clip; }
 :where(.dark) .prose-j :is(pre, .code-block) {
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   box-shadow: none;
 }
 .prose-j .code-block > pre { margin: 0; border: 0; background: none; border-radius: 0; box-shadow: none; }
@@ -1164,7 +1165,7 @@ a.path-link { text-decoration-color: transparent; }
    no code shows through it and the bar's tint reads as before. A scroll area with a sticky header of its own sets
    --sticky-top to that header's height, so the head stops under the header instead of going behind it. */
 .prose-j .code-block > [data-code-head] { position: sticky; top: var(--sticky-top, 0px); z-index: 1; background: inherit; }
-/* An exported image cuts a chat into pages with boxes that hide their overflow (views/chat/ExportImage.tsx), each a scroll
+/* An exported image cuts a chat into pages with boxes that hide their overflow (views/shell/chat/ExportImage.tsx), each a scroll
    box: a block running on from the page before would draw its head again over the code at the top of the next page. */
 [data-export-sheet] .prose-j .code-block > [data-code-head] { position: static; }
 /* The hand-written code views that bypass the shared CodeBlock (#25169): the Mermaid source strip, the extension
@@ -1206,6 +1207,10 @@ a.path-link { text-decoration-color: transparent; }
 .prose-j th { font-weight: 600; color: var(--ink-2); background: var(--inset); white-space: nowrap; }
 /* The copy button's room in the header row (Markdown.tsx TableBlock): its 24px, its inset and a gap. */
 .prose-j .md-table th:last-child { padding-right: 2.25rem; }
+.prose-j .md-table:has([data-table-share]) th:last-child { padding-right: 4.25rem; }
+:where(.dark) .prose-j table { border: 1px solid var(--line-strong); box-shadow: none; }
+:where(.dark) .prose-j th { background: var(--hover); color: var(--ink); border-bottom-color: var(--line-strong); }
+:where(.dark) .prose-j td { border-bottom-color: var(--line-strong); }
 .prose-j tr:last-child td { border-bottom: 0; }
 .prose-j input[type=checkbox] { margin-right: .4em; accent-color: var(--ink); }
 .prose-j img { max-width: 100%; border-radius: 8px; }
@@ -1319,18 +1324,6 @@ a.path-link { text-decoration-color: transparent; }
 /* The avatar's circle over the crop: everything outside it dimmed (a spread wider than any box; the box clips it), and
    its edge drawn as wide as a selected card's. */
 @utility crop-ring { border-radius: 9999px; box-shadow: 0 0 0 200vmax var(--crop-scrim), inset 0 0 0 1.5px var(--crop-edge); }
-/* Every exchange remembers the height it was last drawn at (only used while it skips drawing, below): one that starts
-   skipping off screen when a new exchange comes in keeps that height instead of the guess, and nothing on screen moves. */
-section[data-segment] { contain-intrinsic-block-size: auto var(--seg-est, 0px); }
-/* A finished exchange before the last two (SegmentView `offscreen`): off screen the browser skips its layout and paint,
-   and it takes its guessed height (--seg-est) until first drawn, then the drawn one. Not while it holds an open menu's
-   button, a full-screen overlay drawn inside it (a zoomed diagram) or the search hit; the selection, focus and the
-   browser's find keep it drawn by themselves. Its paint is clipped to its box, so the hover bar beside your bubble and
-   focus rings get 32 px around it. */
-.seg-cv:not(:has([aria-haspopup][aria-expanded="true"], [aria-modal="true"], [data-search-hit])) {
-  content-visibility: auto;
-  overflow-clip-margin: 32px;
-}
 /* A tap target of at least 44 × 44 on touch screens without changing how big the control looks: an invisible square
    centred on it (smaller only where the control is already bigger). */
 @utility touch-hit {
@@ -1413,7 +1406,7 @@ select:not([multiple], [size], .appearance-none) {
   --mark-glow: 6px; --mark-glow-mix: 50%; --mark-ring-gap: 1.5px; --mark-ring-mix: 40%; --mark-hollow: 1.5px;
   --mark-spin-dur: .9s;
   --status-offline: var(--ink-3);
-  --seg-track: color-mix(in srgb, var(--ink) 7%, transparent); --seg-dur: 220ms;
+  --seg-track: color-mix(in srgb, var(--ink) 7%, transparent); --seg-dur: 130ms;
 }
 @theme inline { --color-seg-track: var(--seg-track); }
 @theme inline { --color-switch-on: var(--switch-on); --color-switch-off: var(--switch-off); --shadow-knob: var(--shadow-knob); }
@@ -1457,6 +1450,22 @@ select:not([multiple], [size], .appearance-none) {
 .range::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--hover-2) var(--fill, 0%)); }
 .range::-moz-range-track { height: 4px; border-radius: 999px; background: var(--hover-2); }
 .range::-moz-range-progress { height: 4px; border-radius: 999px; background: var(--accent); }
+
+/* ── Overlays under the macOS unified titlebar ──────────────────────────────────────────────────────────────── */
+/* Electron decides drag regions without z-index, so a menu, popover or dialog stacked over the titlebar's drag strip
+   would take clicks as window drags; the traffic lights also draw over it. Overlays keep their top edge below
+   --mac-titlebar-inset (lib/mac-chrome.ts MAC_TITLEBAR_PX, the placement code reads the same value) and are no-drag
+   wherever they end up. */
+:root {
+  --mac-titlebar-inset: 0px;
+}
+:root:has(:is([data-app-shell], [data-admin-shell])[data-mac-chrome="windowed"]) {
+  --mac-titlebar-inset: 44px;
+}
+:root:has(:is([data-app-shell], [data-admin-shell])[data-mac-chrome="windowed"]) :is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], [aria-modal="true"], [data-menu], [data-usage-popover]) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
 
 /* ── macOS unified titlebar + 44 px co-linear Apple G2 control bay (#16607) ────────────────────────────────── */
 /* Hub Admin's sidebar under the same titlebar takes the expanded sidebar's inset and drag strip (#16992). */
@@ -1739,7 +1748,7 @@ select:not([multiple], [size], .appearance-none) {
 .range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--accent), var(--shadow-btn); }
 .range:disabled { opacity: 0.5; cursor: default; }
 
-/* The phone's tab bar (views/PhoneTabBar.tsx) gives its room to the composer while the keyboard is up (lib/viewport.ts). */
+/* The phone's tab bar (views/shell/navigation/PhoneTabBar.tsx) gives its room to the composer while the keyboard is up (lib/viewport.ts). */
 :root[data-kb] [data-phone-tabs] { display: none; }
 /* The Terminal page's bar on a touch screen (views/terminal/ShellPage.tsx: computer, tabs, "+") does the same. On a
    phone on its side (lib/viewport.ts SHORT) the page draws no bar: the three are in its header. */

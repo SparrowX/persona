@@ -20,10 +20,10 @@ func TestCheapVersionReason(t *testing.T) {
 	}{
 		{"no entry", false, todolist.Version{}, base, todolist.LookupCold},
 		{"same", true, base, todolist.NewVersion(7, 2, 4, "store-b"), ""},
-		{"rows changed", true, base, todolist.NewVersion(8, 2, 4, "store-a"), todolist.LookupRevision},
-		{"categories changed", true, base, todolist.NewVersion(7, 3, 4, "store-a"), todolist.LookupRevision},
+		{"rows changed", true, base, todolist.NewVersion(8, 2, 4, "store-a"), todolist.LookupRevisionRows},
+		{"categories changed", true, base, todolist.NewVersion(7, 3, 4, "store-a"), todolist.LookupRevisionCategories},
 		{"view changed", true, base, todolist.NewVersion(7, 2, 5, "store-a"), todolist.LookupView},
-		{"revision first", true, base, todolist.NewVersion(8, 3, 5, "store-a"), todolist.LookupRevision},
+		{"revision first", true, base, todolist.NewVersion(8, 3, 5, "store-a"), todolist.LookupRevisionBoth},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := todolist.CheapVersionReason(tc.present, tc.cached, tc.latest); got != tc.want {
@@ -48,14 +48,14 @@ func TestCurrentLookupReason(t *testing.T) {
 	}{
 		{"current", false, cached, current, latest, true, true, ""},
 		{"store read failed", true, cached, current, latest, true, true, todolist.LookupStoreError},
-		{"cached rows differ", false, cached, todolist.NewVersion(8, 2, 4, "store-a"), latest, true, true, todolist.LookupRevision},
-		{"cached categories differ", false, cached, todolist.NewVersion(7, 3, 4, "store-a"), latest, true, true, todolist.LookupRevision},
+		{"cached rows differ", false, cached, todolist.NewVersion(8, 2, 4, "store-a"), latest, true, true, todolist.LookupRevisionRows},
+		{"cached categories differ", false, cached, todolist.NewVersion(7, 3, 4, "store-a"), latest, true, true, todolist.LookupRevisionCategories},
 		{"cached view differs", false, cached, todolist.NewVersion(7, 2, 5, "store-a"), latest, true, true, todolist.LookupView},
 		{"store fingerprint differs", false, cached, todolist.NewVersion(7, 2, 4, "store-b"), latest, true, true, todolist.LookupStore},
 		{"context canceled", false, cached, current, latest, false, true, todolist.LookupCanceled},
 		{"deadline passed", false, cached, current, latest, true, false, todolist.LookupDeadline},
-		{"rows changed during read", false, cached, current, todolist.NewVersion(8, 2, 4, "store-a"), true, true, todolist.LookupRevision},
-		{"categories changed during read", false, cached, current, todolist.NewVersion(7, 3, 4, "store-a"), true, true, todolist.LookupRevision},
+		{"rows changed during read", false, cached, current, todolist.NewVersion(8, 2, 4, "store-a"), true, true, todolist.LookupRevisionRows},
+		{"categories changed during read", false, cached, current, todolist.NewVersion(7, 3, 4, "store-a"), true, true, todolist.LookupRevisionCategories},
 		{"view changed during read", false, cached, current, todolist.NewVersion(7, 2, 5, "store-a"), true, true, todolist.LookupView},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,6 +184,68 @@ func TestCacheStatsCollapsesUnknownLabels(t *testing.T) {
 	}
 }
 
+func TestCacheSkipReason(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		role            string
+		extensionScoped bool
+		versioned       bool
+		want            string
+	}{
+		{"missing role is full", "", false, true, ""},
+		{"full", "full", false, true, ""},
+		{"extension grant", "full", true, true, todolist.SkipExtension},
+		{"extension role", "extension", false, true, todolist.SkipExtension},
+		{"read-only", "readonly", false, true, todolist.SkipReadOnly},
+		{"answer", "answer", false, true, todolist.SkipOtherRole},
+		{"link", "link", false, true, todolist.SkipOtherRole},
+		{"unknown role stays fixed", "a raw role must not become a label", false, true, todolist.SkipOtherRole},
+		{"unversioned full store", "full", false, false, todolist.SkipUnversioned},
+		{"extension precedence over unversioned", "extension", false, false, todolist.SkipExtension},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := todolist.CacheSkipReason(tc.role, tc.extensionScoped, tc.versioned); got != tc.want {
+				t.Fatalf("skip reason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCacheStatsSkipsShareMinuteWindow(t *testing.T) {
+	var stats todolist.CacheStats
+	start := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+	if line := stats.Record(start, todolist.LookupHit, todolist.StoreReused); line != "" {
+		t.Fatalf("first request logged before a minute: %q", line)
+	}
+	if line := stats.RecordSkip(start.Add(30*time.Second), todolist.SkipExtension); line != "" {
+		t.Fatalf("skip before the interval boundary logged: %q", line)
+	}
+	got := stats.RecordSkip(start.Add(time.Minute), todolist.SkipReadOnly)
+	want := "todo list cache lookup_hit=1 store_reused=1 skip_extension=1 skip_readonly=1"
+	if got != want {
+		t.Fatalf("summary:\n got %q\nwant %q", got, want)
+	}
+	if line := stats.RecordSkip(start.Add(61*time.Second), "raw query or role must not be a label"); line != "" {
+		t.Fatalf("reset counters logged immediately: %q", line)
+	}
+	next := stats.RecordSkip(start.Add(2*time.Minute), todolist.SkipUnversioned)
+	if want := "todo list cache skip_unknown=1 skip_unversioned=1"; next != want {
+		t.Fatalf("next window = %q, want %q", next, want)
+	}
+}
+
+func TestCacheStatsRevisionDetailKeepsAggregate(t *testing.T) {
+	var stats todolist.CacheStats
+	start := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+	stats.Record(start, todolist.LookupRevisionRows, "")
+	stats.Record(start, todolist.LookupRevisionCategories, "")
+	got := stats.Record(start.Add(time.Minute), todolist.LookupRevisionBoth, "")
+	want := "todo list cache lookup_revision=3 lookup_revision_both=1 lookup_revision_categories=1 lookup_revision_rows=1"
+	if got != want {
+		t.Fatalf("summary:\n got %q\nwant %q", got, want)
+	}
+}
+
 func TestObservationRefreshDue(t *testing.T) {
 	prior := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) string { return prior.Add(d).Format(time.RFC3339Nano) }
@@ -209,4 +271,59 @@ func TestObservationRefreshDue(t *testing.T) {
 			}
 		})
 	}
+}
+
+type projectionVersion string
+
+func (v *projectionVersion) TodoListSourceVersion(context.Context) (string, error) {
+	return string(*v), nil
+}
+
+func TestWorkspaceProjectionInvalidation(t *testing.T) {
+	var cache todolist.Projection[int]
+	now := time.Unix(1000, 0)
+	version := projectionVersion("first")
+	var writes, view uint64
+	source := todolist.NewSource(&version, false, func() time.Time { return now }, func() todolist.Version {
+		return todolist.NewVersion(writes, 0, view, "")
+	})
+	builds := 0
+	label := "First"
+	query := "board"
+	degraded := false
+	read := func(want int) {
+		t.Helper()
+		got, err := cache.Read(t.Context(), source, query, func(ctx context.Context) (int, error) {
+			builds++
+			inputs, _ := todolist.InputsFromContext(ctx)
+			inputs.MarkRead(now)
+			inputs.Deadline(now.Add(time.Minute))
+			todolist.ObserveInput(ctx, label, func(context.Context) string { return label })
+			if degraded {
+				todolist.RejectInput(ctx)
+			}
+			return builds, nil
+		})
+		if err != nil || got != want {
+			t.Fatalf("projection = %d, %v, want build %d", got, err, want)
+		}
+	}
+	read(1)
+	read(1)
+	view++
+	read(2)
+	writes++
+	read(3)
+	version = "second"
+	read(4)
+	label = "Updated"
+	read(5)
+	query = "filtered"
+	read(6)
+	now = now.Add(time.Minute)
+	degraded = true
+	read(7)
+	degraded = false
+	read(8)
+	read(8)
 }

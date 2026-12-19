@@ -20,7 +20,9 @@ import (
 // that knows config.own: the manager lays its manager.json over the hello (assistant/ownconfig); an older hub still
 // sends its hub.json's, which a manager.json section replaces. Its own settings are its own (Profile).
 type Hello struct {
-	Owner string `json:"owner"`
+	// UIPlacementsOwner is present only on the manager serving the hub's shared Interface Layout.
+	UIPlacementsOwner UIPlacementOwnerRef `json:"ui_placements_owner,omitzero"`
+	Owner             string              `json:"owner"`
 	// OwnerNotes is manager.json's assistant.notes: what the assistant knows about the user until "About me" is edited.
 	OwnerNotes string `json:"owner_notes"`
 	// AssistantName is what the owner calls this assistant (a custom name, else the chosen look's), which its prompts
@@ -171,9 +173,11 @@ type Placement struct {
 	// WorkMachines is retired; kept only for wire compatibility with older hubs and ignored.
 	WorkMachines []string `json:"work_machines,omitempty"`
 	// Standby: this hub is a member of a mesh group, whose center runs the scheduled tasks (docs/server/mesh.md).
-	Standby           bool                        `json:"standby,omitempty"`
-	MemoryDreaming    bool                        `json:"memory_dreaming,omitempty"`
-	OutboundVoiceGate proto.OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
+	Standby              bool                        `json:"standby,omitempty"`
+	MemoryDreaming       bool                        `json:"memory_dreaming,omitempty"`
+	OutboundVoiceGate    proto.OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
+	OutboundComposeMode  string                      `json:"outbound_compose_mode,omitempty"`
+	OutboundDocBriefMode string                      `json:"outbound_doc_brief_mode,omitempty"`
 	// CompleteAgentlessTodos lets a supervising conversation complete its own agentless memo without another card.
 	CompleteAgentlessTodos bool `json:"complete_agentless_todos,omitempty"`
 	// AutoApproveReversibleSettings skips confirmation cards only for the exact, restorable Assistant settings allowlist.
@@ -181,7 +185,7 @@ type Placement struct {
 	AutoApproveReversibleSettings bool `json:"auto_approve_reversible_settings,omitempty"`
 	// InternalFleetAutonomy enables audited cardless execution for strictly internal, reversible operations across
 	// the owner's confirmed paired fleet (allowlisted settings, guarded model profile/config edits, confirmed-fleet
-	// task plans, idle agent archive-close, and non-unattended internal schedules/watches without run_if).
+	// task plans, and non-unattended internal schedules/watches without run_if).
 	// It is set only by manager.json (read by assistant/ownconfig and toggled via the owner-only settings route), never
 	// by hub hello payloads or persona_settings; absent is off.
 	InternalFleetAutonomy bool `json:"internal_fleet_autonomy,omitempty"`
@@ -226,6 +230,7 @@ const (
 	// The node's (docs/protocol/protocol.md "hub ↔ node").
 	DeviceSessionItems              = "session.items"                 // {session_id, turns} → {items}
 	DeviceSessionRename             = "session.rename"                // {session_id, title?, tab_name?} → {ok}
+	DeviceAssistantCodexTitle       = "session.name_codex_assistant"  // {session_id, title} → {ok}, only on the creating connection
 	DeviceSessionRenameTabIfCurrent = "session.rename_tab_if_current" // {session_id, tab_id, expected_tab_name, tab_name} → {ok}
 	DeviceAssistantSend             = "assistant.send"                // {session_id, text, resume_only?, permission_mode?, …model} → {session_id}
 	DeviceSessionSend               = "session.send"                  // {session_id, text} → {}
@@ -346,11 +351,14 @@ const (
 	// AgentsDisplayGet reads the default manager's shared Agents display settings for another manager.
 	AgentsDisplayGet = "agents.display.get"
 
-	// AppNotify is the hub's push settings: NotifyQuietGet tells whether the user is in their quiet hours now.
+	// AppNotify is the hub's push settings: NotifyQuietGet tells whether the user is in their quiet hours now, and
+	// NotifyPushReady reports whether at least one registered device or browser currently has a usable push route.
 	AppNotify = "notify"
 	// NotifyQuietGet: {} → {quiet}: true while any of the user's devices is inside its quiet hours (#5806), read in
 	// the hub's clock and the user's time zone. The Lark bot's nudges (#6084) wait for it to turn false.
 	NotifyQuietGet = "notify.quiet"
+	// NotifyPushReady: {} → NotifyPushReadyResult: read-only push readiness (direct APNs, push relay, or current Web Push).
+	NotifyPushReady = "notify.push_ready"
 
 	// AppDevices is the hub's signed-in devices: DevicesDescribeMethod (DevicesDescribe → DevicesDescribed) names the
 	// owner's devices by their credential ids, so a call going on now says which device it is on (#21320). An older hub
@@ -428,7 +436,9 @@ type Notification struct {
 	SessionID string `json:"session_id,omitempty"`
 	// Asked: the conversation asked for this push itself (notify_user): the conversation's own finished push is left
 	// out. (The assistant sends it to the Feishu bot and the channels with pushes on itself.)
-	Asked             bool `json:"asked,omitempty"`
+	Asked bool `json:"asked,omitempty"`
+	// ScheduledBriefing: the push delivers a scheduled briefing: its first-turn notify_user (with Asked), or the routine's
+	// own NotifyDone (its counts, or the fallback when the run failed). Honoured only from the assistant while grading is on.
 	ScheduledBriefing bool `json:"scheduled_briefing,omitempty"`
 	// Interaction is a NotifyInput push's card.
 	Interaction *proto.Interaction `json:"interaction,omitempty"`

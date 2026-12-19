@@ -12,6 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -129,19 +131,9 @@ func addNoProxy(ours string, lookup func(string) string) (upper, lower string) {
 }
 
 // mergeNoProxy is two bypass lists as one, each host once (the first's order first); "*" in either is all of them.
+// The canonical rule lives in node/netdiag so the proxy core and the launcher env builder share one implementation.
 func mergeNoProxy(a, b string) string {
-	var out []string
-	seen := map[string]bool{}
-	for _, h := range strings.FieldsFunc(a+","+b, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
-		if h == "*" {
-			return "*"
-		}
-		if k := strings.ToLower(h); !seen[k] {
-			seen[k] = true
-			out = append(out, h)
-		}
-	}
-	return strings.Join(out, ",")
+	return netdiag.MergeNoProxy(a, b)
 }
 
 // otherSpelling is k's other spelling when k is one of proxyNames in either case, none otherwise.
@@ -274,10 +266,7 @@ var processModelVars = []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL
 	"ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
 	"CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_CUSTOM_MODEL_OPTION"}
 
-// claudeTierAliases: names Claude Code resolves to one of its tiers (whose model processModelVars already name), and
-// tierAliasVars the variable each tier alias passed as --model runs.
-var claudeTierAliases = []string{"opus", "sonnet", "haiku", "fable", "best", "opusplan", "default", "inherit"}
-
+// tierAliasVars maps each tier alias passed as --model to the variable that names the model it runs.
 var tierAliasVars = map[string]string{"opus": "ANTHROPIC_DEFAULT_OPUS_MODEL", "sonnet": "ANTHROPIC_DEFAULT_SONNET_MODEL",
 	"haiku": "ANTHROPIC_DEFAULT_HAIKU_MODEL", "fable": "ANTHROPIC_DEFAULT_FABLE_MODEL",
 	"best": "ANTHROPIC_DEFAULT_OPUS_MODEL"} // best runs what opus does (Claude Code 2.1.321)
@@ -290,10 +279,9 @@ func claudeKnows(m string) bool { return claudeIDRe.MatchString(m) }
 
 var claudeIDRe = lazyre.New(`(?i)claude-(?:(?:opus|sonnet|haiku|fable|mythos|instant)-[0-9]|[0-9])`)
 
-// isTierAlias: m is a name Claude Code resolves to a model of its own (claudeTierAliases), "[1m]" or not.
-func isTierAlias(m string) bool {
-	return slices.Contains(claudeTierAliases, strings.ToLower(strings.TrimSuffix(m, oneMillionSuffix)))
-}
+// isTierAlias reports a name Claude Code resolves to one of its own tiers, with or without the "[1m]" marker. The
+// pure rule is assistantrecovery.IsTierAlias; the root alias keeps existing call sites.
+var isTierAlias = assistantrecovery.IsTierAlias
 
 // resolveTier is m with a tier alias (opus, sonnet, haiku, fable) replaced by the model its tier variable names (get),
 // when that is no alias itself; otherwise m. An alias asked for with [1m] keeps it (withMarker), as Claude Code
@@ -698,14 +686,9 @@ func tierModel(l proto.ManagedLauncher, m string) string {
 const refusalFallbackModels = "claude-opus-4-8 claude-opus-5 claude-sonnet-5"
 
 // declaredModelID is a model ID as the fallback check compares it: trimmed, lower case and without a trailing context
-// marker such as "[1m]" (Claude Code drops it before it calls the gateway).
-func declaredModelID(id string) string {
-	id = strings.ToLower(strings.TrimSpace(id))
-	if i := strings.LastIndexByte(id, '['); i >= 0 && strings.HasSuffix(id, "]") {
-		id = strings.TrimSpace(id[:i])
-	}
-	return id
-}
+// marker such as "[1m]" (Claude Code drops it before it calls the gateway). The pure rule is
+// assistantrecovery.DeclaredModelID; the root alias keeps existing call sites.
+var declaredModelID = assistantrecovery.DeclaredModelID
 
 // lacksRefusalFallback: l declares the models its gateway serves (Models, blank IDs aside) and at least one of
 // refusalFallbackModels is not among them. A launcher that declares none is not known to lack any.

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -43,7 +44,7 @@ func (n *Node) sendThroughDesktopApp(ctx context.Context, id, text string, image
 	if n.sessionScope != nil || !claudeDesktopOpens {
 		return false, nil
 	}
-	local := readClaudeDesktopIndex(n.home).about[id].local
+	local := readClaudeDesktopIndex(n.home).About[id].Local
 	if local == "" {
 		if n.state == nil {
 			return false, nil
@@ -60,7 +61,7 @@ func (n *Node) sendThroughDesktopApp(ctx context.Context, id, text string, image
 	}
 	slash := strings.HasPrefix(strings.TrimSpace(text), "/")
 	owner := ownerDeliveryOf(ctx) != nil
-	if slash && (!ccPluginSafeSlash(text) || !owner || len(images) > 0) {
+	if slash && (!claude.CCPluginSafeSlash(text) || !owner || len(images) > 0) {
 		// Only safe commands from the owner may try the app's native plugin input after opening.
 		return true, refusal(peerCommand, peerCommandMsg, nil)
 	}
@@ -68,7 +69,7 @@ func (n *Node) sendThroughDesktopApp(ctx context.Context, id, text string, image
 		if err := n.ensureDesktopImport(ctx, id); err != nil {
 			return true, err
 		}
-		local = readClaudeDesktopIndex(n.home).about[id].local
+		local = readClaudeDesktopIndex(n.home).About[id].Local
 		if local == "" {
 			return true, refusal(desktopOpenFailed, desktopOpenTimeoutMsg, nil)
 		}
@@ -90,7 +91,7 @@ func (n *Node) sendThroughDesktopApp(ctx context.Context, id, text string, image
 			ready := owner && n.ccPluginInput(cur, c.pid)
 			if !slash && !ready {
 				if p, has := peerOf(c); has {
-					ready = peerReachable(p) && peerInboxExists(p.socket)
+					ready = peerReachable(p) && peerInboxExists(p.Socket())
 				} else if noInbox.IsZero() {
 					noInbox = time.Now()
 				} else if time.Since(noInbox) >= desktopInboxGrace {
@@ -144,12 +145,12 @@ func (n *Node) desktopWentOn(ctx context.Context, id string) string {
 	if n.sessionScope != nil || !claudeDesktopOpens || !validID(id) || ctx.Value(wentOnKey{}) != nil {
 		return ""
 	}
-	for _, s := range readClaudeDesktopIndex(n.home).earlier[id] {
-		if !s.archived {
+	for _, s := range readClaudeDesktopIndex(n.home).Earlier[id] {
+		if !s.Archived {
 			if _, _, open := n.claudeOpenElsewhere(id); open {
 				return ""
 			}
-			return s.transcript
+			return s.Transcript
 		}
 	}
 	return ""
@@ -169,8 +170,8 @@ func (n *Node) sendWentOn(ctx context.Context, id, cur, text string, images []pr
 
 // desktopTranscript is the transcript the app's session local runs now, by its entry; id when no entry names it.
 func (n *Node) desktopTranscript(local, id string) string {
-	for t, a := range readClaudeDesktopIndex(n.home).about {
-		if a.local == local {
+	for t, a := range readClaudeDesktopIndex(n.home).About {
+		if a.Local == local {
 			return t
 		}
 	}

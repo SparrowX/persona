@@ -11,7 +11,9 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/clientop"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -171,6 +173,9 @@ func deviceError(id string, err error) error {
 	case devicewire.CodeNodeClosed:
 		return &nodeError{msg: re.Message, kind: rpc.ErrDropped}
 	case devicewire.CodeDeadline:
+		if clientop.DeadlineDeliveredNone(re) {
+			return err
+		}
 		return &nodeError{msg: re.Message, kind: context.DeadlineExceeded}
 	}
 	return err
@@ -188,9 +193,9 @@ func modesActor(ctx context.Context) *devicewire.Actor {
 	pr := principalOf(ctx)
 	switch {
 	case pr.Role == roleExtension:
-		return &devicewire.Actor{Kind: "extension", Extension: rowText(pr.Extension, 128)}
+		return &devicewire.Actor{Kind: "extension", Extension: proto.BoundedListText(pr.Extension, 128)}
 	case pr.ID == "":
 		return &devicewire.Actor{Kind: "hub"}
 	}
-	return &devicewire.Actor{Kind: "device", DeviceID: rowText(pr.ID, 128), DeviceName: rowText(pr.Name, 128)}
+	return &devicewire.Actor{Kind: "device", DeviceID: proto.BoundedListText(pr.ID, 128), DeviceName: proto.BoundedListText(pr.Name, 128)}
 }

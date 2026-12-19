@@ -170,3 +170,68 @@ func fileValue(value string) bool {
 	value = strings.TrimSpace(value)
 	return value == "-" || strings.HasPrefix(value, "@")
 }
+
+// StaticReadRequest limits proxy reads to GET or HEAD with a closed set of
+// options. Reject file inputs before the request parser can open them.
+func StaticReadRequest(args []string) bool {
+	if len(args) < 2 {
+		return false
+	}
+	method := strings.ToUpper(args[0])
+	if method != "GET" && method != "HEAD" {
+		return false
+	}
+	if !strings.HasPrefix(args[1], "/") {
+		return false
+	}
+	for i := 2; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "--") {
+			key, val, inline := strings.Cut(arg, "=")
+			switch key {
+			case "--silent", "--show-error", "--include":
+				if inline {
+					return false
+				}
+			case "--max-time", "--url-query", "--header":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if strings.HasPrefix(val, "@") {
+					return false
+				}
+			default:
+				return false
+			}
+			continue
+		}
+		if !strings.HasPrefix(arg, "-") || len(arg) < 2 {
+			return false
+		}
+		for j := 1; j < len(arg); j++ {
+			switch arg[j] {
+			case 's', 'S', 'i':
+			case 'm', 'H':
+				val := arg[j+1:]
+				if val == "" {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if strings.HasPrefix(val, "@") || strings.HasPrefix(strings.TrimPrefix(val, "="), "@") {
+					return false
+				}
+				j = len(arg)
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}

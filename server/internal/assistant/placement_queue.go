@@ -16,10 +16,13 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -169,32 +172,16 @@ func (s *Service) normalizePlacementConstraints(ctx context.Context, t *PlanTask
 	if err != nil {
 		return err
 	}
-	out := &assistantwire.PlacementConstraints{
-		OS:           osName,
-		RequireHub:   c.RequireHub,
-		Workload:     workload,
-		Capabilities: caps,
-	}
-	if len(c.CandidateMachines) > placementMaxCandidates {
-		return fmt.Errorf("placement_constraints.candidate_machines accepts at most %d items", placementMaxCandidates)
-	}
-	if len(c.CandidateMachines) > 0 {
-		seen := make(map[string]bool, len(c.CandidateMachines))
-		for _, raw := range c.CandidateMachines {
-			v := strings.TrimSpace(raw)
-			if v == "" {
-				continue
-			}
-			if m, ok := s.machineByName(ctx, v); ok {
-				v = m.ID
-			}
-			if !seen[v] {
-				seen[v] = true
-				out.CandidateMachines = append(out.CandidateMachines, v)
-			}
+	candidates, err := admissionline.NormalizeCandidateMachines(c.CandidateMachines, placementMaxCandidates, func(v string) string {
+		if m, ok := s.machineByName(ctx, v); ok {
+			return m.ID
 		}
+		return v
+	})
+	if err != nil {
+		return err
 	}
-	t.PlacementConstraints = out
+	t.PlacementConstraints = &assistantwire.PlacementConstraints{OS: osName, RequireHub: c.RequireHub, Workload: workload, Capabilities: caps, CandidateMachines: candidates}
 	return nil
 }
 
@@ -227,18 +214,11 @@ func (s *Service) machineMatchesPlacementConstraintsWith(ctx context.Context, t 
 	if requireHub && !isHub {
 		return "hub_required", nil, errors.New("placement_constraints.require_hub requires the hub computer")
 	}
-	if c != nil && len(c.CandidateMachines) > 0 {
-		canon := s.canonical(d.ID)
-		matched := false
-		for _, cand := range c.CandidateMachines {
-			if cand == d.ID || cand == canon || cand == d.Name || s.canonical(cand) == canon {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return "not_candidate", nil, fmt.Errorf("computer %q is not in placement_constraints.candidate_machines", firstNonEmpty(d.Name, d.ID))
-		}
+	if c != nil && len(c.CandidateMachines) > 0 && !admissionline.MatchesCandidateMachine(c.CandidateMachines, d.ID, d.Name, s.canonical) {
+		return "not_candidate", nil, fmt.Errorf("computer %q is not in placement_constraints.candidate_machines", firstNonEmpty(d.Name, d.ID))
+	}
+	if key, args, err := admissionline.CheckTaskDedicatedMachine(firstNonEmpty(d.Name, d.ID), s.admissionSettings(ctx), d.ID, s.canonical, c); err != nil {
+		return key, args, err
 	}
 	if c != nil {
 		return admissionline.CheckPlatformConstraints(firstNonEmpty(d.Name, d.ID), machinePlatformOS(m), machinePlatformArch(m), isHub, c.OS, c.Capabilities)
@@ -610,7 +590,7 @@ func (s *Service) sweepPendingPlacement(ctx context.Context) time.Duration {
 // must judge this launcher so a task without an explicit launcher never gets recommended a computer whose resolved
 // launcher is missing or unhealthy, which would reject the assignment every 30s until the 30m queue deadline.
 func (s *Service) fallbackTaskLauncher(ctx context.Context, pt PlanTask, machine string) (string, error) {
-	return s.models().TaskStartLauncher(ctx, s.planTaskLaunchReq(ctx, &pt), machine)
+	return s.models().TaskStartCompatibility(ctx, s.planTaskLaunchReq(ctx, &pt), machine)
 }
 
 func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int, pt PlanTask, version int, now time.Time) {
@@ -868,7 +848,7 @@ func (s *Service) assignPendingPlacementWith(
 	if candidate.scratchWorkspace() || candidate.spaceWorkspace() {
 		if !m.ScratchWorkspace && !m.SpaceWorkspace {
 			return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "scratch_unsupported",
-				err: scratchUnsupportedError(ctx, s.lang(ctx), firstNonEmpty(m.Name, m.ID))}
+				err: spacework.ScratchUnsupportedError(s.lang(ctx), firstNonEmpty(m.Name, m.ID))}
 		}
 	} else {
 		if strings.HasPrefix(candidate.Cwd, "~") && m.Home == "" {
@@ -907,24 +887,16 @@ func (s *Service) assignPendingPlacementWith(
 		return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "launcher_unavailable", err: err}
 	}
 	resolvedLauncher := cmp.Or(resolved.LegacyLauncher, resolved.Runtime)
+	if mode := dispatchcap.TaskWorkspaceMode(candidate.Capability, resolved, candidate.CallerPermission, candidate.Readonly); mode != "" && !candidate.preservePermission {
+		candidate.Permission, candidate.preservePermission = mode, true
+	}
 	configuredMode := resolved.ConfiguredLegacyMode()
 	if !candidate.preservePermission {
 		if candidate.CallerPermission != nil {
 			candidate.Permission = *candidate.CallerPermission
 			candidate.normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
 		}
-		switch {
-		case candidate.Readonly:
-			if fit.AllowAll() {
-				candidate.Permission = "bypassPermissions"
-			}
-		case configuredMode != "" && fit.SupportsPermissionMode(configuredMode):
-			if candidate.Permission == "" {
-				candidate.Permission = configuredMode
-			}
-		case fit.AllowAllOver(candidate.Permission):
-			candidate.Permission = "bypassPermissions"
-		}
+		candidate.Permission = dispatchcap.TaskDefault(fit, candidate.Readonly, candidate.Permission, configuredMode, nil)
 	}
 	takesModes := models.StartTakesModes(fit.Agent)
 	if !takesModes {
@@ -1046,7 +1018,7 @@ func (s *Service) assignPendingPlacementWith(
 	casResult := "not_pending"
 	currentVersion := 0
 	currentMachine := ""
-	if err := s.patchPlanTask(ctx, planID, idx, func(live *PlanTask) {
+	applyPatch := func(live *PlanTask) {
 		if live.TodoID != pt.TodoID {
 			casResult = "not_found"
 			return
@@ -1066,22 +1038,11 @@ func (s *Service) assignPendingPlacementWith(
 			return
 		}
 		wasRetry = live.Queue.Retry
-		live.Machine = candidate.Machine
-		live.ForceMachine = candidate.ForceMachine
-		live.ForceReason = candidate.ForceReason
-		live.Cwd = candidate.Cwd
-		live.Repo = candidate.Repo
-		live.Workspace = candidate.Workspace
-		live.WorkspaceResolved = candidate.WorkspaceResolved
-		live.WorkspaceInferred = candidate.WorkspaceInferred
-		live.Launcher = candidate.Launcher
-		live.Model = candidate.Model
-		live.Effort = candidate.Effort
-		live.Speed = candidate.Speed
-		live.Tier = candidate.Tier
-		live.Permission = candidate.Permission
-		live.Why = candidate.Why
-		live.Placement = pl
+		live.Machine, live.ForceMachine, live.ForceReason = candidate.Machine, candidate.ForceMachine, candidate.ForceReason
+		live.Cwd, live.Repo, live.Workspace = candidate.Cwd, candidate.Repo, candidate.Workspace
+		live.WorkspaceResolved, live.WorkspaceInferred = candidate.WorkspaceResolved, candidate.WorkspaceInferred
+		live.Launcher, live.Model, live.Effort, live.Speed, live.Tier = candidate.Launcher, candidate.Model, candidate.Effort, candidate.Speed, candidate.Tier
+		live.Permission, live.Why, live.Placement = candidate.Permission, candidate.Why, pl
 		if blocked {
 			q := s.blockerWaitQueue(ctx, readiness.refs())
 			q.Retry = wasRetry
@@ -1092,7 +1053,33 @@ func (s *Service) assignPendingPlacementWith(
 			live.Queue = nil
 		}
 		casResult = "ok"
-	}); err != nil {
+	}
+	if !candidate.OwnerStarted {
+		var patchErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			revBlocked, standingRev, revErr := standingRevocationBlocksTask(ctx, s, candidate)
+			if revErr != nil {
+				return nil, fmt.Errorf("read standing authorizations: %w", revErr)
+			}
+			if revBlocked {
+				return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "standing_revoked",
+					err: errors.New("standing authorization was revoked for this computer and directory; owner confirmation is required")}
+			}
+			casResult = "not_pending"
+			patchErr = s.patchPlanTaskWithStandingRevision(ctx, planID, idx, standingRev, applyPatch)
+			if errors.Is(patchErr, db.ErrSettingRevisionConflict) {
+				if attempt == 0 {
+					continue
+				}
+				return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "standing_revoked",
+					err: errors.New("standing authorizations changed during placement; owner confirmation is required")}
+			}
+			break
+		}
+		if patchErr != nil {
+			return nil, patchErr
+		}
+	} else if err := s.patchPlanTask(ctx, planID, idx, applyPatch); err != nil {
 		return nil, err
 	}
 	switch casResult {
@@ -1278,8 +1265,7 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		ctx := r.Context()
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		now := s.placementNow()
@@ -1414,8 +1400,7 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		ctx := r.Context()
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		if fromExt && s.todosHidden(ctx, []string{todoID}, nil)[todoID] {
@@ -1519,8 +1504,7 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		ctx := r.Context()
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		if fromExt && s.todosHidden(ctx, []string{todoID}, nil)[todoID] {

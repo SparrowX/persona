@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -173,6 +174,12 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 	if privacySpaceOutbound() {
 		return denyGate("privacy_space_outbound_protected")
 	}
+	if len(prepared) == 1 && prepared[0].OwnerOnly {
+		return denyGate("owner_approval_required")
+	}
+	if reason := denyOutboundSender(ix); reason != "" {
+		return denyGate(reason)
+	}
 	switch strings.ToLower(canonicalInnerTool(ix.ToolName)) {
 	case "":
 		return denyGate("missing_tool_name")
@@ -191,6 +198,13 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 	case "schedule_routine":
 		return evaluateScheduleRoutineCard(ix, routineCommandRisk)
 	case "watch_source":
+		reason, unreadable := ownercard.WatchAutoReplyOwnerOnly(ix)
+		switch {
+		case unreadable:
+			return denyGate("unparseable_watch_payload")
+		case reason != "":
+			return denyGate("watch_auto_reply_owner_only")
+		}
 		return allowGate(assistantwire.AutonomousActionWatchSource, extractWatchTarget(ix.ToolInput), "autonomous_watch_source")
 	case "repository_add":
 		return allowGate(assistantwire.AutonomousActionRepositoryAdd, extractRepositoryTarget(ix.ToolInput), "autonomous_repository_add")
@@ -237,6 +251,9 @@ func EvaluateHubCard(caller TrustDecision, ix proto.Interaction, hasAuthLink boo
 	}
 	if privacySpaceOutbound() {
 		return denyGate("privacy_space_outbound_protected")
+	}
+	if reason := denyOutboundSender(ix); reason != "" {
+		return denyGate(reason)
 	}
 	inner := strings.ToLower(canonicalInnerTool(ix.ToolName))
 	if inner == "" {
@@ -333,6 +350,9 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 		}
 		action := strings.ToLower(strings.TrimSpace(it.Action))
 		if action != "get" && action != "list" {
+			if _, ok := settings.DirectionPromptID(strings.ToLower(key)); ok {
+				return "", "direction_prompt_owner_approval_required"
+			}
 			switch settings.BatchConflictGroup(strings.ToLower(key)) {
 			case settings.DeliveryGateKey:
 				return "", "delivery_gate_owner_approval_required"
@@ -447,6 +467,14 @@ func EvaluateAgentCard(
 	}
 	if privacyConfirmOutbound() {
 		return denyGate("privacy_space_outbound_protected")
+	}
+	if !isPreExecutionPersonaMessageSendPrompt(ix) {
+		if reason := denyOutboundSender(ix); reason != "" {
+			return denyGate(reason)
+		}
+	}
+	if isGatedCommandUserMessageSend(ix) {
+		return denyGate("outbound_user_identity_owner_approval_required")
 	}
 	if ix.Kind == proto.IxPlan {
 		return allowGate(assistantwire.AutonomousActionAgentPlan, "plan:"+ix.SessionID, "autonomous_agent_plan")
