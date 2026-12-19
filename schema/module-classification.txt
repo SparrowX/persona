@@ -347,12 +347,16 @@ go server/internal/assistant/inboxoffer core
 go server/internal/assistant/inboxoffer/inboxofferadapt core
 go server/internal/assistant/inboxoffer/inboxoffertest core
 go server/internal/assistant/inboxreconcile core
+go server/internal/assistant/inboxreconcile/integration core
 go server/internal/assistant/inboxread core
+go server/internal/assistant/inboxread/integration core
 go server/internal/assistant/inboxrun core
 go server/internal/assistant/inboxsend core
+go server/internal/assistant/inboxsend/integration core
 go server/internal/assistant/inboxtranslate core
 go server/internal/assistant/inboxview core
 go server/internal/assistant/inboxview/inboxviewtest core
+go server/internal/assistant/inboxview/integration core
 go server/internal/assistant/inboxvisibility core
 go server/internal/assistant/infoaccess core
 go server/internal/assistant/infotag core
@@ -586,6 +590,7 @@ go server/internal/assistant/task/supervision core
 go server/internal/assistant/task/supervisionpolicy core
 go server/internal/assistant/task/taskapp core
 go server/internal/assistant/task/taskapp/integration core
+go server/internal/assistant/task/taskapp/roundbind core
 go server/internal/assistant/task/taskfiles core
 go server/internal/assistant/task/workspace core
 go server/internal/assistant/threadguard core
@@ -672,6 +677,7 @@ go server/internal/builtinext core
 go server/internal/bus core
 go server/internal/buswire core
 go server/internal/cachewarm core
+go server/internal/captureswire core
 go server/internal/carrier core
 go server/internal/changelogwire core
 go server/internal/channel core
