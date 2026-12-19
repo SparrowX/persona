@@ -183,7 +183,7 @@ func (s *Service) endNodeInteraction(p nodeInteractionEnd, status, preparedText 
 	if live != nil {
 		ix := live.ix
 		prepared := live.prepared != nil
-		released := prepared && ix.Detachable && live.prepared.waiting
+		released := prepared && ix.Detachable && live.prepared.Waiting
 		s.fleet.mu.Unlock()
 		if released {
 			return // never wait for a clarification send on the node's event reader
@@ -198,8 +198,8 @@ func (s *Service) endNodeInteraction(p nodeInteractionEnd, status, preparedText 
 			}
 			// Once the hook has released its turn, transport cancellation and
 			// terminal dismissal cannot take the decision away from the owner.
-			s.endPreparedIfBy(live, status, "", preparedText, func(a *preparedApproval) bool {
-				return !ix.Detachable || !a.waiting
+			s.endPreparedIfBy(live, status, "", preparedText, func(a *approvaldurable.Prepared) bool {
+				return !ix.Detachable || !a.Waiting
 			}, by)
 			return
 		}
@@ -283,6 +283,13 @@ func (s *Service) endNodeInteraction(p nodeInteractionEnd, status, preparedText 
 // NodeRequest answers a node's requests that are the manager's (devices.Options.Answer); no tombstone check of their ids.
 func (s *Service) nodeRequest(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
 	switch method {
+	case assistantwire.NodeReadonlyStop:
+		p, err := mcpdedup.DecodeRequest(params)
+		if err != nil {
+			return nil, true, err
+		}
+		ctx = context.WithValue(ctx, readonlyStopReportKey{}, true)
+		return s.agentTool(ctx, s.canonical(machine), p.SessionID(), "report_to_supervisor", p.Args()), true, nil
 	case assistantwire.NodeTerminalReclaim:
 		var q assistantwire.TerminalReclaimQuery
 		if err := json.Unmarshal(params, &q); err != nil {

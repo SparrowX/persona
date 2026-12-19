@@ -445,12 +445,23 @@ var movedClusters = []struct {
 	// persistence (same settings key), state transitions and pure projection/predicate rules
 	// into JournalBook/JournalEntry; the root keeps the *Service delivery, recovery and finish
 	// orchestration and the single approvalBook mutex. The moved top-level names follow.
+	// Stage 2 APPR-1 (#34788) moved the clarify/resolve/mirror/pause/replace/owner-detach
+	// flows and the per-card prepared state into this package as stateless ClarifyFlow/
+	// ResolveFlow plus the Prepared/ClarifyAttempt/ClarifyDelivery/ClarificationOrigin aliases;
+	// the approvalBook orchestration itself became JournalFlow. The root keeps one-line
+	// delegates under the old method/function names, which therefore stay declared and are not
+	// listed here; only the top-level names that disappeared from the root are locked below.
 	{"assistant", "assistant/approvaldurable", []string{"approval_durable"}, []string{
 		"detachedGrantSetting", "detachedGrantTTL", "detachedGrantKeep",
 		"detachedGrant", "detachedGrantBook", "detachedGrantMatchesJournal",
 		"approvalJournalKey", "approvalJournalEntry", "approvalJournalOccurrence",
 		"sameApprovalJournalOccurrence", "approvalJournalMatches", "approvalJournalInteraction",
 		"recoveredApprovalOutcome", "consumedContinuationText",
+		// Stage 2 APPR-1: prepared-card state, clarify/origin types and pure notice/mirror rules.
+		"preparedApproval", "clarifyAttempt", "clarifyDelivery", "clarificationOrigin",
+		"clarificationOriginKey", "approvalBook", "approvalResultRetryDelay",
+		"approvalDraftAgeNotice", "applyPreparedStalenessNotice",
+		"defaultApprovalMirrorReadTools", "approvalMirrorAssistantReadTools",
 	}},
 	// The guarded idle-archive clusters (#34788, Lane A4) converged from agent_archive_idle.go into the existing
 	// idleclose library: the live observation fingerprint/book, the re-entry close fence book, the candidate-id and
@@ -1323,6 +1334,33 @@ var movedClusters = []struct {
 	// ~20 root test/config sites construct, and the pre-existing root Machine/Device core types the DTO aliases
 	// share a name with (reached by selector in the package).
 	{"hub", "hub/httpauth", nil, nil},
+	// Stage 2 A2A-1 (#34788, Plan X+): the stateful A2A core single-writer engine moved out of the assistant root
+	// into the existing assistant/a2ahop application package: the delivery queue and its ten-minute confirmation
+	// window / retry backoff (a2a_delivery.go), the task/body/launch and send-state core (a2a.go), the wake book,
+	// rate/coalesce limits and owner-turn hop verification (a2a_wake.go) and the in-session routing book
+	// (a2a_inturn.go). Those four root files are deleted, so their exact prefixes are locked against return.
+	// The root keeps a thin compatibility bridge: type aliases (a2aTask = a2ahop.Task, a2aWakeBook = a2ahop.WakeBook,
+	// inTurnNote = a2ahop.Note, ...), shared error/sentinel variables, status/window constants, the a2ahop.Deps
+	// adapter over *Service and the historical *Service delegators in a2ahop_wire.go / a2ahop_delegators.go, plus the
+	// not-yet-moved HTTP/tools/resolve/read entry points (A2A-2). The names below left under their old root names and
+	// must not be redeclared; names that remain as aliases or lowercase forwarders are intentionally omitted. The old
+	// mutable a2aWakeSenderMax package variable became a2ahop.WakeSenderMax (overridable via WakeBook.SenderMax for
+	// tests), so its old root name is locked too.
+	{"assistant", "assistant/a2ahop", []string{
+		"a2a_delivery.go", "a2a.go", "a2a_wake.go", "a2a_inturn.go",
+	}, []string{
+		"a2aTaskSendable", "a2aActiveDelivery", "a2aTrackedAuthPending", "a2aWaitingReason",
+		"a2aInteractionRecorder", "a2aWakeFailure", "a2aWakeKey", "a2aWakeSenderKey",
+		"a2aWakeSenderMax", "a2aAssistantWakeAllowed", "a2aCannotDeliverReason",
+		"a2aIsManagedWaitingReason", "a2aReportSuperseded",
+	}},
+	// Stage 2 PEER-1 (#34788): the stateful node dial/link/pair/tunnel/auth core
+	// converged into the existing hub/federation application package beside task
+	// reads. The root keeps the Hub lifecycle, route registration, store/secrets
+	// and thin delegating facades; concrete federation types stay unexported with
+	// exported aliases, so the automatic export cross-check locks the capitalized
+	// surface while lowercase root aliases keep call sites compiling.
+	{"hub", "hub/federation", nil, nil},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"
