@@ -1,4 +1,4 @@
-package agycompact
+package compactbeforeinput
 
 import (
 	"context"
@@ -18,9 +18,9 @@ const (
 	recoverySpacing = 10 * time.Minute
 )
 
-// Gate keeps account backoff separate from per-session latches. Sessions may be
+// AgyQuotaGate keeps account backoff separate from per-session latches. Sessions may be
 // refreshed, pruned or replaced during a quota outage. Only a probe can close it.
-type Gate struct {
+type AgyQuotaGate struct {
 	mu      sync.RWMutex
 	state   devicewire.AgyIdleQuotas
 	durable bool
@@ -32,7 +32,7 @@ type Gate struct {
 
 // Restore installs the snapshot and connection that supplied it. An absent
 // snapshot denotes an older manager. A new snapshot requires acknowledged saves.
-func (g *Gate) Restore(state *devicewire.AgyIdleQuotas, peer *rpc.Peer, logger *log.Logger) {
+func (g *AgyQuotaGate) Restore(state *devicewire.AgyIdleQuotas, peer *rpc.Peer, logger *log.Logger) {
 	if state == nil {
 		return // Older manager. Still enforce backoff for the lifetime of this node.
 	}
@@ -45,7 +45,7 @@ func (g *Gate) Restore(state *devicewire.AgyIdleQuotas, peer *rpc.Peer, logger *
 
 // Keep unacknowledged terminal results effective locally. Reservations only
 // take effect after the manager confirms the write.
-func (g *Gate) history(scope string) devicewire.AgyIdleQuota {
+func (g *AgyQuotaGate) history(scope string) devicewire.AgyIdleQuota {
 	if q, ok := g.pending[scope]; ok {
 		return q
 	}
@@ -59,7 +59,7 @@ func cooldown(failures int) time.Duration {
 // canStart is called both before spending a sweep slot and under the admission
 // lock. The lease bounds a crashed probe. A live one owns its slot until done,
 // even if the clock jumps forward or the runtime reports a checkpoint.
-func (g *Gate) canStart(scope string, now time.Time) bool {
+func (g *AgyQuotaGate) canStart(scope string, now time.Time) bool {
 	q := g.history(scope)
 	if q.Failures > 0 {
 		return !g.probing[scope] && now.Sub(q.FailedAt) >= cooldown(q.Failures) &&
@@ -70,7 +70,7 @@ func (g *Gate) canStart(scope string, now time.Time) bool {
 
 // Ready checks admission without consuming a start and reports whether a failed
 // session can still use its previous idle qualification.
-func (g *Gate) Ready(scope string, row proto.Session, now time.Time) (ready, retry bool) {
+func (g *AgyQuotaGate) Ready(scope string, row proto.Session, now time.Time) (ready, retry bool) {
 	// An optional pre-input compact must never queue behind a manager write.
 	if !g.mu.TryRLock() {
 		return false, false
@@ -83,40 +83,40 @@ func (g *Gate) Ready(scope string, row proto.Session, now time.Time) (ready, ret
 		!row.UpdatedAt.After(q.FailedAt.Add(5*time.Second))
 }
 
-// Permit identifies an admitted automatic compact until it settles.
-type Permit struct {
+// AgyQuotaPermit identifies an admitted automatic compact until it settles.
+type AgyQuotaPermit struct {
 	scope string
 	probe bool
 	start time.Time
 }
 
 // IsProbe reports whether recovery needs the final result of this compact.
-func (p Permit) IsProbe() bool { return p.probe }
+func (p AgyQuotaPermit) IsProbe() bool { return p.probe }
 
 // Reserve admits healthy work locally. A probe or paced recovery start must
 // first win its revision at the manager.
-func (g *Gate) Reserve(scope string, now time.Time) (Permit, bool) {
+func (g *AgyQuotaGate) Reserve(scope string, now time.Time) (AgyQuotaPermit, bool) {
 	if !g.mu.TryRLock() {
-		return Permit{}, false
+		return AgyQuotaPermit{}, false
 	}
 	q := g.history(scope)
 	g.mu.RUnlock()
-	permit := Permit{scope: scope, start: now}
+	permit := AgyQuotaPermit{scope: scope, start: now}
 	if q.Failures == 0 && now.Sub(q.LastStart) >= time.Hour {
 		return permit, true // Healthy traffic needs no manager round trip.
 	}
 	if !g.mu.TryLock() {
-		return Permit{}, false
+		return AgyQuotaPermit{}, false
 	}
 	defer g.mu.Unlock()
 	if !g.canStart(scope, now) {
-		return Permit{}, false
+		return AgyQuotaPermit{}, false
 	}
 	q = g.history(scope)
 	permit.probe = q.Failures > 0
 	q.PreviousStart, q.LastStart = q.LastStart, now.UTC()
 	if !g.write(scope, q) {
-		return Permit{}, false
+		return AgyQuotaPermit{}, false
 	}
 	if permit.probe {
 		if g.probing == nil {
@@ -129,7 +129,7 @@ func (g *Gate) Reserve(scope string, now time.Time) (Permit, bool) {
 
 // Finish sees only the terminal result, never a send acknowledgement
 // or checkpoint. Late failures of parallel pre-outage starts count just once.
-func (g *Gate) Finish(p Permit, id string, now time.Time, success, quota bool) {
+func (g *AgyQuotaGate) Finish(p AgyQuotaPermit, id string, now time.Time, success, quota bool) {
 	if !p.probe && !quota {
 		return
 	}
@@ -158,7 +158,7 @@ func (g *Gate) Finish(p Permit, id string, now time.Time, success, quota bool) {
 
 // write runs under the quota gate only, never the session-state lock.
 // Save pending results together with an optional reservation.
-func (g *Gate) write(scope string, reservation devicewire.AgyIdleQuota) bool {
+func (g *AgyQuotaGate) write(scope string, reservation devicewire.AgyIdleQuota) bool {
 	next := g.state
 	next.Scopes = maps.Clone(next.Scopes)
 	if next.Scopes == nil {
@@ -200,7 +200,7 @@ func (g *Gate) write(scope string, reservation devicewire.AgyIdleQuota) bool {
 }
 
 // Flush retries unacknowledged terminal results on the next sweep.
-func (g *Gate) Flush() {
+func (g *AgyQuotaGate) Flush() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if len(g.pending) != 0 {

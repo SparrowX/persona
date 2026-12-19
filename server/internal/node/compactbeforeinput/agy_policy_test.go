@@ -1,4 +1,4 @@
-package agycompact
+package compactbeforeinput
 
 import (
 	"encoding/json"
@@ -40,7 +40,7 @@ func TestAgyIdlePolicyColdStartConcurrentLoad(t *testing.T) {
 	}
 	t.Cleanup(func() { readFile = prevRead })
 
-	var cache Policy
+	var cache AgyIdlePolicy
 	got1 := make(chan assistantwire.AgyIdleCompaction, 1)
 	go func() { got1 <- cache.Current(dir) }()
 	<-readStarted
@@ -87,7 +87,7 @@ func TestAgyIdlePolicySetSerializationOrder(t *testing.T) {
 	}
 	t.Cleanup(func() { writeFile = prevWrite })
 
-	var cache Policy
+	var cache AgyIdlePolicy
 	p1 := assistantwire.DefaultAgyIdleCompaction()
 	p1.IdleMinutes = 15
 	p2 := assistantwire.DefaultAgyIdleCompaction()
@@ -119,7 +119,7 @@ func TestAgyIdlePolicySetSerializationOrder(t *testing.T) {
 	}
 
 	inMem := cache.Current(dir)
-	reloaded := new(Policy).Current(dir)
+	reloaded := new(AgyIdlePolicy).Current(dir)
 	if reloaded.IdleMinutes != inMem.IdleMinutes {
 		t.Fatalf("persisted policy drifted from in-memory policy: disk IdleMinutes=%d, mem IdleMinutes=%d", reloaded.IdleMinutes, inMem.IdleMinutes)
 	}
@@ -127,7 +127,7 @@ func TestAgyIdlePolicySetSerializationOrder(t *testing.T) {
 
 func TestAgyIdlePolicyConcurrentPersistenceAtomic(t *testing.T) {
 	dir := t.TempDir()
-	var cache Policy
+	var cache AgyIdlePolicy
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
 		wg.Add(1)
@@ -142,7 +142,7 @@ func TestAgyIdlePolicyConcurrentPersistenceAtomic(t *testing.T) {
 	wg.Wait()
 
 	inMem := cache.Current(dir)
-	reloaded := new(Policy).Current(dir)
+	reloaded := new(AgyIdlePolicy).Current(dir)
 	if reloaded.IdleMinutes != inMem.IdleMinutes {
 		t.Fatalf("disk policy (%d) does not match final in-memory policy (%d)", reloaded.IdleMinutes, inMem.IdleMinutes)
 	}
@@ -169,8 +169,8 @@ func TestAgyIdleMaxAgeCalculation(t *testing.T) {
 		{assistantwire.MaxAgyIdleAutoCompactMinutes, 25 * time.Hour},
 	}
 	for _, tc := range cases {
-		if got := MaxIdleAge(tc.idleMinutes); got != tc.want {
-			t.Fatalf("MaxIdleAge(%d) = %s, want %s", tc.idleMinutes, got, tc.want)
+		if got := AgyMaxIdleAge(tc.idleMinutes); got != tc.want {
+			t.Fatalf("AgyMaxIdleAge(%d) = %s, want %s", tc.idleMinutes, got, tc.want)
 		}
 	}
 }

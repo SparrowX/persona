@@ -36,7 +36,6 @@ import (
 	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/actionbatchgate"
-	"github.com/nwverse/persona/server/internal/node/agycompact"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/node/claudediscovery"
 	"github.com/nwverse/persona/server/internal/node/clipshare"
@@ -448,8 +447,8 @@ type Node struct {
 
 	// Antigravity automatic compaction. Policy and account reservations each
 	// own their synchronization. agyIdleMu protects per-session tracking.
-	agyIdlePolicy     agycompact.Policy
-	agyQuota          agycompact.Gate
+	agyIdlePolicy     compactbeforeinput.AgyIdlePolicy
+	agyQuota          compactbeforeinput.AgyQuotaGate
 	agyIdleMu         sync.Mutex
 	agyIdleClock      func() time.Time // nil uses time.Now (tests override per-node)
 	agyIdleSessions   map[string]*agyIdleState

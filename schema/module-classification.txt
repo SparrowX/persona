@@ -861,7 +861,6 @@ go server/internal/netproxy core
 go server/internal/netshape core
 go server/internal/node core
 go server/internal/node/actionbatchgate core
-go server/internal/node/agycompact core
 go server/internal/node/agycompactiontest core
 go server/internal/node/agygeminidir core
 go server/internal/node/agyprofiletest core

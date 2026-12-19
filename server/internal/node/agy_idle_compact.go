@@ -11,7 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelretry"
-	"github.com/nwverse/persona/server/internal/node/agycompact"
+	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -101,7 +101,7 @@ type agyIdleState struct {
 }
 
 type agyIdleAttempt struct {
-	quota             agycompact.Permit
+	quota             compactbeforeinput.AgyQuotaPermit
 	token             uint64
 	previousAttempted bool
 	previousAt        time.Time
@@ -688,7 +688,7 @@ func (n *Node) agyIdleReady(h *runtimeConn, row proto.Session, policy agyIdleThr
 	if !policy.Enabled || (!warm && tokens < policy.ContextTokens) {
 		return agyIdleMatch{}
 	}
-	maxAge := agycompact.MaxIdleAge(policy.IdleMinutes)
+	maxAge := compactbeforeinput.AgyMaxIdleAge(policy.IdleMinutes)
 	// Skip dormant sessions (or rows with unknown last activity) before running disk I/O in
 	// agySessionSafeIdle on every periodic sweep. Pre-input compaction (proactive == false)
 	// still runs when the session is explicitly woken by a new message.

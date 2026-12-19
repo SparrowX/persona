@@ -1,4 +1,4 @@
-package agycompact
+package compactbeforeinput
 
 import (
 	"context"
@@ -22,7 +22,7 @@ func TestAgyQuotaRestartLeaseAndPacing(t *testing.T) {
 	failSave := true
 	lostAck := false
 	// Each restart uses a new connection and the manager's last saved revision.
-	restart := func() *Gate {
+	restart := func() *AgyQuotaGate {
 		t.Helper()
 		a, b := net.Pipe()
 		t.Cleanup(func() { a.Close(); b.Close() })
@@ -54,7 +54,7 @@ func TestAgyQuotaRestartLeaseAndPacing(t *testing.T) {
 		go node.Serve(t.Context(), a)
 		mu.Lock()
 		defer mu.Unlock()
-		g := new(Gate)
+		g := new(AgyQuotaGate)
 		g.Restore(&state, node, nil)
 		return g
 	}
@@ -98,7 +98,7 @@ func TestAgyQuotaRestartLeaseAndPacing(t *testing.T) {
 		t.Fatal("restart forgot live probe's lease")
 	}
 	const contenders = 32
-	admitted := make(chan Permit, contenders)
+	admitted := make(chan AgyQuotaPermit, contenders)
 	var wg sync.WaitGroup
 	for range contenders {
 		wg.Go(func() {
@@ -162,7 +162,7 @@ func TestAgyQuotaRestartLeaseAndPacing(t *testing.T) {
 }
 
 func TestAgyQuotaLateParallelResultsAndProfiles(t *testing.T) {
-	var g Gate
+	var g AgyQuotaGate
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	first := proto.AgyAccountScope("agy@one", "fallback")
 	other := proto.AgyAccountScope("agy@two", "fallback")
@@ -193,7 +193,7 @@ func TestAgyQuotaLateParallelResultsAndProfiles(t *testing.T) {
 }
 
 func TestAgyQuotaFailedProbesAndManualReplenishment(t *testing.T) {
-	var g Gate
+	var g AgyQuotaGate
 	const scope = "launcher"
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	row := proto.Session{SessionID: "first", UpdatedAt: now}
@@ -227,7 +227,7 @@ func TestAgyQuotaFailedProbesAndManualReplenishment(t *testing.T) {
 }
 
 func TestAgyQuotaMissingConnectionRefusesProbe(t *testing.T) {
-	var g Gate
+	var g AgyQuotaGate
 	now := time.Now().UTC()
 	g.Restore(&devicewire.AgyIdleQuotas{Scopes: map[string]devicewire.AgyIdleQuota{
 		"launcher": {Failures: 1, FailedAt: now.Add(-time.Hour)},

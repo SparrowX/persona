@@ -1,4 +1,4 @@
-package agycompact
+package compactbeforeinput
 
 import (
 	"encoding/json"
@@ -11,9 +11,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// Policy caches the manager's thresholds. Only these settings use the node's
+// AgyIdlePolicy caches the manager's thresholds. Only these settings use the node's
 // existing file. Account history and probe leases belong to the manager.
-type Policy struct {
+type AgyIdlePolicy struct {
 	mu      sync.Mutex
 	current atomic.Pointer[assistantwire.AgyIdleCompaction]
 }
@@ -21,7 +21,7 @@ type Policy struct {
 const policyFile = "agy-idle-compaction.json"
 
 // Current shares a single cold read with callers arriving before configuration.
-func (p *Policy) Current(dir string) assistantwire.AgyIdleCompaction {
+func (p *AgyIdlePolicy) Current(dir string) assistantwire.AgyIdleCompaction {
 	if cfg := p.current.Load(); cfg != nil {
 		return *cfg
 	}
@@ -44,7 +44,7 @@ func (p *Policy) Current(dir string) assistantwire.AgyIdleCompaction {
 
 // Set publishes a normalized policy immediately and serializes its atomic
 // replacement on disk so a slower write cannot undo a newer configuration.
-func (p *Policy) Set(dir string, cfg assistantwire.AgyIdleCompaction) {
+func (p *AgyIdlePolicy) Set(dir string, cfg assistantwire.AgyIdleCompaction) {
 	cfg = cfg.Normalize()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -104,8 +104,8 @@ const (
 	maxIdleAgeGrace = time.Hour
 )
 
-// MaxIdleAge returns the upper idle-age bound for proactive idle sweeps.
-func MaxIdleAge(idleMinutes int) time.Duration {
+// AgyMaxIdleAge returns the upper idle-age bound for proactive idle sweeps.
+func AgyMaxIdleAge(idleMinutes int) time.Duration {
 	minIdle := time.Duration(idleMinutes) * time.Minute
 	return max(maxIdleAge, minIdle+maxIdleAgeGrace)
 }
