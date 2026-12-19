@@ -10,31 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 )
 
-// One model's ids fold into one key by the web's bareModel rules (web/src/lib/model-change.test.ts has the same
-// table): what says where it runs or which snapshot it is goes, a context size stays.
-func TestUsageModelKey(t *testing.T) {
-	for id, want := range map[string]string{
-		"claude-sonnet-4-5":                                      "claude-sonnet-4-5",
-		"claude-sonnet-4-5-20250929":                             "claude-sonnet-4-5",
-		"us.anthropic.claude-sonnet-4-5-20250929-v1:0":           "claude-sonnet-4-5",
-		"eu.anthropic.claude-sonnet-4-5-20250929-v1:0":           "claude-sonnet-4-5",
-		"global.anthropic.claude-sonnet-4-5-20250929-v1:0":       "claude-sonnet-4-5",
-		"anthropic.claude-sonnet-4-5-20250929-v2:0":              "claude-sonnet-4-5",
-		"claude-sonnet-4-5@20250929":                             "claude-sonnet-4-5",
-		"publishers/anthropic/models/claude-sonnet-4-5@20250929": "claude-sonnet-4-5",
-		"vendor/GLM-5.1":                                         "GLM-5.1",
-		"claude-opus-5-5-20260101[1m]":                           "claude-opus-5-5[1m]",
-		"deepseek-v3":                                            "deepseek-v3", // a version in the name is the model's
-		"gpt-6.1-sol":                                            "gpt-6.1-sol",
-		"":                                                       "",
-		" gpt-5.5-codex ":                                        "gpt-5.5-codex",
-	} {
-		if got := usageModelKey(id); got != want {
-			t.Errorf("usageModelKey(%q) = %q, want %q", id, got, want)
-		}
-	}
-}
-
 // Without Postgres the models come from memory, as the projects do: each range's models add up to its total (the
 // calendar's for the same days), the week's largest have slots 1, 2, 3, and today's hours add up to today.
 func TestUsageProjectsByModelFromMemory(t *testing.T) {

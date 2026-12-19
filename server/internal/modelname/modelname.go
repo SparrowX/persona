@@ -136,6 +136,34 @@ func joined(s, seps string) string {
 	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(seps, r) }), "-")
 }
 
+// Bare returns the usage and reference price key used by bareModel in web/src/lib/model-change.ts.
+// Drop gateway paths, Bedrock's region, vendor and version, Vertex's "@date" and a trailing "-YYYYMMDD".
+// Keep case and context-size suffixes such as "[1m]". Overrides use the original ID.
+func Bare(id string) string {
+	whole := strings.TrimSpace(id)
+	s := whole[strings.LastIndex(whole, "/")+1:]
+	if i := strings.Index(strings.ToLower(s), "anthropic."); i == 0 || i > 1 && s[i-1] == '.' && letters(s[:i-1]) {
+		s = s[i+len("anthropic."):]
+	}
+	if i := strings.LastIndex(s, "@"); i >= 0 {
+		s = s[:i]
+	}
+	tail := ""
+	if strings.HasSuffix(s, "]") {
+		if i := strings.LastIndex(s, "["); i >= 0 {
+			s, tail = s[:i], s[i:]
+		}
+	}
+	s = cutBedrockVersion(s)
+	if n := len(s); n > 9 && s[n-9] == '-' && digits(s[n-8:]) {
+		s = s[:n-9]
+	}
+	if s == "" {
+		return whole
+	}
+	return s + tail
+}
+
 // core is id without what only says where or how it runs: the window marker, a route ("vendor/model"), a gateway's
 // "latest" tilde, Bedrock's "us.anthropic." and "-v1:0", Vertex's "@date", a trailing date stamp ("-20250929", with a
 // build counter "-20261124-1").

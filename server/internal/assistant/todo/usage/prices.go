@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/modelname"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -66,7 +67,7 @@ func (b book) price(t tier) price {
 	if !t.fast && t.model != "" {
 		if r, ok := b.table.Prices.Models[t.model]; ok {
 			p = price{assistantwire.TodoUsagePriceSourceOverride, r}
-		} else if ref := b.lookup(t.model); ref != nil {
+		} else if ref := b.lookup(modelname.Bare(t.model)); ref != nil {
 			p = price{assistantwire.TodoUsagePriceSourceReference, rateOf(ref)}
 		}
 	}

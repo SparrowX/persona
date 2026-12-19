@@ -4,64 +4,17 @@ import (
 	"cmp"
 	"context"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/modelname"
 )
 
 // Token usage by model (#23284, docs/server/machines.md "Token usage by project"): By project's ranges again, split by
 // model, and the columns the web stacks by model (the last 7 days, today's hours). Every machine's rows summed by
 // model (db.UsageSpans), so a range's models add up to the calendar's total for the same days. The hub folds the ids
 // of one model into one key and gives the five largest of the week their color slots; the apps only draw them.
-
-// usageModelKey is a model's id without what only says where it runs or which snapshot it is, its case kept, as the
-// web's bareModel (web/src/lib/model-change.ts) has it: a gateway's vendor path ("vendor/glm-5.1"), Bedrock's region
-// and vendor prefix and version suffix ("us.anthropic.…-v1:0"), Vertex's "@<date>", a trailing "-YYYYMMDD". A
-// context-size suffix ("[1m]") stays: the apps name it as another model.
-func usageModelKey(id string) string {
-	whole := strings.TrimSpace(id)
-	s := whole[strings.LastIndex(whole, "/")+1:]
-	if i := strings.Index(strings.ToLower(s), "anthropic."); i >= 0 && isLetters(s[:max(0, i-1)]) && (i == 0 || s[i-1] == '.') {
-		s = s[i+len("anthropic."):]
-	}
-	if i := strings.LastIndex(s, "@"); i >= 0 {
-		s = s[:i]
-	}
-	tail := ""
-	if strings.HasSuffix(s, "]") {
-		if i := strings.LastIndex(s, "["); i >= 0 {
-			s, tail = s[:i], s[i:]
-		}
-	}
-	// Bedrock's "-v1:0" (only with the colon: "deepseek-v3" is a model's own name)
-	if i := strings.LastIndex(s, "-v"); i >= 0 {
-		if a, b, ok := strings.Cut(s[i+2:], ":"); ok && isDigits(a) && isDigits(b) {
-			s = s[:i]
-		}
-	}
-	if n := len(s); n > 9 && s[n-9] == '-' && isDigits(s[n-8:]) {
-		s = s[:n-9]
-	}
-	if s == "" {
-		return whole
-	}
-	return s + tail
-}
-
-func isDigits(s string) bool {
-	return s != "" && strings.Trim(s, "0123456789") == ""
-}
-
-func isLetters(s string) bool {
-	for _, r := range s {
-		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
-			return false
-		}
-	}
-	return true
-}
 
 // modelWeek is the last 7 days by model (each day's tokens by folded key) and today's hours by model.
 type modelWeek struct {
@@ -90,14 +43,14 @@ func (d *Devices) usageModelWeek(ctx context.Context, dayBounds, hourBounds []ti
 		if s.Span < 0 || s.Span >= len(w.days) {
 			continue
 		}
-		k := usageModelKey(s.Model)
+		k := modelname.Bare(s.Model)
 		t := w.days[s.Span][k]
 		addTokens(&t, spanUsageTokens(s))
 		w.days[s.Span][k] = t
 	}
 	for _, s := range hours {
 		if s.Span >= 0 && s.Span < len(w.hours) {
-			w.hours[s.Span][usageModelKey(s.Model)] += tokensTotal(spanUsageTokens(s))
+			w.hours[s.Span][modelname.Bare(s.Model)] += tokensTotal(spanUsageTokens(s))
 		}
 	}
 	return w, nil

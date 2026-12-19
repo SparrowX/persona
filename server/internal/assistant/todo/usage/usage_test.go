@@ -144,6 +144,40 @@ func TestSubagentIDWireCompatibility(t *testing.T) {
 	}
 }
 
+func TestProviderModelPrices(t *testing.T) {
+	const bedrock = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+	const vertex = "publishers/anthropic/models/claude-sonnet-4-5@20250929"
+	key := sessionKey{"one", "session"}
+	b := book{lookup: (&models.Component{}).ReferencePrice, known: make(map[tier]price)}
+	detail := func(model string) assistantwire.TodoUsageDetail {
+		t.Helper()
+		r := row("request", 1e6)
+		r.Model = model
+		d := b.detail("task", taskLinks{key: "session"}, map[sessionKey]sample{key: {snapshot: snapshot(key.session, r)}})
+		if len(d.Models) != 1 || d.Models[0].Model != model {
+			t.Fatalf("lost transcript model %q: %+v", model, d.Models)
+		}
+		return d
+	}
+	// An override for the bare ID must not apply to a provider's distinct ID.
+	rate := assistantwire.TodoUsageRate{Input: new(7.0)}
+	b.table.Prices.Models = map[string]assistantwire.TodoUsageRate{"claude-sonnet-4-5": rate}
+	for _, model := range []string{bedrock, vertex} {
+		d := detail(model)
+		if d.Models[0].PriceSource != "reference" || d.Summary.Usage.Usd == nil || *d.Summary.Usage.Usd != 3 {
+			t.Errorf("%s: want $3 from the catalog, got %+v", model, d)
+		}
+	}
+	if d := detail("us.anthropic.claude-sonnet-99-20250929-v1:0"); d.Models[0].PriceSource != "unpriced" || d.Summary.Usage.Usd != nil {
+		t.Errorf("unknown generation inherited a price: %+v", d)
+	}
+	b.table.Prices.Models[bedrock] = rate
+	clear(b.known)
+	if d := detail(bedrock); d.Models[0].PriceSource != "override" || d.Summary.Usage.Usd == nil || *d.Summary.Usage.Usd != 7 {
+		t.Errorf("exact override lost: %+v", d)
+	}
+}
+
 func TestPriceTiersAndUnknowns(t *testing.T) {
 	h, c := newManager(t)
 	c.links = func(ctx context.Context, id string, add func(string, string, string)) (bool, error) {
