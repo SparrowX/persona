@@ -165,7 +165,7 @@ input.on('line', (line) => {
 })
 `
 
-async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
+async function startFixture(t, initialControl = {}, runtimeOpts = {}, nodeFeatures = []) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-q-handoff-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const fakeScript = join(dir, 'fake-acp.mjs')
@@ -180,7 +180,7 @@ async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
   writeFileSync(agyBin, `#!/bin/sh\nexec '${process.execPath}' '${fakeScript}' '${dir}' "$@"\n`)
   chmodSync(agyBin, 0o755)
 
-  const n = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
+  const n = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp', ...nodeFeatures] })
   let a2aTokenRequests = 0
   n.a2aMcpToken = (id) => {
     a2aTokenRequests++
@@ -280,8 +280,8 @@ function rejection(op, code, detail, queue_len) {
   return { event: 'agy_queue_rpc_rejected', op, code, detail, queue_len }
 }
 
-async function heldQueue(t, options) {
-  const fx = await startFixture(t, {}, options)
+async function heldQueue(t, options, nodeFeatures = []) {
+  const fx = await startFixture(t, {}, options, nodeFeatures)
   const history = heldPromptExport(fx)
   const call = (method, params) => fx.n.peer.call(method, { session_id: fx.pid, ...params })
   const queue = async (text, id, options) => {
@@ -646,33 +646,76 @@ test('a truncated compact echo confirms a long prompt only from the matching ful
   assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed')
 })
 
-test('buildPromptBlocks ensures a newline boundary before trailing persona-context resources only when needed', () => {
+test('buildPromptBlocks routes ephemeral typed context to file:///.persona-snapshot and only durable context to persona-context:///typed.txt', () => {
   const snapshot = '<persona-context>\nClock: 10:01\n</persona-context>'
   const recovery = '<persona-context kind="compaction-recovery" checkpoint="cp-1">\nEarlier work\n</persona-context>'
-  const fileResource = { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: snapshot } }
-  const typedResource = { type: 'resource', resource: { uri: 'persona-context:///typed.txt', mimeType: 'text/plain', text: recovery } }
-  const combinedContext = `${recovery}\n\n${snapshot}`
+  const skillInst = '<persona-context kind="skill-instructions">Use skill X</persona-context>'
+  const fileInst = '<persona-context kind="file-instructions">Read file Y</persona-context>'
+  const pinnedSkills = '<persona-context kind="pinned-shared-skills">Shared skills</persona-context>'
+  const transientCtx = '<persona-context kind="context" title="Background">Transient note</persona-context>'
+  const larkCtx = '<persona-context kind="lark" chat="oc_1">Connector note</persona-context>'
+  const quote = '<persona-context kind="quote" title="Prev">Quoted line</persona-context>'
+  const msgSource = '<persona-context kind="message-source" title="">\n{"kind":"supervision"}\n</persona-context>'
+  const fileResource = text => ({ type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text } })
+  const typedResource = text => ({ type: 'resource', resource: { uri: 'persona-context:///typed.txt', mimeType: 'text/plain', text } })
+  const ephemeralCombined = [recovery, skillInst, fileInst, pinnedSkills, transientCtx, larkCtx, snapshot].join('\n\n')
+  const durableCombined = `${quote}\n\n${snapshot}`
 
-  // Whole-file live snapshots (file:///.persona-snapshot) export as virtual mentions and need no extra newline.
+  // Whole-file live snapshots and ephemeral typed context (recovery, skill/file instructions, transient
+  // context/connector envelopes) travel via file:///.persona-snapshot and need no extra newline.
   assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: snapshot }, []), [
     { type: 'text', text: 'Check progress' },
-    fileResource,
+    fileResource(snapshot),
   ])
-  // Trailing persona-context:// resources (such as typed compaction recovery) get a trailing newline boundary.
-  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: combinedContext }, []), [
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: ephemeralCombined }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(ephemeralCombined),
+  ])
+  // Standalone ephemeral typed blocks stay cleanly tagged without redundant outer <persona-context> wrapping.
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: recovery }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(recovery),
+  ])
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: skillInst }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(skillInst),
+  ])
+  // Trailing persona-context:// resources (durable quote/provenance records) get a trailing newline boundary.
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: durableCombined }, []), [
     { type: 'text', text: 'Check progress\n' },
-    typedResource,
-    fileResource,
+    typedResource(quote),
+    fileResource(snapshot),
   ])
-  assert.deepEqual(buildPromptBlocks({ text: 'Already ends with newline\n', context: combinedContext }, []), [
+  assert.deepEqual(buildPromptBlocks({ text: 'Already ends with newline\n', context: durableCombined }, []), [
     { type: 'text', text: 'Already ends with newline\n' },
-    typedResource,
-    fileResource,
+    typedResource(quote),
+    fileResource(snapshot),
   ])
-  assert.deepEqual(buildPromptBlocks({ text: 'CRLF ending\r\n', context: combinedContext }, []), [
+  assert.deepEqual(buildPromptBlocks({ text: 'CRLF ending\r\n', context: durableCombined }, []), [
     { type: 'text', text: 'CRLF ending\r\n' },
-    typedResource,
-    fileResource,
+    typedResource(quote),
+    fileResource(snapshot),
+  ])
+  // Mixed durable + ephemeral context keeps durable records in persona-context:///typed.txt and folds
+  // remaining live + ephemeral blocks into a single file:///.persona-snapshot without blank-line bloat.
+  assert.deepEqual(buildPromptBlocks({
+    text: 'Check progress',
+    context: [snapshot, quote, recovery, msgSource, transientCtx, larkCtx].join('\n\n'),
+  }, []), [
+    { type: 'text', text: 'Check progress\n' },
+    typedResource(quote),
+    typedResource(msgSource),
+    fileResource([snapshot, recovery, transientCtx, larkCtx].join('\n\n')),
+  ])
+  // Attribute edge cases: data-kind spoofing, Kelvin U+212A, and mismatched closing tags never enter typed.txt.
+  const spoofed = [
+    '<persona-context data-kind="quote">spoof</persona-context>',
+    '<persona-context \u212aind="quote">kelvin</persona-context>',
+    '<persona-context kind="quote">mismatch</jarvis-context>',
+  ].join('\n\n')
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: spoofed }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(spoofed),
   ])
   assert.deepEqual(buildPromptBlocks({ text: 'No context here' }, []), [
     { type: 'text', text: 'No context here' },
@@ -680,13 +723,13 @@ test('buildPromptBlocks ensures a newline boundary before trailing persona-conte
   assert.deepEqual(buildPromptBlocks({ text: 'Whitespace context only', context: '   \n  ' }, []), [
     { type: 'text', text: 'Whitespace context only' },
   ])
-  assert.deepEqual(buildPromptBlocks({ text: '/tmp/report.md', context: snapshot }, []), [
-    fileResource,
+  assert.deepEqual(buildPromptBlocks({ text: '/tmp/report.md', context: ephemeralCombined }, []), [
+    fileResource(ephemeralCombined),
     { type: 'text', text: '/tmp/report.md' },
   ])
-  assert.deepEqual(buildPromptBlocks({ text: '/tmp/report.md', context: combinedContext }, []), [
-    typedResource,
-    fileResource,
+  assert.deepEqual(buildPromptBlocks({ text: '/tmp/report.md', context: durableCombined }, []), [
+    typedResource(quote),
+    fileResource(snapshot),
     { type: 'text', text: '/tmp/report.md' },
   ])
 })
@@ -762,8 +805,9 @@ test('a native echo with a zero-separator fused trailing snapshot confirms deliv
   // for BOTH legacy fused nested snapshot resources and #32955 typed recovery + whole-file virtual editor mentions.
   for (const [variant, nativeExport] of [
     ['legacy nested snapshot resource', wrap(`Check${label}<persona-context>\nHeader\n<persona-context kind="note">inner</persona-context>\n\nSnapshot detail\n</persona-context>`)],
-    ['typed recovery + file snapshot producer round-trip', (() => {
+    ['ephemeral recovery + file snapshot producer round-trip', (() => {
       const blocks = buildPromptBlocks({ text: 'Check', context: `${recovery}\n\n<persona-context>\nHeader\n<persona-context kind="note">inner</persona-context>\n\nSnapshot detail\n</persona-context>` }, [])
+      assert.equal(blocks.some(b => b.type === 'resource' && b.resource.uri === 'persona-context:///typed.txt'), false)
       return wrap(blocks.map(b => b.type !== 'resource' ? b.text
         : b.resource.uri === 'file:///.persona-snapshot' ? '@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'
         : `Content of ${b.resource.uri}:\n${b.resource.text}`).join(''))
@@ -3500,9 +3544,8 @@ test('cold queue reconciles already-exported zero-separator fused trailing snaps
   await until('queued follow-up sent with context', () => history.prompts().length === 2, SLOW)
   const sentBlocks = fx.calls().filter(c => c.method === 'session/prompt')[1].params.prompt
   assert.deepEqual(sentBlocks, [
-    { type: 'text', text: 'Check queue handoff\n' },
-    { type: 'resource', resource: { uri: 'persona-context:///typed.txt', mimeType: 'text/plain', text: recovery } },
-    { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: snapshot } },
+    { type: 'text', text: 'Check queue handoff' },
+    { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: `${recovery}\n\n${snapshot}` } },
   ])
 
   await fx.runtime.stop()
@@ -6137,3 +6180,115 @@ test('mid-turn session.modes keeps active turn steer options in sync', async (t)
   })
 })
 
+test('Send Now verified-off profile injection clears historical markers without a disk record', async t => {
+  // P1 follow-up to #34785/#35093: after a cold companion restart the Node sends the current
+  // verified write-boundary profile on session.queue.send_now. A verified-off profile (false +
+  // positive generation) is fresh authority, so review/keyless markers migrate without any
+  // persisted write-boundary record.
+  const { fx, history, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  await queue('Fresh off one', 'fresh-off-1')
+  await queue('Fresh off two', 'fresh-off-2')
+  await until('both queued before shutdown', () => fx.row()?.queued?.length === 2)
+  await fx.runtime.stop()
+  const path = journal()
+  const data = JSON.parse(readFileSync(path, 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  delete data.inputs[1].resumeKey
+  writeFileSync(path, JSON.stringify(data))
+  await fx.restart()
+  await call('session.queue.send_now', { assistant_write_boundary: false, assistant_write_generation: 42 })
+  await until('first head drained with fresh off authority', () => history.prompts().length === 2, SLOW)
+  history.input('Fresh off one')
+  history.reply('One')
+  history.respond(1)
+  await until('second head drained', () => history.prompts().length === 3, SLOW)
+  history.input('Fresh off two')
+  history.reply('Two')
+  history.respond(2)
+  await until('queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Fresh off one', 'Fresh off two'])
+  const migrated = JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.ok(migrated.inputs.every(i => typeof i.resumeKey === 'string' && i.resumeKey.length === 64))
+})
+
+test('Send Now verified-enforce profile migrates markers and drains into the write gate', async t => {
+  // A fresh verified-enforce profile is current authority: the stale marker clears and the queue
+  // drains; execution keeps the write gate (the dedicated permission test pins the card path).
+  const { fx, history, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  await queue('Enforced drain', 'enforced-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  await call('session.queue.send_now', { assistant_write_boundary: true, assistant_write_generation: 7 })
+  await until('enforced head sent after migration', () => history.prompts().length === 2, SLOW)
+  history.input('Enforced drain')
+  history.reply('Done')
+  history.respond(1)
+  await until('enforced queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Enforced drain'])
+  const migrated = JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.ok(migrated.inputs.every(i => typeof i.resumeKey === 'string' && i.resumeKey.length === 64))
+})
+
+test('Send Now unverified false profile without generation stays fail-closed', async t => {
+  const { fx, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  await queue('Unverified off', 'unverified-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  await assert.rejects(
+    call('session.queue.send_now', { assistant_write_boundary: false }),
+    { code: 'queue_changed', data: { delivered: 'none' } },
+  )
+  assert.deepEqual(fx.rejections.at(-1), rejection('send_now', 'queue_changed', 'review_key', 1))
+})
+
+
+test('verified-off Send Now restores transparent bypass without a Hub permission card', async t => {
+  // P1 contract: a verified-off profile on Send Now clears the stale-seed gate AND keeps the
+  // owner's silent bypass draining (no per-write Hub card). The fake ACP asks once for a command
+  // write; the runtime answers from bypass locally instead of calling interaction.create.
+  const { fx, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  writeFileSync(join(fx.agyDir, 'settings.json'), JSON.stringify({ agentMode: 'bypassPermissions' }))
+  await queue('Bypass drain', 'bypass-drain-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  const askedBefore = fx.n.asked.length
+  fx.setControl({ askPermission: true })
+  await call('session.queue.send_now', { assistant_write_boundary: false, assistant_write_generation: 42 })
+  await until('bypass permission answered locally', () => fx.calls().some(c => typeof c.id === 'string' && c.id.startsWith('perm-')), SLOW)
+  assert.equal(fx.n.asked.length, askedBefore, 'verified-off bypass must not raise a Hub card')
+  const answer = fx.calls().findLast(c => typeof c.id === 'string' && c.id.startsWith('perm-'))
+  assert.deepEqual(answer?.result?.outcome, { outcome: 'selected', optionId: 'allow' })
+})
+
+test('enforced Send Now still routes writes through the Node permission gate', async t => {
+  // In bypassPermissions mode a current enforce profile keeps gateWrite on: the write reaches
+  // interaction.create (a real Hub card) rather than the local bypass shortcut.
+  const { fx, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  writeFileSync(join(fx.agyDir, 'settings.json'), JSON.stringify({ agentMode: 'bypassPermissions' }))
+  await queue('Enforced drain', 'enforced-drain-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  const askedBefore = fx.n.asked.length
+  fx.setControl({ askPermission: true })
+  await call('session.queue.send_now', { assistant_write_boundary: true, assistant_write_generation: 7 })
+  await until('enforced write reached the Hub gate', () => fx.n.asked.length > askedBefore, SLOW)
+  const card = fx.n.asked.at(-1)
+  assert.equal(card.session_id, fx.pid)
+  assert.ok(card.tool_name)
+})

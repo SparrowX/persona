@@ -209,10 +209,13 @@ var movedClusters = []struct {
 	// pre-execution read-only command classifier, plan-then mode validation and the per-command Check* family), the
 	// former node/vizguard micro-package (fail-closed visualization fragment path/symlink/extension/size checks), and
 	// the node root's pure secret-redaction engine (secgate.SecretScrubber). The root keeps the *Node-coupled secret
-	// staging, browser/computer fill wiring and thin scrub entry points. The node root command-gate rule engine and the
-	// Codex sandbox guard stay in the root for now: they close over the Lark gate shim (a would-be secgate→larkgate
-	// import cycle) and the Codex launch wiring, and move with the W8-2b boundary work. The automatic export check
-	// locks every secgate export out of the root.
+	// staging, browser/computer fill wiring and thin scrub entry points. W8-2b-1 #33387 moved the inbox read-only Bash
+	// four-layer classifier (L0 precheck, mvdan AST whitelist, command/subcommand allowlists, operand and recursive
+	// credential scans) into secgate behind the InboxBashHost / InboxGateVerdict port; the root keeps the thin
+	// *Node adapter that binds real path/secret predicates and maps the precomputed Lark verdict. The node root
+	// command-gate rule engine and the Codex sandbox guard stay in the root for now: they close over the Lark gate
+	// shim (a would-be secgate→larkgate import cycle) and the Codex launch wiring, and move with later W8-2b
+	// boundary work. The automatic export check locks every secgate export out of the root.
 	{"node", "node/secgate", nil, nil},
 	// The ego browser program moved whole into the optional computer-use module (W8-2a #33387): browser.go and the
 	// browser_cookies/fill family now live in modules/computer-use/nodebrowser, behind the strongly typed
@@ -231,6 +234,22 @@ var movedClusters = []struct {
 	// basenames. The automatic export check additionally locks the module's exported entry points out of the root.
 	{"node", "modules/computer-use/nodecua", []string{"computer.go", "computer_fill.go", "computer_install.go",
 		"cua_extras.go", "cua_gate.go", "lcu_install.go", "lcu_installer_shape.go", "lcu_mcp.go", "lcu_status.go"}, nil},
+	// The Screen hardware video stream and Phone Screen cluster moved whole into the optional screen-share module
+	// (W8-2a-3 #33387): the live-screen dial/observe registry, the Persona Screen helper orchestration and x264 probe,
+	// the RFB pixel-scroll parser and the Phone Screen sessions now live in modules/screen-share/nodescreen behind the
+	// strongly typed node/screenport Media/Status/Host/Input ports. The root keeps screenprobe.go (the shared 5900
+	// probe desktop/CUA still uses), the screenport adapters in modules/all/node and the core Persona Input lifecycle
+	// (inputhelper.go); the exact ".go" basenames do not match the retained screenprobe.go. The automatic export check
+	// additionally locks the module's Service/Status/WrapInput entry points out of the root.
+	{"node", "modules/screen-share/nodescreen", []string{"screen.go", "screenhelper.go", "screenlogin.go",
+		"screenx264.go", "rfbinput.go", "phonescreen.go"}, nil},
+	// The Feishu BotMux terminal-host cluster moved whole into the optional engines-extra module (W8-2b-2 #33387): the
+	// CLI observe/dashboard/trigger host, the owner bots.json scan and the structured-turns cache/fetch now live in
+	// modules/engines-extra/botmuxhost behind the strongly typed node/engineport Botmux/BotmuxHost port. The root keeps
+	// hostbotmux_bridge.go (the *Node wiring, rollout thread scan and turn decoration); the exact ".go" basenames do not
+	// match that retained shell. The automatic export check additionally locks the module's Open/FindBin/OwnerCandidates
+	// entry points out of the root, where none of those names is declared.
+	{"node", "modules/engines-extra/botmuxhost", []string{"hostbotmux.go", "hostbotmux_owner.go", "hostbotmux_turns.go"}, nil},
 	// PATH de-duplication/strip (#32493) extracted; toolpath.go stays as the retained root file, so the toolpath prefix is
 	// deliberately not used. W8-1a (#33387) folded the flat node/toolpath micro-package into the coarse
 	// node/workspace domain; the row now locks its exports against node/workspace.
@@ -245,8 +264,9 @@ var movedClusters = []struct {
 	// by W8-1d #33387 (see the node/secgate row above).
 	{"node", "node/localext", nil, nil},
 	// Terminal /model pick (#34244) and Claude session discovery (#32762) extracted from the retained claude root files.
+	// The discovery helpers now share node/mcpcatalog with the startup Persona-MCP recovery state (#35329).
 	{"node", "node/claudemodelpick", nil, nil},
-	{"node", "node/claudediscovery", nil, nil},
+	{"node", "node/mcpcatalog", nil, nil},
 	// Codex Desktop queue/Windows pipe (#32992), in-place rewrite (#32987) and recycled spare (#32756) extracted while the
 	// many retained codex_desktop*.go / codex root files and assistant.go stay as wiring.
 	{"node", "node/codexdesktop", nil, nil},
@@ -407,8 +427,36 @@ var movedClusters = []struct {
 	// The durable prepared approvals (#7891, #21461): a prepared card's durable descriptor, its executors by family, the
 	// claim, a card's end, the restart's read, rehydration and fail-closed reconcile. approvaldurable_wire.go (the Host,
 	// the fleet's side of a restored card and the root's own families' executors) is the root's side and matches no
-	// prefix; the root's restart tests keep their files' names.
-	{"assistant", "assistant/approvaldurable", []string{"approval_durable"}, nil},
+	// prefix; the root's restart tests keep their files' names. Lane A2 (#34788) additionally converged the detached
+	// continuation grant book (approval_detached.go's self-contained grant record, book, settings key/TTL/capacity and
+	// journal-match rule) into this package as DetachedGrantBook; the root keeps thin *Service adapters and the
+	// journal/replay orchestration. The row lists the old root top-level names that left.
+	// Lane A3 (#34788) additionally converged the approval clarification journal book, its
+	// persistence (same settings key), state transitions and pure projection/predicate rules
+	// into JournalBook/JournalEntry; the root keeps the *Service delivery, recovery and finish
+	// orchestration and the single approvalBook mutex. The moved top-level names follow.
+	{"assistant", "assistant/approvaldurable", []string{"approval_durable"}, []string{
+		"detachedGrantSetting", "detachedGrantTTL", "detachedGrantKeep",
+		"detachedGrant", "detachedGrantBook", "detachedGrantMatchesJournal",
+		"approvalJournalKey", "approvalJournalEntry", "approvalJournalOccurrence",
+		"sameApprovalJournalOccurrence", "approvalJournalMatches", "approvalJournalInteraction",
+		"recoveredApprovalOutcome", "consumedContinuationText",
+	}},
+	// The guarded idle-archive clusters (#34788, Lane A4) converged from agent_archive_idle.go into the existing
+	// idleclose library: the live observation fingerprint/book, the re-entry close fence book, the candidate-id and
+	// pure safety predicates, and the pending-audit outbox book plus its merge/same-outcome rules. The root keeps the
+	// *Service orchestration, the persistent settings read/write, HTTP handlers and the to-do/direction lock integration
+	// (lockTodoWritingWithIdleFence, lockTodoWritingForSessions, todoProtectedSessions and the open-responsible-to-do
+	// checks), and the slim idleArchiveAuditBook now composes the three books under its existing mutex. The moved top-level
+	// names follow; idleArchiveAuditBook itself stays in the root as the orchestration struct.
+	{"assistant", "assistant/idleclose", []string{}, []string{
+		"liveIdleFingerprint", "idleArchiveLiveObs", "liveIdleFingerprintOf",
+		"errIdleCloseFenceActive",
+		"sessionCandidateIDs", "sessionHasUnresolvedCard", "sessionBusyForIdleArchive",
+		"liveSessionStatusSafe", "sessionIsConfirmedOffline", "sessionIsExternalOrDesktop",
+		"idleArchivePendingAudit", "idleArchiveAuditMaxEntries",
+		"mergeIdleArchiveAuditEntries", "idleArchiveAuditEntrySameOutcome",
+	}},
 	// The Inbox's chat visibility boundary on the model's tool calls (#7891): which source a chat tool reads, the veto
 	// before an Inbox conversation's call and the filter on a global search's or chat list's result. inbox_visibility.go
 	// (the Host, and the Inbox's side of the boundary, which reads and writes the Inbox's book under its lock) stays in
@@ -1039,7 +1087,11 @@ var movedClusters = []struct {
 	// persona.json manifest) moved to hub/lookupload, a library with no Host. look_uploads.go stays in the root for the
 	// routes, request validation, refusals and filesystem orchestration, and calls the package through its exported
 	// BuildFiles/Render* /MarshalManifest entry points. The row has no file prefix because that file remains; it lists
-	// the top-level names that left under their old names.
+	// the top-level names that left under their old names. Lane H8 then converged the stateless validation, base64
+	// decoding, error mapping, manifest classification and the upload/patch pure planning and frame/color merge into
+	// the same package (Refusal/NewRefusal, Names/Text/ParseColorChoice/DecodeBase64/DecodeAndNormalize/MediaErr,
+	// IsUploadedManifest, PlanUpload/PreparePatch/PatchPlan.Build); the root keeps the HTTP DTOs, locks, byte reads,
+	// disk swaps and broadcasts, plus the lookUploadMaxLooks alias the root test range uses.
 	{"hub", "hub/lookupload", nil, []string{
 		"lookUploadKind", "lookUploadDotSide", "lookUploadSuper", "lookUploadEditDir",
 		"lookUploadSizes", "lookUploadAccent", "lookUploadNeedsYou", "lookUploadDim", "lookUploadZ", "lookUploadWhite",
@@ -1048,6 +1100,11 @@ var movedClusters = []struct {
 		"buildUploadedLookFiles", "addAvatarFiles", "encodeEditFrames", "renderAutoDotState", "renderOwnDotState",
 		"renderDotFrames", "marshalUploadedLookManifest", "scaled", "encodePNG", "lookUploadDot", "withAlpha",
 		"grayOut", "inRoundRect", "segmentDist",
+		// Lane H8: the stateless request/error/manifest rules and the upload/patch planning names that left the root.
+		"lookUploadError", "lookUploadRefusal", "lookUploadNames", "lookUploadText", "parseLookColorChoice",
+		"decodeLookBase64", "decodeAndNormalizeLook", "mapLookMediaErr", "isUploadedManifest",
+		"lookUploadMaxImage", "lookUploadMaxTotalImages", "lookUploadMinSide", "lookUploadMaxName",
+		"lookUploadMaxSub", "lookUploadMaxPixels",
 	}},
 	// The isolated preview-origin pure rules (#34788, Lane H2): target-path validation,
 	// frame-ancestors CSP build/strip, outbound credential/cookie stripping, response framing,
@@ -1138,6 +1195,17 @@ var movedClusters = []struct {
 		// Lane H5 also folded the adjacent stateless expiry/source-kind rules into the package. The root
 		// isValidArtifactSHA256 stays as a one-line forwarder to artifactrules.ValidSHA256Hex, like the H4 aliases.
 		"parseArtifactExpiryDays", "artifactSourceKindOf", "defaultArtifactSourceKind",
+		// Lane H7 (#34788) folded the one-file hub/artifactcsp package whole into this package (BuildCSP and the
+		// CSPOffline/CSPStandard/CSPOpen level constants; the root keeps the artifactNet* aliases) and moved the
+		// root's pure in-memory artifact limiters here (Ingress/StateLimiter/Rate/RateKey with their bucket
+		// state and the six rate presets, plus SourceKey /64 grouping). artifacts_public.go and artifacts_state.go
+		// stay as the HTTP handlers and *Hub wiring and call the package through its exported entry points; the
+		// white-box limiter tests moved to limiter_test.go and artifacts_bundle_test.go was deleted with them.
+		"Build", "Offline", "Standard", "Open",
+		"artifactBucket", "artifactIngress", "artifactRate", "artifactRateKey", "artifactStateLimiter",
+		"artifactStateMaxActive", "artifactStateBucketsLimit",
+		"artifactRateAnonIP", "artifactRateAnonPage", "artifactRateOwner", "artifactRateAuthIP",
+		"artifactRatePreview", "artifactRateGuestAppend",
 	}},
 	// The Feishu/Lark liaison's stateless rules (#34788, Lane M2 Wave 1) moved from the three
 	// collab_lark*.go manager files into the existing collabport neutral port as Lark* rules
