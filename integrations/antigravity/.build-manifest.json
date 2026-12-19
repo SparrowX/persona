@@ -10,9 +10,9 @@
   },
   "files": {
     "src/acp.js": {
-      "srcSha256": "303d0028beda72df856249a9133b27c7155207ad4154788ed2106db314338314",
+      "srcSha256": "14ac4dad357c14219e331d17ffb0f272b4a8fc9652f346d95e4e033c8c375552",
       "out": "lib/acp.js",
-      "outSha256": "1f620db0da6021db883754188eb83cd3a954e2ea0b0f0f1b0f5cdeeb2970529f"
+      "outSha256": "08df960315fefe8add8cd6a39949a2b69eb9f310193774838ad91452c0c635dd"
     },
     "src/background.js": {
       "srcSha256": "aff826d6aae304938df42901117187e6f8a760016347da1440666148a113f7af",
@@ -30,9 +30,9 @@
       "outSha256": "c1fe0b5af7800951866b26b41335dceea7193e45fea989ad872ee9b6c0a7e395"
     },
     "src/desktop.js": {
-      "srcSha256": "afc420f60051db209a2a71a58aba50eadab71293e5fc11bcc561b9729e33efad",
+      "srcSha256": "b374c875b7af02f2a0e00c3cca297219ce2c1d384fae4b2c5e8bd81bf69eee81",
       "out": "lib/desktop.js",
-      "outSha256": "cff8307c30f392f13f443af108efabe5adb28e85add9bd16317ccbe049f83098"
+      "outSha256": "b181dcd2eb4bbf08b23c209b337c173ba5b46c612b3dcd5b4bd3597165ef8924"
     },
     "src/errors.ts": {
       "srcSha256": "8df51b7d2b5660c34d9c21ee287e90f723cf0635e4a49b73437001031e1408ab",
@@ -48,6 +48,11 @@
       "srcSha256": "8c1d70a33a3d487b9c7db3f5286712519af1c418cd1d9eb91a6356c5cd849c4e",
       "out": "lib/file-versions.js",
       "outSha256": "5f6b8508ef06ffd9cab19da59d2a8ee3eae3aefc26316b8a9a7856f19feb3aa5"
+    },
+    "src/inbox-policy.js": {
+      "srcSha256": "f169296792c10d15760aa82df2381d9ded136a95cf47baa0512419d1ffa9c27b",
+      "out": "lib/inbox-policy.js",
+      "outSha256": "3bf8f0f23bae2669198e85b58c7d3ee85a31d8d7262cc3f63e0c4df72496323c"
     },
     "src/live-tps.ts": {
       "srcSha256": "ce68cd63297390b5cc19f9f2605930ffe3e8627a35288c382285e90857a0afe8",
@@ -110,9 +115,9 @@
       "outSha256": "425d579fd99f28f81fe40513d1a3ffa6302688b224ba6cf25783519a07d47717"
     },
     "src/session-state.ts": {
-      "srcSha256": "6815c05c78de2479f40d69a1dfcadbe05fd3c0282123b1257d857cf928985c55",
+      "srcSha256": "4a4187c392bb8f98fc33ef6caf142a4160cf6c16648a81deef36a3d0384949d5",
       "out": "lib/session-state.js",
-      "outSha256": "7cde27999e1ea230ff444eb1a73c70543cd91217b72174686ab95c992fc2e8d8"
+      "outSha256": "51a5e997af0851512cf63572afc3d0ffdf84164ac091df17a40bc7b15b02ce8c"
     },
     "src/sign-in.ts": {
       "srcSha256": "bc84f581ac7fc953c0d0826fae548fbca2b6a9e5523e9372c3ae16073e8df531",
@@ -125,14 +130,19 @@
       "outSha256": "c32e8dea041089efb4325607a933d06a03cedf19d786f5e3c6f0bfa56bb86b7d"
     },
     "src/summary-db.ts": {
-      "srcSha256": "9949d5d5690d1fd0b2fc571d22a49af08454d31439b7fc1fd89cbfd6f5e3d522",
+      "srcSha256": "554033de465c1b4f010070daf9be54380f9bb9921cddc26fe9a8ab2c9bdbb06e",
       "out": "lib/summary-db.js",
-      "outSha256": "0a5e0ffe4de01d2e8571ea0d1d7ee5f3fc2cf7fb41f1a22b6672db1229df71fd"
+      "outSha256": "28dd614be932333234de88226b4a5db260617ee6594bfe9d01cbac6f09f385b3"
     },
     "src/turn-lifecycle.ts": {
       "srcSha256": "c93ae78bc017ba31c2b1c39bc65ad388eaf21c1bff1953c47d34722535078ef7",
       "out": "lib/turn-lifecycle.js",
       "outSha256": "0be9fde6e00558c2c68cfad7fa94972a823300b8a62917c3098bdec3491baaf5"
+    },
+    "src/turn-machine.ts": {
+      "srcSha256": "c97d10f5ffda54d823e420eeab8ac63c78b6d73d5e246647c9e3a9cdd2e7b6ee",
+      "out": "lib/turn-machine.js",
+      "outSha256": "bc13133fdfb01396bcb3b4ecfdfba7c761d57d7ff421624acc97e0960cbe7063"
     },
     "src/usage.ts": {
       "srcSha256": "e7a5dbd7924a30941c18aa70cc1092c045f84c8804962c481cf28a010c1bf5d3",
@@ -140,9 +150,9 @@
       "outSha256": "ce78aa2924d3f1baab5cd23731dcd82ac12d55a25d111fcb4e3228e3e413c5b9"
     },
     "src/work-progress.ts": {
-      "srcSha256": "199b8bc5385e401849d1bc1444404e05b1557486def52ad090313efe36eec937",
+      "srcSha256": "3251b98a139b5e32167efee20f609af75935fc05925eb51664382cae068b8dcf",
       "out": "lib/work-progress.js",
-      "outSha256": "5bb73bd32bb9739d2dce62ec0af655bc4feece2b8a15848ebe3e6d4f5ddff4bc"
+      "outSha256": "2809ff7754c4f4fd40d3591f67de3a2b76dc762eca6f8063f894c8ad2d98546a"
     }
   }
 }

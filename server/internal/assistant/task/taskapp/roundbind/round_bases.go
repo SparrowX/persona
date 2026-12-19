@@ -1,6 +1,6 @@
 // Package roundbind binds a supervision round to the session link that stands for it: it owns where each link's round
 // starts (RoundBases), which clean end and session stand for the round next to an interrupted child (RoundProofs), and
-// the turn ends being judged (Judging).
+// the turn ends being judged (Judging), and whether saved acceptance proof still belongs to the current round.
 //
 //persona:layer application
 package roundbind
@@ -111,6 +111,92 @@ func CloseRound(closed *map[string]time.Time, todo string, at time.Time) {
 			*closed = map[string]time.Time{}
 		}
 		(*closed)[todo] = at
+	}
+}
+
+// ClosedEarlier reports whether rs names a turn end already recorded in RoundBases when a judgment closed the round at
+// closed, with no newer round opened since (resumed or any timestamp in opens strictly after closed).
+func ClosedEarlier(closed time.Time, resumed bool, opens []*time.Time, rs RoundStart) bool {
+	if resumed || closed.IsZero() {
+		return false
+	}
+	for _, at := range opens {
+		if at != nil && at.After(closed) {
+			return false
+		}
+	}
+	return rs.Earlier()
+}
+
+// TurnPredatesRound reports whether a turn ending at endAt is zero or not strictly after any non-nil bound in bounds.
+func TurnPredatesRound(endAt time.Time, bounds ...*time.Time) bool {
+	if endAt.IsZero() {
+		return true
+	}
+	for _, b := range bounds {
+		if b != nil && !endAt.After(*b) {
+			return true
+		}
+	}
+	return false
+}
+
+// TurnSettled reports whether nothing remains to judge or tell for a turn ledger entry.
+func TurnSettled(done, judged, hasDeferred, deferredDone, hasSignal, signalTold bool) bool {
+	if done && !judged {
+		return false
+	}
+	if hasDeferred {
+		if deferredDone {
+			return true
+		}
+		if !hasSignal {
+			return false
+		}
+	}
+	return !hasSignal || signalTold
+}
+
+// TaskHasNoOpenRound reports whether a task is missing/done or supervised in a resting review state other than rework.
+func TaskHasNoOpenRound(found, done, hasSupervision, hasResumed bool, state string) bool {
+	return !found || done || hasSupervision && !hasResumed && state != "" && state != "rework"
+}
+
+// RecoverGate tracks in-flight background recovery goroutines so shutdown can drain them without racing WaitGroup.Add.
+type RecoverGate struct {
+	mu      sync.Mutex
+	stopped bool
+	wg      sync.WaitGroup
+}
+
+// Enter admits one recovery goroutine unless Stop has been called.
+func (g *RecoverGate) Enter() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return false
+	}
+	g.wg.Add(1)
+	return true
+}
+
+// Done releases one recovery goroutine admitted by Enter.
+func (g *RecoverGate) Done() { g.wg.Done() }
+
+// Stop prevents new admissions so Wait can safely drain admitted goroutines.
+func (g *RecoverGate) Stop() {
+	g.mu.Lock()
+	g.stopped = true
+	g.mu.Unlock()
+}
+
+// Wait blocks until all admitted goroutines finish when Stop has been called.
+func (g *RecoverGate) Wait() {
+	g.mu.Lock()
+	stopped := g.stopped
+	g.mu.Unlock()
+	if stopped {
+		g.wg.Wait()
 	}
 }
 

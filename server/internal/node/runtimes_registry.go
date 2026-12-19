@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -54,6 +55,9 @@ type runtimeRegistry struct {
 	// away: runtime id -> the rows of its last list whose conversation is a Claude transcript here, listed as not
 	// running for a while after it left (runtimeaway.go).
 	away map[string]awayOf
+	// rejoins: when the runtime socket opened and when each built-in companion the node relaunches last left, to tell
+	// a runtime that is coming back from one that is away (runtimeextras.Rejoins). Set when made, then only read.
+	rejoins *runtimeextras.Rejoins
 	// codexClaims: runtime id -> the Codex app-server instances it serves itself, which the node does not attach to,
 	// kept for codexClaimKeep after it left (codex_instance_claims.go).
 	codexClaims map[string]codexClaimsOf
@@ -200,7 +204,7 @@ func newRuntimeRegistry() *runtimeRegistry {
 		lastHistory: map[string]string{}, watchParents: map[string]context.Context{}, known: map[string]knownSession{},
 		remoteSessions: map[string]struct{}{}, unclaimed: map[string]unclaimedID{}, warned: map[string]bool{},
 		lastInstance: map[string]string{}, originStarts: map[string]*pendingOriginStart{},
-		guestStarts: map[string]*pendingGuestStart{}}
+		guestStarts: map[string]*pendingGuestStart{}, rejoins: runtimeextras.NewRejoins(time.Now())}
 }
 
 // setHostOff replaces how launcher ownership excludes engine runtimes the serving node does not enable.
@@ -3053,6 +3057,63 @@ func (b *runtimeRegistry) markClosed(h *runtimeConn, id string) {
 	h.closed[id] = true
 	h.mu.Unlock()
 	b.recomputeOwners()
+}
+
+// setSessionManualTitle updates h's cached row title after session.rename succeeds so list reads reflect it immediately
+// without waiting for the runtime's next asynchronous runtime.sessions push.
+func (h *runtimeConn) setSessionManualTitle(id, title string) {
+	if h == nil || id == "" || title == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range h.sessions {
+		if h.sessions[i].SessionID == id {
+			next := slices.Clone(h.sessions)
+			next[i].Title = title
+			next[i].TitleManual = true
+			next[i].TitleSource = proto.TitleSourceManual
+			h.sessions = next
+			return
+		}
+	}
+}
+
+// agyPaneRenameConn returns the local, non-daemon, non-remote Antigravity companion that can rename conversation's
+// title in rootDir (with defaultRoot as the node's default agy data dir), if connected and rename-capable.
+func (b *runtimeRegistry) agyPaneRenameConn(conversation, rootDir, defaultRoot string) *runtimeConn {
+	if b == nil || conversation == "" {
+		return nil
+	}
+	rootMatches := func(h *runtimeConn) bool {
+		dir := h.hello.DataDir
+		if dir != "" {
+			return sameDir(dir, rootDir)
+		}
+		return rootDir == "" || sameDir(rootDir, defaultRoot)
+	}
+	id := agyAgent + "-" + conversation
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if h := b.owner[id]; h != nil {
+		h.mu.Lock()
+		ok := h.ready && h.daemon == "" && !h.hello.Caps.RemoteAgent && h.hello.Runtime == agyRuntimeID && h.hello.Caps.Rename && rootMatches(h)
+		h.mu.Unlock()
+		if ok {
+			return h
+		}
+		return nil
+	}
+	var best *runtimeConn
+	for _, h := range b.conns {
+		h.mu.Lock()
+		ok := h.ready && h.daemon == "" && !h.hello.Caps.RemoteAgent && h.hello.Runtime == agyRuntimeID && h.hello.Caps.Rename && rootMatches(h)
+		h.mu.Unlock()
+		if ok && (best == nil || h.serial > best.serial) {
+			best = h
+		}
+	}
+	return best
 }
 
 // rowOf is the row of the runtime that answers for session id (ownerOf), with that runtime.

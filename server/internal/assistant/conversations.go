@@ -361,6 +361,8 @@ type relayState struct {
 	SetupNotified map[string][]string `json:"setup_notified,omitempty"`
 }
 type relayBook struct {
+	timingOverride  atomic.Pointer[relayTimings]
+	holdCallbacks   supervisequeue.HoldCallbacks
 	cardWakeActions cardLocks // serialized transcript reconciliation, by conversation
 	mu              sync.Mutex
 	loaded          bool
@@ -376,9 +378,9 @@ type relayBook struct {
 	// drainActive counts drainRelays goroutines still running for each conversation, including post-unlock
 	drainActive map[string]int
 	drainTurns  supervisequeue.DrainTurns
-	doubted     map[string]time.Time   // by relayMsgID: when a try that ended in doubt began, its line not found then (relay_once.go)
-	holds       map[string]*time.Timer // by conversation: drains its queue again when the hold for the owner ends
-	stuck       map[string]relayMsg    // by conversation: the message that could not go in at the last drain (pickLocked)
+	doubted     map[string]time.Time      // by relayMsgID: when a try that ended in doubt began, its line not found then (relay_once.go)
+	holds       supervisequeue.HoldTimers // by conversation: drains its queue again when the hold for the owner ends
+	stuck       map[string]relayMsg       // by conversation: the message that could not go in at the last drain (pickLocked)
 	// failedAt: by conversation, when a delivery into it last failed because it did not take the message (it did not
 	failedAt map[string]time.Time
 	// msgFailedAt: by conversation and relayMsgID, when each queued message last failed with a retryable error. Keeps
@@ -516,7 +518,7 @@ func (s *Service) relayLocked(ctx context.Context) bool {
 	}
 	// Reloading after an uncertain answer commit must not forget another message's in-flight drain or owner turn.
 	if b.draining == nil {
-		b.sent, b.draining, b.replacing, b.holds = map[[2]string][]time.Time{}, map[string]bool{}, map[string]int{}, map[string]*time.Timer{}
+		b.sent, b.draining, b.replacing, b.holds = map[[2]string][]time.Time{}, map[string]bool{}, map[string]int{}, supervisequeue.HoldTimers{}
 		b.drainHolds = map[string]int{}
 		b.doubted = map[string]time.Time{}
 		b.woke = map[string]time.Time{}
@@ -628,7 +630,7 @@ func (s *Service) writeRelayLocked(ctx context.Context) error {
 	}
 	for id, at := range s.relays.st.Spoke {
 		// One with messages still queued is drainHeldRelays' to forget, after it handed them on.
-		if time.Since(at) >= ownerPresentFor && len(s.relays.st.Queue[id]) == 0 {
+		if time.Since(at) >= s.relays.timings().present && len(s.relays.st.Queue[id]) == 0 {
 			delete(s.relays.st.Spoke, id)
 		}
 	}
@@ -1808,7 +1810,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if s.isAside(ctx, c.SessionID) {
 		return "", errors.New("that conversation is a read-only side chat: it takes messages only from the owner")
 	}
-	if c.LogicalPlaceholder && !s.isZeroTurnPlaceholderConversation(ctx, c.MachineID, c.SessionID) {
+	if c.LogicalPlaceholder && !s.logicalHistory().IsZeroTurnPlaceholderConversation(ctx, c.MachineID, c.SessionID) {
 		// The registration and durable history may be fully readable, but no listed physical segment can take a write.
 		return "", logicalRefusal(ctx, "unlisted")
 	}
@@ -1922,10 +1924,10 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	}
 	interject := effectiveInterject && c.Status == proto.StatusWorking && !c.Starting &&
 		!s.relayReplacing(c.SessionID) && !s.relayHasUnresolvedSupervision(c.SessionID) &&
-		!s.directionClearInProgress(ctx, c.MachineID, c.SessionID) &&
+		!s.logicalHistory().DirectionClearInProgress(ctx, c.MachineID, c.SessionID) &&
 		relaypriority.OwnerTurnPreemptAllowed(relaypriority.BoolPtrOn(s.settings(ctx).RelayNoInterruptOwnerTurn), s.a2aOwnerTurnActive(c.SessionID, time.Now()), quote != nil)
 	running := c.Status == proto.StatusWorking || c.Starting
-	if !interject && (running || s.relayWaitsWith(c.SessionID, msg, cfg.UrgentRelay) || s.directionClearInProgress(ctx, c.MachineID, c.SessionID)) {
+	if !interject && (running || s.relayWaitsWith(c.SessionID, msg, cfg.UrgentRelay) || s.logicalHistory().DirectionClearInProgress(ctx, c.MachineID, c.SessionID)) {
 		n := s.queueRelay(c.SessionID, msg)
 		if n == 0 {
 			return "", errors.New("not queued: the relay queue could not be read or saved; try again shortly")

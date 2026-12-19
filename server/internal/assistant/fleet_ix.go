@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/larkfamily"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
@@ -422,7 +423,7 @@ func (s *Service) markTold(ix proto.Interaction) {
 func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (proto.Resolution, error) {
 	// Only native hook claims can reach the capability check. Never store
 	// them on a card or reuse them in another approval flow.
-	loop, write := dispatchcap.NativeClaims(ix)
+	loop, write, read := dispatchcap.NativeClaims(ix)
 	ix = codexq.StripCardFields(ix)
 	outboundvoice.ScrubIngress(&ix)
 	if reservedCard(ix) {
@@ -437,7 +438,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	}
 	// Session capabilities decide first, including read-only restrictions. Ambiguous commands still ask.
 	request := ix
-	request.LoopPathsVerified, request.WorkspaceWriteVerified = loop, write
+	request.LoopPathsVerified, request.WorkspaceWriteVerified, request.ReadPathsVerified = loop, write, read
 	if r, decided, err := s.capabilityDecide(ctx, request); decided || err != nil {
 		return r, err
 	}
@@ -659,7 +660,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		ix.NoExpiry = false
 	}
 	ix = s.bindInteractionTodo(ctx, ix)
-	freshLogical, err := s.logicalPublishInteraction(ctx, ix)
+	freshLogical, err := s.logicalHistory().LogicalPublishInteraction(ctx, ix)
 	if err != nil {
 		return proto.Resolution{}, err
 	}
@@ -807,7 +808,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		}
 	}
 	if !again && prepared != nil && prepared.op.Durable != nil {
-		if durable, ok := s.approvalDurable().Persist(ctx, ix, prepared.op); ok {
+		if durable, ok := s.approvalDurable().PersistTracked(ctx, ix, prepared.op, s.physicalAliases); ok {
 			prepared.durable = durable
 			ix.Resumable = true
 		}
@@ -885,6 +886,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 	if registered != nil {
 		registered(p)
 	}
+	approvaldurable.NotifyOnRegistered(ctx)
 	resume := pushMCPInteraction(ctx, ix)
 	defer resume()
 	return s.await(ctx, p)
@@ -1369,7 +1371,7 @@ func (s *Service) resolveAnswerAt(ctx context.Context, id string, r proto.Resolu
 	if ownerSettingsCardID(id) {
 		return errOutboundOwnerAnswer
 	}
-	return s.logicalInteractionAnswer(ctx, id, r, func() error {
+	return s.logicalHistory().LogicalInteractionAnswer(ctx, id, r, func() error {
 		return s.resolveActiveAnswer(ctx, id, r, remember, authorization, approver, expected)
 	})
 }
@@ -1728,7 +1730,7 @@ func (s *Service) finishLogicalInteractionRoute(id string) {
 	if id == "" {
 		return
 	}
-	if routes, ok := s.store().(logicalInteractionStore); ok {
+	if routes, ok := s.store().(logicalhistory.LogicalInteractionStore); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = routes.FinishConversationInteraction(ctx, id)
 		cancel()
@@ -1747,7 +1749,7 @@ func (s *Service) finishPending(expected *pending) {
 // finishInteraction is for lifecycle callers that genuinely have only an ID.
 // Occurrence-holding waiters and finalizers use finishPending instead.
 func (s *Service) finishInteraction(id string) {
-	if routes, ok := s.store().(logicalInteractionStore); ok {
+	if routes, ok := s.store().(logicalhistory.LogicalInteractionStore); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = routes.FinishConversationInteraction(ctx, id)
 		cancel()
@@ -2247,7 +2249,7 @@ func honest(ix proto.Interaction, r proto.Resolution) proto.Resolution {
 // has a computer terminal to hand back to, a question no more than a permission (#23250), so NoHandBack is always set.
 func (s *Service) ownCard(ctx context.Context, ix proto.Interaction) proto.Interaction {
 	ix = s.resolveInteractionSessionTitle(ctx, ix)
-	ix.LoopPathsVerified, ix.WorkspaceWriteVerified = false, false
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified, ix.ReadPathsVerified = false, false, false
 	ix.NoHandBack, ix.ReadOnlyCommand = true, false // only a node's shell card carries the manager's read-only proof
 	if ix.Kind != proto.IxPermission {
 		return ix
@@ -2542,7 +2544,7 @@ func (s *Service) restoreStoredInteractions(ctx context.Context, st staleInterac
 	store := s.store()
 	// Fail-close any durable prepared approvals interrupted mid-execution before
 	// ExpireStaleInteractions can mislabel an expired-while-executing card as cancelled.
-	s.approvalDurable().ReconcileInterrupted(ctx)
+	s.approvalDurable().ReconcileInterruptedWithAbort(ctx, s.approvalJournalAborted)
 	resumable, cancelled, err := func() (out []proto.Interaction, cancelled []proto.Interaction, err error) {
 		defer guard(&err) // a test's store may not keep the table
 		return st.ExpireStaleInteractions(ctx)
@@ -2562,7 +2564,7 @@ func (s *Service) restoreStoredInteractions(ctx context.Context, st staleInterac
 	}
 	for _, ix := range cancelled {
 		s.approvalDurable().FinishExpired(ctx, ix)
-		if !s.logicalInteractionStillPending(ix.ID, nil) {
+		if !s.logicalHistory().LogicalInteractionStillPending(ix.ID, nil) {
 			s.finishLogicalInteractionRoute(ix.ID)
 		}
 		s.tellResolved(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt})
@@ -2738,7 +2740,10 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 				cleanupIx := rec.Interaction
 				s.fleet.mu.Unlock()
 				releaseAdmission()
-				s.approvalDurable().FinalizeUnrestored(ctx, cleanupIx, durableSnap, cleanupState)
+				if err := s.approvalDurable().FinalizeUnrestoredWithAbort(ctx, cleanupIx, durableSnap, cleanupState, s.approvalJournalAborted); err != nil {
+					retry = append(retry, ix)
+					s.logf("finalize unrestored approval %s: %v", ix.ID, err)
+				}
 				continue
 			}
 			promoteDeadline = promote

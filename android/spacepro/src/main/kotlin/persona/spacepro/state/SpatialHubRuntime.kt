@@ -55,6 +55,7 @@ internal class SpatialHubRuntime(
     var activeHubUrl: String? = null
     var activeCandidates: List<String> = emptyList()
     var activeToken: String? = null
+    var activeDeviceId: String? = null
     var activeFingerprint: String? = null
     var activeSystemOrigins: Set<String> = emptySet()
     var hubJob: Job? = null
@@ -308,8 +309,13 @@ internal class SpatialHubRuntime(
         current: SpatialUiState,
         machines: List<persona.core.contracts.Machine>,
     ): SpatialUiState {
-        val machinesById = machines.associateBy { it.id }
-        val onlineIds = machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
+        val machinesById = LinkedHashMap<String, persona.core.contracts.Machine>(machines.size)
+        val onlineIds = HashSet<String>(machines.size)
+        for (machine in machines) {
+            if (machinesById.putIfAbsent(machine.id, machine) == null && machine.online) {
+                onlineIds.add(machine.id)
+            }
+        }
         pendingRemoteScreenLaunches.entries.removeIf { it.key !in machinesById }
         relocalizedMountedRemoteScreens.removeAll { it.machineId !in machinesById }
         val nextRemoteTargets = buildMap(current.remoteScreenTargets.size) {
@@ -557,6 +563,7 @@ internal class SpatialHubRuntime(
         activeHubUrl = null
         activeCandidates = emptyList()
         activeToken = null
+        activeDeviceId = null
         activeFingerprint = null
         activeSystemOrigins = emptySet()
         if (preserveFocusEpochs) {

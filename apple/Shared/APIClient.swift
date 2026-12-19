@@ -2393,6 +2393,11 @@ nonisolated struct APIClient: Sendable {
         var promptWorkerSlim: Bool?
         /// Experimental Agents Highlights tab switch (#18803, #18885); off by default, nil from an older hub.
         var agentsHighlights: Bool?
+        /// The manager's feature channel and per-feature decisions (`feature_channels` projection, docs/architecture/feature-channels.md);
+        /// all nil from an older hub that omits them.
+        var featureChannel: String?
+        var featureDecisions: [FeatureDecision]?
+        var featureChannelChanges: [String: FeatureChannelChange]?
         /// Experimental worktree build cache switch (#26264, #26378); off by default, nil from an older hub.
         var worktreeBuildCache: Bool?
         /// Collaboration roles are off by default. An older hub omits the field.
@@ -2451,6 +2456,9 @@ nonisolated struct APIClient: Sendable {
             case promptRuntimeSlim = "prompt_runtime_slim", promptContextDedup = "prompt_context_dedup"
             case promptWorkerSlim = "prompt_worker_slim"
             case agentsHighlights = "agents_highlights"
+            case featureChannel = "feature_channel"
+            case featureDecisions = "features"
+            case featureChannelChanges = "feature_channel_changes"
             case worktreeBuildCache = "worktree_build_cache"
             case collaborationRoles = "collaboration_roles"
             case interjectBackground = "interject_background"
@@ -2479,6 +2487,11 @@ nonisolated struct APIClient: Sendable {
 
         /// Whether the main conversation folds its background rounds: on unless the hub says off (an older hub omits it).
         var backgroundFolded: Bool { mainBackgroundFolded ?? true }
+
+        /// The manager's decision for feature `id`; nil from an older hub or a feature it does not list.
+        func featureDecision(_ id: String) -> FeatureDecision? {
+            featureDecisions?.first { $0.id == id }
+        }
 
         /// The confirmed main conversation on its actual computer, not merely the default computer for new work.
         func mainKey(group: String = "") -> SessionKey? {
@@ -2713,6 +2726,13 @@ nonisolated struct APIClient: Sendable {
         var visualAnswersDensity: String?
         /// Phase 1 borderless HTML container + semantic theme token injection Lab switch.
         var intelligentUIV1: Bool?
+        var expectedIntelligentUIV1: Bool?
+        /// The channel to move to, against the one last read; a choice per feature (nil returns it to its default),
+        /// against the stored choice (nil being none). Sent only to a hub that names `feature_channels`.
+        var featureChannel: String?
+        var expectedFeatureChannel: String?
+        var featureOverrides: [String: Bool?]?
+        var expectedFeatureOverrides: [String: Bool?]?
         /// Hand off conversations following the defaults when defaults move to another kind of agent (`model-switch-all`).
         var followDefaultsAcrossAgents: Bool?
         enum CodingKeys: String, CodingKey {
@@ -2751,6 +2771,9 @@ nonisolated struct APIClient: Sendable {
             case interjectBackground = "interject_background"
             case visualAnswersDensity = "visual_answers_density"
             case intelligentUIV1 = "intelligent_ui_v1"
+            case expectedIntelligentUIV1 = "expected_intelligent_ui_v1"
+            case featureChannel = "feature_channel", expectedFeatureChannel = "expected_feature_channel"
+            case featureOverrides = "feature_overrides", expectedFeatureOverrides = "expected_feature_overrides"
             case followDefaultsAcrossAgents = "follow_defaults_across_agents"
         }
     }

@@ -40,6 +40,8 @@ func (s *Service) Run(ctx context.Context) {
 	s.recoverIdleArchiveAudit(recoverCtx)
 	s.recoverHeldTodoWork(recoverCtx)
 	cancel()
+	unsubSendFacts := s.approvalDurable().SubscribeSendFacts(s.handleSettledSendFact)
+	defer unsubSendFacts()
 	s.fleet.mcpOps.Start(ctx, mcpdedup.StoreOf(s.store()), s.logf)
 	s.main.startOps.Start(ctx, startops.StoreOf(s.store()), s.logf)
 	if !s.schedule().RestoreDelayedWaits(ctx) {
@@ -93,6 +95,7 @@ func (s *Service) Run(ctx context.Context) {
 // Close stops background timers and drains in-flight work for callers/tests that did not drive Run.
 func (s *Service) Close() {
 	s.tasks.turns.judging.Stop() // a judgment ending after this applies nothing; those being made are waited for (drainInflight)
+	s.tasks.turns.recover.Stop()
 	s.stopReceiptRechecks()
 	s.todoViewsStop()
 	s.stopIdleArchiveAuditRetry()

@@ -161,6 +161,8 @@ go server/internal/agentexec/t3code/status core
 go server/internal/agentexec/t3code/visit core
 go server/internal/agentexec/t3code/visit/t3codevisittest core
 go server/internal/agentexec/usagequota core
+go server/internal/agentexec/usagequota/orchestrator core
+go server/internal/agentexec/usageledger core
 go server/internal/agentjson core
 go server/internal/agentprompt core
 go server/internal/agentref core
@@ -576,6 +578,7 @@ go server/internal/assistant/supervisors/supervisionstore core
 go server/internal/assistant/supervisors/supervisorsadapt core
 go server/internal/assistant/swarmboard core
 go server/internal/assistant/task core
+go server/internal/assistant/task/afterwake core
 go server/internal/assistant/task/events core
 go server/internal/assistant/task/events/eventsadapt core
 go server/internal/assistant/task/gates core
@@ -733,6 +736,7 @@ go server/internal/domainkit/outcome core
 go server/internal/domainkit/slot core
 go server/internal/entityref core
 go server/internal/errreport core
+go server/internal/errreport/nodeerrors core
 go server/internal/exportfile core
 go server/internal/execpolicy core
 go server/internal/execpoolhost core
@@ -921,6 +925,8 @@ go server/internal/node/runtimeextras core
 go server/internal/node/runtimerelay core
 go server/internal/node/screenport core
 go server/internal/node/secgate core
+go server/internal/node/secgate/cmdrules core
+go server/internal/node/secgate/inboxpolicy core
 go server/internal/node/sessionsearch core
 go server/internal/node/startreceipt core
 go server/internal/node/steerrest core
@@ -933,6 +939,7 @@ go server/internal/node/turnresume core
 go server/internal/node/usagezst core
 go server/internal/node/usagezst/zsttest core
 go server/internal/node/workspace core
+go server/internal/node/workspace/deliveryrepo core
 go server/internal/nodeclient core
 go server/internal/nodecmd core
 go server/internal/nodecmd/commandport core
@@ -1020,6 +1027,7 @@ go server/internal/streams core
 go server/internal/subscriptions core
 go server/internal/subscriptionsui core
 go server/internal/supervise core
+go server/internal/supervise/liveness core
 go server/internal/sysmon core
 go server/internal/taskworkspace core
 go server/internal/taskworkspace/local core
@@ -1134,6 +1142,7 @@ apple apple/Packages/PersonaScreenKit screen-share
 apple apple/Packages/PersonaSSH core
 apple apple/Packages/PersonaTerminalVT core
 apple apple/Packages/PersonaWire core
+apple apple/Packages/SentrySDK core
 apple apple/Packages/TasksKernel core
 apple apple/Packages/TasksKernel/Sources/PersonalTodos personal-todos
 # --- Android (android/settings.gradle.kts) ----------------------------------------------------------------------
@@ -1208,6 +1217,7 @@ web web/src/lib/configuration core
 web web/src/lib/configuration/fixtures core
 web web/src/lib/html-runtime core
 web web/src/lib/rum core
+web web/src/lib/sentry core
 web web/src/lib/settings core
 web web/src/lib/visual-templates core
 web web/src/lib/testdata core

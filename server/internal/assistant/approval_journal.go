@@ -405,7 +405,7 @@ func (s *Service) deliverApprovalResult(a approvaldurable.JournalEntry) error {
 	working, placeholder := false, false
 	if c, ok := s.session(ctx, a.MachineID, a.SessionID); ok {
 		working = c.Status == proto.StatusWorking || c.Starting || (a.Continuation && c.Status == proto.StatusBlocked)
-		placeholder = c.LogicalPlaceholder || (c.Assistant && c.Cwd == "" && c.Space == "" && s.isLogicalOfflineRow(c))
+		placeholder = c.LogicalPlaceholder || (c.Assistant && c.Cwd == "" && c.Space == "" && s.logicalHistory().IsLogicalOfflineRow(c))
 	}
 	if !working {
 		if err := s.tryDirectRelay(ctx, a.MachineID, a.SessionID, &msg); err == nil {
@@ -666,7 +666,7 @@ func (s *Service) recoverManagerApprovalJournals() {
 // recoverApprovalJournals leaves complete unanswered detachable and durable
 // prepared cards for interaction restore. An interrupted apply remains uncertain.
 func (s *Service) recoverApprovalJournals(ctx context.Context) {
-	s.approvalDurable().ReconcileInterrupted(ctx)
+	s.approvalDurable().ReconcileInterruptedWithAbort(ctx, s.approvalJournalAborted)
 	b := &s.approvals
 	b.mu.Lock()
 	if b.recoverySeq != 0 && ctx.Err() != nil {

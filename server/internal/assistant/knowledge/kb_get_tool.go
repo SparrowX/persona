@@ -58,6 +58,9 @@ func RenderKBGetTool(
 		}
 		return "", fmt.Errorf("%s/%s: %w", kind, id, err)
 	}
+	if outward {
+		kb.FilterDetail(d, hideForGrant(e, nil))
+	}
 	var plan *recordingPlan
 	if kind == kb.KindRecording {
 		if outward {

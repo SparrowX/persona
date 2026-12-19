@@ -98,7 +98,7 @@ func (h scheduleHost) DefaultPermissionMode(ctx context.Context) string {
 }
 
 func (h scheduleHost) DirectionClearInProgress(ctx context.Context, machine string, id string) bool {
-	return h.s.directionClearInProgress(ctx, machine, id)
+	return h.s.logicalHistory().DirectionClearInProgress(ctx, machine, id)
 }
 
 func (h scheduleHost) DirectionTaskPrompt(ctx context.Context, t schedule.Task, due time.Time, now time.Time, loc *time.Location, manual bool, kb bool) string {
@@ -214,7 +214,8 @@ func (h scheduleHost) OwnQuestionOut(machine string, id string) bool {
 
 func (h scheduleHost) OwnerHold(now time.Time) func(schedule.Task, time.Time) time.Duration {
 	present := h.s.ownersPresent(now)
-	return func(task schedule.Task, due time.Time) time.Duration { return runHold(present, task, due, now) }
+	limits := h.s.relays.timings()
+	return func(task schedule.Task, due time.Time) time.Duration { return limits.runHold(present, task, due, now) }
 }
 
 func (h scheduleHost) PrepareSpace(ctx context.Context, machine string, space string) (string, error) {

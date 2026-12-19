@@ -310,11 +310,11 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			if label == "" {
 				label = launcher
 			}
-			return "", errRuntimeAway(label)
+			return "", n.runtimeAway(ctx, label)
 		}
 	}
 	if h == nil {
-		return "", errRuntimeAway(launcher)
+		return "", n.runtimeAway(ctx, launcher)
 	}
 	ctxGuestTools := guestFrom(ctx)
 	guestTools := canonicalGuestTools(ctxGuestTools)
@@ -557,7 +557,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		requestedStartMode := mode
 		startAutoDegraded := false
 		s, err := n.runtimeStartWith(ctx, h, startParams)
-		if err != nil && origin != originInbox && !isGuest && h.agent() == agyAgent && mode == "auto" && isAgyAutoModeUnavailableErr(err) {
+		if err != nil && origin != originInbox && !isGuest && h.agent() == agyAgent && mode == "auto" && runtimeextras.IsAgyAutoModeUnavailableErr(err) {
 			mode = proto.ModeBypass
 			startAutoDegraded = true
 			startParams["permission_mode"] = mode
@@ -929,7 +929,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		err = h.peer.Call(rctx, "session.send", params, &said)
 		rcancel()
 	}
-	if err != nil && origin != originInbox && !isGuest && h.agent() == agyAgent && params["mode"] == "auto" && isAgyAutoModeUnavailableErr(err) {
+	if err != nil && origin != originInbox && !isGuest && h.agent() == agyAgent && params["mode"] == "auto" && runtimeextras.IsAgyAutoModeUnavailableErr(err) {
 		mode = proto.ModeBypass
 		params["mode"] = mode
 		sendAutoDegraded = true
@@ -1099,17 +1099,6 @@ func clientMsgIDFrom(ctx context.Context) string {
 	return id
 }
 
-// isAgyAutoModeUnavailableErr reports whether an older Antigravity runtime rejected permission_mode=auto because OS
-// terminal sandbox auto mode is unavailable. Updated runtimes degrade to bypassPermissions inside the runtime itself.
-func isAgyAutoModeUnavailableErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "auto mode") &&
-		(strings.Contains(msg, "not available") || strings.Contains(msg, "unavailable") || strings.Contains(msg, "unsupported") || strings.Contains(msg, "sandbox"))
-}
-
 // assistantSendResult builds the assistant.send RPC payload, including the settled permission_mode when known so the
 // hub reflects runtime-side mode degradation (for example agy falling back from auto to bypassPermissions). Queued
 // means the runtime accepted the input behind its active turn; it is not yet a transcript delivery.
@@ -1152,7 +1141,7 @@ func (n *Node) assistantModeOf(id string) string {
 func (n *Node) assistantInterruptRuntime(ctx context.Context, id string) error {
 	h, label, _ := n.runtimes.belongs(id)
 	if h == nil {
-		return errRuntimeAway(label)
+		return n.runtimeAway(ctx, label)
 	}
 	_, err := n.interruptRuntimeTurn(ctx, h, id, false)
 	if err == nil {
@@ -1205,7 +1194,7 @@ func (n *Node) runtimeStartWith(ctx context.Context, h *runtimeConn, params map[
 	if callParams == nil {
 		callParams = map[string]any{}
 	}
-	if ms := runtimeStartTimeoutMS(cctx); ms > 0 {
+	if ms := runtimeextras.RuntimeStartTimeoutMS(cctx); ms > 0 {
 		callParams["timeout_ms"] = ms
 	}
 	var res struct {

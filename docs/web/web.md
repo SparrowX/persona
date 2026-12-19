@@ -3324,6 +3324,12 @@ spans and sends them as `spans` in the same `POST /api/v1/telemetry/web`, at mos
   each long animation frame of 50 ms or more with its longest script's chunk, the chunk's file hash, its function
   name and character position. Any script but the app's own chunks is `other`, with nothing more; a frame's
   `invoker`, which names elements, never leaves.
+- **Typing**: keys in the composer (the element marked `data-composer-input`) are one operation a stretch,
+  `composer.input`, ending a second after the last key (or after 30 seconds or 500 keys, when the next key starts
+  another): `keys`, and `key_p50` and `key_max`, the median and longest time from a key to the next frame painted. No
+  key, key name or text is read into it. A Space typed in a text field is typing, not a press of a control.
+- **Build**: every span carries `build`, the hash in the file name of the page's entry script (`assets/main-<hash>.js`),
+  which changes with any of the app's code; a tab still on an older page says so. A development build has none.
 - **Trace context**: a same-origin request under `/api/v1/` made during a sampled operation carries `traceparent`
   (W3C, version `00`) and `X-Client-Request-Id`, both naming the request's span; a header the caller set stays. The
   page's own reports carry neither.
@@ -3356,7 +3362,10 @@ While the Persona server also sends traces and its sampler keeps any, the manage
   fits (`server/internal/telemetry/testdata/allowlist.txt` lists each with its kind of value).
 - **Sent**: with the page's own trace, span and parent ids and its times, under `service.name` `persona-web` and the
   server's version, each attribute as `persona.web.<name>` beside `persona.web.kind` and `persona.web.status`. A
-  request is a client span, a `failed` one an error.
+  request is a client span, a `failed` one an error. `persona.web.build` is the page's own build (its entry script's
+  8-character hash, value kind `hash`), so tabs still on an older page after a deploy can be told from the server's
+  version; a stretch of typing (`composer.input`) carries `persona.web.keys` and its latencies `persona.web.key_p50`
+  and `persona.web.key_max`.
 - **Source files**: a long frame names its longest script by the app's chunk, the chunk's hash and a character
   position. The manager looks them up in the index of the web build it was released with
   (`server/internal/telemetry/webindex`, written by `web/source-offsets.ts` when `PERSONA_WEB_OFFSETS` is set, as
@@ -3366,6 +3375,61 @@ While the Persona server also sends traces and its sampler keeps any, the manage
   `web/dist` is written. `scripts/deploy/deploy.sh` builds the web client and the programs side by side, so when one
   deploy builds both for the hub, it links the hub platform's `personad` and `persona-manager` again once the web
   build has written its index (`relink_manager`); a web-only deploy leaves the manager's index as it was.
+
+### Sentry SDK
+
+While the hello's `features` has `telemetry_sdk` (the manager adds it while the operator has configured a
+Sentry-compatible backend, [protocol.md](../protocol/protocol.md) "Sentry SDK envelopes"), `lib/error-reports-start.ts`
+loads `lib/sentry/sentry-start.ts`, its own lazy chunk with the stock `@sentry/react` (about 58 kB gzip), and stops it
+when a hello no longer says it. The first screen and the early catalogs carry none of it.
+
+- **Sending**: every envelope goes through `api()` to `POST /api/v1/telemetry/envelope`, with the device's own
+  credentials; the server forwards it. The page has a placeholder DSN only: the backend's address and key stay on the
+  server. The SDK's `tunnel` is that same URL, so it never traces or breadcrumbs its own posts. A `429` and its
+  `Retry-After` back it off; `{"enabled": false}` stops it.
+- **Profiling permission**: while the hub itself has `PERSONA_SENTRY_DSN` in its environment, it sends the app shell
+  with `Document-Policy: js-profiling` (`server/internal/hub/web.go`), without which a Chromium page cannot start the
+  JS Self-Profiling API the SDK's profiling uses. Measured in headless Chromium on the mock data: the first contentful
+  paint's median moved from 244 to 256 ms over six alternating loads each, within the runs' spread (236–296 ms
+  without, 244–268 ms with).
+- **Release**: `persona-web@<hash>`, the hash in the file name of the page's entry script (as `build` above), and the
+  environment `production`, so a deploy's uploaded source maps match its frames (`app:///assets/<file>`): the deploy
+  uploads them to the backend only ([release.md](../operations/release.md) "Debug symbols"); no browser is sent one.
+- **Tracing**, at the server's own `trace_ratio` (0: errors only): the page load and each navigation, named by the
+  page's type (`lib/rum/names.ts` `pageType`); each request to the app's own API (`http.client`, named
+  `<METHOD> /api/v1/<pattern>`) with `traceparent`, so the server continues the same trace
+  ([server.md](../server/server.md) "Operations"); Web Vitals; interactions (INP), named by their kind only; long tasks
+  and long animation frames, with the script's path and function name but never its `invoker`; script and style
+  resources. Release health sessions too.
+- **Errors**: the page's own listeners (`lib/error-hook.ts`) catch them as before, and `lib/error-reports.ts` hands
+  them, the boundaries' errors and the operations' breadcrumbs to the SDK while it runs, so each is reported once, in
+  the backend's project the DSN names, and none goes to `/api/v1/error-reports`. A frozen page (`anr`) is still an
+  error report: the SDK has none. An error before the SDK has loaded is an error report, as before.
+- **What leaves** (`lib/sentry/scrub.ts`, in `beforeSend`, `beforeSendSpan` and `beforeBreadcrumb`): no user, IP, user
+  agent, cookies, headers, bodies or queries (`dataCollection` all off); every URL as its route template (an API path as
+  its pattern, a page by its type, another origin `other`), never a host; a click or a key press only by its control's
+  listed `data-testid` operation or its region, never a selector, label or text; no console breadcrumbs; messages,
+  exception values and component stacks scrubbed like the error reports; stack frames only by the app's own file path.
+- **Profiling** (`browserProfilingIntegration`, `profileLifecycle: "trace"`): where the hub's `Document-Policy` allows
+  the JS Self-Profiling API (Chromium; elsewhere it stays off by itself), the SDK samples the page's JavaScript every
+  10 ms while a sampled trace runs (a page load, a navigation, an interaction) and sends it as profile chunks. The
+  transport rewrites each frame's file to the app's own script path (`app:///assets/<file>`, resolved with the
+  deploy's uploaded source maps) or `other`, and keeps the build's debug images only for the app's own scripts
+  (`scrub.ts` `scrubProfile`); the profiler records functions and positions, never arguments or values.
+- **Replay on error** (`lib/sentry/sentry-replay.ts`, its own lazy chunk of about 41 kB gzip, added once the SDK runs):
+  the recorder keeps only the last minute of the page in memory and sends it when an error is reported, then goes on
+  until the page reloads or for at most five minutes; never a whole session. Every text and input is masked, every
+  image, video, audio and SVG blocked, and the attributes that can carry a name, a label, a link or an id (`title`,
+  `aria-label`, `alt`, `href`, `src`, `id`, `data-testid`, …) are masked too; no request or response detail is kept.
+  Only the app's own page is recorded. The recorder resolves links, sources and styles to absolute URLs before any mask
+  and hands its snapshots to the SDK without a hook, so it records uncompressed and the transport scrubs each recording
+  before it leaves (`scrub.ts` `scrubEnvelope`: every URL in an attribute, a style or a text as its template, no
+  host, the page's address as its type, no console breadcrumbs, no clicked element's text); a recording it cannot read
+  is not sent. The transport gzips any envelope over 16 KB (`Content-Encoding: gzip`).
+- **Our own spans** (above) keep what the SDK has no word for: the named operations (`chat.send`, `composer.input`, …)
+  and long frames resolved to source files. While the SDK runs, `lib/rum/` sends no page views and no request spans and
+  adds no `traceparent`: the SDK does. `lib/web-telemetry.ts` still measures the page load, including the part before the
+  SDK starts.
 
 ## On computers
 

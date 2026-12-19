@@ -30,10 +30,12 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
+	"github.com/nwverse/persona/server/internal/assistant/kbtools"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
+	"github.com/nwverse/persona/server/internal/assistant/outboundscan"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -41,6 +43,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
@@ -139,7 +142,7 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 	} else if aside {
 		ctx = asideSourceContext(ctx, call.SessionID, parent, call.Name, call.Arguments)
 		call.SessionID = parent
-		return s.Tool(ctx, call)
+		return s.logicalHistory().Tool(ctx, call)
 	}
 	call.Name = compat.MCPToolIdentity(call.Name)
 	scene, err := s.toolVisibilityRefusal(ctx, call.MachineID, call.SessionID, call.Name, true)
@@ -245,10 +248,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", err
 		}
 		if space, _ := s.selfSpace(ctx, self); s.trackPolicy(ctx, space).NoKBWrite {
-			if space == SpaceHealth {
-				return "", errors.New("the health space doesn't write the knowledge base: health information stays in its conversations and memory")
-			}
-			return "", errors.New("this space doesn't write the knowledge base: what is said here stays in its conversations and memory")
+			return "", sceneuse.FormatKBWriteDeny(space, s.trackUse(ctx, space))
 		}
 	}
 	// The NoKBWrite guard above still refuses the three writes first.
@@ -366,14 +366,13 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		policy := s.trackPolicy(ctx, space)
 		ctx = kbrel.WithCaller(ctx, kbrel.Caller{Space: space, Known: spaceKnown && guestErr == nil, Guest: guest || guestErr != nil, NoKBWrite: policy.NoKBWrite,
 			SpaceDenyMainRead: func(target string) bool { return s.trackPolicy(ctx, target).DenyMainRead }})
-		// What kb_update writes carries its own categories (info_use.go exitPolicy): a sensitive text is not written
-		// either, judged once the update is valid and about to be written.
-		ctx = knowledge.WithKBWriteCheck(ctx, func(text string) error {
-			if space, _ := s.selfSpace(ctx, self); s.exitPolicy(ctx, text, self, space).NoKBWrite {
-				return errors.New("this isn't written to the knowledge base: it carries sensitive information, which stays in " +
-					"its conversation and memory. Nothing was saved")
-			}
-			return nil
+		// What kb_update writes is checked for plaintext credentials and track kb_write rules; known sensitive topic
+		// categories are allowed and returned so kb_update marks the stored entry for use-side gating. On tagging
+		// timeout or failure, mark info unknown so EvaluateKBWrite fails closed rather than storing untagged text.
+		ctx = kbtools.WithWriteInspect(ctx, func(text string) ([]string, error) {
+			cats, known := infoTagOf(s).KBWriteTag(ctx, text, self, space, s.infoTagExitBudget(ctx), !s.noInfoTag)
+			info := infoUse{Categories: cats, Known: known, SourceTrack: space, Rules: s.trackRules(ctx, space)}
+			return sceneuse.EvaluateKBWrite(usageTables, info, outboundscan.CredentialKinds(text))
 		})
 		return s.toolKB(ctx, name, args)
 	case "interaction_answer":
@@ -2423,8 +2422,8 @@ func (s *Service) callerSpaceKnown(ctx context.Context, machine, self string, no
 	}
 	if self != "" && machine != "" {
 		if c, ok := s.callerSpaceSession(ctx, machine, self); ok {
-			if notice && runSpace(c) == "" && s.isLogicalOfflineRow(c) {
-				return s.logicalRowSpace(ctx, c) // unknown without one
+			if notice && runSpace(c) == "" && s.logicalHistory().IsLogicalOfflineRow(c) {
+				return s.logicalHistory().LogicalRowSpace(ctx, c) // unknown without one
 			}
 			return runSpace(c), true // a space's subdirectories count for the tools' access boundary
 		}

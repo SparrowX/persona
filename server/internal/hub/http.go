@@ -44,6 +44,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionlist"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -744,51 +745,31 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 			}
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		telemetry.ItemsRead(r.Context(), "user_inputs", sessioncache.AnswerNotCacheable.String())
 		writeJSON(w, index)
 		return
 	}
 	sid := r.PathValue("sid")
-	row, listed := m.session(sid)
-	session := sessioncache.NewSession(listed, listed && row.Assistant && row.PaneID == "",
-		m.conversationDeleted(sid) || listed && row.IsDeleted(), row.Rev)
-	key := sessioncache.NewKey(m.cfg.ID, sid)
+	key, session := m.cacheSession(sid)
 	cacheQuery := sessioncache.QueryFrom(q)
-	var res sessioncache.Page
-	fromCache := false
-	if !strict && !userInputs {
-		if !m.reachable() {
-			if p, ok := h.sessionCache.Stale(key, session, cacheQuery); ok {
-				res, fromCache = p, true
-			}
-		}
-		if !fromCache {
-			if p, ok := h.sessionCache.Lookup(key, session, cacheQuery); ok {
-				res, fromCache = p, true
-			}
-		}
-	}
-	if !fromCache {
-		// Mint the read fence before the remote call: a clear/rewind/delete or structural switch landing while
-		// the call is in flight invalidates this ticket, so the late answer cannot overwrite the newer state and
-		// the offline fallback cannot serve the cleared tail.
-		readTicket := h.sessionCache.BeginRead(key)
-		err := m.call(ctx, "session.items", params, &res)
-		if err != nil && !strict && !userInputs && sessioncache.NodeUnavailable(err) {
-			if p, ok := h.sessionCache.StaleRead(key, session, cacheQuery, readTicket); ok {
-				res = p
-				err = nil
-			}
-		}
+	res, cached := h.sessionCache.Answer(key, session, cacheQuery, !m.reachable())
+	if !cached.Served() {
+		// One remote read per page and read fence, shared by the requests asking for it meanwhile (sessioncache Read).
+		var err error
+		res, err = h.sessionCache.Read(ctx, key, session, cacheQuery, func(ctx context.Context) (p sessioncache.Page, err error) {
+			err = m.call(ctx, "session.items", params, &p)
+			return p, err
+		})
 		if err != nil {
 			callErr(w, r, err)
 			return
 		}
+		if res.Stale() {
+			cached = sessioncache.AnswerStale
+		}
 		if strict && !res.StrictRead() {
 			writeErrCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.Err("chatexport.node_version"))
 			return
-		}
-		if !strict && !userInputs {
-			h.sessionCache.StoreRead(key, readTicket, session, cacheQuery, res)
 		}
 	}
 	if !strict && !res.Stale() {
@@ -802,6 +783,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if q.Get("lazy_images") == "1" {
 		res.SetItems(proto.WithoutImageData(res.Items()))
 	}
+	telemetry.ItemsRead(r.Context(), cacheQuery.Kind(), cached.String())
 	writeItemsJSON(w, res)
 }
 
@@ -1663,7 +1645,8 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	if p.TodoID != "" {
 		// The manager links it (a session without a title is named from its prompt) and says the todo's title.
 		linked, err := h.asst().TodoLink(ctx, assistantwire.TodoLinkParams{TodoID: p.TodoID, MachineID: m.cfg.ID,
-			SessionID: res.Session.SessionID, Title: res.Session.Title, Cwd: res.Session.Cwd, Agent: res.Session.Agent, Prompt: nameFrom})
+			SessionID: res.Session.SessionID, Title: res.Session.Title, Cwd: res.Session.Cwd, Agent: res.Session.Agent, Prompt: nameFrom,
+			Started: p.ResumeSessionID == ""}) // a new session has no turn before its link (#34163)
 		if err != nil {
 			h.logf("startSession: link todo %s for %s/%s failed: %v", p.TodoID, m.cfg.ID, res.Session.SessionID, err)
 		} else {
@@ -1890,7 +1873,7 @@ func (h *Hub) broadcastToApprovalMirror(typ string, b []byte, elicitation, appro
 			return
 		}
 		var err error
-		b, err = envelope.redacted(h.userLang())
+		b, err = redactUpdateEnvelope(envelope, h.userLang())
 		if err != nil {
 			return
 		}
@@ -2782,7 +2765,13 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 }
 
 // backlogPages caps catch-up at 4,000 items and signals remaining pages.
-const backlogPages = 8
+const backlogPages = sessioncache.BacklogMaxPages
+
+func (m *Machine) cacheSession(sid string) (sessioncache.Key, sessioncache.Session) {
+	row, listed := m.session(sid)
+	return sessioncache.NewKey(m.cfg.ID, sid), sessioncache.NewSession(listed, listed && row.Assistant && row.PaneID == "",
+		m.conversationDeleted(sid) || listed && row.IsDeleted(), row.Rev)
+}
 
 func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string, since int) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -2791,26 +2780,13 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 	c.mu.Lock()
 	lazy, fold := c.lazy, c.fold
 	c.mu.Unlock()
+	key, session := m.cacheSession(sid)
 	after := since
 	for page := 0; ; page++ {
-		params := map[string]any{"session_id": sid, "lazy_images": lazy}
-		if since > 0 {
-			params["after_seq"] = after
-		} else {
-			params["turns"] = 2 // the last two exchanges, however many rows they are
-			if fold {
-				params["fold_work"] = true
-			}
-		}
-		var res struct {
-			Items     []proto.Item `json:"items"`
-			HasMore   bool         `json:"has_more"`
-			MoreAfter bool         `json:"more_after"`
-			Partial   bool         `json:"partial,omitempty"`
-			Fallback  bool         `json:"fallback,omitempty"`
-			itemSpan
-		}
-		if err := m.call(ctx, "session.items", params, &res); err != nil {
+		res, err := h.sessionCache.BacklogFetch(key, session, sid, since, after, page, lazy, fold, func(params map[string]any, out *sessioncache.Page) error {
+			return m.call(ctx, "session.items", params, out)
+		})
+		if err != nil {
 			_, raw := callErrBytes(c.lang(), err)
 			var failure map[string]any
 			_ = json.Unmarshal(raw, &failure)
@@ -2818,30 +2794,26 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			c.sendJSON(failure)
 			return
 		}
-		h.noteInlineViewPage(m.cfg.ID, sid, res.Items, res.History, res.MoreAfter)
-		res.Items = clientItemsCompat(c.lang(), c.has(featureCardRing), c.has(featureMarkdownCloseout), c.has(proto.FeatureToolViews), transcripttext.Items(c.lang(), h.withInjected(res.Items)))
-		if lazy {
-			res.Items = proto.WithoutImageData(res.Items)
+		if !res.Stale() {
+			h.noteInlineViewPage(m.cfg.ID, sid, res.Items(), res.History(), res.MoreAfter())
 		}
+		items := clientItemsCompat(c.lang(), c.has(featureCardRing), c.has(featureMarkdownCloseout), c.has(proto.FeatureToolViews), transcripttext.Items(c.lang(), h.withInjected(res.Items())))
+		if lazy {
+			items = proto.WithoutImageData(items)
+		}
+		res.SetItems(items)
 		opts := itemsFrameOpts{
-			machineID: m.cfg.ID,
-			sessionID: sid,
-			items:     res.Items,
-			span:      res.itemSpan,
-			backlog:   true,
-			partial:   res.Partial,
-			fallback:  res.Fallback,
+			machineID: m.cfg.ID, sessionID: sid, items: items, backlog: true,
+			span:    itemSpan{History: res.History(), FromSeq: res.FromSeq(), ToSeq: res.ToSeq(), ClearFloorSeq: res.ClearFloorSeq()},
+			partial: res.Partial(), fallback: res.Fallback(), stale: res.Stale(),
 		}
 		if since == 0 {
-			// Only backward paging knows whether older items remain.
-			hasMore := res.HasMore
+			hasMore := res.HasMore()
 			opts.hasMore = &hasMore
 		}
-		// A catch-up continues page by page (one page used to be all: whatever came after its 500 items was lost).
-		more := since > 0 && res.MoreAfter && len(res.Items) > 0
-		if more && page+1 >= backlogPages {
+		nextAfter, more, capped := sessioncache.BacklogNext(since, page, backlogPages, res)
+		if capped {
 			opts.moreAfter = true
-			more = false
 		}
 		if frames, err := marshalItemsFrames(opts); err == nil {
 			if !m.queueConversationBacklog(sid, func() {
@@ -2856,13 +2828,12 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			}
 		}
 		if !more {
-			h.sendLiveText(c, m.cfg.ID, sid)
+			if !res.Stale() {
+				h.sendLiveText(c, m.cfg.ID, sid)
+			}
 			return
 		}
-		after = res.Items[len(res.Items)-1].Seq
-		if res.ToSeq != nil && *res.ToSeq > after {
-			after = *res.ToSeq
-		}
+		after = nextAfter
 	}
 }
 

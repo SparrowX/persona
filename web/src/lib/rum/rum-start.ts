@@ -6,10 +6,11 @@ import { api } from "../api";
 import { BASE, stripBase } from "../base";
 import { parse, subscribeRoute } from "../router";
 import { getState, onHubEvent } from "../store";
+import { entryBuild } from "./names";
 import { RUM_FEATURE, startRum, type RumDeps } from "./rum";
 import type { SendReply } from "./sender";
 
-export function startPageRum(reports: Pick<RumDeps, "pathPattern" | "crumb" | "errorContext">): () => void {
+export function startPageRum(reports: Pick<RumDeps, "pathPattern" | "crumb" | "errorContext" | "sdk">): () => void {
   return startRum({
     ...reports,
     send: (spans, keepalive) => api<SendReply>("/telemetry/web", { method: "POST", json: { spans }, keepalive }),
@@ -22,5 +23,6 @@ export function startPageRum(reports: Pick<RumDeps, "pathPattern" | "crumb" | "e
     onHubEvent: (type, fn) => onHubEvent(type, fn),
     modules: () => registeredModules().map((m) => m.id),
     base: BASE,
+    build: entryBuild(Array.from(document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]'), (s) => s.src), location.href),
   });
 }

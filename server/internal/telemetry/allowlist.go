@@ -15,17 +15,18 @@ const (
 	kindBool              // true or false
 	kindRoute             // a route template as a mux has it ("GET /api/v1/x/{id}") or a word naming a route; no id
 	kindToken             // a short ASCII word naming no machine: a version, an environment's name
-	kindID                // the random id of one run of a program (hex)
+	kindID                // the random id of one run of a program, or a keyed hash that names nothing (hex)
 	kindPage              // a page type the web app names from its route ("session.chat", "settings/labs"); no id
 	kindOp                // an operation's name from the web app's own table ("chat.send", "sidebar.expand", "nav")
 	kindChunk             // the name of one of the web app's own script files, without its hash ("App"), or "other"
 	kindFunc              // a function's name as a browser reports it of the web app's own (minified) script
 	kindSource            // a file of the web app's source ("web/src/…", "node_modules/<package>"), or "unknown"
+	kindHash              // the 8-character hash in one of the web app's own script file names ("6EAXKiiT")
 )
 
 var kindNames = map[int]string{kindEnum: "enum", kindInt: "int", kindFloat: "float", kindBool: "bool",
 	kindRoute: "route", kindToken: "token", kindID: "id", kindPage: "page", kindOp: "op", kindChunk: "chunk",
-	kindFunc: "func", kindSource: "source"}
+	kindFunc: "func", kindSource: "source", kindHash: "hash"}
 
 // key is one attribute key telemetry may send, and the kind of value it takes.
 type key struct {
@@ -108,6 +109,7 @@ var (
 
 	webAttrs = listedWeb(map[string]webAttr{
 		"page":          {on: []string{"op", "long_frame"}, kind: kindPage},
+		"build":         {on: []string{"page", "op", "http", "long_frame"}, kind: kindHash}, // the page's own build (its entry script's hash)
 		"op":            {on: []string{"long_frame"}, kind: kindOp},
 		"input":         {on: []string{"op"}, kind: kindEnum, values: []string{"hub", "key", "pointer", "route", "wheel"}},
 		"from":          {on: []string{"op"}, kind: kindPage},
@@ -125,6 +127,9 @@ var (
 		"frame_p95":     {on: []string{"op"}, kind: kindInt, most: webMs},
 		"frame_max":     {on: []string{"op"}, kind: kindInt, most: webMs},
 		"dropped":       {on: []string{"op"}, kind: kindInt, most: 600},
+		"keys":          {on: []string{"op"}, kind: kindInt, most: 1000},  // composer.input: keys in a stretch of typing
+		"key_p50":       {on: []string{"op"}, kind: kindInt, most: webMs}, // and the median and longest time from a key to
+		"key_max":       {on: []string{"op"}, kind: kindInt, most: webMs}, // the next frame painted
 		"long_frames":   {on: []string{"page"}, kind: kindInt, most: webCount},
 		"ops":           {on: []string{"page"}, kind: kindInt, most: webCount},
 		"blocking":      {on: []string{"page", "long_frame"}, kind: kindInt, most: webMs},
@@ -188,10 +193,27 @@ var (
 var (
 	spanNode = listedSpan("message.node")
 
-	nodePhaseKeys = listedPhases("persona.node.t.", "typing_locked", "model_checked", "agent_resolved",
-		"profile_selected", "files_selected", "auth_checked", "preflight_done", "lifecycle_locked", "preparation_joined",
-		"start_attempt_failed", phaseInputWritten)
+	nodePhaseKeys = listedPhases("persona.node.t.", "checkpoint_waited", "typing_locked", "model_checked",
+		"agent_resolved", "profile_selected", "files_selected", "auth_checked", "preflight_done", "lifecycle_locked",
+		"catalog_checked", "policy_checked", "context_received", "preparation_joined", "start_attempt_failed", phaseInputWritten)
+	// the way the send went in (Via): the assistant's own session (assistantSend), a Codex app-server's turn or queue,
+	// the desktop app, an outside Claude's inbox, a runtime, typed into a terminal
+	keyNodeRoute = listed(key{name: "persona.node.route", kind: kindEnum,
+		values: []string{"assistant", "codex_app", "desktop_app", "outside", "runtime", "terminal"}})
 )
+
+// A manager's pulls of its nodes' spans (devices' node_spans.go), by what each got: spans (ok), none (empty), the node
+// saying no (refused) or no answer (error). A manager that pulls and gets nothing can be told from one whose pulls fail.
+var (
+	keyRelayOutcome = listed(key{name: "persona.relay.outcome", kind: kindEnum, values: []string{"empty", "error", "ok", "refused"}})
+
+	metricRelayPulls = listedMetric(metricDef{name: "persona.relay.pulls", unit: "{pull}", kind: "counter",
+		desc: "A manager's pulls of its nodes' spans, by what each pull got", keys: []key{keyRelayOutcome}})
+)
+
+// A node's spans its manager pulls (nodespans.go) carry which of the user's computers they came from as a keyed hash
+// of its machine id (NodeMachine): one computer's spans can be told from another's, and none is named.
+var keyNodeMachine = listed(key{name: "persona.node.machine", kind: kindID})
 
 // listedPhases lists prefix+phase, an integer, for each phase: its key's name by phase.
 func listedPhases(prefix string, phases ...string) map[string]string {
@@ -237,6 +259,12 @@ var (
 	keyBusDirection = listed(key{name: "persona.bus.direction", kind: kindEnum, values: []string{"in", "out"}})
 	keyBusKind      = listed(key{name: "persona.bus.kind", kind: kindEnum, values: []string{"event", "method", "reply"}})
 	keyBusName      = listed(key{name: "persona.bus.name", kind: kindToken})
+
+	// A session items read's request span only (ItemsRead): which read it is and how the hub's cache answered it.
+	keyItemsRead = listed(key{name: "persona.items.read", kind: kindEnum, values: []string{"after", "before",
+		"before_clear", "fold_range", "latest", "navigation", "strict", "user_inputs"}})
+	keyItemsCache = listed(key{name: "persona.items.cache", kind: kindEnum, values: []string{"absent", "assistant",
+		"hit", "images", "not_cacheable", "range", "rev", "stale"}})
 
 	trafficKeys = []key{keyRoute, keyStatus, keyPlatform, keyEvent, keyAction}
 	busKeys     = []key{keyBusDirection, keyBusKind, keyBusName}

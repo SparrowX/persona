@@ -44,6 +44,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/machineresources"
 	"github.com/nwverse/persona/server/internal/assistant/maincompact"
 	"github.com/nwverse/persona/server/internal/assistant/mcpwaitreport"
@@ -196,7 +197,6 @@ type Service struct {
 	nodeRecovery nodeRecoveryBook
 	// sendFanout: whom each conversation woke with conversation_send lately (conversation_fanout.go).
 	sendFanout         sendFanout
-	logical            logicalDeviceState
 	machineHandoffWake chan struct{}
 	a2aWake            chan struct{}
 	a2aLogicalWrites   chan struct{}
@@ -346,7 +346,7 @@ type Service struct {
 	// scheduleAskAfter's floor; tests shorten it, schedule_todo_evidence.go).
 	todoAskAfter time.Duration
 	// logicalInputClock is the clock a logical input's delivery deadline is checked against (logical_undelivered.go;
-	// nil: time.Now, tests set it).
+	// nil: time.Now, tests set it). The logicalhistory component reads it through its write port.
 	logicalInputClock func() time.Time
 	// machineNow is the clock collectMachineSnapshots checks sample freshness and silent-node age against (nil: time.Now, tests set it).
 	machineNow func() time.Time
@@ -674,8 +674,8 @@ func New(o Options) *Service {
 	s.setStore(o.Store)
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: func() string { return remoteimagehttp.DoH(s.repositoryConfig) }})
-	if _, ok := s.store().(logicalConversationStore); ok && s.devs != nil {
-		s.devs = &logicalDevices{Devices: s.devs, s: s}
+	if _, ok := s.store().(logicalhistory.LogicalConversationStore); ok && s.devs != nil {
+		s.devs = logicalhistory.NewLogicalDevices(s.devs, s.logicalHistory())
 	}
 	if s.logf == nil {
 		s.logf = func(string, ...any) {}
@@ -1285,7 +1285,7 @@ func logicalQueuedOrDup(res json.RawMessage) bool {
 		Delivered string `json:"delivered"`
 		Duplicate bool   `json:"duplicate"`
 	}
-	return json.Unmarshal(res, &r) == nil && (r.Delivered == logicalDeliveredLater || r.Duplicate)
+	return json.Unmarshal(res, &r) == nil && (r.Delivered == logicalhistory.LogicalDeliveredLater || r.Duplicate)
 }
 
 // appCall is an AppCall whose answer is read into out (nil: not read).
@@ -1501,6 +1501,11 @@ func (s *Service) publish(ctx context.Context) { s.publishSnapshot(ctx, true) }
 
 func (s *Service) publishSnapshot(ctx context.Context, directions bool) {
 	s.seedFleetSessionViews(ctx)
+	// A first load of the to-dos or the work writes, and a write publishes: it runs here, never under pubMu.build.
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		s.logf("assistant: snapshot: to-dos: %v", err)
+	}
+	s.loadWorkReport(ctx)
 	s.pubMu.build.Lock()
 	snap := s.snapshot(ctx)
 	s.pubMu.Lock()
@@ -1586,7 +1591,8 @@ func (s *Service) seedBookSessionViews(ctx context.Context, cfg Settings) (map[s
 	return views, view, titles, partial
 }
 
-// snapshot reads the non-card parts; unreadable parts are left out of a partial snapshot.
+// snapshot reads the non-card parts; unreadable parts are left out of a partial snapshot. The to-dos and the work
+// must be loaded already (publishSnapshot): it only reads them, and is partial while they are not.
 func (s *Service) snapshot(ctx context.Context) Snapshot {
 	cfg := s.settings(ctx)
 	views, view, titles, partial := s.seedBookSessionViews(ctx, cfg)
@@ -1605,7 +1611,7 @@ func (s *Service) snapshot(ctx context.Context) Snapshot {
 	}
 	snap.Tasks = s.schedule().TaskViews(ctx)
 	snap.Partial = snap.Partial || snap.Tasks == nil
-	snap.Todos = s.todoReport(ctx)
+	snap.Todos = s.loadedTodoReport()
 	snap.Partial = snap.Partial || snap.Todos == nil
 	snap.Profile = s.profile(ctx, snap.Tasks, snap.Todos)
 	snap.Partial = snap.Partial || snap.Profile == nil
@@ -1624,7 +1630,7 @@ func (s *Service) snapshot(ctx context.Context) Snapshot {
 			v.Undelivered = append(v.Undelivered, k.Shown()) // the owner's messages that could not go in (assistant/undelivered)
 		}
 	}
-	logicalKept, ok := s.logicalUndeliveredViews(ctx)
+	logicalKept, ok := s.logicalHistory().LogicalUndeliveredViews(ctx)
 	snap.Partial = snap.Partial || !ok
 	for key, q := range logicalKept {
 		v := view(key[1], key[0])
@@ -1636,8 +1642,8 @@ func (s *Service) snapshot(ctx context.Context) Snapshot {
 	if cfg.Main != "" { // Keep the machine supplied by earlier runtime fields when they created the row.
 		view(cfg.Main, cfg.mainRouteMachine()).Title = mainTitle // never its first message, a model's name or a rename (#1313)
 	}
-	s.kernel.Snapshot(ctx, &snap) // the modules' parts (the Inbox's), before snap.Work: fleetKeepSnapshot reads both
-	snap.Work = s.workReport(ctx) // before the cards: they are read back with it
+	s.kernel.Snapshot(ctx, &snap)       // the modules' parts (the Inbox's), before snap.Work: fleetKeepSnapshot reads both
+	snap.Work = s.loadedWorkReport(ctx) // before the cards: they are read back with it
 	snap.Partial = snap.Partial || snap.Work == nil
 	snap.Sessions = make([]SessionView, 0, len(views))
 	for _, v := range views {
