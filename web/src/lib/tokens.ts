@@ -3,6 +3,12 @@
 
 export { formatTokens } from "./token-count";
 
+/** Shared by task totals and the reply bar. Show nonzero amounts below one cent explicitly. */
+export function formatCost(usd: number): string {
+  if (usd === 0) return "$0.00";
+  return usd >= 0.01 ? `$${usd.toFixed(2)}` : "<$0.01";
+}
+
 export type UsageKind = "in" | "out" | "cache_write" | "cache_read";
 /** The kinds in the order a stacked chart puts them from the bottom. */
 export const USAGE_KINDS: UsageKind[] = ["in", "out", "cache_write", "cache_read"];

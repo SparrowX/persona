@@ -9,11 +9,13 @@ import { t } from "../i18n";
 import { api } from "./api";
 import { bareModel, replyModelName } from "./model-change";
 import type { PanelPrice } from "./model-panel";
-import { formatTokens } from "./tokens";
+import { formatCost, formatTokens } from "./tokens";
 import { formatLatencyMs } from "./session-insights";
 import type { TurnUsage } from "./turn-usage";
 import type { TokenUsage } from "./types";
 import { workDuration } from "./work-groups";
+
+export { formatCost };
 
 const KINDS = ["in", "out", "cache_read", "cache_write", "cache_write_1h"] as const;
 
@@ -211,12 +213,6 @@ export function turnCost(models: readonly ModelTokens[], price: (id: string) => 
   }
   const total = out.reduce((n, m) => n + m.cost, 0);
   return { total, models: out.filter((m) => m.cost > 0) };
-}
-
-/** cindy's formatTurnCostMoney: two decimals, "<$0.01" under a cent. */
-export function formatCost(usd: number): string {
-  if (usd === 0) return "$0.00";
-  return usd >= 0.01 ? `$${usd.toFixed(2)}` : "<$0.01";
 }
 
 /** cindy's formatPercent: whole when it is close to whole, else one decimal. */
