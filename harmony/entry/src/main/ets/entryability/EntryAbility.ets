@@ -19,7 +19,7 @@ import { ClientModel, client } from '../models/ClientModel';
 import { TranscriptModel } from '../models/TranscriptModel';
 import { nativeNotifications, NOTIFICATION_ACTION } from '../platform/NativeNotifications';
 import { LIVE_VIEW_ACTION, nativeLiveView } from '../platform/NativeLiveView';
-import { LIVE_VIEW_BACKGROUND_GRACE_MS } from '../core/FleetLiveState';
+import { LIVE_VIEW_BACKGROUND_GRACE_MS, parseLiveViewOpenRoute } from '../core/FleetLiveState';
 import { Wire } from '../models/Wire';
 import { AgentViewCore } from '../models/AgentViews';
 import { clearAgentListSortCaches, nativeAgentViews } from '../core/AgentListAdapter';
@@ -217,7 +217,18 @@ export default class EntryAbility extends UIAbility {
     this.receiveContinuation(want, launchParam);
     if ((want.action === NOTIFICATION_ACTION || want.action === LIVE_VIEW_ACTION) &&
       !this.pendingMeetingGuardEnd && !parseMeetingGuardOpenRequest(Wire.record(want.parameters))) {
-      this.pendingNotification = Wire.record(want.parameters);
+      const wantParams = Wire.record(want.parameters);
+      if (want.action === LIVE_VIEW_ACTION) {
+        const decision = parseLiveViewOpenRoute(wantParams);
+        if (decision.kind === 'route') {
+          this.pendingNotification = undefined;
+          this.pendingXiaoYiRoute = decision.routeJson;
+        } else if (decision.kind === 'notification') {
+          this.pendingNotification = wantParams;
+        }
+      } else {
+        this.pendingNotification = wantParams;
+      }
     }
     client.initialize(this.context).then(() => {
       if (client.bootstrapMetrics) {
@@ -351,26 +362,46 @@ export default class EntryAbility extends UIAbility {
     this.receiveContinuation(want, launchParam);
     if ((want.action === NOTIFICATION_ACTION || want.action === LIVE_VIEW_ACTION) &&
       !this.pendingMeetingGuardEnd && !parseMeetingGuardOpenRequest(Wire.record(want.parameters))) {
-      this.pendingNotification = Wire.record(want.parameters);
-      this.dispatchNotification();
+      const wantParams = Wire.record(want.parameters);
+      if (want.action === LIVE_VIEW_ACTION) {
+        const decision = parseLiveViewOpenRoute(wantParams);
+        if (decision.kind === 'route') {
+          this.pendingNotification = undefined;
+          this.pendingXiaoYiRoute = decision.routeJson;
+        } else if (decision.kind === 'notification') {
+          this.pendingXiaoYiRoute = '';
+          this.pendingNotification = wantParams;
+          this.dispatchNotification();
+        }
+      } else {
+        this.pendingNotification = wantParams;
+        this.dispatchNotification();
+      }
     }
     this.dispatchMeetingGuardEnd();
     this.dispatchXiaoYiRoute();
     this.consumeShareHandoffOnResume();
   }
   onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
-    if (!client.ready || (!client.demo && !client.connected && !client.profile.id)) {
+    const profileId = client.profile ? (client.profile.id || '') : '';
+    const managerId = client.demo ? '' : (client.profile ? (client.profile.manager || '') : '');
+    if (!client.ready || (!client.demo && !profileId)) {
       return AbilityConstant.OnContinueResult.REJECT;
     }
+    const selectedKind = client.selected ? (client.selected.kind || '') : '';
+    const inferredKind = selectedKind ||
+      (client.section === 10 ? 'recordings' : client.section === 12 ? 'overview' : client.section === 13 ? 'resources' : '');
     const encoded = encodeContinuationState({
       section: client.section,
-      routeKind: client.selected.kind,
-      machineId: client.selected.machine,
-      sessionId: client.selected.session || client.selected.id,
+      routeKind: inferredKind,
+      machineId: client.selected ? (client.selected.machine || '') : '',
+      sessionId: client.selected ? (client.selected.session || client.selected.id || '') : '',
       draftPreview: client.draft,
       workbenchTab: client.continuationWorkbenchTab,
+      inspectorOpen: client.continuationInspectorOpen === true,
       demoMode: client.demo,
-      profileScope: client.demo ? 'demo' : client.profile.id
+      profileScope: client.demo ? 'demo' : profileId,
+      managerId: managerId
     });
     if (!encoded) return AbilityConstant.OnContinueResult.REJECT;
     wantParam['personaContinuation'] = encoded;

@@ -21,9 +21,15 @@ import persona.core.contracts.api.KnowledgeDetailResponse
 import persona.core.contracts.api.KnowledgeEntry
 import persona.core.contracts.api.KnowledgeHit
 import persona.core.contracts.api.KnowledgeKind
+import persona.core.contracts.api.SessionDirectory
+import persona.core.contracts.api.SessionFileContent
+import persona.core.contracts.api.SessionGitBranch
 import persona.core.contracts.api.SessionGitCommit
 import persona.core.contracts.api.SessionGitDiff
+import persona.core.contracts.api.SessionGitPullRequest
+import persona.core.contracts.api.SessionGitStashEntry
 import persona.core.contracts.api.SessionGitStatus
+import persona.core.contracts.api.SessionGitWriteErrorCode
 import persona.core.contracts.api.SubscriptionSummaryLine
 import persona.core.contracts.api.UsageDay
 import persona.core.contracts.api.UsageHours
@@ -527,7 +533,37 @@ data class SpatialKnowledgeState(
     val error: String? = null,
 )
 
+enum class SpatialSessionFilesTab { Changes, Browse }
+
+enum class SpatialGitWriteNoticeKind {
+    Committed,
+    Pulled,
+    PullUpToDate,
+    Pushed,
+    SwitchedBranch,
+    CreatedBranch,
+    Stashed,
+    AppliedStash,
+    PoppedStash,
+    DroppedStash,
+    CreatedPullRequest,
+    MergedPullRequest,
+    AutoMergeEnabled,
+    AutoMergeDisabled,
+}
+
+data class SpatialGitWriteFeedback(
+    val noticeKind: SpatialGitWriteNoticeKind? = null,
+    val detail: String? = null,
+    val errorCode: SessionGitWriteErrorCode? = null,
+    val errorRaw: String? = null,
+    val conflictFiles: List<String> = emptyList(),
+    val readOnly403: Boolean = false,
+    val hubUnsupported: Boolean = false,
+)
+
 data class SpatialSessionFilesState(
+    val activeTab: SpatialSessionFilesTab = SpatialSessionFilesTab.Changes,
     val status: SessionGitStatus? = null,
     val commits: List<SessionGitCommit> = emptyList(),
     val selectedDiffPath: String? = null,
@@ -536,6 +572,39 @@ data class SpatialSessionFilesState(
     val loading: Boolean = false,
     val diffLoading: Boolean = false,
     val error: String? = null,
+    val browseRootPath: String? = null,
+    val browsePath: String? = null,
+    val directory: SessionDirectory? = null,
+    val dirLoading: Boolean = false,
+    val dirError: String? = null,
+    val browseUnavailable: Boolean = false,
+    val findQuery: String = "",
+    val findRootPath: String? = null,
+    val findResults: List<String> = emptyList(),
+    val findLoading: Boolean = false,
+    val findTruncated: Boolean = false,
+    val findFallbackLocalOnly: Boolean = false,
+    val findError: String? = null,
+    val previewPath: String? = null,
+    val previewContent: SessionFileContent? = null,
+    val previewLoading: Boolean = false,
+    val previewError: String? = null,
+    val previewTooLarge: Boolean = false,
+    val previewBinary: Boolean = false,
+    val gitWriteSupported: Boolean = false,
+    val gitWriteBusy: Boolean = false,
+    val gitWriteFeedback: SpatialGitWriteFeedback? = null,
+    val gitBranches: List<SessionGitBranch> = emptyList(),
+    val gitDefaultBranch: String? = null,
+    val gitBranchesLoading: Boolean = false,
+    val gitBranchesLoaded: Boolean = false,
+    val gitStashes: List<SessionGitStashEntry> = emptyList(),
+    val gitStashesLoading: Boolean = false,
+    val gitStashesLoaded: Boolean = false,
+    val gitPullRequest: SessionGitPullRequest? = null,
+    val gitPullRequestLoading: Boolean = false,
+    val gitPullRequestLoaded: Boolean = false,
+    val gitPullRequestError: SpatialGitWriteFeedback? = null,
 )
 
 /** Surface that owns the active inline dictation capture, preventing cross-window shortcut interruption. */

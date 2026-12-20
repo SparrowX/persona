@@ -234,6 +234,7 @@ go server/internal/assistant/autocompact core
 go server/internal/assistant/autofresh core
 go server/internal/assistant/autonomy core
 go server/internal/assistant/autonomy/integration core
+go server/internal/assistant/autonomy/taint core
 go server/internal/assistant/autopull core
 go server/internal/assistant/availability core
 go server/internal/assistant/behaviorevents core
@@ -972,6 +973,7 @@ go server/internal/noderunner/runnerproto core
 go server/internal/nodesign core
 go server/internal/nodeupdate core
 go server/internal/operations/backup core
+go server/internal/operations/dr core
 go server/internal/operations/profileexport core
 go server/internal/operations/recovery core
 go server/internal/orcart core
@@ -1079,6 +1081,7 @@ go server/internal/update core
 go server/internal/update/updatetest core
 go server/internal/updatelayers core
 go server/internal/upgrade core
+go server/internal/upgrade/cutovertrace core
 go server/internal/usagemeter core
 go server/internal/usagemeter/local core
 go server/internal/usagemeter/sessionusage core
@@ -1090,6 +1093,7 @@ go server/internal/webasset/precompress core
 go server/internal/webpush core
 go server/internal/webpush/webpushtest core
 go server/internal/wireids core
+go server/internal/workflowbudget core
 go server/internal/workspaceboard core
 go server/internal/workspacenaming core
 go server/internal/workspacenaming/workspacenamingtest core
