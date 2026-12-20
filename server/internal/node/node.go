@@ -891,7 +891,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 		if closer, ok := r.(io.Closer); ok {
 			_ = closer.Close()
 		}
-	}, n.termOutput.revokeAll)
+	}, n.termOutput.RevokeAll)
 	defer n.reload.peer(n.peer, nil)
 	// A tool call whose caller went away (the assistant's turn stopped, a hook killed) ends on the hub too: an
 	// approval it was waiting on is withdrawn, not left to run the call when allowed later (#2597).
@@ -983,7 +983,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	defer n.switches().leave(n) // the records of a switch still running go to the next connection's Node
 	// First once the connection ended: the hook events it never sent are in the spool before the next one replays it.
 	defer n.hookOut.Wait(5 * time.Second)
-	defer n.termOutput.revokeAll()
+	defer n.termOutput.RevokeAll()
 	err := n.peer.Serve(ctx, r)
 	cancel() // accepted local calls stay with this session as it ends
 	return err
@@ -2173,7 +2173,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if c.MachineID != "" {
 			n.mu.Lock()
 			if n.machineID != c.MachineID {
-				n.termOutput.revokeAll()
+				n.termOutput.RevokeAll()
 				n.machineID = c.MachineID
 			}
 			n.mu.Unlock()
@@ -2937,7 +2937,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				return nil, err
 			}
 			if existing != nil {
-				return n.assistantSendResult(existing.SessionID, sessionexec.QueueReceipt{}), nil
+				return n.assistantSendResult(existing.SessionID, nil), nil // the start asked again: whether it waited unknown
 			}
 			defer func() {
 				var sess *proto.Session
@@ -2963,7 +2963,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			if err == nil && id != "" {
 				n.expectFirstLine(id, opts.ClientMsgID, p.Text, len(p.Images), at)
 			}
-			return n.assistantSendResult(id, *queued), err
+			return n.assistantSendResult(id, queued), err
 		}
 		if dedupKey := runtimeextras.ResolveAssistantDedupKey(opts.OnceID, opts.ClientMsgID); p.NewSessionID == "" && p.SessionID != "" && dedupKey != "" {
 			var id string
@@ -2980,18 +2980,18 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			})
 			if err == nil {
 				if id == "" {
-					id = p.SessionID
+					id = p.SessionID // the same message asked again: its first send's receipt answers
 				}
 				n.recordSegmentInput(p.SessionID, opts.ClientMsgID)
 				if id != p.SessionID {
 					n.recordSegmentInput(id, opts.ClientMsgID)
 				}
 			}
-			return round.answer(n.assistantSendResult(id, cachedQueued)), err
+			return round.answer(n.assistantSendResult(id, &cachedQueued)), err
 		}
 		if p.NewSessionID == "" || opts.ClientMsgID == "" {
 			id, err := send()
-			return round.answer(n.assistantSendResult(id, *queued)), err
+			return round.answer(n.assistantSendResult(id, queued)), err
 		}
 		// A start under a given id with its first message's client_msg_id (a meeting's room, its follow-up, Just me's
 		// new main chat): sent once, and its transcript item carries the id, as a session.send's (echo.go).
@@ -3003,9 +3003,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			})
 		})
 		if err == nil && id == "" {
-			id = p.NewSessionID // the same start asked again while it went: that conversation
+			id, queued = p.NewSessionID, nil // the same start asked again while it went: that conversation
 		}
-		return n.assistantSendResult(id, *queued), err
+		return n.assistantSendResult(id, queued), err
 	case "assistant.guest_prepare": // a guest conversation's directory (assistant_guest.go)
 		return n.assistantGuestPrepare(params)
 	case "assistant.guest_delete": // a meeting's room, at its transcript's cut (assistant_guest.go)
@@ -3418,7 +3418,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			return nil, err
 		}
 		if s := n.termStreamOf(string(a.SessionID)); s != nil {
-			s.setPace(a.Pace)
+			s.SetPace(a.Pace.Gap())
 		}
 		return map[string]bool{"ok": true}, nil
 	case "panes.list": // the terminal browser: every workspace, tab and pane, agent or shell (panes.go)
