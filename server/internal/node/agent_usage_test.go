@@ -22,9 +22,7 @@ const usagePrompt = `{"type":"user","isSidechain":true,"uuid":"p","timestamp":"2
 
 func writeUsageLines(t *testing.T, path string, lines ...string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
 }
 
 func appendUsageLines(t *testing.T, path string, lines ...string) {
@@ -61,10 +59,7 @@ func TestAgentUsageOnFinishedSubagents(t *testing.T) {
 	n, home := testNode(t)
 	const id = "aaaaaaaa-0000-0000-0000-000000005426"
 	proj := filepath.Join(home, ".claude", "projects", "-work")
-	dir := filepath.Join(proj, id, "subagents")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	dir := mkdir(t, filepath.Join(proj, id, "subagents"))
 	// s1, run in the foreground: two requests, the first over three lines whose output grew; Claude Code's own error
 	// line and a request of zeros count nothing.
 	writeUsageLines(t, filepath.Join(dir, "agent-s1.jsonl"), usagePrompt,
@@ -209,10 +204,7 @@ func TestAgentUsageLeavesTeammatesOut(t *testing.T) {
 	n, home := testNode(t)
 	const id = "aaaaaaaa-0000-0000-0000-000000005427"
 	proj := filepath.Join(home, ".claude", "projects", "-work")
-	dir := filepath.Join(proj, id, "subagents")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	dir := mkdir(t, filepath.Join(proj, id, "subagents"))
 	agent := func(name, meta, usage string) {
 		writeUsageLines(t, filepath.Join(dir, "agent-"+name+".jsonl"), usagePrompt, usageReply(name+"r", "claude-opus-5-5", usage))
 		writeUsageLines(t, filepath.Join(dir, "agent-"+name+".meta.json"), meta)
@@ -255,9 +247,7 @@ func TestWorkflowUsageOnItsReport(t *testing.T) {
 	proj := filepath.Join(home, ".claude", "projects", "-work")
 	sess := filepath.Join(proj, id)
 	for _, d := range []string{"subagents/workflows/wf_aaa-111", "subagents/workflows/wf_bbb-222", "subagents/workflows/wf_ccc-333", "workflows"} {
-		if err := os.MkdirAll(filepath.Join(sess, d), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		mkdir(t, filepath.Join(sess, d))
 	}
 	agent := func(run, name, usage string) {
 		writeUsageLines(t, filepath.Join(sess, "subagents", "workflows", run, "agent-"+name+".jsonl"), usagePrompt, usageReply(name+"r", "claude-opus-5-5", usage))
@@ -310,10 +300,7 @@ func TestAgentUsageReportedAgainUnderItsID(t *testing.T) {
 	n, home := testNode(t)
 	const id = "aaaaaaaa-0000-0000-0000-000000005429"
 	proj := filepath.Join(home, ".claude", "projects", "-work")
-	dir := filepath.Join(proj, id, "subagents")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	dir := mkdir(t, filepath.Join(proj, id, "subagents"))
 	writeUsageLines(t, filepath.Join(dir, "agent-P.jsonl"), usagePrompt, usageReply("p1", "claude-opus-5-5", `{"input_tokens":10,"output_tokens":100}`))
 	writeUsageLines(t, filepath.Join(dir, "agent-P.meta.json"), `{"agentType":"general-purpose","toolUseId":"toolu_P","requestShape":"background"}`)
 	writeUsageLines(t, filepath.Join(dir, "agent-C.jsonl"), usagePrompt, usageReply("c1", "claude-opus-5-5", `{"input_tokens":1000,"output_tokens":5000}`))

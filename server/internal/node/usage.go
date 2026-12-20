@@ -52,10 +52,6 @@ func usageReportMap(m *usageMeter, now time.Time) (map[string]any, bool) {
 	return params, true
 }
 
-func startOffset(path string, size int64, cutoff time.Time) int64 {
-	return usageledger.StartOffset(path, size, cutoff)
-}
-
 func eachLine(r io.Reader, fn func([]byte)) int64 { return usageledger.EachLine(r, fn) }
 
 func firstTime(b []byte) time.Time { return usageledger.FirstTime(b) }

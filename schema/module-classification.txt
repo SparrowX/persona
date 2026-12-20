@@ -699,6 +699,7 @@ go server/internal/buswire core
 go server/internal/cachewarm core
 go server/internal/captureswire core
 go server/internal/carrier core
+go server/internal/causaltrace core
 go server/internal/changelogwire core
 go server/internal/channel core
 go server/internal/channel/conformance core
@@ -1040,6 +1041,7 @@ go server/internal/shareproxy core
 go server/internal/shellcmd core
 go server/internal/shellread core
 go server/internal/slowlinksoak core
+go server/internal/softfail core
 go server/internal/spacedoc core
 go server/internal/spacedoc/spacedocadapt core
 go server/internal/spendcap core

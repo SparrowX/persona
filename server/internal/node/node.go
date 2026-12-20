@@ -854,10 +854,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	n.assistantConfigReady = make(chan struct{})
 	n.sessionListingPending.Store(true)
 	n.mu.Lock()
-	n.gateClosedSince = time.Now()
-	n.gateDropLogAt = time.Time{}
-	n.gateDropCount = 0
-	n.gateLoggedDrop = false
+	n.gateClosedSince, n.gateDropLogAt, n.gateDropCount, n.gateLoggedDrop = time.Now(), time.Time{}, 0, false
 	n.mu.Unlock()
 	n.peer = rpc.New("n", w)
 	runtimeextras.ApplyNodeLimits(n.peer, n.logger.Printf)
@@ -876,7 +873,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 		n.peer.EnableResume(n.resumeWindow)
 		n.peer.OnLost = func(err error) {
 			n.revokeLostTerminalOutput()
-			n.logger.Printf("connection lost (%v): kept %s for the manager to resume", err, n.resumeWindow)
+			runtimeextras.LogNodeConnectionLost(n.logger.Printf, err, n.resumeWindow)
 		}
 	}
 	if n.onPeer != nil {
@@ -1179,6 +1176,8 @@ func (n *Node) recoveryExecution(ctx context.Context, id string) (string, modelE
 }
 
 func (n *Node) handle(ctx context.Context, method string, params json.RawMessage) (result any, resultErr error) {
+	ctx, endSpan := runtimeextras.StartNodeSpan(ctx, method)
+	defer func() { endSpan(resultErr) }()
 	if n.reload != nil {
 		if method == "assistant.send" || method == "assistant.segment.prepare" || method == "assistant.warm" || method == assistantwire.DeviceChannelStart {
 			if err := n.reload.enterHeadless(); err != nil {
