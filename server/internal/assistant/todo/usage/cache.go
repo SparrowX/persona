@@ -22,10 +22,11 @@ type sample struct {
 // One in-flight read per session. A batch reserves all misses together under the lock, then does the IO
 // without it. Readers that saw an in-flight entry wait only after finishing any work they reserved.
 type entry struct {
-	done   chan struct{}
-	until  time.Time
-	sample sample
-	dirty  bool // a failed write still needs saving, even if the counters never change again
+	done       chan struct{}
+	until      time.Time
+	sample     sample
+	dirty      bool // a failed write still needs saving, even if the counters never change again
+	loadFailed bool // only a node response can replace an unread snapshot, including a definitive miss
 }
 
 const (
@@ -144,7 +145,7 @@ func (c *component) refresh(ctx context.Context, online map[wireids.MachineID]bo
 					}
 					prev := e.sample.snapshot
 					e.sample = sample{snapshot: snap}
-					e.dirty = e.dirty || snap.Found != prev.Found || snap.Agent != prev.Agent || !slices.Equal(snap.Rows, prev.Rows)
+					e.dirty = e.dirty || e.loadFailed || snap.Found != prev.Found || snap.Agent != prev.Agent || !slices.Equal(snap.Rows, prev.Rows)
 				}
 			}
 		})
@@ -209,6 +210,9 @@ func (c *component) load(ctx context.Context, keys []sessionKey, work map[sessio
 		}
 		rows, err := bulk.Settings(ctx, slices.Collect(maps.Keys(wanted)))
 		if err != nil {
+			for _, k := range keys {
+				work[k].loadFailed = true
+			}
 			c.host.Logf("reading task usage: %v", err)
 			return
 		}
@@ -223,7 +227,9 @@ func (c *component) load(ctx context.Context, keys []sessionKey, work map[sessio
 	}
 	for _, k := range keys {
 		var snap proto.SessionUsage
-		if ok, err := store.Setting(ctx, k.setting(), &snap); err == nil && ok && snap.SessionID == k.session {
+		if ok, err := store.Setting(ctx, k.setting(), &snap); err != nil {
+			work[k].loadFailed = true
+		} else if ok && snap.SessionID == k.session {
 			work[k].sample.snapshot = snap
 		}
 	}

@@ -426,6 +426,9 @@ type batchReadStore struct {
 
 func (s *batchReadStore) Settings(_ context.Context, keys []string) (map[string]json.RawMessage, error) {
 	s.batches++
+	if err, _ := s.Failures(); err != nil {
+		return nil, err
+	}
 	rows := make(map[string]json.RawMessage)
 	for _, key := range keys {
 		if data, ok := s.Raw(key); ok {
@@ -475,6 +478,51 @@ func TestColdSnapshotReads(t *testing.T) {
 						t.Fatalf("%v: %+v", key, v)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestColdReadFailureBeforeDefinitiveMiss(t *testing.T) {
+	for _, mode := range []string{"batch", "single-key fallback"} {
+		t.Run(mode, func(t *testing.T) {
+			h, c := newManager(t)
+			store := &singleReadStore{MemStore: h.MemStore()}
+			missing, unavailable := sessionKey{"one", "a"}, sessionKey{"two", "a"}
+			keys := map[sessionKey]bool{missing: true, unavailable: true}
+			for key := range keys {
+				if err := store.PutSetting(t.Context(), key.setting(), snapshot(key.session, row("old", 10))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store.FailSettings(errors.New("store unavailable"))
+			if mode == "batch" {
+				h.SetStore(&batchReadStore{singleReadStore: store})
+			} else {
+				h.SetStore(store)
+			}
+			h.HandleCalls(func(_ context.Context, machine, _ string, _ any) (any, error) {
+				if machine == "one" {
+					return []proto.SessionUsage{{SessionID: "a", Found: false}}, nil
+				}
+				return nil, errors.New("node unavailable")
+			})
+			got := c.snapshots(t.Context(), keys)
+			if got[missing].snapshot.SessionID != "a" || got[missing].snapshot.Found || got[unavailable].snapshot.SessionID != "" {
+				t.Fatalf("expected one definitive miss and one unanswered session: %+v", got)
+			}
+
+			// A fresh manager with both machines offline can only see what was persisted.
+			restarted, next := newManager(t)
+			restarted.SetDevices()
+			store.FailSettings(nil)
+			restarted.SetStore(h.Store())
+			got = next.snapshots(t.Context(), keys)
+			if s := got[missing].snapshot; s.SessionID != "a" || s.Found || len(s.Rows) != 0 {
+				t.Errorf("definitive miss did not replace the stored snapshot: %+v", s)
+			}
+			if s := got[unavailable]; !s.stale || !s.snapshot.Found || len(s.snapshot.Rows) != 1 || s.snapshot.Rows[0].Input != 10 {
+				t.Errorf("node error lost the stored snapshot: %+v", s)
 			}
 		})
 	}
