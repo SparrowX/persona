@@ -26,7 +26,7 @@ func newManager(t *testing.T) (*platformtest.FakeBase, *component) {
 	t.Helper()
 	host := platformtest.NewBase(t)
 	host.SetDevices(connected("one"), connected("two"))
-	c := &component{host: host, enabled: func(context.Context) bool { return true }, now: time.Now, price: (&models.Component{}).ReferencePrice}
+	c := &component{host: host, enabled: func(context.Context) bool { return true }, now: time.Now, price: (&models.Component{}).ModelPrice}
 	return host, c
 }
 
@@ -148,7 +148,7 @@ func TestProviderModelPrices(t *testing.T) {
 	const bedrock = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 	const vertex = "publishers/anthropic/models/claude-sonnet-4-5@20250929"
 	key := sessionKey{"one", "session"}
-	b := book{lookup: (&models.Component{}).ReferencePrice, known: make(map[tier]price)}
+	b := book{lookup: (&models.Component{}).ModelPrice, known: make(map[tier]price)}
 	detail := func(model string) assistantwire.TodoUsageDetail {
 		t.Helper()
 		r := row("request", 1e6)

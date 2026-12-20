@@ -28,7 +28,7 @@ func (c *Component) ProviderCatalogRoutes() {
 			writeBodyErr(w, err, i18n.Err("assistant-models_catalog_routes.err_bad_request"))
 			return
 		}
-		models, err := catalogLookup(in.IDs, c.ReferencePrice)
+		models, err := catalogLookup(in.IDs, c.modelPrice)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return

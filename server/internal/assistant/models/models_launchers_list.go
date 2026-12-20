@@ -860,7 +860,7 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 		if m.Resolved != "" {
 			id = m.Resolved
 		}
-		res.Models[i].Price = s.ReferencePrice(id)
+		res.Models[i].Price = s.modelPrice(id)
 		if claude && len(m.Efforts) == 0 && !m.Custom && !savedModelForEffort(saved, m).NoEffort {
 			res.Models[i].Efforts = catalogClaudeEfforts(id)
 		}

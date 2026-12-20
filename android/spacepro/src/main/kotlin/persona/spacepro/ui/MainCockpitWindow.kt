@@ -249,6 +249,104 @@ private fun CockpitContent(
             },
         )
     }
+    val extensionsCallbacks = remember(controller, hubGen) {
+        ExtensionsWorkbenchCallbacks(
+            onOpenExtension = { id -> controller.openExtensionDetail(id, expectedHubGen = hubGen) },
+            onReloadExtension = { controller.reloadExtensionDetail(expectedHubGen = hubGen) },
+            onCloseExtension = { controller.closeExtensionDetail(expectedHubGen = hubGen) },
+            onDismissFeedback = { controller.dismissExtensionFeedback(expectedHubGen = hubGen) },
+            onDismissCascade = { controller.dismissExtensionCascadePrompt(expectedHubGen = hubGen) },
+            onRefreshGlobalAutoUpgrades = { controller.refreshGlobalExtensionAutoUpgrades(expectedHubGen = hubGen) },
+            onSetGlobalAutoUpgrades = { auto -> controller.setGlobalExtensionAutoUpgrades(auto, expectedHubGen = hubGen) },
+            onSetEnabled = { id, enabled, cascade, packConfirmed ->
+                controller.setExtensionEnabled(id, enabled, cascade, packConfirmed, expectedHubGen = hubGen)
+            },
+            onSetAutoUpgrade = { id, auto -> controller.setExtensionAutoUpgrade(id, auto, expectedHubGen = hubGen) },
+            onSetContribution = { id, point, contribId, enabled ->
+                controller.setExtensionContribution(id, point, contribId, enabled, expectedHubGen = hubGen)
+            },
+            onUpdateDraftField = { path, value ->
+                controller.updateExtensionDraftField(path, value, expectedHubGen = hubGen)
+            },
+            onSaveFieldImmediately = { id, path, value ->
+                controller.saveExtensionConfigFieldImmediately(id, path, value, expectedHubGen = hubGen)
+            },
+            onUpdateDraftNumber = { path, rawText, integer ->
+                controller.updateExtensionDraftNumber(path, rawText, integer, expectedHubGen = hubGen)
+            },
+            onResetDraft = { controller.resetExtensionDraft(expectedHubGen = hubGen) },
+            onSaveConfig = { id -> controller.saveExtensionConfig(id, expectedHubGen = hubGen) },
+            onDiscardConflictAndReload = { id ->
+                controller.discardExtensionConflictDraftAndReload(id, expectedHubGen = hubGen)
+            },
+            onSetSecret = { id, name, value, isRef ->
+                controller.setExtensionSecret(id, name, value, isRef, expectedHubGen = hubGen)
+            },
+            onClearSecret = { id, name -> controller.clearExtensionSecret(id, name, expectedHubGen = hubGen) },
+            onRemoveHandoffRule = { id, ruleId ->
+                controller.removeExtensionHandoffRule(id, ruleId, expectedHubGen = hubGen)
+            },
+        )
+    }
+    val extensionMarketsCallbacks = remember(controller, hubGen) {
+        ExtensionMarketsCallbacks(
+            onSelectTab = { tab -> controller.selectExtensionsTab(tab, expectedHubGen = hubGen) },
+            onSetMarketsRegistryOpen = { open -> controller.setExtensionMarketsRegistryOpen(open, expectedHubGen = hubGen) },
+            onDismissFeedback = { controller.dismissExtensionMarketFeedback(expectedHubGen = hubGen) },
+            onDismissPartialUninstall = { controller.dismissExtensionPartialUninstall(expectedHubGen = hubGen) },
+            onDismissRemovalWarnings = { controller.dismissExtensionRemovalWarnings(expectedHubGen = hubGen) },
+            onUpdateSearchQuery = { query -> controller.updateExtensionCatalogQuery(query, expectedHubGen = hubGen) },
+            onSelectMarket = { marketId -> controller.selectExtensionCatalogMarket(marketId, expectedHubGen = hubGen) },
+            onRefreshCatalog = { force -> controller.refreshExtensionCatalog(forceRefresh = force, expectedHubGen = hubGen) },
+            onAddMarket = { spec, token -> controller.addExtensionMarket(spec, token, expectedHubGen = hubGen) },
+            onRefreshMarket = { id -> controller.refreshExtensionMarket(id, expectedHubGen = hubGen) },
+            onSetMarketToken = { id, token -> controller.setExtensionMarketToken(id, token, expectedHubGen = hubGen) },
+            onRemoveMarket = { id -> controller.removeExtensionMarket(id, expectedHubGen = hubGen) },
+            onStartPreview = { market, extId, upgradeOf ->
+                controller.startExtensionMarketPreview(market, extId, upgradeOf, expectedHubGen = hubGen)
+            },
+            onConfirmPreview = { controller.confirmExtensionMarketPreview(expectedHubGen = hubGen) },
+            onDismissPreview = { controller.dismissExtensionMarketPreview(expectedHubGen = hubGen) },
+            onRetryOperation = { controller.retryExtensionMarketOperation(expectedHubGen = hubGen) },
+            onCancelOperation = { controller.cancelExtensionMarketOperation(expectedHubGen = hubGen) },
+            onOpenUninstallPrompt = { id, name, isPack ->
+                controller.openExtensionUninstallPrompt(id, name, isPack, expectedHubGen = hubGen)
+            },
+            onUpdateUninstallOptions = { keepData, includeMembers ->
+                controller.updateExtensionUninstallOptions(keepData, includeMembers, expectedHubGen = hubGen)
+            },
+            onDismissUninstallPrompt = { controller.dismissExtensionUninstallPrompt(expectedHubGen = hubGen) },
+            onConfirmUninstall = { cascade -> controller.confirmExtensionUninstall(cascade, expectedHubGen = hubGen) },
+        )
+    }
+    val todosDeepCallbacks = remember(controller, hubGen) {
+        TodosDeepCallbacks(
+            onDismissFeedback = { controller.dismissTodosFeedback(expectedHubGen = hubGen) },
+            onUpdateDetails = { id, title, notes ->
+                controller.updateTodoDetails(id, title, notes, expectedHubGen = hubGen)
+            },
+            onSetPriority = { id, priority ->
+                controller.setTodoPriority(id, priority, expectedHubGen = hubGen)
+            },
+            onSetDueDay = { id, day ->
+                controller.setTodoDueDay(id, day, expectedHubGen = hubGen)
+            },
+            onClearDue = { id -> controller.clearTodoDue(id, expectedHubGen = hubGen) },
+            onSetSeen = { id, seen -> controller.setTodoSeen(id, seen, expectedHubGen = hubGen) },
+            onDeleteTodo = { id -> controller.deleteTodo(id, expectedHubGen = hubGen) },
+            onLoadMoreHistory = { controller.loadMoreDoneTodoHistory(expectedHubGen = hubGen) },
+            onLoadDecisions = { id, force -> controller.loadTodoDecisions(id, force, expectedHubGen = hubGen) },
+            onAddDecision = { id, q, c, r, sup ->
+                controller.addTodoDecision(id, q, c, r, sup, expectedHubGen = hubGen)
+            },
+            onSetBatchQueueOpen = { open -> controller.setTodoBatchQueueOpen(open, expectedHubGen = hubGen) },
+            onStageBatchOption = { key, opt -> controller.stageTodoBatchDecisionOption(key, opt, expectedHubGen = hubGen) },
+            onStageBatchReply = { key, reply -> controller.stageTodoBatchDecisionReply(key, reply, expectedHubGen = hubGen) },
+            onSubmitBatch = { controller.submitStagedTodoBatchDecisions(expectedHubGen = hubGen) },
+            onCheckWatch = { id, parkAt -> controller.checkTaskWatch(id, parkAt, expectedHubGen = hubGen) },
+            onStopWatch = { id, parkAt -> controller.stopTaskWatch(id, parkAt, expectedHubGen = hubGen) },
+        )
+    }
     val terminalPaneCallbacks = remember(controller, hubGen) {
         TerminalPaneCallbacks(
             onRefreshPanes = { machineId -> controller.refreshMachineTerminalPanes(machineId, expectedHubGen = hubGen) },
@@ -703,6 +801,9 @@ private fun CockpitContent(
                                         terminalPaneCallbacks = terminalPaneCallbacks,
                                         worktreeCallbacks = worktreeCallbacks,
                                         knowledgeCallbacks = knowledgeCallbacks,
+                                        extensionsCallbacks = extensionsCallbacks,
+                                        extensionMarketsCallbacks = extensionMarketsCallbacks,
+                                        todosDeepCallbacks = todosDeepCallbacks,
                                         onLoadMachineHistory = { machineId, range, hubGen ->
                                             controller.loadMachineMetricsHistory(machineId, range, hubGen)
                                         },
