@@ -3,8 +3,10 @@ package node
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -85,31 +87,33 @@ func TestSessionUsageRolloutHistory(t *testing.T) {
 func TestSessionUsageRuntimeAliases(t *testing.T) {
 	n, home := testNode(t)
 	proj := mkdir(t, filepath.Join(home, ".claude", "projects", "-work"))
-	writeUsageLines(t, filepath.Join(proj, usageSession+".jsonl"), `{"type":"user","cwd":"`+filepath.ToSlash(filepath.Join(home, "work"))+`"}`, usageReply("main", "base", `{"input_tokens":3}`))
+	const thread = "019a0000-0000-7000-8000-000000012936"
+	cwd := filepath.ToSlash(filepath.Join(home, "work"))
+	writeUsageLines(t, filepath.Join(proj, usageSession+".jsonl"), `{"type":"user","cwd":"`+cwd+`"}`, usageReply("main", "base", `{"input_tokens":3}`))
+	writeRollout(t, home, thread, cwd, time.Now(), time.Now(), `{"timestamp":"2026-11-12T08:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3},"total_token_usage":{"total_tokens":3}}}}`)
 	n.runtimes = newRuntimeRegistry()
 	h := n.runtimes.add(nil)
 	h.setTranscripts(map[string]string{"paseo-a1": usageSession, "deadbeef": usageSession, "../escape": usageSession, "bad-target": "../escape"})
-	n.runtimes.setSessions(h, []proto.Session{{SessionID: "paseo-a1"}, {SessionID: "deadbeef"}, {SessionID: "../escape"}, {SessionID: "bad-target"}})
-	for _, id := range []wireids.SessionID{"paseo-a1", "deadbeef"} {
-		t.Run(id.String(), func(t *testing.T) {
-			got := querySessionUsage(t, n, id)
-			if len(got) != 1 || got[0].SessionID != id || !got[0].Found || got[0].Agent != "claude" || len(got[0].Rows) != 1 || got[0].Rows[0].Input != 3 {
-				t.Fatalf("alias usage: %+v", got)
-			}
-		})
+	h.setCodexThreads(map[string]string{"paseo-c1": thread, "../codex": thread, "bad-thread": "../escape", "no-rollout": usageSession})
+	n.runtimes.setSessions(h, []proto.Session{{SessionID: "paseo-a1"}, {SessionID: "deadbeef"}, {SessionID: "../escape"}, {SessionID: "bad-target"}, {SessionID: "paseo-c1"}})
+	for id, agent := range map[wireids.SessionID]string{"paseo-a1": "claude", "deadbeef": "claude", "paseo-c1": "codex", thread: "codex"} {
+		got := querySessionUsage(t, n, id)
+		if len(got) != 1 || got[0].SessionID != id || !got[0].Found || got[0].Agent != agent || len(got[0].Rows) != 1 || got[0].Rows[0].Input != 3 {
+			t.Errorf("%s usage: %+v", id, got)
+		}
 	}
-	if got := querySessionUsage(t, n, "../escape", "bad-target", "paseo-unknown"); len(got) != 3 || got[0].Found || got[1].Found || got[2].Found {
-		t.Errorf("unsafe or unknown aliases: %+v", got)
+	miss := func(ids ...wireids.SessionID) {
+		t.Helper()
+		if got := querySessionUsage(t, n, ids...); len(got) != len(ids) || slices.ContainsFunc(got, func(u proto.SessionUsage) bool { return u.Found }) {
+			t.Errorf("expected misses for %v: %+v", ids, got)
+		}
 	}
-	n.sessionScope = &nodeSessionScope{dir: filepath.Join(home, "outside"), claude: filepath.Join(home, ".claude")}
-	if got := querySessionUsage(t, n, "paseo-a1"); len(got) != 1 || got[0].Found {
-		t.Fatalf("out-of-scope alias: %+v", got)
-	}
+	miss("../escape", "bad-target", "paseo-unknown", "../codex", "bad-thread", "no-rollout")
+	n.sessionScope = &nodeSessionScope{dir: filepath.Join(home, "outside"), claude: filepath.Join(home, ".claude"), codex: n.codexHome()}
+	miss("paseo-a1", "paseo-c1")
 	n.sessionScope = nil
 	n.setBlockedAgentDirs([]string{"~/work"})
-	if got := querySessionUsage(t, n, "paseo-a1", "deadbeef"); len(got) != 2 || got[0].Found || got[1].Found {
-		t.Fatalf("blocked aliases: %+v", got)
-	}
+	miss("paseo-a1", "deadbeef", "paseo-c1")
 }
 
 func TestSessionUsageScope(t *testing.T) {
@@ -187,9 +191,7 @@ func checkUsageExclusions(t *testing.T, n *Node, id wireids.SessionID, extra str
 	n.setBlockedAgentDirs(nil)
 	check("unblocked", true, 2)
 	replaceWithDir := func(file string) {
-		if err := os.Remove(file); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, os.Remove(file))
 		mkdir(t, file)
 	}
 	replaceWithDir(extra)
@@ -207,9 +209,7 @@ func TestSessionUsageRolloutReadFailure(t *testing.T) {
 	writeUsageLines(t, filepath.Join(dir, "rollout-2026-11-12T09-00-00-"+id+"_"+usageSession+".jsonl"), header, record)
 	old := filepath.Join(dir, "rollout-2026-11-12T08-00-00-"+id+".jsonl.zst")
 	valid := encodeZst(t, header+"\n"+record+"\n")
-	if err := os.WriteFile(old, append(valid, []byte("broken zstd frame")...), 0600); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(old, append(valid, []byte("broken zstd frame")...), 0600))
 	if got := querySessionUsage(t, n, id); len(got) != 0 {
 		t.Fatalf("read failure should omit the snapshot: %+v", got)
 	}

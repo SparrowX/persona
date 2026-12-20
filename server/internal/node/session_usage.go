@@ -22,14 +22,15 @@ func (n *Node) sessionUsage(ctx context.Context, p proto.SessionUsageParams) ([]
 	}
 	return sessionusage.Collect(ctx, p, func(id string, s *sessionusage.Session) error {
 		// Resolve once. The snapshot and directory policy keep the linked ID.
-		transcript := n.runtimes.transcriptOf(id)
-		if transcript == "" && !validID(id) || transcript != "" && !namesTranscript(id, transcript) {
+		transcript, thread := n.runtimes.transcriptOf(id), n.runtimeCodexThreadOf(id)
+		target := cmp.Or(transcript, thread, id)
+		if !validID(target) || transcript != "" && !namesTranscript(id, transcript) ||
+			thread != "" && !namesCodexThread(id, thread) {
 			return nil
 		}
-		target := cmp.Or(transcript, id)
 		path := n.findOwnTranscriptPath(target, pass)
-		if isClaudeTranscript(path, target) && !n.claudeDirBlocked(sessionusage.ClaudeRoot(path, pass.evalSymlinks)) &&
-			n.scopedTranscriptAllows(path) {
+		if (thread == "" || transcript != "") && isClaudeTranscript(path, target) &&
+			!n.claudeDirBlocked(sessionusage.ClaudeRoot(path, pass.evalSymlinks)) && n.scopedTranscriptAllows(path) {
 			return reader.Claude(ctx, s, path)
 		}
 		if transcript != "" {
