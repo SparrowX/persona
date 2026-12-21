@@ -208,7 +208,7 @@ func TestSessionUsageRolloutReadFailure(t *testing.T) {
 	record := `{"timestamp":"2026-11-12T08:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3},"total_token_usage":{"total_tokens":3}}}}`
 	writeUsageLines(t, filepath.Join(dir, "rollout-2026-11-12T09-00-00-"+id+"_"+usageSession+".jsonl"), header, record)
 	old := filepath.Join(dir, "rollout-2026-11-12T08-00-00-"+id+".jsonl.zst")
-	valid := encodeZst(t, header+"\n"+record+"\n")
+	valid := compressZstd(t, []byte(header+"\n"+record+"\n"))
 	mustErr(t, os.WriteFile(old, append(valid, []byte("broken zstd frame")...), 0600))
 	if got := querySessionUsage(t, n, id); len(got) != 0 {
 		t.Fatalf("read failure should omit the snapshot: %+v", got)

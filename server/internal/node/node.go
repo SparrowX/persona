@@ -85,13 +85,12 @@ type Node struct {
 	agyOutside               agyOutsideCache // the agy processes in terminals no engine runs (agyoutside.go)
 	agyModelPool             *agyModelRunPool
 	agyProfileCalls          map[string]map[chan struct{}]context.CancelFunc
-	runtimeUsage             runtimeUsageReports
+	usage                    nodeUsage
 	runtimeItemsFlights      runtimeItemsFlightGroup
 	runtimeUserInputsFlights runtimeUserInputsFlightGroup
 	runtimeBackfillGate      runtimeReadGate // yields bulk runtime backfills to foreground reads/watches (runtime_read_sched.go)
 	// usageDirs resolves the directories the usage names, while this connection's manager keeps them (usage_dirs.go).
-	usageDirs    usageDirsOn
-	sessionFiles sessionUsageFiles
+	usageDirs usageDirsOn
 
 	// Only the manager's initial node.info can negotiate source delivery on this connection.
 	sourceSend            atomic.Pointer[bool]

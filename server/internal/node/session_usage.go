@@ -12,7 +12,7 @@ import (
 func init() { nodeRPC(proto.MethodSessionUsage, (*Node).sessionUsage) }
 
 func (n *Node) sessionUsage(ctx context.Context, p proto.SessionUsageParams) ([]proto.SessionUsage, error) {
-	reader := sessionusage.NewReader(n.sessionFiles.entry,
+	reader := sessionusage.NewReader(n.usage.sessionFile,
 		func(id, file string) bool { return n.sessionBlocked(id, headCwd(file)) },
 		func(root, file string) bool { return sessionScopeWithin(root, file) && n.scopedTranscriptAllows(file) },
 		rolloutThreadID)
@@ -40,15 +40,15 @@ func (n *Node) sessionUsage(ctx context.Context, p proto.SessionUsageParams) ([]
 	})
 }
 
-// Each entry has its own lock. The bounded index is never locked during file IO or parsing.
-type sessionUsageFiles struct {
-	mu    sync.Mutex
-	files *lru[string, *sessionusage.File]
+type nodeUsage struct {
+	reports runtimeUsageReports
+	filesMu sync.Mutex // protects the bounded index only, never file IO or parsing
+	files   *lru[string, *sessionusage.File]
 }
 
-func (c *sessionUsageFiles) entry(path string) *sessionusage.File {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func (c *nodeUsage) sessionFile(path string) *sessionusage.File {
+	c.filesMu.Lock()
+	defer c.filesMu.Unlock()
 	if c.files == nil {
 		c.files = newLRU[string, *sessionusage.File](256)
 	}
