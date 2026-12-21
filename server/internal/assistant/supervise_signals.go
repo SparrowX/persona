@@ -108,6 +108,8 @@ var (
 	// bounds the routine cooldown in tests that shorten it (routineCooldown).
 	superviseEvery       = 10 * time.Minute
 	superviseUrgentEvery = 2 * time.Minute
+	// newSuperviseTimes are the timings the services made next take as their own (SetSuperviseTimings; nil: these).
+	newSuperviseTimes atomic.Pointer[superviseTimings]
 	// superviseNoMainLogEvery is how often a digest that still leaves signals waiting for a main conversation (none is
 	// set and no conversation that dispatched them can be told, or no machine) says so in the log: the watch's every
 	// pass (superviseTick) tries again, and each said it once before.
@@ -127,18 +129,6 @@ type mergeTrainTurnWake struct {
 	PreviousPRURL string    `json:"previous_pr_url"`
 	PreviousState string    `json:"previous_state"`
 	QueuedAt      time.Time `json:"queued_at,omitzero"`
-}
-
-// agentSendWakeTarget is the structured target snapshot persisted on a sigAgentSendReplies wake so
-// restarts, partial reads, in-flight retirement, and tried-queue rechecks can identify targets
-// without parsing rendered Detail text.
-type agentSendWakeTarget struct {
-	MachineID string    `json:"machine_id"`
-	SessionID string    `json:"session_id"`
-	Label     string    `json:"label,omitempty"`
-	Outcome   string    `json:"outcome,omitempty"`
-	SentAt    time.Time `json:"sent_at,omitzero"`
-	SettledAt time.Time `json:"settled_at,omitzero"`
 }
 
 // superviseSignal is one thing about one task the supervisor should know. Key names the stretch of state it is about:
@@ -202,9 +192,10 @@ type superviseSignal struct {
 	failedClaim string
 	Detail, Ask string
 	// AgentSendIncomplete records whether any target settled without a reply.
-	AgentSendIncomplete bool                  `json:"agent_send_incomplete,omitempty"`
-	AgentSendTargets    []agentSendWakeTarget `json:"agent_send_targets,omitempty"`
-	agentSendTracked    bool                  // created by this manager's live reply tracker
+	AgentSendIncomplete bool                   `json:"agent_send_incomplete,omitempty"`
+	AgentSendTargets    []agentSendWakeTarget  `json:"agent_send_targets,omitempty"`
+	AgentSendReplyWake  agentSendReplyWakeMode `json:"agent_send_reply_wake,omitzero"`
+	agentSendTracked    bool                   // created by this manager's live reply tracker
 	// Unlinked identifies the unreadable panes. Candidate conversations are resolved only for the final recipient.
 	Unlinked []unlinkedPane `json:"unlinked,omitempty"`
 	Minutes  int
@@ -239,9 +230,10 @@ type superviseSignal struct {
 	Thread *TodoThread
 	// Optional routine batching keeps these in memory only, after routing and before delivery. They are never part of
 	// a persisted relay payload: once admitted, the existing queue owns delivery.
-	batchTo    string
-	batchUntil time.Time
-	hold       supervisequeue.Hold // a put-back's wait before it is taken again; the same Key raised again keeps it
+	batchTo      string
+	batchUntil   time.Time
+	stalledShell string              // current stall identity, recomputed at final screening only
+	hold         supervisequeue.Hold // a put-back's wait before it is taken again; the same Key raised again keeps it
 	// digestUrgency is the in-memory fail-open urgency verdict for an optional digest Notice. Empty means not judged;
 	// routine permits the window, immediate releases at once. It is deliberately not persisted or sent to briefings.
 	digestUrgency string
@@ -256,7 +248,8 @@ type superviseSignal struct {
 	Outage *superviseOutage `json:"outage,omitempty"`
 	// JudgeDown: an unjudged stop because the judge itself failed (no model set up, or the service kept failing), not
 	// because it read the turn and could not tell. It is a notice (custodyClass): such stops are told together.
-	JudgeDown bool `json:"judge_down,omitempty"`
+	JudgeDown  bool `json:"judge_down,omitempty"`
+	Unfinished bool `json:"unfinished,omitempty"` // ordinary not_done judgment, never a decision or delivery failure
 	// DriftCheck carries a sanitized, read-only stage drift advisory attached during model_led supervision
 	// (supervise_drift.go), persisted on queued digests so rechecks render identically without extra model calls.
 	// DriftCheckRound and DriftCheckReopenedAt bind the advisory to the exact supervision round/reopen generation.
@@ -393,7 +386,7 @@ func (g superviseSignal) id() string {
 		return id
 	}
 	if g.Kind == sigAsk || g.Kind == sigAgentSendReplies { // each recipient is an entry of its own
-		return g.Todo + "|" + g.Kind + "@" + g.To
+		return g.Todo + "|" + g.Kind + "@" + g.To + g.AgentSendReplyWake.IDSuffix()
 	}
 	if g.Kind == sigEscalated && len(g.Cards) > 0 { // a leader's escalated cards, apart from its needs_user
 		return g.Todo + "|" + g.Kind + ":cards"
@@ -658,8 +651,13 @@ func (s *Service) restoreSupervisePending(ctx context.Context) {
 	r.mu.Unlock()
 	b.mu.Lock()
 	b.init()
+	now := time.Now()
 	for id, g := range persisted {
+		to, until, urg, hasMeta := s.writerLease.Handover().ConsumeSuperviseMeta(id, now)
 		if _, newer := b.pending[id]; !newer {
+			if hasMeta {
+				g.batchTo, g.batchUntil, g.digestUrgency = to, until, urg
+			}
 			b.pending[id] = g
 		}
 	}
@@ -1150,8 +1148,8 @@ type superviseTimings struct {
 	cooldown time.Duration
 }
 
-// superviseTimings are s's own timings, the package's for each one it does not set. Tests set them on their Service,
-// so that a digest timer left over from one test never reads what another test's cleanup writes.
+// superviseTimings are s's own timings, the package's for each one it does not set. Tests set them on their Service
+// (SetSuperviseTimings as it is made), so that a digest timer left over from one test never reads another test's.
 func (s *Service) superviseTimings() superviseTimings {
 	p := s.superviseTimes
 	if p.gather <= 0 {
@@ -1969,12 +1967,11 @@ func (s *Service) planHistoryAfterRemedies(ctx context.Context, history func(con
 	return func(context.Context) ([]*TaskPlan, error) { return read() }
 }
 
-// SetSuperviseTimings makes supervision messages gather for gather and come at most every every (urgent: urgent), and
-// answers what puts them back: for the hub's end-to-end tests, which cannot reach the package's own.
+// SetSuperviseTimings makes the supervision messages of the services made from now on gather for gather and come at
+// most every every (urgent: urgent), and answers what puts them back: for end-to-end tests outside the package.
 func SetSuperviseTimings(gather, every, urgent time.Duration) (restore func()) {
-	g, e, u := superviseGather, superviseEvery, superviseUrgentEvery
-	superviseGather, superviseEvery, superviseUrgentEvery = gather, every, urgent
-	return func() { superviseGather, superviseEvery, superviseUrgentEvery = g, e, u }
+	was := newSuperviseTimes.Swap(&superviseTimings{gather: gather, every: every, urgent: urgent})
+	return func() { newSuperviseTimes.Store(was) }
 }
 
 // The outbox slot is stable across reminders. An older in-flight digest
@@ -1982,6 +1979,18 @@ func SetSuperviseTimings(gather, every, urgent time.Duration) (restore func()) {
 func sameJobWake(a, b superviseSignal) bool {
 	return a.BgJob == b.BgJob || a.BgJob != nil && b.BgJob != nil && *a.BgJob == *b.BgJob
 }
+
+// A sweep may have read its tasks before the park committed. Recheck the
+// live ledger both when queuing its result and when rendering a queued wake.
+func (s *Service) parkedMatter(id string, now time.Time) bool {
+	t, ok := s.todoNow(id)
+	if !ok {
+		return false
+	}
+	p := t.Supervision.parking()
+	return p != nil && (now.Before(p.Until) || s.matterReviewActive(t, now))
+}
+
 func (s *Service) sweepMatters(ctx context.Context, now time.Time, lists machineSessions) {
 	st, ok := s.store().(truth.MatterWriter)
 	if !ok || !s.autoSupervisionOn(ctx) || !s.todosLoaded() {
@@ -2061,6 +2070,9 @@ taskLoop:
 		sweep.Observe(t.ID, working, until, t.WaitState, t.After)
 	}
 	if err := sweep.Apply(ctx, st, cfg.Main, func(id, kind, key, to string) {
+		if kind == truth.Unattended && s.parkedMatter(id, now) {
+			return
+		}
 		s.signal(superviseSignal{Todo: id, Kind: kind, Key: key, To: to, At: now})
 	}); err != nil {
 		s.logf("matter watch: %v", err)

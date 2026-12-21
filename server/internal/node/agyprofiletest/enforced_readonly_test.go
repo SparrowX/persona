@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
 )
 
 func startResidentAgyPeer(t *testing.T, onHubReq func(ctx context.Context, method string, params json.RawMessage) (any, error)) (*rpc.Peer, string, func()) {
@@ -182,6 +183,8 @@ func TestAgyEnforcedReadonlyNodeFlow(t *testing.T) {
 	}
 
 	t.Run("hello advertises enforce_readonly and non-workspace readonly_sandbox only for capable local agy", func(t *testing.T) {
+		// Host-independent: the fake runtime never execs the sandbox, so pin support instead of skipping.
+		defer ossandbox.SetSupportedForTest(func() bool { return true })()
 		hub, sock, cleanup := startResidentAgyPeer(t, nil)
 		defer cleanup()
 
@@ -245,6 +248,8 @@ func TestAgyEnforcedReadonlyNodeFlow(t *testing.T) {
 	})
 
 	t.Run("session start, send, modes, fork, rewind and ask enforce readonly with zero phone cards", func(t *testing.T) {
+		// Host-independent: the fake runtime never execs the sandbox, so pin support instead of skipping.
+		defer ossandbox.SetSupportedForTest(func() bool { return true })()
 		var askedMu sync.Mutex
 		asked := 0
 		hub, sock, cleanup := startResidentAgyPeer(t, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -392,12 +397,19 @@ func TestAgyEnforcedReadonlyNodeFlow(t *testing.T) {
 		if resRead.Allow == nil || !*resRead.Allow {
 			t.Fatalf("readonly git status = %+v, want allow=true", resRead)
 		}
-		resDeny := ask(map[string]any{
-			"id": "ix-ro-rm", "session_id": sid, "kind": proto.IxPermission,
-			"tool_name": "Bash", "cwd": work, "tool_input": map[string]any{"command": "rm -rf " + work},
+		resDenyWrite := ask(map[string]any{
+			"id": "ix-ro-write", "session_id": sid, "kind": proto.IxPermission,
+			"tool_name": "Write", "cwd": work, "tool_input": map[string]any{"file_path": filepath.Join(work, "x.txt"), "content": "x"},
 		})
-		if resDeny.Allow == nil || *resDeny.Allow || resDeny.Reason != "gate_rule" {
-			t.Fatalf("readonly rm -rf = %+v, want allow=false reason=gate_rule", resDeny)
+		if resDenyWrite.Allow == nil || *resDenyWrite.Allow || resDenyWrite.Reason != "gate_rule" {
+			t.Fatalf("readonly Write = %+v, want allow=false reason=gate_rule", resDenyWrite)
+		}
+		resDenyCred := ask(map[string]any{
+			"id": "ix-ro-cred", "session_id": sid, "kind": proto.IxPermission,
+			"tool_name": "Bash", "cwd": work, "tool_input": map[string]any{"command": "cat ~/.persona/hub.json"},
+		})
+		if resDenyCred.Allow == nil || *resDenyCred.Allow || resDenyCred.Reason != "gate_rule" {
+			t.Fatalf("readonly credential read = %+v, want allow=false reason=gate_rule", resDenyCred)
 		}
 		resPlan := ask(map[string]any{
 			"id": "ix-ro-plan", "session_id": sid, "kind": proto.IxPlan,

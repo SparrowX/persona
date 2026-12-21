@@ -95,6 +95,9 @@ func (s *Service) noteNodeOnline(machine string, now time.Time) {
 }
 
 func (s *Service) noteNodeOffline(machine string, now time.Time) {
+	if s.writerLease.InPlannedHandover() {
+		return
+	}
 	id := s.canonical(machine)
 	if id == "" {
 		return
@@ -524,11 +527,6 @@ func classifyRecoveryCoverage(plan recoveryTaskPlan, ev nodeRecoveryEvent) recov
 		},
 	)
 	return recoveryCoverage{kind: recoveryCoverageKind(kind), by: by, detail: detail}
-}
-
-func detectDivergingProgress(old recoveryTarget, other TodoAgent, otherSess proto.Session, otherListed bool, outageStart time.Time) (string, bool) {
-	return taskapp.DetectDivergingProgress(old.agent.MachineID, old.agent.SessionID, old.step, old.listed, old.session,
-		other.MachineID, other.SessionID, other.Title, other.LinkedAt, otherListed, otherSess, outageStart)
 }
 
 // releaseCoveredNodeAgents releases old Agents on the returning node whose work

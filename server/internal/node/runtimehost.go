@@ -3,7 +3,6 @@ package node
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,12 +19,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/agentexec/bridgehub"
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/agentexec/remotedriver"
 	"github.com/nwverse/persona/server/internal/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/errreport"
-	"github.com/nwverse/persona/server/internal/node/bridgehub"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/runtimerelay"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -1077,11 +1076,11 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 
 // request answers a runtime's call.
 func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method string, params json.RawMessage) (any, error) {
-	if method != "runtime.hello" && method != "runtime.package" && h.isUpdateOnly() {
+	if method != runtimeextras.MethodRuntimeHello && method != "runtime.package" && h.isUpdateOnly() {
 		return nil, &rpc.Error{Code: "runtime_conflict", Message: "outdated external agy companion; update-only connection"}
 	}
 	switch method {
-	case "runtime.hello":
+	case runtimeextras.MethodRuntimeHello:
 		var hello runtimeHello
 		if err := json.Unmarshal(params, &hello); err != nil {
 			return nil, fmt.Errorf("bad runtime.hello: %w", err)
@@ -1122,12 +1121,10 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		var agyReadonlySandbox []string
 		if !h.isDaemon() {
 			features = append(features, append([]string{"usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input", "runtime_pools", "keep_sessions", "agy_conversation"}, rh.remoteBridge.DriverSPIFeatures()...)...)
-			if hello.Agent == agyAgent && !hello.Caps.RemoteAgent && hello.Caps.EnforceReadonly {
-				if cur, ok := rh.current().(*Node); ok && cur != nil {
-					if sb, sbErr := cur.agyReadonlySandbox(nil); sbErr == nil && len(sb) > 0 {
-						features = append(features, "enforce_readonly")
-						agyReadonlySandbox = sb
-					}
+			if cur, ok := rh.current().(*Node); !updateOnly && ok && cur != nil && cur.runtimeSupportsEnforcedReadonly(h) {
+				if sb, sbErr := cur.agyReadonlySandbox(nil); sbErr == nil && len(sb) > 0 {
+					features = append(features, "enforce_readonly")
+					agyReadonlySandbox = sb
 				}
 			}
 			if hello.Caps.Assistant {
@@ -1531,7 +1528,7 @@ func (rh *RuntimeHost) packageOffer(h *runtimeConn, hello runtimeHello) map[stri
 	if pkg == nil || pkg.Hash == hello.Package.Hash {
 		return nil
 	}
-	rh.logger.Printf("runtime %s #%d: offering package %s %s (it runs %s)", hello.Runtime, h.serial, pkg.Name, pkgHash(pkg.Hash), pkgHash(hello.Package.Hash))
+	rh.logger.Printf("runtime %s #%d: offering package %s %s (it runs %s)", hello.Runtime, h.serial, pkg.Name, runtimeextras.PkgHash(pkg.Hash), runtimeextras.PkgHash(hello.Package.Hash))
 	return map[string]any{"name": pkg.Name, "hash": pkg.Hash, "version": rh.version}
 }
 
@@ -1561,15 +1558,12 @@ func (rh *RuntimeHost) servePackage(h *runtimeConn, params json.RawMessage) (any
 	if pkg == nil {
 		return nil, &rpc.Error{Message: "this personad carries no package " + p.Name, Code: "not_found"}
 	}
-	files := make([]map[string]string, len(pkg.Files))
-	for i, f := range pkg.Files {
-		files[i] = map[string]string{"path": f.Path, "data": base64.StdEncoding.EncodeToString(f.Data)}
-	}
+	files := runtimeextras.EncodePackageFiles(pkg.Files)
 	logID := id
 	if logID == "" {
 		logID = updateRuntime
 	}
-	rh.logger.Printf("runtime %s #%d: sent package %s %s", logID, h.serial, pkg.Name, pkgHash(pkg.Hash))
+	rh.logger.Printf("runtime %s #%d: sent package %s %s", logID, h.serial, pkg.Name, runtimeextras.PkgHash(pkg.Hash))
 	return map[string]any{"name": pkg.Name, "hash": pkg.Hash, "version": rh.version, "files": files}, nil
 }
 
@@ -1587,14 +1581,4 @@ func (rh *RuntimeHost) attestSessionGuest(h *runtimeConn, params json.RawMessage
 		return nil, &rpc.Error{Message: "no hub connected", Code: "node_gone"}
 	}
 	return n.attestSessionGuest(rh.reg, h, params)
-}
-
-func pkgHash(hash string) string {
-	if len(hash) > 12 {
-		return hash[:12]
-	}
-	if hash == "" {
-		return "none"
-	}
-	return hash
 }

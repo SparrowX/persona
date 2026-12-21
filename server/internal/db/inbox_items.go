@@ -25,8 +25,10 @@ func (d *DB) PutInboxItem(ctx context.Context, id string, data []byte, updatedAt
 	if err != nil {
 		return err
 	}
-	_, err = d.pool.Exec(ctx, putInboxItemSQL, id, data, updatedAt, doneAt)
-	return err
+	return d.fencedWrite(ctx, "inbox_items", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, putInboxItemSQL, id, data, updatedAt, doneAt)
+		return err
+	})
 }
 
 // InboxRow is one inbox item for PutInboxItems.
@@ -51,6 +53,9 @@ func (d *DB) PutInboxItems(ctx context.Context, rows []InboxRow) error {
 // Each row's JSON string values are sanitized of NUL bytes and \u0000 / \U0000 escapes before queueing;
 // object keys containing NUL fail closed with ErrSettingJSONBNULKey and abort the transaction.
 func WriteInboxItems(ctx context.Context, tx pgx.Tx, rows []InboxRow) error {
+	if err := checkFencedWriterTx(ctx, tx, "inbox_items"); err != nil {
+		return err
+	}
 	var batch pgx.Batch
 	for _, row := range rows {
 		data, err := sanitizeSettingJSONB("inbox_items "+row.ID, row.Data)
@@ -70,7 +75,7 @@ func (d *DB) PutConversationInboxItems(ctx context.Context, machine, session str
 	if len(rows) == 0 {
 		return nil
 	}
-	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+	return d.fencedWriteTx(ctx, "inbox_items", func(ctx context.Context, tx pgx.Tx) error {
 		if err := conversationAvailableTx(ctx, tx, machine, session); err != nil {
 			return err
 		}
@@ -86,17 +91,33 @@ const deleteInboxSourceSQL = `DELETE FROM inbox_items WHERE id = ANY($1) OR sour
 // holds) and every other row whose item has that source, the done ones kept as history included. It returns the ids
 // of the rows it deleted.
 func (d *DB) DeleteInboxSource(ctx context.Context, source string, ids []string) ([]string, error) {
-	rows, err := d.pool.Query(ctx, deleteInboxSourceSQL, ids, source)
+	var deleted []string
+	err := d.fencedWrite(ctx, "inbox_items", func(ctx context.Context, q writerFenceQuerier) error {
+		rows, err := q.Query(ctx, deleteInboxSourceSQL, ids, source)
+		if err != nil {
+			return err
+		}
+		deleted, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return deleted, nil
 }
 
 // PurgeInboxItems deletes the items done before doneBefore (the history kept is over) and says how many went.
 func (d *DB) PurgeInboxItems(ctx context.Context, doneBefore time.Time) (int64, error) {
-	tag, err := d.pool.Exec(ctx, `DELETE FROM inbox_items WHERE done_at < $1`, doneBefore)
-	return tag.RowsAffected(), err
+	var purged int64
+	err := d.fencedWrite(ctx, "inbox_items", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `DELETE FROM inbox_items WHERE done_at < $1`, doneBefore)
+		if err != nil {
+			return err
+		}
+		purged = tag.RowsAffected()
+		return nil
+	})
+	return purged, err
 }
 
 // inboxItemsSQL has no ORDER BY: the manager keys what it loads by id, so the order was never used, and the sort cost
@@ -200,6 +221,96 @@ func (d *DB) StoredInboxSourceLabels(ctx context.Context) ([]InboxSourceLabel, e
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[InboxSourceLabel])
+}
+
+// RecentInboxItems returns up to limit (1..200) raw inbox_items payloads for sources updated at or
+// after since, newest first (tie-broken by id DESC), excluding visibility_excluded, merged members
+// and merged/undone survivors (whose combined context/preview can contain text from other chats,
+// sources, or accounts), and bot/bot_handoff items. When targetForms is non-empty, SQL filters to
+// items targeting one of targetForms before applying LIMIT so high-volume unrelated chats cannot
+// starve the target chat.
+// Note: inbox_items_source narrows by source (acting as a bitmap/seq scan on high-cardinality
+// sources), so callers must still enforce a short context timeout and fail open.
+func (d *DB) RecentInboxItems(ctx context.Context, sources, targetForms []string, since time.Time, limit int) ([][]byte, error) {
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	limit = min(limit, 200)
+	if targetForms == nil {
+		targetForms = []string{}
+	}
+	rows, err := d.pool.Query(ctx, `SELECT data FROM inbox_items
+		WHERE source = ANY($1)
+		  AND updated_at >= $2
+		  AND COALESCE(data->>'visibility_excluded', '') <> 'true'
+		  AND COALESCE(data->>'merged_into', '') = ''
+		  AND COALESCE(data->>'pre_merge_tier', '') = ''
+		  AND COALESCE(data->>'merge_title', '') = ''
+		  AND COALESCE(data->>'title_by', '') <> 'merged'
+		  AND CASE
+		        WHEN data->'merged_from' IS NULL OR json_typeof(data->'merged_from') = 'null' THEN 0
+		        WHEN json_typeof(data->'merged_from') = 'array' THEN json_array_length(data->'merged_from')
+		        ELSE 1
+		      END = 0
+		  AND CASE
+		        WHEN data->'visibility_content_refs' IS NULL OR json_typeof(data->'visibility_content_refs') = 'null' THEN 0
+		        WHEN json_typeof(data->'visibility_content_refs') = 'array' THEN json_array_length(data->'visibility_content_refs')
+		        ELSE 1
+		      END = 0
+		  AND CASE
+		        WHEN data->'reply_content_sources' IS NULL OR json_typeof(data->'reply_content_sources') = 'null' THEN FALSE
+		        WHEN json_typeof(data->'reply_content_sources') = 'array' THEN (
+		          json_array_length(data->'reply_content_sources') > 1
+		          OR EXISTS (
+		            SELECT 1 FROM json_array_elements_text(data->'reply_content_sources') AS s(val)
+		            WHERE btrim(s.val) <> '' AND btrim(s.val) <> COALESCE(data->>'source', '')
+		          )
+		        )
+		        ELSE TRUE
+		      END = FALSE
+		  AND CASE
+		        WHEN data->'chain' IS NULL OR json_typeof(data->'chain') = 'null' THEN FALSE
+		        WHEN json_typeof(data->'chain') = 'array' THEN EXISTS (
+		          SELECT 1 FROM json_array_elements(data->'chain') AS c
+		          WHERE json_typeof(c) = 'object' AND c->>'kind' = 'merged'
+		        )
+		        ELSE TRUE
+		      END = FALSE
+		  AND COALESCE(data->>'kind', '') NOT IN ('bot', 'bot_handoff')
+		  AND (
+		    COALESCE(cardinality($3::text[]), 0) = 0
+		    OR data->'lark'->>'feed_id' = ANY($3)
+		    OR data->'mail'->>'thread' = ANY($3)
+		    OR data->'connector'->>'thread' = ANY($3)
+		    OR (
+		      split_part(COALESCE(data->'connector'->>'thread', ''), ':', 2) = 'chat'
+		      AND split_part(COALESCE(data->'connector'->>'thread', ''), ':', 3) = ANY($3)
+		    )
+		    OR (
+		      json_typeof(data->'connector'->'tags') = 'array'
+		      AND EXISTS (
+		        SELECT 1 FROM json_array_elements(data->'connector'->'tags') AS t
+		        WHERE t->>'key' = 'chat' AND t->>'value' = ANY($3)
+		      )
+		    )
+		  )
+		ORDER BY updated_at DESC, id DESC
+		LIMIT $4`, sources, since, targetForms, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][]byte
+	for rows.Next() {
+		out = append(out, bytes.Clone(rows.RawValues()[0]))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // DoneInboxItemsByID returns the done items stored under ids (the history, whether the manager holds them or not); an

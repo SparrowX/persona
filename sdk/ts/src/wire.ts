@@ -464,6 +464,7 @@ export interface Contributes {
   secret_providers?: SecretProviderItem[];
   lark_token_providers?: LarkTokenProviderItem[];
   repository_providers?: RepositoryProviderItem[];
+  deployment_verifiers?: DeploymentVerifierItem[];
   text_lookup?: TextLookupItem[];
   memory_sources?: MemorySourceItem[];
   disk_offload?: DiskOffloadItem[];
@@ -878,6 +879,39 @@ export interface RepositoryProviderItem {
 }
 
 /**
+ * Identifies one deployment_verifiers contribution within its extension.
+ */
+export type DeploymentVerifierContributionID = string & { readonly __brand: "DeploymentVerifierContributionID" };
+/** A DeploymentVerifierContributionID from its raw string. */
+export function deploymentVerifierContributionID(raw: string): DeploymentVerifierContributionID {
+  return raw as DeploymentVerifierContributionID;
+}
+
+/**
+ * A read-only external deployment verifier for the declared environments and hosts or repositories: the manager asks
+ * the program (deploy.check; deployment.schema.json) and re-checks every answer. Needs the program to speak the
+ * protocol. Reserved environment local_hub is refused, and any (environment, repository) or (environment, host) pair
+ * already claimed by another installed extension or item fails validation.
+ */
+export interface DeploymentVerifierItem {
+  id: DeploymentVerifierContributionID;
+  /** Display name for this deployment verifier (1 to 80 characters, not only spaces, no control characters). */
+  name: string;
+  /** The deployment environments this verifier checks (1 to 16 distinct identifiers; local_hub is reserved). */
+  environments: string[];
+  /**
+   * Exact lowercase repository host names this verifier covers (1 to 16; not an IP address). At least one of hosts or
+   * repositories is required.
+   */
+  hosts?: string[];
+  /**
+   * Exact canonical repositories (<host>/<path>) this verifier covers (1 to 64). At least one of hosts or
+   * repositories is required.
+   */
+  repositories?: string[];
+}
+
+/**
  * Identifies one text_lookup dictionary within its extension.
  */
 export type TextLookupContributionID = string & { readonly __brand: "TextLookupContributionID" };
@@ -1086,6 +1120,13 @@ export interface MemorySourceItem {
   id: string;
   /** What settings call the source (My memory). Not only spaces, no control characters. */
   name: string;
+  /**
+   * Optional memory methods this contribution implements in addition to the always-available memory.entries call.
+   * Known values are tension_brief and ledger_feedback. A missing or empty list means entries only. Unknown
+   * well-formed names are ignored by this hub for forward compatibility, never treated as permission to send data to
+   * an implementation that did not declare the method.
+   */
+  methods?: string[];
 }
 
 /**
@@ -1527,6 +1568,8 @@ export interface ModelChannelItem {
 export interface APIItem {
   id: string;
   prefix: string;
+  /** Optional "<METHOD> /<subpath>" routes relative to /api/v1/<prefix>; empty keeps the whole prefix. */
+  routes?: string[];
   features?: string[];
   events?: string[];
   receipts?: APIReceipt[];
@@ -13166,6 +13209,74 @@ export interface RepoPRStatusResult {
 }
 
 /**
+ * error.code a verifier answers besides the base ErrorCode: not_found (target environment or deployment not found),
+ * not_signed_in (the user has to sign in to the deployment platform first), refused (the platform refused the read:
+ * say why in message), failed (anything else, say why in message). The manager folds every error into unknown
+ * (fail-closed) and shows the message on one line, clipped.
+ */
+export type DeployErrorCode = "not_found" | "not_signed_in" | "refused" | "failed" | (string & {});
+export const DEPLOY_ERROR_CODES = ["not_found", "not_signed_in", "refused", "failed"] as const;
+
+/**
+ * Deployment verification state: in (environment is running and includes commit), out (environment is healthy and
+ * running a version that does not include commit), unverified (repository has no deployment mapping in this
+ * environment), unknown (unreachable, timed out, auth expired, rolling deploy in progress, or unverifiable;
+ * fail-closed).
+ */
+export type DeployState = "in" | "out" | "unverified" | "unknown";
+export const DEPLOY_STATES: readonly DeployState[] = ["in", "out", "unverified", "unknown"];
+
+/** A DeployState this app does not know, kept as it came. */
+export interface UnknownDeployState {
+  unknown: string;
+}
+
+/** A raw DeployState: one this app knows, or UnknownDeployState with the raw value. */
+export function parseDeployState(raw: string): DeployState | UnknownDeployState {
+  const known = DEPLOY_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownDeployState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * deploy.check: whether environment is currently running commit for repository. Read-only; commit is a full
+ * 40-character lowercase hex SHA; pr_url is optional and normalized without credentials.
+ */
+export interface DeployCheckParams {
+  /** The deployment_verifiers item's id. */
+  contribution: DeploymentVerifierContributionID;
+  /** The deployment environment identifier (never local_hub). */
+  environment: string;
+  /** Canonical repository identifier (<host>/<path>). */
+  repository: string;
+  /** Full 40-character lowercase hexadecimal commit SHA to verify. */
+  commit: string;
+  /** Optional normalized pull/merge request URL without credentials. */
+  pr_url?: string;
+}
+
+/**
+ * The deployment verification answer. When state is "in", at least one of running_commit or running_version must be
+ * present and valid, otherwise the manager refuses the answer and fails closed to unknown.
+ */
+export interface DeployCheckResult {
+  state: DeployState;
+  /** Full 40-character lowercase hex SHA currently running in the environment. */
+  running_commit?: string;
+  /** Human-readable release or build version currently running in the environment. */
+  running_version?: string;
+  /** RFC 3339 timestamp when the environment was checked. */
+  checked_at?: string;
+  /** Short explanation of the verification result; kept on one line and clipped to 200 characters by the manager. */
+  detail?: string;
+  /** Optional https URL to the deployment dashboard or release record. */
+  target_url?: string;
+}
+
+/**
  * error.code a memory source answers besides the base ErrorCode: not_ready (its entries are not loaded yet; the
  * manager uses none of them this time and asks again at the next assembly), failed (anything else, say why in
  * message).
@@ -13428,6 +13539,426 @@ export interface MemoryWhen {
   /** The window's start at day, month or year precision; left out when the entry has no stated start. */
   start?: string;
   end?: MemoryWhenEnd;
+}
+
+/**
+ * An opaque conversation or session coordinate for a brief request; never parsed by the extension protocol.
+ */
+export type MemoryBriefSessionID = string & { readonly __brand: "MemoryBriefSessionID" };
+/** A MemoryBriefSessionID from its raw string. */
+export function memoryBriefSessionID(raw: string): MemoryBriefSessionID {
+  return raw as MemoryBriefSessionID;
+}
+
+/**
+ * An opaque trace identifier used to correlate a brief response with platform-side diagnostics.
+ */
+export type MemoryTraceID = string & { readonly __brand: "MemoryTraceID" };
+/** A MemoryTraceID from its raw string. */
+export function memoryTraceID(raw: string): MemoryTraceID {
+  return raw as MemoryTraceID;
+}
+
+/**
+ * An opaque historical frame identifier.
+ */
+export type MemoryFrameID = string & { readonly __brand: "MemoryFrameID" };
+/** A MemoryFrameID from its raw string. */
+export function memoryFrameID(raw: string): MemoryFrameID {
+  return raw as MemoryFrameID;
+}
+
+/**
+ * An opaque position identifier inside a conflict pair.
+ */
+export type MemoryPositionID = string & { readonly __brand: "MemoryPositionID" };
+/** A MemoryPositionID from its raw string. */
+export function memoryPositionID(raw: string): MemoryPositionID {
+  return raw as MemoryPositionID;
+}
+
+/**
+ * An opaque paired-ruler identifier.
+ */
+export type MemoryRulerID = string & { readonly __brand: "MemoryRulerID" };
+/** A MemoryRulerID from its raw string. */
+export function memoryRulerID(raw: string): MemoryRulerID {
+  return raw as MemoryRulerID;
+}
+
+/**
+ * A stable feedback batch identifier. Retries of the same batch reuse it.
+ */
+export type MemoryBatchID = string & { readonly __brand: "MemoryBatchID" };
+/** A MemoryBatchID from its raw string. */
+export function memoryBatchID(raw: string): MemoryBatchID {
+  return raw as MemoryBatchID;
+}
+
+/**
+ * An opaque target of an explicit supersede event.
+ */
+export type MemoryLedgerTargetID = string & { readonly __brand: "MemoryLedgerTargetID" };
+/** A MemoryLedgerTargetID from its raw string. */
+export function memoryLedgerTargetID(raw: string): MemoryLedgerTargetID {
+  return raw as MemoryLedgerTargetID;
+}
+
+/**
+ * Why the platform asked for a tension brief. The platform's trigger may be approximate.
+ */
+export type MemoryTensionTrigger = "topic_open" | "topic_shift" | "fork_reopen";
+export const MEMORY_TENSION_TRIGGERS: readonly MemoryTensionTrigger[] = ["topic_open", "topic_shift", "fork_reopen"];
+
+/** A MemoryTensionTrigger this app does not know, kept as it came. */
+export interface UnknownMemoryTensionTrigger {
+  unknown: string;
+}
+
+/** A raw MemoryTensionTrigger: one this app knows, or UnknownMemoryTensionTrigger with the raw value. */
+export function parseMemoryTensionTrigger(raw: string): MemoryTensionTrigger | UnknownMemoryTensionTrigger {
+  const known = MEMORY_TENSION_TRIGGERS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryTensionTrigger = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The domain of the current fork.
+ */
+export type MemoryBriefDomain = "work" | "life" | "health" | "general";
+export const MEMORY_BRIEF_DOMAINS: readonly MemoryBriefDomain[] = ["work", "life", "health", "general"];
+
+/** A MemoryBriefDomain this app does not know, kept as it came. */
+export interface UnknownMemoryBriefDomain {
+  unknown: string;
+}
+
+/** A raw MemoryBriefDomain: one this app knows, or UnknownMemoryBriefDomain with the raw value. */
+export function parseMemoryBriefDomain(raw: string): MemoryBriefDomain | UnknownMemoryBriefDomain {
+  const known = MEMORY_BRIEF_DOMAINS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryBriefDomain = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A platform-supplied body state for one evidence reference.
+ */
+export type MemoryKnownBodyState = "complete" | "pending_sync" | "truncated" | "denied_permission" | "restricted_l4" | "unsupported_type" | "no_minutes" | "not_found" | "too_large";
+export const MEMORY_KNOWN_BODY_STATES: readonly MemoryKnownBodyState[] = ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"];
+
+/** A MemoryKnownBodyState this app does not know, kept as it came. */
+export interface UnknownMemoryKnownBodyState {
+  unknown: string;
+}
+
+/** A raw MemoryKnownBodyState: one this app knows, or UnknownMemoryKnownBodyState with the raw value. */
+export function parseMemoryKnownBodyState(raw: string): MemoryKnownBodyState | UnknownMemoryKnownBodyState {
+  const known = MEMORY_KNOWN_BODY_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryKnownBodyState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The program's brief status. An unknown future value is retained on the wire and treated as unavailable by
+ * consumers, not as a valid analogy.
+ */
+export type MemoryTensionBriefStatus = "ok" | "no_analogy" | "shadow_empty" | "degraded";
+export const MEMORY_TENSION_BRIEF_STATUSES: readonly MemoryTensionBriefStatus[] = ["ok", "no_analogy", "shadow_empty", "degraded"];
+
+/** A MemoryTensionBriefStatus this app does not know, kept as it came. */
+export interface UnknownMemoryTensionBriefStatus {
+  unknown: string;
+}
+
+/** A raw MemoryTensionBriefStatus: one this app knows, or UnknownMemoryTensionBriefStatus with the raw value. */
+export function parseMemoryTensionBriefStatus(raw: string): MemoryTensionBriefStatus | UnknownMemoryTensionBriefStatus {
+  const known = MEMORY_TENSION_BRIEF_STATUSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryTensionBriefStatus = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The kind of one delayed ledger event.
+ */
+export type MemoryFeedbackEventType = "confirmed_decision" | "explicit_supersede" | "negative_transfer";
+export const MEMORY_FEEDBACK_EVENT_TYPES: readonly MemoryFeedbackEventType[] = ["confirmed_decision", "explicit_supersede", "negative_transfer"];
+
+/** A MemoryFeedbackEventType this app does not know, kept as it came. */
+export interface UnknownMemoryFeedbackEventType {
+  unknown: string;
+}
+
+/** A raw MemoryFeedbackEventType: one this app knows, or UnknownMemoryFeedbackEventType with the raw value. */
+export function parseMemoryFeedbackEventType(raw: string): MemoryFeedbackEventType | UnknownMemoryFeedbackEventType {
+  const known = MEMORY_FEEDBACK_EVENT_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryFeedbackEventType = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The actor role asserted by the platform. Only internally derived, hub-verified provenance is meaningful.
+ */
+export type MemoryFeedbackActorRole = "owner" | "assistant" | "system";
+export const MEMORY_FEEDBACK_ACTOR_ROLES: readonly MemoryFeedbackActorRole[] = ["owner", "assistant", "system"];
+
+/** A MemoryFeedbackActorRole this app does not know, kept as it came. */
+export interface UnknownMemoryFeedbackActorRole {
+  unknown: string;
+}
+
+/** A raw MemoryFeedbackActorRole: one this app knows, or UnknownMemoryFeedbackActorRole with the raw value. */
+export function parseMemoryFeedbackActorRole(raw: string): MemoryFeedbackActorRole | UnknownMemoryFeedbackActorRole {
+  const known = MEMORY_FEEDBACK_ACTOR_ROLES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryFeedbackActorRole = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The turn origin asserted by the platform.
+ */
+export type MemoryFeedbackOriginType = "direct_user_turn" | "assistant_summary" | "auto_compact";
+export const MEMORY_FEEDBACK_ORIGIN_TYPES: readonly MemoryFeedbackOriginType[] = ["direct_user_turn", "assistant_summary", "auto_compact"];
+
+/** A MemoryFeedbackOriginType this app does not know, kept as it came. */
+export interface UnknownMemoryFeedbackOriginType {
+  unknown: string;
+}
+
+/** A raw MemoryFeedbackOriginType: one this app knows, or UnknownMemoryFeedbackOriginType with the raw value. */
+export function parseMemoryFeedbackOriginType(raw: string): MemoryFeedbackOriginType | UnknownMemoryFeedbackOriginType {
+  const known = MEMORY_FEEDBACK_ORIGIN_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryFeedbackOriginType = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The delayed delivery trigger.
+ */
+export type MemoryFeedbackTrigger = "topic_close" | "pre_compact" | "explicit_confirm";
+export const MEMORY_FEEDBACK_TRIGGERS: readonly MemoryFeedbackTrigger[] = ["topic_close", "pre_compact", "explicit_confirm"];
+
+/** A MemoryFeedbackTrigger this app does not know, kept as it came. */
+export interface UnknownMemoryFeedbackTrigger {
+  unknown: string;
+}
+
+/** A raw MemoryFeedbackTrigger: one this app knows, or UnknownMemoryFeedbackTrigger with the raw value. */
+export function parseMemoryFeedbackTrigger(raw: string): MemoryFeedbackTrigger | UnknownMemoryFeedbackTrigger {
+  const known = MEMORY_FEEDBACK_TRIGGERS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryFeedbackTrigger = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A body-state snapshot the platform supplies for an evidence reference.
+ */
+export interface MemoryKnownEvidenceState {
+  ref: string;
+  body_state: MemoryKnownBodyState;
+  stale_fetched_at?: string;
+}
+
+/**
+ * memory.tension_brief: a read-only request for carefully gated historical analogies relevant to one current fork.
+ * The contribution id comes from the manifest item, not from caller-selected text. Unknown optional fields are
+ * ignored for forward compatibility.
+ */
+export interface MemoryTensionBriefParams {
+  /** The memory_sources item's id. */
+  contribution: string;
+  session_id?: MemoryBriefSessionID;
+  trigger?: MemoryTensionTrigger;
+  domain: MemoryBriefDomain;
+  space?: string;
+  is_owner_private_space?: boolean;
+  projects?: string[];
+  /** The current question or fork, not an entire conversation transcript. */
+  current_fork: string;
+  tension_poles?: string[];
+  hard_constraints?: string[];
+  known_evidence_states?: MemoryKnownEvidenceState[];
+  exclude_frame_ids?: MemoryFrameID[];
+  /**
+   * The program's serialized answer budget. The platform checks the final response bytes and does not promise which
+   * fields are trimmed first.
+   */
+  max_bytes?: number;
+  /** The program-side work budget in milliseconds. */
+  budget_ms?: number;
+}
+
+export interface MemoryConflictPair {
+  position_a_id: MemoryPositionID;
+  position_b_id: MemoryPositionID;
+  claim_a: string;
+  condition_a?: string;
+  at_a?: string;
+  claim_b: string;
+  condition_b?: string;
+  at_b?: string;
+  can_ask_user: boolean;
+}
+
+export interface MemoryEvidenceGap {
+  ref: string;
+  body_state: MemoryKnownBodyState;
+  note?: string;
+}
+
+/**
+ * A derived ruler that may only be shown together with its gated analogy.
+ */
+export interface MemoryPairedRuler {
+  ruler_id: MemoryRulerID;
+  principle: string;
+  failure_boundary: string;
+}
+
+export interface MemoryTensionBriefAnalogy {
+  frame_id: MemoryFrameID;
+  origin_domain: string;
+  life_personal_only?: boolean;
+  origin_space?: string;
+  /** Unknown, held or regretted; consumers treat unknown future values conservatively. */
+  outcome: string;
+  shared_structure: string;
+  /** Required non-empty warning about how the analogy may misapply. */
+  mismatch_risk: string;
+  do_not_transfer_if: string;
+  /**
+   * Opaque generic source handles. At most three values, each at most 128 UTF-8 bytes. The platform parses and
+   * rechecks authorization later; no prefix is assumed here.
+   */
+  source_refs: string[];
+  paired_ruler?: MemoryPairedRuler;
+}
+
+/**
+ * A bounded tension brief. mode includes off and may carry unknown future values; consumers must degrade an unknown
+ * mode to no visible analogy. The platform checks the final serialized size against max_bytes rather than relying on
+ * a particular trim order.
+ */
+export interface MemoryTensionBriefResult {
+  schema_version: string;
+  /**
+   * Known values include off, shadow and on. Unknown values are forward-compatible and produce no visible analogy.
+   */
+  mode: string;
+  status: MemoryTensionBriefStatus;
+  no_analogy_reason?: string;
+  trace_id: MemoryTraceID;
+  bytes: number;
+  fork: string;
+  conflict_pairs?: MemoryConflictPair[];
+  open_slots?: string[];
+  evidence_gaps?: MemoryEvidenceGap[];
+  analogies: MemoryTensionBriefAnalogy[];
+  warnings?: string[];
+}
+
+export interface MemoryFeedbackAuth {
+  actor_role: MemoryFeedbackActorRole;
+  origin_type: MemoryFeedbackOriginType;
+  hub_verified: boolean;
+}
+
+export interface MemoryConfirmedDecision {
+  topic: string;
+  proposition: string;
+  condition?: string;
+  /** hard_decision or conditional. */
+  commitment: string;
+  speech_act?: string;
+}
+
+export interface MemoryExplicitSupersede {
+  target_id: MemoryLedgerTargetID;
+  basis: string;
+  side_by_side_shown?: boolean;
+  new_proposition: string;
+  new_condition?: string;
+}
+
+export interface MemoryNegativeTransfer {
+  frame_id: MemoryFrameID;
+  target_tension: string;
+  reason: string;
+  break_condition?: string;
+  trace_id?: MemoryTraceID;
+}
+
+export interface MemoryLedgerFeedbackEvent {
+  idempotency_key: string;
+  event_type: MemoryFeedbackEventType;
+  domain: string;
+  origin_space?: string;
+  projects?: string[];
+  /** RFC 3339 timestamp. */
+  recorded_at: string;
+  source_ref?: string;
+  owner_quote?: string;
+  primed_by_frame_id?: MemoryFrameID;
+  confirmed_decision?: MemoryConfirmedDecision;
+  explicit_supersede?: MemoryExplicitSupersede;
+  negative_transfer?: MemoryNegativeTransfer;
+}
+
+/**
+ * memory.ledger_feedback: a delayed batch of ledger events. The contribution and session coordinates are filled by
+ * the platform. Retries reuse the same batch and idempotency keys.
+ */
+export interface MemoryLedgerFeedbackParams {
+  contribution: string;
+  batch_id: MemoryBatchID;
+  session_id: MemoryBriefSessionID;
+  trigger: MemoryFeedbackTrigger;
+  /** RFC 3339 timestamp. */
+  emitted_at: string;
+  auth: MemoryFeedbackAuth;
+  events: MemoryLedgerFeedbackEvent[];
+}
+
+export interface MemoryFeedbackRejection {
+  idempotency_key: string;
+  code: string;
+  detail?: string;
+}
+
+/**
+ * A deterministic per-batch receipt. mode may be off or a future value; consumers treat unknown modes as not applied.
+ * applied_to_live is authoritative for whether live memory changed.
+ */
+export interface MemoryLedgerFeedbackResult {
+  batch_id: MemoryBatchID;
+  mode: string;
+  applied_to_live: boolean;
+  accepted: number;
+  deduped: number;
+  rejected?: MemoryFeedbackRejection[];
 }
 
 /**
@@ -15838,6 +16369,7 @@ export const CALLS: Record<string, Call> = {
   "repo.link": { from: "hub", params: "RepoLinkParams", result: "RepoLinkResult" },
   "repo.describe": { from: "hub", params: "RepoDescribeParams", result: "RepoDescribeResult" },
   "repo.pr_status": { from: "hub", params: "RepoPRStatusParams", result: "RepoPRStatusResult" },
+  "deploy.check": { from: "hub", params: "DeployCheckParams", result: "DeployCheckResult" },
   "memory.entries": { from: "hub", params: "MemoryEntriesParams", result: "MemoryEntriesResult" },
   "offload.inventory": { from: "hub", params: "OffloadInventoryParams", result: "OffloadInventory" },
   "offload.run": { from: "hub", params: "OffloadRunParams", result: "OffloadRunResult" },

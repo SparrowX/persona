@@ -88,7 +88,7 @@ func (e *edge) serveControl(c net.Conn) {
 		}
 		registered = true // the external slot now owns the socket
 	case MsgHold, MsgUnhold:
-		req := holdReq{hold: m.T == MsgHold, done: make(chan error, 1)}
+		req := holdReq{hold: m.T == MsgHold, kind: m.Kind, done: make(chan error, 1)}
 		select {
 		case e.holds <- req:
 			err = <-req.done
@@ -148,6 +148,7 @@ func (e *edge) status() Msg {
 	}
 	if p := e.active; p != nil {
 		h := p.helloMsg()
+		st.NativeIdle = h.NativeIdle
 		st.Version, st.Build, st.PID, st.Slot, st.Binary = h.Version, h.Build, h.PID, p.name, p.binary
 		if p.cmd != nil && p.cmd.Process != nil {
 			st.PID = p.cmd.Process.Pid

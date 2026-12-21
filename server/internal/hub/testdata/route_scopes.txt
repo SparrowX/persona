@@ -52,10 +52,19 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    /api/v1/telemetry/web
 -                    /api/v1/text-lookup
 -                    /api/v1/text-lookup/
+-                    /audio/append
+-                    /audio/delete
+-                    /audio/final
+-                    /audio/put-range
+-                    /audio/read
+-                    /audio/state
+-                    /audio/sync
 -                    /public-review/
 -                    /r
 -                    /r/
 -                    /review-assets/
+-                    /transcription/info
+-                    /transcription/ws
 -                    DELETE /api/v1/admin/devices/{credential_id}/owner
 -                    DELETE /api/v1/admin/devices/{id}
 -                    DELETE /api/v1/admin/extensions/{id}
@@ -90,6 +99,7 @@ agents.control       DELETE /api/v1/assistant/live-calls/{id}
 spaces               DELETE /api/v1/assistant/spaces/{slug}/supervisor
 -                    DELETE /api/v1/assistant/standing-authorizations/{id}
 -                    DELETE /api/v1/assistant/starred/{id}
+-                    DELETE /api/v1/assistant/stoploss/{id}
 -                    DELETE /api/v1/assistant/tasks/{id}
 -                    DELETE /api/v1/assistant/tasks/{id}/skip-next
 -                    DELETE /api/v1/assistant/tasks/{id}/start-grant
@@ -195,10 +205,12 @@ todos.write          DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}
 -                    GET /api/v1/admin/extensions/{id}/logs/stream
 -                    GET /api/v1/admin/extensions/{id}/metrics
 -                    GET /api/v1/admin/machines
+-                    GET /api/v1/admin/machines/revoked
 -                    GET /api/v1/admin/managers
 -                    GET /api/v1/admin/managers/{id}/owner
 -                    GET /api/v1/admin/mesh
 -                    GET /api/v1/admin/network
+-                    GET /api/v1/admin/nodes/revoked
 -                    GET /api/v1/admin/overview
 -                    GET /api/v1/admin/owner-subjects
 -                    GET /api/v1/admin/owner-subjects/overview
@@ -327,6 +339,9 @@ machines.read        GET /api/v1/assistant/machine-resources
 tasks.schedule       GET /api/v1/assistant/placement/audit
 tasks.schedule       GET /api/v1/assistant/placement/pending
 -                    GET /api/v1/assistant/places
+-                    GET /api/v1/assistant/provenance
+-                    GET /api/v1/assistant/provenance/staged
+-                    GET /api/v1/assistant/provenance/{id}/history
 -                    GET /api/v1/assistant/readiness
 assistant.ask        GET /api/v1/assistant/reporters
 -                    GET /api/v1/assistant/repositories
@@ -348,6 +363,7 @@ assistant.ask        GET /api/v1/assistant/reporters
 -                    GET /api/v1/assistant/starred
 -                    GET /api/v1/assistant/starred/import
 assistant.start_defaults GET /api/v1/assistant/start-defaults
+-                    GET /api/v1/assistant/stoploss
 -                    GET /api/v1/assistant/tasks
 -                    GET /api/v1/assistant/tasks/cron
 -                    GET /api/v1/assistant/tool-visibility
@@ -522,6 +538,7 @@ machines.read        GET /api/v1/machines/{id}/usage
 -                    GET /api/v1/machines/{mid}/computer/apps
 -                    GET /api/v1/machines/{mid}/computer/clipboard
 -                    GET /api/v1/machines/{mid}/desktop
+-                    GET /api/v1/machines/{mid}/desktop/helper
 -                    GET /api/v1/machines/{mid}/diagnosis
 -                    GET /api/v1/machines/{mid}/dirs
 -                    GET /api/v1/machines/{mid}/doctor
@@ -591,10 +608,11 @@ appointments.read    GET /api/v1/meetings/upcoming
 -                    GET /api/v1/messaging/{source}/conversations/{id}/senders
 -                    GET /api/v1/metrics
 -                    GET /api/v1/model-config
+models.catalog.read  GET /api/v1/model-config/catalog
 -                    GET /api/v1/model-config/conversation-picks
 -                    GET /api/v1/model-config/direction-pins
 -                    GET /api/v1/model-config/health
--                    GET /api/v1/model-config/providers/{id}/models
+models.catalog.read  GET /api/v1/model-config/providers/{id}/models
 -                    GET /api/v1/model-config/purposes/{id}
 -                    GET /api/v1/model-config/switch-sources
 -                    GET /api/v1/model-config/terminal-cooldown
@@ -744,6 +762,7 @@ todos.read           GET /api/v1/todos/{id}/timeline
 todos.read           GET /api/v1/todos/{id}/workspace-naming/plans/{operation_id}
 todos.read           GET /api/v1/todos/{id}/workspace-rules
 -                    GET /api/v1/usage
+-                    GET /api/v1/usage/coverage-gaps
 -                    GET /api/v1/usage/day
 -                    GET /api/v1/usage/days
 -                    GET /api/v1/usage/directions
@@ -751,6 +770,8 @@ todos.read           GET /api/v1/todos/{id}/workspace-rules
 -                    GET /api/v1/usage/prices
 -                    GET /api/v1/usage/projects
 -                    GET /api/v1/usage/projects/detail
+-                    GET /api/v1/usage/task-outcomes
+-                    GET /api/v1/usage/task-outcomes/detail
 -                    GET /api/v1/usage/windows
 -                    GET /api/v1/usage/windows/details
 -                    GET /api/v1/weekly-review/settings
@@ -824,7 +845,11 @@ todos.write          PATCH /api/v1/todos/{id}
 -                    POST /api/v1/admin/machines/{id}/connector
 -                    POST /api/v1/admin/machines/{id}/link-pair
 -                    POST /api/v1/admin/machines/{id}/reconnect
+-                    POST /api/v1/admin/machines/{id}/revoke
+-                    POST /api/v1/admin/machines/{id}/unrevoke
 -                    POST /api/v1/admin/machines/{mid}/link-switch
+-                    POST /api/v1/admin/nodes/{id}/revoke
+-                    POST /api/v1/admin/nodes/{id}/unrevoke
 -                    POST /api/v1/admin/owner-subjects
 -                    POST /api/v1/admin/password
 -                    POST /api/v1/admin/password-login/register/finish
@@ -938,6 +963,9 @@ machines.read        POST /api/v1/assistant/placement/recommend
 tasks.schedule       POST /api/v1/assistant/placement/{todo_id}/assign
 tasks.schedule       POST /api/v1/assistant/placement/{todo_id}/defer
 -                    POST /api/v1/assistant/places
+-                    POST /api/v1/assistant/provenance/staged/{id}/approve
+-                    POST /api/v1/assistant/provenance/staged/{id}/reject
+-                    POST /api/v1/assistant/provenance/{id}/rollback
 -                    POST /api/v1/assistant/readiness/dismiss
 -                    POST /api/v1/assistant/repositories
 -                    POST /api/v1/assistant/repositories/preview
@@ -957,6 +985,7 @@ tasks.schedule       POST /api/v1/assistant/placement/{todo_id}/defer
 -                    POST /api/v1/assistant/starred/import
 -                    POST /api/v1/assistant/starred/import/preview
 assistant.start_defaults POST /api/v1/assistant/start-defaults/preview
+-                    POST /api/v1/assistant/stoploss
 -                    POST /api/v1/assistant/tasks
 -                    POST /api/v1/assistant/tasks/input-context
 -                    POST /api/v1/assistant/tasks/{id}/fresh
@@ -1106,8 +1135,10 @@ agents.control       POST /api/v1/interactions/{id}/resolve
 -                    POST /api/v1/machines/ssh/test
 -                    POST /api/v1/machines/{id}/confirm
 -                    POST /api/v1/machines/{id}/reject
+-                    POST /api/v1/machines/{id}/revoke
 -                    POST /api/v1/machines/{mid}/agy-profiles
 -                    POST /api/v1/machines/{mid}/browser/cookies
+-                    POST /api/v1/machines/{mid}/browser/cookies/sync
 -                    POST /api/v1/machines/{mid}/browser/{action}
 -                    POST /api/v1/machines/{mid}/claude/{sid}/takeover
 -                    POST /api/v1/machines/{mid}/cleanup
@@ -1122,6 +1153,7 @@ agents.control       POST /api/v1/interactions/{id}/resolve
 -                    POST /api/v1/machines/{mid}/computer/phone-screen
 -                    POST /api/v1/machines/{mid}/computer/{action}
 -                    POST /api/v1/machines/{mid}/deploy
+-                    POST /api/v1/machines/{mid}/desktop/helper
 -                    POST /api/v1/machines/{mid}/doctor/fix
 -                    POST /api/v1/machines/{mid}/files
 -                    POST /api/v1/machines/{mid}/files/chmod
@@ -1251,6 +1283,7 @@ agents.archive_idle  POST /api/v1/sessions/{mid}/{sid}/archive-idle
 -                    POST /api/v1/sessions/{mid}/{sid}/clear
 -                    POST /api/v1/sessions/{mid}/{sid}/close
 -                    POST /api/v1/sessions/{mid}/{sid}/continue-in-new-chat
+-                    POST /api/v1/sessions/{mid}/{sid}/focus
 -                    POST /api/v1/sessions/{mid}/{sid}/fork
 -                    POST /api/v1/sessions/{mid}/{sid}/held/{msg}/retry
 agents.control       POST /api/v1/sessions/{mid}/{sid}/interrupt
@@ -1416,6 +1449,7 @@ todos.write          POST /api/v1/todos/{id}/workspace-naming/preview
 spaces               PUT /api/v1/assistant/conversations/{id}/categories
 -                    PUT /api/v1/assistant/conversations/{id}/group
 -                    PUT /api/v1/assistant/conversations/{id}/model
+-                    PUT /api/v1/assistant/conversations/{id}/placement
 -                    PUT /api/v1/assistant/conversations/{id}/project
 -                    PUT /api/v1/assistant/conversations/{id}/tags
 -                    PUT /api/v1/assistant/directions/{id}/auto-review-policy

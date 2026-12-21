@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
@@ -68,13 +69,6 @@ func (p *reviewDelivery) checkCompletion(row db.TaskBriefRow, raw json.RawMessag
 	return nil
 }
 
-func observedDeliveryPRHeads(t Todo, prs []string) map[string]string {
-	return taskapp.ObservedDeliveryPRHeads(prs, normalizePRKey, func(pr string) string {
-		f, _ := todoObservedPRState(t, pr)
-		return f.HeadOID
-	})
-}
-
 func (s *Service) deliveryProof(ctx context.Context, t Todo, mode assistantwire.CompletionMode, revision *int64, prs, issues []string) (*reviewDelivery, error) {
 	profile, ok := s.prefs.profile.Reload(ctx, s.store, withProfileDigest, s.logf)
 	if !ok {
@@ -88,7 +82,7 @@ func (s *Service) deliveryProof(ctx context.Context, t Todo, mode assistantwire.
 		DeliverySnapshot: true,
 		DeliveryPRs:      taskapp.DeliverySnapshotKeys(prs, normalizePRKey),
 		DeliveryIssues:   taskapp.DeliverySnapshotKeys(issues, strings.ToLower),
-		PRHeads:          observedDeliveryPRHeads(t, prs),
+		PRHeads:          taskapp.ObservedDeliveryPRHeads(prs, normalizePRKey, func(pr string) string { f, _ := todoObservedPRState(t, pr); return f.HeadOID }),
 	}, nil
 }
 
@@ -100,10 +94,12 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 		return nil, err
 	}
 	prs := deliveryPRURLs(t, links, excluded)
+	waiverID, waiver := taskapp.OwnerDeliveryWaiver(ctx, s.todoDB(), t.ID, t.CreatedAt, t.ReopenedAt)
 	proof, err := s.deliveryProof(ctx, t, mode, revision, prs, issues)
 	if err != nil {
 		return nil, err
 	}
+	proof.OwnerAttestation = taskapp.DecisionWaiverAttestation(waiverID)
 	gate := proof.Gate
 	if gate == deliveryGateOff && !taskapp.RequiresDeliveryPR(mode) {
 		return proof, nil
@@ -135,8 +131,11 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 			return s.qualifyDelivery(ctx, current)
 		}
 	}
-	if taskapp.RequiresDeliveryPR(mode) && len(prs) == 0 {
-		return nil, fmt.Errorf("task %s requires a delivery PR for %s; bind the actual delivery and retry task_review", t.ID, mode)
+	if taskapp.RequiresDeliveryPR(mode) && len(prs) == 0 && !taskapp.DeliveryWaiverAllowsMissingPR(mode, waiver) {
+		if s.codeDelivery(ctx, t) {
+			return nil, fmt.Errorf("task %s requires a delivery PR for %s; bind the actual delivery and retry task_review", t.ID, mode)
+		}
+		s.logf("task %s: %s contract without a delivery PR: no sign of code delivery, so it needs none (#36757)", t.ID, mode)
 	}
 	for _, pr := range prs {
 		if err := s.verifyDeliveryPR(ctx, t.ID, pr, gate, mode); err != nil {
@@ -148,6 +147,10 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 			if state := taskapp.NotLiveState(err); state == deployUnverified {
 				if att := s.liftingAttestation(t, proof); att != nil && taskapp.LiftableUnverified(mode, state, true, true) {
 					proof.OwnerAttestation = att
+					continue
+				}
+				if taskapp.DeliveryWaiverLiftsUnverified(mode, state, true, waiver) {
+					proof.OwnerAttestation = taskapp.DecisionWaiverAttestation(waiverID)
 					continue
 				}
 			}
@@ -176,6 +179,56 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 		return nil, err
 	}
 	return proof, nil
+}
+
+// codeDelivery reports whether task t shows any sign of delivering code (#36757), which keeps an explicit completion
+// contract's PR requirement: a PR its Agents named, a change a reply showed, a code delivery its title, goal or
+// done_when asks for, a repository bound to it, or a change in a worker Agent's directory. Only observed facts count,
+// never a claim that the task has no code; a fact that cannot be read counts as code.
+func (s *Service) codeDelivery(ctx context.Context, t Todo) bool {
+	brief, _ := s.committedBriefOfTodo(t.ID)
+	asked := []string{t.Title, brief.Goal}
+	if t.Supervision != nil {
+		asked = append(asked, t.Supervision.DoneWhen...)
+	}
+	if t.PRURL != "" || len(t.PRs) > 0 || s.todoStages(ctx)[t.ID].Change || taskapp.CodeDeliveryAsked(asked...) {
+		return true
+	}
+	if store, ok := s.store().(todoRepositoryStore); ok {
+		if set, err := store.TodoRepositories(ctx, t.ID); err != nil || len(set.Repositories) > 0 {
+			return true
+		}
+	}
+	return s.agentDirsHoldCode(ctx, t)
+}
+
+// agentDirsHoldCode asks each worker Agent's node, as the automatic code review does, whether its directory holds a
+// change: one outside Git with no repository below it, or a repository without changes, holds none. A session, list
+// or node that cannot be read counts as a change, and so does a task without a worker Agent.
+func (s *Service) agentDirsHoldCode(ctx context.Context, t Todo) bool {
+	workers := 0
+	for _, a := range t.Agents {
+		if a.Source == sourceReview {
+			continue
+		}
+		workers++
+		list, err := s.sessions(ctx, a.MachineID)
+		c, found := findListedSession(list, a.SessionID)
+		dir := cmp.Or(c.WorkspaceCwd, c.Cwd)
+		if err != nil || !found || dir == "" {
+			return true
+		}
+		rev, _, err := s.reviewChange(ctx, a.MachineID, dir)
+		if err == nil && (len(rev.Files) > 0 || rev.Truncated) || err != nil && !codereview.IsNotGitRepoErr(err) {
+			return true
+		}
+		if err != nil {
+			if repo, err := s.resolveAutoReviewRepo(ctx, t, AutoReview{MachineID: a.MachineID, Cwd: dir}, c, list); err != nil || !repo.noRepo && !repo.noChange {
+				return true
+			}
+		}
+	}
+	return workers == 0
 }
 
 type deliveryLookupError struct {

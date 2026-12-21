@@ -95,6 +95,7 @@ type ExecDecl struct {
 	enforcedReadonlyRuntimes map[string][]string
 	modelAliases             map[execModelScope]execModelAliases
 	agyCatalogs              map[execModelScope][]proto.AgentModel
+	failedModelProbes        map[execModelScope]bool
 	noAliasContextMarker     map[string]bool
 	machineChannels          map[string]map[string]proto.ChannelSupply
 	unhydratedChannels       map[string]proto.ChannelSupply
@@ -124,10 +125,17 @@ func (d ExecDecl) Alias(name string) (ExecAlias, bool) {
 }
 
 // launcherFor is the launcher alias that runs runtime on channel, the first by name, for the records and clients
-// that still name launchers; "" when none does. It never decides whether a combination runs.
+// that still name launchers; "" when none does. With no alias on native:<runtime> it is the computer's own launcher
+// named as the runtime, a wrapper on its shell channel (wrapsOwnRuntime). It never decides whether a combination runs.
 func (d ExecDecl) launcherFor(runtime, channel string) string {
 	for _, a := range d.Aliases {
 		if a.Spec.Runtime == runtime && a.Spec.Channel == channel {
+			return a.Name
+		}
+	}
+	if runtime != "" && channel == proto.NativeChannel(runtime) {
+		if a, ok := d.Alias(runtime); ok && a.Spec.Runtime == runtime && a.Spec.Channel == proto.ShellChannel(runtime) &&
+			d.Channels[a.Spec.Channel].Kind == proto.ChannelExternalShell {
 			return a.Name
 		}
 	}

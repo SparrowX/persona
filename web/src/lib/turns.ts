@@ -19,6 +19,8 @@ import {
   foldHasUnrecoveredError,
   foldsMainChatBackground,
   isActiveAskUserCall,
+  isClippedObj,
+  isIncompleteTool,
   isOwnerInjected,
   legacyFoldMayHideOwnerAlert,
   ownerVisibleBackgroundRound,
@@ -34,6 +36,7 @@ import {
 import { sourceKey, sourceOf, userSourceSentinel } from "./message-source";
 import { canonicalMcpToolName, isPersonaMcpServer, readPersonaToolCall } from "./persona-tool-call";
 import { isNoopReviewReceipt, parseInternalCardReview, REVIEW_CLOSURE_TOOL_BARE_NAMES } from "./internal-card-review";
+import { stabilizeById } from "./stable-lines";
 import { attachedAgentNotices, taskCalls } from "./task-association";
 import { addUsage, countUsage, itemUsage, markFirstUsage, type TurnUsage } from "./turn-usage";
 import type { Botmux, Injected, Item, MessageSource, ModelRefusal, Session, TokenUsage } from "./types";
@@ -366,7 +369,14 @@ const foldCoversSpan = (outer: Item, span?: ProtectedSpan) =>
 
 // Merge a batch into what we have, by id. A fold stands for a range of work: once any real step of that range
 // (within the same user segment before any subsequent real user boundary) is here, the fold goes.
+// An item that comes out the same keeps its old object, and a batch that changes nothing returns `have` itself: a new
+// array re-renders the whole chat and re-runs every effect on its items, and in production one chat merged the same
+// items again eight to ten times a second, each time laying the page out (docs/lessons/web.md).
 export function mergeItems(have: Item[], batch: Item[]): Item[] {
+  return stabilizeById(have, mergeBatch(have, batch));
+}
+
+function mergeBatch(have: Item[], batch: Item[]): Item[] {
   const byId = new Map(have.map((i) => [i.id, i]));
   for (const it of batch) {
     const old = byId.get(it.id);
@@ -1205,6 +1215,11 @@ function supervisionDisposition(
     const { bareName: name, input } = readPersonaToolCall(use);
     if (!name) continue;
     const result = results?.get(use.id) ?? (use.tool_use_id ? results?.get(use.tool_use_id) : undefined);
+    // An unpaired or truncated task_review is a hard boundary in every projection, including the legacy triage
+    // activity path: returning "user" keeps the round on the main timeline instead of tagging it activity:true and
+    // letting splitBackgroundActivity hide it. Must precede the error skip so a truncated error receipt stays visible
+    // too; mirrors roundSignal (#36137).
+    if (name === "task_review" && (!result || isIncompleteTool(result) || isIncompleteTool(use))) return "user";
     if (result?.is_error) continue;
     // A waiting question is user-facing before its receipt arrives. Under full folding, once ask_user has settled
     // (not in active pending sets) it auto-collapses into the unified background summary instead of staying open forever.
@@ -1218,12 +1233,14 @@ function supervisionDisposition(
       if (strictDetach ? !strictInternalEscalate(result) : (!result || receiptOf(result)?.background !== true)) return "user";
       continue;
     }
-    if (name === "task_review" && use.stored?.complete === false) return "user";
     if (!result || name !== "task_review" && name !== "supervision_finish") continue;
     let receipt: { background?: boolean; visibility?: string } | undefined;
     try { receipt = JSON.parse(stripToolResultTimestampHeaders(result.text ?? "")); } catch { /* Legacy receipts carry no flags. */ }
     if (name === "task_review") {
-      if (!input) return "user";
+      // A server clip marks large arguments with zz_persona_clipped while leaving stored.complete/full_size empty
+      // (clip_bound.go), so the incomplete-tool guard above cannot see it. Align with roundSignal: a clipped input
+      // is not trustworthy enough to accept as a foldable review and stays user-visible (#36137).
+      if (!input || isClippedObj(input)) return "user";
       const verdict = input.verdict;
       if (verdict === "needs_user") return "user";
       if (verdict === "accepted" && (input.user_check === true || (strictDetach && !strictInternalReview(result)))) return "user";
@@ -1239,6 +1256,91 @@ function supervisionDisposition(
 export function supervisionVisible(ordered: Item[], results: ReadonlyMap<string, Item>, live: boolean, routineMainRelay = false, attentionReply?: string): boolean {
   const disposition = supervisionDisposition(ordered, results, live);
   return disposition === "user" || !live && hasBackgroundReply(ordered, routineMainRelay || disposition === "silent", attentionReply);
+}
+
+const SILENT_FINISH_GENERATION_ERROR = "response encountered a generation error";
+
+/** Trailing empty-reply, generation-error, or short-circuit interrupt noise emitted after a completed silent supervision_finish. */
+function isSilentFinishTailNoise(text: string | undefined): boolean {
+  const trimmed = (text ?? "").trim();
+  if (!trimmed) return true;
+  const lower = trimmed.toLowerCase().replace(/^api error:\s*/, "").trim();
+  return lower.includes(SILENT_FINISH_GENERATION_ERROR) ||
+    lower === "no response returned. please try again." ||
+    lower === "no response returned." ||
+    lower.startsWith("the stream was interrupted");
+}
+
+function lastSilentFinishSeq(ordered: readonly Item[], results: ReadonlyMap<string, Item>): number {
+  let seq = -1;
+  for (const use of ordered) {
+    if (use.kind !== "tool_use") continue;
+    const { bareName } = readPersonaToolCall(use);
+    if (bareName !== "supervision_finish") continue;
+    const result = results.get(use.id);
+    if (!result || result.is_error) continue;
+    try {
+      const receipt = JSON.parse(stripToolResultTimestampHeaders(result.text ?? "")) as { visibility?: string; noop?: boolean; downgraded?: boolean };
+      if (receipt?.visibility === "silent" && receipt.noop !== true && receipt.downgraded !== true) {
+        seq = Math.max(seq, result.seq, use.seq);
+      }
+    } catch { /* ignore */ }
+  }
+  return seq;
+}
+
+function stripSilentFinishTailNoise(lines: ChatLine[], ordered: Item[], silentSeq: number): { lines: ChatLine[]; ordered: Item[] } {
+  if (silentSeq < 0) return { lines, ordered };
+  const cleanOrdered = ordered.filter((it) => {
+    if (it.seq <= silentSeq) return true;
+    if (isInterruptNotice(it)) return false;
+    if ((it.role === "assistant" && it.kind === "text" && !it.narration || it.kind === "notice") && isSilentFinishTailNoise(it.text)) {
+      return false;
+    }
+    return true;
+  });
+  const cleanLines: ChatLine[] = [];
+  for (const line of lines) {
+    if (line.kind === "notice" && line.item.seq > silentSeq && (isInterruptNotice(line.item) || isSilentFinishTailNoise(line.item.text))) {
+      continue;
+    }
+    if (line.kind === "apiError" && line.item.seq > silentSeq && isSilentFinishTailNoise(line.item.text)) {
+      continue;
+    }
+    if (line.kind === "segment") {
+      const e = lineError(line);
+      if (e && e.item.seq > silentSeq && isSilentFinishTailNoise(e.item.text)) {
+        if (e.rest) {
+          cleanLines.push(
+            e.rest.kind === "segment"
+              ? { ...e.rest, seg: { ...e.rest.seg, cut: undefined } }
+              : e.rest,
+          );
+        }
+        continue;
+      }
+    }
+    cleanLines.push(line);
+  }
+  return { lines: cleanLines, ordered: cleanOrdered };
+}
+
+function hasCompletedSilentFinishLine(line: ChatLine): boolean {
+  const segs = line.kind === "supervision"
+    ? line.lines.flatMap((child) => (child.kind === "segment" ? [child.seg] : []))
+    : line.kind === "segment" ? [line.seg] : [];
+  for (const seg of segs) {
+    for (const step of seg.steps) {
+      if (step.kind !== "tool" || !step.result || step.result.is_error) continue;
+      const { bareName } = readPersonaToolCall(step.use);
+      if (bareName !== "supervision_finish") continue;
+      try {
+        const receipt = JSON.parse(stripToolResultTimestampHeaders(step.result.text ?? "")) as { visibility?: string; noop?: boolean; downgraded?: boolean };
+        if (receipt?.visibility === "silent" && receipt.noop !== true && receipt.downgraded !== true) return true;
+      } catch { /* ignore */ }
+    }
+  }
+  return false;
 }
 
 /** An answer ends the round's work. Older runtimes also emit plain intermediate text before their next call. */
@@ -1695,6 +1797,14 @@ export function projectChatLines(items: Item[], input: ChatLinesOptions) {
     const waitingOnOwner = hasUnresolvedTool ||
       opts.needsYou === true && (round.waiting === true || round.ordered.at(-1) === tailItem || round.ordered.at(-1) === source);
     let disposition = supervisionDisposition(round.ordered, roundResults, round.live || waitingOnOwner, effectiveFullFold, opts.activePending, detachMain);
+    if (disposition === "silent" && !round.live && !waitingOnOwner) {
+      const silentSeq = lastSilentFinishSeq(round.ordered, roundResults);
+      if (silentSeq >= 0) {
+        const cleaned = stripSilentFinishTailNoise(round.lines, round.ordered, silentSeq);
+        round.lines = cleaned.lines;
+        round.ordered = cleaned.ordered;
+      }
+    }
     const triage = opts.main && !round.source;
     const relay = round.source?.kind === "conversation";
     const roundAnswered = hasBackgroundReply(round.ordered, false);
@@ -1998,6 +2108,7 @@ export function withSessionTurnError(
   if (!raw || session.turn_error_kind === "stopped" || session.turn_error_kind === "user_stopped") return lines;
   const last = lines[lines.length - 1];
   if (last.kind === "apiError" || (last.kind === "notice" && isInterruptNotice(last.item))) return lines;
+  if (isSilentFinishTailNoise(raw) && hasCompletedSilentFinishLine(last)) return lines;
   const kind = session.turn_error_kind;
   const code = session.turn_error_code;
   const parsed: APIErrorInfo | null = code === CONTEXT_STALLED_CODE

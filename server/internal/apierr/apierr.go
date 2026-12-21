@@ -325,7 +325,7 @@ func callStatus(err error) int {
 				status = http.StatusGone
 			case proto.CodeNotFound: // no such session or file there: the client asked for something that is not (#9551)
 				status = http.StatusNotFound
-			case "conversation_protected":
+			case "conversation_protected", proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable:
 				status = http.StatusBadRequest
 			case "internal", "node_unreachable", "timeout", "delivery_unknown":
 				status = http.StatusBadGateway
@@ -817,6 +817,8 @@ var rpcFailureKeys = map[string]string{
 	proto.CodeAgyStartTimeout:   "rpc-errors.agy_start_timeout",
 	proto.CodeAgyIncompatible:   "rpc-errors.agy_incompatible",
 	proto.CodeAgyMCPUnavailable: "rpc-errors.agy_mcp_unavailable",
+	// Per-session Antigravity role overrides are checked before the prompt.
+	proto.CodeOrchestratorOverrideUnsupported: "rpc-errors.orchestrator_override_unsupported",
 	// Exclusive task workspace concurrency refusals (#21106)
 	proto.CodeWorkspaceStartInFlight: "rpc-errors.workspace_start_in_flight",
 	proto.CodeWorkspaceSessionActive: "rpc-errors.workspace_session_active",
@@ -925,7 +927,9 @@ var rpcFailureKeys = map[string]string{
 	// a call a stopped omp has nothing to answer with: rename, interrupt, modes, queue, close (node/ompcalls.go)
 	"omp_stopped": "rpc-errors.omp_stopped",
 	// a start in a directory whose name can't be typed into a terminal (node/hostorca_launch.go)
-	proto.CodeDirectoryUntypable: "rpc-errors.directory_untypable",
+	proto.CodeDirectoryUntypable:   "rpc-errors.directory_untypable",
+	proto.CodeDirectoryMissing:     "rpc-errors.directory_missing",
+	proto.CodeDirectoryUnavailable: "rpc-errors.directory_unavailable",
 	// a running Agent's switch to another launcher, picked and carried out by the next message (node/launcher_switch.go)
 	proto.CodeSwitchStale:           "rpc-errors.switch_stale",
 	proto.CodeSwitchPickModel:       "rpc-errors.switch_pick_model",
@@ -979,6 +983,8 @@ var reasonKeys = map[string]map[string]string{
 	"agent_busy": {"terminal_changed": "rpc-errors.agent_busy_terminal_changed"},
 	// an Antigravity send whose Persona tools did not load because agy could not reach Google (#31745)
 	proto.CodeAgyMCPUnavailable: {"google_unreachable": "rpc-errors.agy_google_unreachable"},
+	// a model or thinking effort change (each effort is a model variant) while Antigravity replies (#37054)
+	"busy": {"agy_turn_running": "assistant-conversation_segments.agy_turn_running"},
 	"codex_launch_preferences": {
 		"unreadable": "rpc-errors.codex_launch_preferences_unreadable",
 		"custom":     "rpc-errors.codex_launch_preferences_custom",
@@ -991,7 +997,7 @@ var reasonKeys = map[string]map[string]string{
 		"agent_exited":   "rpc-errors.not_running_agent_exited",
 	},
 	"pane_foreground_unknown":  {"unreadable": "rpc-errors.pane_foreground_unreadable"},
-	"unsupported":              {"engine_unsupported": "rpc-errors.engine_unsupported"},
+	"unsupported":              {"engine_unsupported": "rpc-errors.engine_unsupported", "terminal_unsupported": "rpc-errors.terminal_unsupported"},
 	proto.CodeModesUnsupported: {"session_modes_unavailable": "rpc-errors.session_modes_unavailable"},
 	proto.CodeLauncherIncompatible: {
 		"agy_companion_launcher_unsupported":  "rpc-errors.agy_companion_launcher_unsupported",
@@ -1148,6 +1154,7 @@ func otherEngineNames(available any, refused string) []string {
 // screen the node could not read before typing (screen_unreadable, #17057); specific refusals that carry their own
 // recovery instructions (a cut dialog, a botmux probe failure) omit reason and keep their own words.
 var notDeliveredKeys = map[string]string{
+	"agy_eligibility":   "rpc-errors.agy_eligibility",
 	"terminal_refused":  "rpc-errors.not_delivered",
 	"terminal_finished": "rpc-errors.not_delivered_finished",
 	"screen_unreadable": "rpc-errors.not_delivered_screen_unreadable",
@@ -1356,10 +1363,14 @@ var codeActions = map[string]string{
 // offer: the fix is on that computer (Codex's sign-in, node/codex_start.go; Claude's sign-in, node/claude_start_signin.go;
 // invalid config.toml model, node/codex_models_cache.go).
 var wordedWithoutAction = map[string]bool{
+	proto.CodeDirectoryMissing:        true,
+	proto.CodeDirectoryUnavailable:    true,
 	proto.CodeCodexNotLoggedIn:        true,
 	proto.CodeCodexInvalidConfigModel: true,
 	proto.CodeClaudeNotLoggedIn:       true,
 	proto.CodeAgyNotLoggedIn:          true,
+	// Resolve the role mismatch in the chat or in Antigravity settings.
+	proto.CodeOrchestratorOverrideUnsupported: true,
 	// Post-dispatch agy registration timeout (#24107): the hub words the accurate sentence (with last_error when the
 	// bridge has a reason); the recovery is the task's retry / launcher switch, not a structured HTTP action.
 	proto.CodeAgyStartTimeout: true,
@@ -1458,8 +1469,9 @@ func Summary(l i18n.Lang, code string, data map[string]any) string {
 // file the launchers are listed in (launcher_shell, rc_file). What a 409 says, and a session's start_error.
 func Sentence(l i18n.Lang, code string, data map[string]any) string {
 	switch code {
-	case "readonly_unsupported", proto.CodeDirectoryUntypable, "omp_options", proto.CodeAgyCompanionOffline,
+	case "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable, "omp_options", proto.CodeAgyCompanionOffline,
 		proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout, proto.CodeAgyIncompatible,
+		proto.CodeOrchestratorOverrideUnsupported,
 		proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive: // refusal needs no request parameters
 		return i18n.T(l, rpcFailureKeys[code])
 	}

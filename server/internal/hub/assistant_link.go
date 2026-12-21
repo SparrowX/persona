@@ -195,6 +195,10 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 		if pattern == "GET /api/v1/machines/{mid}/launchers/{name}/start-options" {
 			next := relay
 			relay = h.withMachine(func(w http.ResponseWriter, r *http.Request, m *Machine) {
+				if h.isRevokedID(m.cfg.ID) {
+					writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+					return
+				}
 				if h.machineUntrusted(m.cfg.ID) {
 					writeErrCode(w, http.StatusConflict, "machine_pending", errors.New("Confirm this computer before starting a session."))
 					return
@@ -252,6 +256,12 @@ func (h *Hub) startConversationOnce() http.HandlerFunc {
 				r = withShareTurnStartProof(r, proof)
 			}
 		}
+		turnDone, ok := h.waitHandoverHoldTurnHTTP(w, r, id, false)
+		if !ok {
+			return
+		}
+		defer turnDone()
+		r = r.WithContext(rpc.WithAfterDispatched(r.Context(), turnDone))
 		h.bus.mu.Lock()
 		c := h.bus.current[id]
 		if c == nil || c.replaced {
@@ -376,7 +386,7 @@ func (l assistantLink) deviceCallFrom(ctx context.Context, from string, p assist
 			list := []assistantwire.Device{}
 			others := []string{} // ids the hub knows that are not listed: untrusted for now, or absorbed by another entry
 			for _, m := range h.machinesNow() {
-				if h.machineUntrusted(m.cfg.ID) || h.machineOwner(m.cfg.ID) != from { // none of these (machine_trust.go, ownership.go)
+				if h.machineUntrusted(m.cfg.ID) || h.isRevokedID(m.cfg.ID) || h.machineOwner(m.cfg.ID) != from { // none of these (machine_trust.go, ownership.go)
 					others = append(others, m.cfg.ID)
 					continue
 				}
@@ -417,7 +427,7 @@ func (l assistantLink) deviceCallFrom(ctx context.Context, from string, p assist
 		}
 	}
 	m := h.localMachine(p.Device)
-	if m == nil || h.machineUntrusted(m.cfg.ID) {
+	if m == nil || h.machineUntrusted(m.cfg.ID) || h.isRevokedID(m.cfg.ID) {
 		return nil, noDevice(p.Device)
 	}
 	// The node is reached only while the machine is still from's (busNode.Call checks it again as it sends): a move
@@ -673,7 +683,11 @@ func init() {
 				return assistantwire.NotifyResult{}, &rpc.Error{Code: bus.CodeStoreUnavailable, Message: "hub writes are paused"}
 			}
 			if !first {
-				return assistantwire.NotifyResult{OK: true}, nil // delivered already: it came again (outbox_relay.go)
+				res, ok := h.handedOver.Result(from+"\x00"+id, time.Now())
+				if !ok {
+					res = clientop.UnknownOutboxResult()
+				}
+				return res, nil
 			}
 			release = rel
 		}
@@ -688,7 +702,11 @@ func init() {
 			}
 			return assistantwire.NotifyResult{}, busCodedError(err)
 		}
-		return notifyAnswer(out), nil
+		res := notifyAnswer(out)
+		if id != "" {
+			h.handedOver.Settle(from+"\x00"+id, res)
+		}
+		return res, nil
 	})
 	handleTypedBus(assistantwire.SnapshotMethod, assistantwire.MethodSnapshot+": ", func(h *Hub, _ context.Context, c *busConn, s assistantwire.Snapshot) (assistantwire.SnapshotResult, error) {
 		res, err := assistantLink{h}.keepSnapshot(c, s)
@@ -975,7 +993,7 @@ func (a assistantRemote) callAsIs(ctx context.Context, method string, params, ou
 
 // assistantOffline is a bus call's error as the assistant's callers get it: assistant_offline while it is not connected.
 func assistantOffline(err error) error {
-	if errors.Is(err, errBusOffline) {
+	if errors.Is(err, errBusOffline) || errors.Is(err, bus.ErrHandoverHoldOverflow) || errors.Is(err, bus.ErrHandoverHoldTimeout) || errors.Is(err, bus.ErrHandoverAborted) {
 		return &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: errAssistantOffline.Error()}
 	}
 	return err

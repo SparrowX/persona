@@ -31,6 +31,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/clubagentread"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistant/convorganize"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
@@ -84,6 +85,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
 	"github.com/nwverse/persona/server/internal/assistant/topics"
+	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistant/turnchanges"
 	"github.com/nwverse/persona/server/internal/assistant/uiplacements/uiplacementshttp"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
@@ -472,8 +474,8 @@ type Service struct {
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
 	// own tasks' signals. Only the tests of what the main conversation's own supervision does set it; the hub never does.
 	noBackground bool
-	// briefsOptional: task_plan takes a task without done_when / expect_minutes (briefRequired). Only the tests of
-	// what a plan does once it exists set it; the hub never does.
+	// briefsOptional: task_plan takes a task without done_when / expect_minutes (briefRequiredForPolicy). Only the
+	// tests of what a plan does once it exists set it; the hub never does.
 	briefsOptional bool
 	// asideComp is the side chats (internal/assistant/aside), made on first use by asides() (aside_policy.go).
 	asideComp asideRef
@@ -491,6 +493,7 @@ type Service struct {
 	reports        reportBook             // reports.go
 	dispatch       dispatchBook           // dispatch.go: dispatch_start, dispatch_read
 	admission      admissionBook          // admission.go: execution-agent resource and direction gate
+	poolOwners     poolOwnerBook          // pool_owners.go: which execution pool started which work
 	placementSched placementSchedulerBook // placement_queue.go: pending_placement scheduler leases and fallback loop
 	adoptMu        sync.Mutex             // agent_control.go: one agent_supervise at a time
 	placeBook      placeBook              // places.go
@@ -648,7 +651,7 @@ func New(o Options) *Service {
 		devs: o.Devices, trustSrc: o.Trust, agentDirs: o.AgentDirs, herdrSessions: o.HerdrSessions, orcaChats: o.OrcaChats, id: o.ID, build: o.Build, repositoryConfig: o.RepositoryConfig,
 		decisionScratchRoot: o.DecisionScratchRoot, startAutoRetry: o.StartAutoRetry,
 		machineHandoffWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4),
-		devicesList: devicelist.New[devicesListReply](time.Now)}
+		devicesList: devicelist.New[devicesListReply](time.Now), superviseTimes: *cmp.Or(newSuperviseTimes.Load(), new(superviseTimings))}
 	// The A2A engine owns its wake channel and shares the canonical wake/in-turn
 	// books below by pointer, so the Service and the engine are one writer per book.
 	s.a2aHop = a2ahop.New(newA2AHopDeps(s), &s.a2aWakes, &s.a2aInTurn)
@@ -677,6 +680,7 @@ func New(o Options) *Service {
 	bootEpoch := "boot_" + randomHex(8)
 	s.recoveryBootEpoch.Store(&bootEpoch)
 	s.setStore(o.Store)
+	s.tasks.turns.judging.Observe(s.observeStoreWriteErr) // a supervision write the writer lease refused stops the manager
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: func() string { return remoteimagehttp.DoH(s.repositoryConfig) }})
 	if _, ok := s.store().(logicalhistory.LogicalConversationStore); ok && s.devs != nil {
@@ -919,6 +923,7 @@ func (s *Service) setStore(fn func() Store) {
 		database.UseTodoState(statestore.Machine{})
 	}
 	s.storeFn.Store(&fn)
+	traytell.Invalidate()
 }
 
 // runCtx ends when the service stops: Run's context; background before Run (tests).
@@ -1057,7 +1062,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		}
 	}
 	roundKind := "" // the round the message starts, when it is one the owner did not start (owner_preempt.go)
-	if p, ok := params.(map[string]any); ok && (method == DeviceAssistantSend || method == DeviceSessionSend || method == DeviceSessionSendOnce) {
+	if p, ok := params.(map[string]any); ok && (method == DeviceAssistantSend || sessionSend) {
 		if text, ok := p["text"].(string); ok {
 			source, _ := p["message_source"].(*proto.MessageSource)
 			if id, _ := p["session_id"].(string); source != nil && method == DeviceAssistantSend {
@@ -1469,7 +1474,7 @@ func (s *Service) pushResult(ctx context.Context, n Notification) (NotifyResult,
 
 // callerRecordsNotification reports card sources whose pushResult caller writes its own richer notification record.
 func callerRecordsNotification(src string) bool {
-	return slices.Contains([]string{cardKBHistory, cardScheduleFailed, cardScheduleRecovered, cardScheduleSkipped, cardScheduleStreak, cardScheduleLimitRetry}, src)
+	return slices.Contains([]string{cardKBHistory, cardKBOutage, cardStaleTodoOwner, cardScheduleFailed, cardScheduleRecovered, cardScheduleSkipped, cardScheduleStreak, cardScheduleLimitRetry, cardOwnerAccepted}, src)
 }
 
 // event tells the apps what changed (ws.broadcast: the hub sends ev to them as it is).
@@ -1599,6 +1604,7 @@ func (s *Service) seedBookSessionViews(ctx context.Context, cfg Settings) (map[s
 		pick.Pinned = pinned[id]
 		view(id, p.MachineID).ModelPick = pick
 	}
+	convpins.ApplyPlacementViews(views, view, cfg.AgentConversations, cfg.Main, cfg.BackgroundSupervisor, s.supervisors(ctx).ActiveIDs(ctx), validSessionID)
 	return views, view, titles, partial
 }
 
@@ -1783,8 +1789,9 @@ func (s *Service) turnEnded(ctx context.Context, r SessionRef, meeting bool) {
 		s.availability().AvailTurnEnded(ctx, r.MachineID, r.SessionID, time.Now()) // an assistant conversation's round (availability/availability.go)
 		s.viewsComp().PageTurnEnded(r.MachineID, r.SessionID, time.Now())          // the taps on pages it took up are answered (views/pages_actions.go)
 		s.scheduleTaskTurnSettle(context.WithoutCancel(ctx), r.MachineID, r.SessionID)
-		// A review's reviewer answered (supervise_autoreview.go, agents_session_review.go).
-		go s.autoReviewTurnEnded(context.WithoutCancel(ctx), r.MachineID, r.SessionID)
+		// A review's reviewer answered (supervise_autoreview.go, agents_session_review.go): task supervision's, ended by
+		// the stop as the rest of it (stopTasks).
+		s.tasks.turns.judging.Go(context.WithoutCancel(ctx), "", func(ctx context.Context) { s.autoReviewTurnEnded(ctx, r.MachineID, r.SessionID) })
 		go s.sessionReviewTurnEnded(context.WithoutCancel(ctx), r.MachineID, r.SessionID)
 		go s.workTurnEnded(context.WithoutCancel(ctx), r.MachineID, r.SessionID)    // its triage (agents_work_turns.go)
 		go s.channelTurnEnded(context.WithoutCancel(ctx), r.MachineID, r.SessionID) // a channel's answer, the sync mirror

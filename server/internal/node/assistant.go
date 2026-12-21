@@ -80,7 +80,7 @@ const assistantBuiltinTools = "Bash,Read,Write,Edit,Monitor,Skill,Agent,ListAgen
 // cross-Agent resume or message. Inbox handling keeps the investigation tools but must finish through inbox_suggest.
 const assistantInboxBuiltinTools = "Bash,Read,Write,Edit,Monitor,Skill,Agent,ListAgents,TaskStop,WebFetch,WebSearch,ToolSearch"
 
-var errAssistantOriginUnknown = errors.New("manager origin attestation unavailable; resume refused")
+var errAssistantOriginUnknown = errors.New(assistantwire.OriginUnavailableMessage)
 var errAssistantOriginBusy = errors.New("conversation origin changed while the previous assistant process is busy")
 
 type assistantProc struct {
@@ -885,12 +885,11 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if resume && requested.OriginDecisionRequired && !originKnown && guest == nil {
 		// A pre-upgrade record has no ordinary-origin decision. Neither an older manager's send nor a non-empty caller
 		// origin proves one; wait for the new manager's explicit origin_known instead of starting ordinary built-ins.
-		return "", errAssistantOriginUnknown
+		return "", assistantStartupRefusal(errAssistantOriginUnknown)
 	}
 	if mode == "" && guest == nil {
-		running := false
-		onRuntime := false
-		runtimeAgent := ""
+		var running, onRuntime bool
+		var runtimeAgent string
 		if resume {
 			n.mu.Lock()
 			p := n.processes.Session(id)
@@ -932,10 +931,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			mode = st.AppMode
 		}
 		if mode == "" {
-			mode = n.assistantModeOf(id)
-		}
-		if mode == "" {
-			mode = proto.ModeBypass
+			mode = cmp.Or(n.assistantModeOf(id), proto.ModeBypass)
 		}
 	}
 	if origin == originInbox && guest == nil {
@@ -1063,7 +1059,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				)
 			}
 			if resume && !originKnown {
-				return "", errAssistantOriginUnknown
+				return "", assistantStartupRefusal(errAssistantOriginUnknown)
 			}
 			if mode == "auto" || mode == proto.ModePlan {
 				mode = proto.ModeDefault
@@ -1075,8 +1071,14 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		if execution.ConfigDir != "" && !isGuest {
 			return "", errors.New(assistantwire.ConfigDirClaudeOnly)
 		}
-		if !execution.Orchestrator.Empty() && (onRuntime == nil || onRuntime.agent() != agyAgent) {
-			return "", errors.New("orchestrator settings require an Antigravity runtime")
+		if !execution.Orchestrator.Empty() {
+			if onRuntime == nil {
+				_, label, _ := n.runtimes.belongs(id)
+				return "", n.runtimeAway(ctx, cmp.Or(rl, label))
+			}
+			if onRuntime.agent() != agyAgent {
+				return "", refusal("unsupported", "orchestrator settings require an Antigravity runtime", nil)
+			}
 		}
 		if id != "" && (onRuntime == nil || !runs) && !(runs && launcher == "") { // another kind of agent than its own
 			return "", errors.New("换到另一种 Agent 需要新建对话")
@@ -1112,10 +1114,10 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		ctx = withRuntimeInterject(ctx, interject)
 		ctx = context.WithValue(ctx, runtimeMainConversationKey{}, isMain && guest == nil)
 		superviseRoundFrom(ctx).set(roundKept, roundWhyUnsupported) // a runtime keeps its own context (assistant_round.go)
-		return n.assistantSendRuntime(ctx, onRuntime, id, cwd, rl, text, images, mode, execution.Public, execution.Strict, callerModeExplicit, origin, originKnown, selected, previousStopAt, execution.Model, eff, policy, style)
+		return n.assistantSendRuntime(telemetry.WithNodeSend(ctx, timing), onRuntime, id, cwd, rl, text, images, mode, execution.Public, execution.Strict, callerModeExplicit, origin, originKnown, selected, previousStopAt, execution.Model, eff, policy, style)
 	}
 	if !execution.Orchestrator.Empty() {
-		return "", errors.New("orchestrator settings require an Antigravity runtime")
+		return "", refusal("unsupported", "orchestrator settings require an Antigravity runtime", nil)
 	}
 	if len(options) == 0 || (execution.Fingerprint == "" && execution.Model == "") {
 		if launcher == "" || launcher == st.Launcher {
@@ -2879,6 +2881,11 @@ func (n *Node) assistantSessionsIn(pass *codexListPass) []proto.Session {
 			record.set(&s)
 		}
 		if p.agent == "codex" && p.cx != nil {
+			s.Plan = m.plan
+			p.cx.mu.Lock()
+			checklist := p.cx.checklist
+			p.cx.mu.Unlock()
+			checklist.apply(&s, m.codexPlanAt)
 			p.cx.speedRow(&s)
 		}
 		n.decorateIn(&s, pass)
@@ -2995,9 +3002,9 @@ func (n *Node) notifyList(list []proto.Session, incomplete bool) {
 		return
 	}
 	list = n.visibleSessions(list)
-	n.rememberSessionProbeList(list)
 	key := nodekit.ListKeyWithCompleteness(list, 0, incomplete)
 	n.mu.Lock()
+	n.rememberSessionProbeListLocked(list, incomplete)
 	n.lastList = key
 	n.revsChanged(list)
 	n.mu.Unlock()

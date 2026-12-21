@@ -1,5 +1,4 @@
-//go:build !node_shard || node_cursoracp
-
+// Universal re-exec child entry for -test.run=^TestCursorACPHelperProcess$; keep this file out of node_shard tags (Refs #33387).
 package node
 
 import (
@@ -17,7 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // TestCursorACPHelperProcess runs a deterministic fake `cursor-agent acp` JSON-RPC 2.0 server
@@ -29,6 +27,55 @@ func TestCursorACPHelperProcess(t *testing.T) {
 	}
 	runFakeCursorACPServer()
 	os.Exit(0)
+}
+
+func waitCursorACPCondition(t *testing.T, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	pollCursorACPCondition(t, timeout, 20*time.Millisecond, cond)
+}
+
+func waitCursorACPSessionClosed(t *testing.T, n *Node, sid string) {
+	t.Helper()
+	uuid, ok := cursor.ECursorACPUUIDFromID(sid)
+	if !ok {
+		t.Fatalf("invalid cursor acp session id: %q", sid)
+	}
+	waitCursorACPIdleReclaimed(t, filepath.Join(cursor.ECursorACPSessionsRoot(n.home), uuid))
+}
+
+func waitCursorACPIdleReclaimed(t *testing.T, sessionDir string) {
+	t.Helper()
+	waitCursorACPCondition(t, 5*time.Second, func() bool {
+		lock, err := cursor.EAcquireCursorACPSessionLock(sessionDir)
+		if err != nil {
+			return false
+		}
+		lock.Release()
+		return true
+	})
+}
+
+func waitCursorACPDeltaCleared(t *testing.T, getNotifies func() []cursorACPTestNotify, sinceIdx int, sid string) {
+	t.Helper()
+	waitCursorACPCondition(t, 5*time.Second, func() bool {
+		evs := getNotifies()
+		if sinceIdx > len(evs) {
+			return false
+		}
+		for _, ev := range evs[sinceIdx:] {
+			if ev.Method != "session.delta" {
+				continue
+			}
+			var d struct {
+				SessionID string `json:"session_id"`
+				Text      string `json:"text"`
+			}
+			if json.Unmarshal(ev.Params, &d) == nil && d.SessionID == sid && d.Text == "" {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func waitCursorACPTrace(t *testing.T, traceFile, event string, minCount int) []map[string]any {
@@ -1377,29 +1424,9 @@ func TestCursorACPRealLiveReadonlyPlanMode(t *testing.T) {
 	}
 }
 
-// Test seam wrappers for the extracted Cursor package. The node-side aliases are
-// value copies of the cursor package globals, so tests override the live globals
-// through the cursor setters; these thin wrappers keep the node harness call sites
-// unchanged.
-
-func newCursorSessionForTest(id, uuid, status string, stopping bool, proc *cursor.ECursorACPProc) *cursor.ECursorACPSession {
-	return cursor.NewSessionForTest(id, uuid, status, stopping, proc)
-}
-
+// setCursorACPIdleTimeoutForTest routes to the cursor setter: node-side aliases
+// are value copies of the cursor package globals, so assigning them cannot
+// change the value read by the extracted implementation.
 func setCursorACPIdleTimeoutForTest(d time.Duration) func() {
 	return cursor.SetACPIdleTimeoutForTest(d)
-}
-
-func newCursorProcForTest(closed bool, closeErr error, done chan struct{}) *cursor.ECursorACPProc {
-	return cursor.NewProcForTest2(closed, closeErr, done)
-}
-
-func newCursorQueuedPromptForTest(text string) cursor.ECursorACPQueuedPrompt {
-	return cursor.NewQueuedPromptForTest(text)
-}
-
-func cursorSessionSetLoaded(s *cursor.ECursorACPSession, v bool) { s.SetLoadedForTest(v) }
-
-func newCursorBridgeForTest(home string, peer *rpc.Peer) *cursor.ECursorACPBridge {
-	return cursor.NewBridgeForTest2(home, peer)
 }

@@ -1,8 +1,10 @@
 package assistant
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/prfacts"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -56,6 +59,14 @@ func (p TodoPRStatus) datedMerge(previous *TodoPRStatus) TodoPRStatus {
 func (p TodoPRStatus) sameRuntimeFacts(o TodoPRStatus) bool {
 	return p.State == o.State && p.HeadOID == o.HeadOID && p.Draft == o.Draft &&
 		p.Checks == o.Checks && p.Review == o.Review && p.Conflicts == o.Conflicts
+}
+
+// sameListedFacts reports whether p shows what o shows in the to-do list, whenever each was checked.
+func (p TodoPRStatus) sameListedFacts(o TodoPRStatus) bool {
+	p.CheckedAt = o.CheckedAt
+	a, errA := json.Marshal(p)
+	b, errB := json.Marshal(o)
+	return errA == nil && errB == nil && bytes.Equal(a, b)
 }
 
 type prSubmittedReview struct {
@@ -284,6 +295,7 @@ func prFacts(t Todo, url string) *TodoPRStatus {
 // snapshot, and failures leave the last observation to expire rather than invent success.
 // A review request on another host is polled through its code host (code_host.go) for any facts the host supplies.
 func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
+	s.resetFailedPRSeenOnAuthRecovery(ctx)
 	f, github := s.forge().(prStatusForge)
 	if s.ensureTodosLoaded(ctx) != nil {
 		return
@@ -394,6 +406,11 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 			if err := s.applyPRStatus(ctx, t, status); err != nil {
 				s.logf("task %s: keep PR status: %v", t.ID, err)
 				continue
+			}
+			if deliveryverify.HasPRReadFailure(todoDeliveryVerification(t)) {
+				if cur, ok := s.todoNow(t.ID); ok && cur.DoneAt == nil && cur.Supervision != nil {
+					reviewDeliveryEvidence(ctx, s, cur, true)
+				}
 			}
 			if feedback.pullPath != "" {
 				if err := s.routePRFeedback(ctx, t.ID, status, g, feedback); err != nil {
@@ -784,7 +801,11 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 		eventStatus.Conflicts = false // Inbox owns this wake; retain the actual observed facts.
 	}
 	s.discardStalePRFeedback(ctx, t.ID, claim.Previous, status)
-	defer s.todosChanged(ctx)
+	// A recheck that found the same facts, only later, leaves the to-do list and its cached copies as they were (#36284):
+	// they show the earlier checked_at until the next change.
+	if claim.Previous == nil || !claim.Previous.sameListedFacts(status) {
+		defer s.todosChanged(ctx)
+	}
 
 	var routes prStatusRoutes
 	var wakeErr error

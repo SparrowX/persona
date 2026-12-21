@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy/agyplan"
+	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/dialogwire"
@@ -67,7 +68,7 @@ func (n *Node) sessionList(ctx context.Context, refreshAgents bool) []proto.Sess
 func (n *Node) sessionListWithCompleteness(ctx context.Context, refreshAgents bool) ([]proto.Session, bool) {
 	pass := newCodexListPass()
 	list := n.sessionListIn(ctx, refreshAgents, pass)
-	return list, n.sessionListIncomplete(pass, true)
+	return list, n.sessionListIncomplete(pass, true) || ctx.Err() != nil
 }
 
 func (n *Node) sessionListIncomplete(pass *codexListPass, recordLog bool) bool {
@@ -265,7 +266,13 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			s.Status = proto.StatusIdle
 		}
 		n.mu.Unlock()
-		if onList[id] { // its pane is on Claude's agents list: shown in its tab, picked from in its terminal (claudebg.go)
+		// Seed before runtime controls: a nil native row implies full terminal access, including keys.
+		if h := n.hosts.Get(pane.Kind); h != nil && !drivesScreen(h) {
+			s.Capabilities = &proto.SessionCapabilities{
+				Read: true, Send: !onList[id], Terminal: false, Modes: proto.CanModes(false), Model: proto.Bool(false),
+				Rewind: proto.Bool(false), RewindCode: proto.Bool(false),
+			}
+		} else if onList[id] { // its pane is on Claude's agents list: shown in its tab, picked from in its terminal (claudebg.go)
 			s.Capabilities, s.ReadOnlyReason = &proto.SessionCapabilities{Read: true, Terminal: true}, claudeAgentsList
 		}
 		if s.Status == proto.StatusBlocked { // only while it still waits (not once the phone drives it)
@@ -697,7 +704,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 							n.applyAgyActivity(s, u.Turn())
 						}
 						if len(s.Subagents) == 0 && len(u.subagents) > 0 {
-							s.Subagents = agysubagent.Apply(s.SessionID, agyStopped(s.Status), u.subagents, now)
+							s.Subagents = agysubagent.Apply(s.SessionID, n.agyRuntimeSubagentStopped(s, conversation), u.subagents, now)
 						}
 					}
 				}
@@ -723,7 +730,9 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			}
 		}
 	}
-	for _, s := range n.claudeSessionsIn(n.liveClaudesIn(pass), seen, livePanes, pass) { // claudes outside Persona's panes (claudebg.go)
+	port := bgw9bPort{n: n, pass: pass}
+	flow, procs := claude.NewBgFlow(port), port.LiveClaudes()
+	for _, s := range flow.SessionsIn(procs, out, seen, livePanes, outsidePaneGrace, paneClaudeForget) { // claudes outside Persona's panes (claudebg.go)
 		out = append(out, s)
 		seen[s.SessionID] = true
 	}
@@ -739,9 +748,17 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	n.forgetDialogs(livePanes) // after every row that reads a pane's dialog, the tmux claudes' too
 	n.forgetAgyQueues(liveBusyAgy)
 	n.agyHerdrTitles.Prune(liveAgyPanes)
-	for _, s := range n.codexSessionsIn(seen, pass) {
-		out = append(out, s)
+	if pass != nil && len(pass.runtimes) > 0 {
+		pass.runtimeRows = make(map[string]*proto.Session, len(pass.runtimes))
+		for i := from; i < j; i++ {
+			pass.runtimeRows[out[i].SessionID] = &out[i]
+		}
 	}
+	codexRows := n.codexSessionsIn(seen, pass)
+	if pass != nil {
+		pass.runtimeRows = nil
+	}
+	out = append(out, codexRows...)
 	for _, s := range n.codexAssistantsAtRestIn(seen, pass) {
 		out = append(out, s)
 		seen[s.SessionID] = true
@@ -1238,7 +1255,6 @@ func (n *Node) publishChecked(list []proto.Session, incomplete, checkGen bool, g
 		return nil
 	}
 	list = n.visibleSessions(list)
-	n.rememberSessionProbeList(list)
 	n.mu.Lock()
 	size := len(n.lastList)
 	n.mu.Unlock()
@@ -1248,6 +1264,7 @@ func (n *Node) publishChecked(list []proto.Session, incomplete, checkGen bool, g
 		n.mu.Unlock()
 		return nil
 	}
+	n.rememberSessionProbeListLocked(list, incomplete)
 	changed := key != n.lastList
 	n.lastList = key
 	revs := n.revsChanged(list)
@@ -1266,11 +1283,20 @@ func (n *Node) publishChecked(list []proto.Session, incomplete, checkGen bool, g
 // rememberSessionProbeList retains the node-built visible inventory for the
 // non-blocking sessions.exists probe. Rows and their referenced data are treated
 // as immutable after listing, as they are for the manager's own list copies.
-func (n *Node) rememberSessionProbeList(list []proto.Session) {
+// An incomplete result invalidates the previous answer immediately. Keeping its
+// timestamp would still allow a false negative for a newly started session.
+func (n *Node) rememberSessionProbeListLocked(list []proto.Session, incomplete bool) {
+	if incomplete {
+		n.sessionProbeList, n.sessionProbeAt = nil, time.Time{}
+		return
+	}
+	n.sessionProbeList, n.sessionProbeAt = list, time.Now()
+}
+
+func (n *Node) rememberSessionProbeList(list []proto.Session, incomplete bool) {
 	n.mu.Lock()
-	n.sessionProbeList = list
-	n.sessionProbeAt = time.Now()
-	n.mu.Unlock()
+	defer n.mu.Unlock()
+	n.rememberSessionProbeListLocked(list, incomplete)
 }
 
 var (
@@ -1416,8 +1442,11 @@ func (n *Node) listBlockedIn(sid, cwd string, pass *codexListPass) bool {
 func (n *Node) codexPaneControls(s *proto.Session, rollout quickMeta) {
 	id := s.SessionID
 	owner, ownerThread, ownerErr := n.codexOwner(id)
-	if ownerErr == nil && ownerThread.model != "" {
-		s.Model = ownerThread.model
+	if ownerErr == nil {
+		ownerThread.checklist.apply(s, rollout.codexPlanAt)
+		if ownerThread.model != "" {
+			s.Model = ownerThread.model
+		}
 	}
 	n.codexRewindRow(id, s)
 	// Send now reconciles through a ready app-server route (steer + queue removal, #21867).
@@ -1444,4 +1473,24 @@ func (n *Node) codexPaneControls(s *proto.Session, rollout quickMeta) {
 	if s.ServiceTier == "" {
 		s.ServiceTier = rollout.speed.Tier
 	}
+}
+
+func (n *Node) agyRuntimeSubagentStopped(s *proto.Session, conversation string) bool {
+	h := n.runtimes.ownerOf(s.SessionID)
+	localAgy := h != nil && !h.isDaemon() && !h.remoteAgent() && h.id() == agyRuntimeID
+	var active, known, lockFreeOrMissing bool
+	if localAgy && !agyStopped(s.Status) && !s.Starting && !isAgyDesktopRow(*s) {
+		h.mu.Lock()
+		active, known = h.agyACPActive[s.SessionID]
+		h.mu.Unlock()
+		if known && !active {
+			root := h.agyDataDir()
+			if !agyHasConversation(root, conversation) {
+				root = n.agyRootKnownFor(conversation)
+			}
+			lock := agyPresenceLockProbe(filepath.Join(root, "presence", conversation+".lock"))
+			lockFreeOrMissing = lock == agyLockFree || lock == agyLockMissing
+		}
+	}
+	return agysubagent.ShouldMarkStopped(agyStopped(s.Status), s.Starting, isAgyDesktopRow(*s), localAgy, known, active, lockFreeOrMissing)
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -26,6 +27,9 @@ const SetupBackoffMax = time.Hour
 // the owner, so a message waits at most this long after the tools load again.
 const ToolSetupBackoffMax = 10 * time.Minute
 
+// An external writer can outlive many relay drains. Bound the wait after it releases the thread.
+const writerBackoffMax = 5 * time.Minute
+
 // ToolSetupNoticeAfter is how many consecutive tool-setup failures of one conversation are retried quietly before the
 // owner is told that its messages are held.
 const ToolSetupNoticeAfter = 3
@@ -34,6 +38,30 @@ const ToolSetupNoticeAfter = 3
 // that send as well as retrying a queued relay, even when it is not an interjection.
 func retryableStartup(code string) bool {
 	return code == assistantwire.CodeCodexWriterBusy || code == assistantwire.CodeAssistantStartFailed
+}
+
+// WithWriterRefusal also recognizes older nodes on relay paths that bypass logical sends.
+// A bare invalid request must still take the permanent RPC error path.
+func WithWriterRefusal(err error) error {
+	var busErr CodedCarrier
+	if errors.As(err, &busErr) {
+		return err // The bus already classified the failure. Its message can quote another error.
+	}
+	normalized := callerror.WithStartupDelivery(err)
+	if code, _ := ErrorCode(normalized); code == assistantwire.CodeCodexWriterBusy {
+		return normalized
+	}
+	return err
+}
+
+// UsesSetupBackoff shares the conversation's retry timer for a confirmed writer refusal.
+// Keep FailureNotNow so the first send queues and an earlier uncertain attempt still gets reconciled.
+func UsesSetupBackoff(failure int, err error) bool {
+	if failure != FailureNotNow {
+		return failure == FailureSetup
+	}
+	code, _ := ErrorCode(err)
+	return code == assistantwire.CodeCodexWriterBusy && callerror.Delivered(err) == "none"
 }
 
 // CodeSteerTimeout is the node refusal raised when an interrupt was issued but its settlement was not observed within
@@ -74,9 +102,11 @@ var RelayToolSetupCodes = []string{proto.CodeAgyMCPUnavailable}
 // ToolSetupCode reports whether code is a tool-setup refusal (RelayToolSetupCodes).
 func ToolSetupCode(code string) bool { return slices.Contains(RelayToolSetupCodes, code) }
 
-// SetupBackoffMaxFor is the retry backoff cap for a setup failure with code: maxCap, or ToolSetupBackoffMax when the
-// code is a tool-setup refusal and that is lower.
+// SetupBackoffMaxFor bounds the retry delay for conditions that can clear without the owner.
 func SetupBackoffMaxFor(code string, maxCap time.Duration) time.Duration {
+	if code == assistantwire.CodeCodexWriterBusy {
+		return min(maxCap, writerBackoffMax)
+	}
 	if ToolSetupCode(code) {
 		return min(maxCap, ToolSetupBackoffMax)
 	}
@@ -90,11 +120,11 @@ func isAuthSetupCode(code string) bool {
 }
 
 // SetupNoticeDue reports whether the owner is told of a setup failure with code at its fails-th consecutive failure:
-// suppressed for usage_limit (handled by usage-limit reporting rather than launcher-unavailable notices), immediate for
+// suppressed for an active writer and usage_limit (handled by usage-limit reporting), immediate for
 // other launcher/auth setup failures, and from the ToolSetupNoticeAfter-th on for tools that did not load (#31628).
 // Telling stays once per conversation and code (MarkSetupNotice).
 func SetupNoticeDue(code string, fails int) bool {
-	if code == proto.TurnErrorUsageLimit {
+	if code == proto.TurnErrorUsageLimit || code == assistantwire.CodeCodexWriterBusy {
 		return false
 	}
 	return !ToolSetupCode(code) || fails >= ToolSetupNoticeAfter
@@ -146,7 +176,7 @@ func SetupErrorCode(err error) string {
 // JSON-RPC -32600 Invalid Request, or the node's code-less invalid-session answer) that should back off
 // exponentially and stop after the retry cap.
 func PermanentRPCError(err error) (code string, permanent bool) {
-	if err == nil {
+	if err == nil || OriginUnavailable(err) {
 		return "", false
 	}
 	var re *rpc.Error
@@ -203,10 +233,33 @@ type setupEntry struct {
 	until   time.Time
 }
 
-// SetupTracker tracks in-memory per-conversation exponential backoff for setup-class relay failures.
+// SetupTracker tracks in-memory per-conversation exponential backoff for setup-class relay failures, and which
+// conversations the owner was already pushed about for a refusal that FoldsRefusalNotice names.
 // Callers synchronize access under their relay queue mutex.
 type SetupTracker struct {
 	entries map[string]setupEntry
+	refused map[string]string // conversation → the folded refusal code the owner was pushed about
+}
+
+// FoldsRefusalNotice reports whether a refusal for good with code refuses every later message to the same
+// conversation too, so the owner hears of it once rather than once per message (#36759): an Antigravity conversation
+// made under an account or sign-in this computer no longer uses.
+func FoldsRefusalNotice(code string) bool { return code == proto.CodeAgyChannelRequired }
+
+// RefusalNoticeDue reports whether the owner is pushed about conversation conv refusing a message for good with code,
+// and notes it. A code FoldsRefusalNotice names is pushed once per conversation until Clear (a message went in).
+func (t *SetupTracker) RefusalNoticeDue(conv, code string) bool {
+	if !FoldsRefusalNotice(code) {
+		return true
+	}
+	if t.refused[conv] == code {
+		return false
+	}
+	if t.refused == nil {
+		t.refused = map[string]string{}
+	}
+	t.refused[conv] = code
+	return true
 }
 
 // Record notes a setup-class failure for conversation conv on machine with setup code at now, advancing its
@@ -255,8 +308,10 @@ func (t *SetupTracker) Machine(conv string) string { return t.entries[conv].mach
 // Len returns how many conversations currently have tracked setup-failure backoff state.
 func (t *SetupTracker) Len() int { return len(t.entries) }
 
-// Clear removes setup-failure backoff state for conv and reports whether an entry existed.
+// Clear removes setup-failure backoff state for conv and reports whether an entry existed. It also forgets the folded
+// refusal conv was pushed about: after a message went in, a new refusal is news again.
 func (t *SetupTracker) Clear(conv string) bool {
+	delete(t.refused, conv)
 	if _, ok := t.entries[conv]; !ok {
 		return false
 	}
@@ -280,16 +335,17 @@ func (t *SetupTracker) Conversations() []string {
 // ClearMatching removes tracked setup-failure entries for which match(conv, machine) is true and returns
 // the sorted conversation IDs cleared along with their recorded machine IDs (parallel slice). named is the one
 // conversation a change was about, or "" for a broad change (a profile, the machines or a machine's launchers read
-// again). A broad change leaves tool-setup entries (RelayToolSetupCodes) alone: it says nothing about whether the
-// runtime can load its tools now, and clearing restarts their backoff at its first step and retries at once, so
-// changes that keep coming (every 30 s, or every second or two under load) kept a refusing conversation from ever
-// backing off (#34104). Their own backoff, capped at ToolSetupBackoffMax, retries them.
+// again). A broad change cannot establish that a thread writer has exited or the runtime can load its tools.
+// Recurring fleet updates would reset their delay and retry at once (#34104). Keep the bounded timer instead.
 func (t *SetupTracker) ClearMatching(named string, match func(conv, machine string) bool) (convs, machines []string) {
 	if len(t.entries) == 0 {
 		return nil, nil
 	}
 	for conv, e := range t.entries {
-		if (conv == named || !ToolSetupCode(e.code)) && match(conv, e.machine) {
+		if conv != named && (ToolSetupCode(e.code) || e.code == assistantwire.CodeCodexWriterBusy) {
+			continue
+		}
+		if match(conv, e.machine) {
 			convs = append(convs, conv)
 		}
 	}

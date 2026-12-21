@@ -4,6 +4,8 @@ Run with --base <commit> --head <commit> after npm ci --ignore-scripts in the tr
 The head can be a topic branch or a precomputed merge commit. Exit 1 means new entries,
 2 means the snapshots could not be verified. The incremental runner can call check(change, config).
 """
+from __future__ import annotations
+
 import argparse
 from collections import Counter
 from contextlib import contextmanager
@@ -983,6 +985,9 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                     condition = " && ".join(filter(None, [frames[path][1]["condition"], condition]))
                 entries.append(Entry(surface, f"banner {identity}", bool(condition), path, item["line"],
                                      registered=registered, target=local if registered else "", condition=condition))
+            if item.get("inPlaceTitle"):
+                # The row's own title in another state (web_ast.mjs inPlaceTitleEditor, #36345), not a new entry.
+                continue
             if mark := item.get("mark"):
                 placement = mark["placement"]
                 imported = module["imports"].get(placement)

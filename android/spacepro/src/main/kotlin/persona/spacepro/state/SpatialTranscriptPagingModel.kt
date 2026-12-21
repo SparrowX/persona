@@ -301,6 +301,7 @@ internal class SpatialUnreadTailTracker {
     private var trackedSession: SessionKey? = null
     private var lastSeenTailId: String? = null
     private val seenRowIds = HashSet<String>()
+    private var emptyProjection: Boolean = false
     var unreadCount: Int = 0
         private set
 
@@ -308,6 +309,7 @@ internal class SpatialUnreadTailTracker {
         trackedSession = sessionKey
         unreadCount = 0
         seenRowIds.clear()
+        emptyProjection = rows.isEmpty()
         var lastCommittedId: String? = null
         for (row in rows) {
             val isOptimistic = row is TranscriptRow.MessageRow && row.optimisticStatus != null
@@ -329,6 +331,14 @@ internal class SpatialUnreadTailTracker {
             return 0
         }
         if (isPinnedToBottom) {
+            reset(sessionKey, rows)
+            return 0
+        }
+        // Transitioning from an empty initial projection (before first /items load arrived) into
+        // the initial transcript population establishes the baseline anchor without counting the
+        // loaded history as unread; sessions that already displayed optimistic rows still count
+        // the first arriving assistant reply cleanly.
+        if (emptyProjection) {
             reset(sessionKey, rows)
             return 0
         }

@@ -461,7 +461,7 @@ Where the layout comes from (`VNCDisplays`), most trusted first:
 1. **The server's screens**: the client asks for ExtendedDesktopSize (-308); a server that supports it sends every screen's rectangle in
    framebuffer pixels with the first full update and on changes. Used when it lists two or more screens that lie on the framebuffer.
 2. **The node's arrangement**: macOS's server is not known to send ExtendedDesktopSize, so while Screen Sharing answers the node reads
-   `NSScreen` through `osascript -l JavaScript` (about 0.2 s; `server/internal/node/displays/displays.go`) and reports `displays` in
+   `NSScreen` through `osascript -l JavaScript` (about 0.2 s; `server/internal/machineops/displays/displays.go`) and reports `displays` in
    `computer.status` / `browser.status`: id (macOS's display number), x, y, width, height in points in the global display space (origin
    at the main display's top-left corner, y down), `main`. No display names. The app scales the arrangement's bounding box onto the
    framebuffer; when the box's aspect ratio is more than 2% off the framebuffer's (a display changed since the last status, or a server
@@ -1411,15 +1411,23 @@ hardware video channel ("Windows video channel" below).
 - **Windows video channel.** A Windows node whose screen-share module finds the Persona Screen helper
   (`native/persona-screen`: `persona-screen.exe` next to the node's executable or in `~/.persona/bin`;
   `PERSONA_SCREEN_HELPER` names it) advertises `screen_video` in `desktop.status`, and the hub projects it in
-  `Machine.desktop.screen_video`. The helper captures the desktop with DXGI desktop duplication (or with
-  Windows.Graphics.Capture, or GDI, where the desktop has no DXGI output), scales and
-  converts to NV12 with the D3D11 video processor, and encodes with the Media Foundation hardware encoder (H.264
-  High, HEVC Main where the GPU offers one) in low-latency mode. It speaks the same video wire as the Mac's
-  Persona Screen, so the node joins it to the pair's screen session (`screenhelper_stream.go`), the phone and
-  the browser decode it as they do a Mac's, and the tier and adaptation rules are the same. Input, clipboard and
-  the fallback picture stay on RFB (the VNC server above), and the helper pauses with `locked` on the secure
-  desktop. **Not checked on a real Windows machine yet**: the helper's portable core is covered by tests and
-  its Windows backends type-check for `x86_64-pc-windows-msvc`; nothing has run on Windows.
+  `Machine.desktop.screen_video`. The helper is installed by the hub: the release publishes it as a helper program,
+  and while the computer is online with the module on, the hub hands the node the addresses and hashes and the node
+  verifies and installs it into `~/.persona/bin` (`server/internal/extmgr/desktop_helper.go`); a helper named by
+  `PERSONA_SCREEN_HELPER` is the user's own and the hub never replaces it. A helper placed next to the node's own
+  executable is the user's own as well: the node refuses the hub's install (`externally_managed`) and the state
+  endpoint shows `external` until that file is removed. The helper captures the desktop with DXGI desktop duplication
+  (or with Windows.Graphics.Capture, or GDI, where the desktop has no DXGI output), scales and converts to NV12 with
+  the D3D11 video processor, and encodes with the Media Foundation hardware encoder (H.264 High, HEVC Main where the
+  GPU offers one) in low-latency mode. It speaks the same video wire as the Mac's Persona Screen, so the node joins it
+  to the pair's screen session (`screenhelper_stream.go`), the phone and the browser decode it as they do a Mac's, and
+  the tier and adaptation rules are the same. Input, clipboard and the fallback picture stay on RFB (the VNC server
+  above), and the helper pauses with `locked` on the secure desktop. **Not checked end to end on a real Windows machine
+  yet**: the helper's portable core is covered by tests and its Windows backends type-check for
+  `x86_64-pc-windows-msvc`; on a real Windows 11 machine `--diagnose`, `--preflight` and `--bench 10` ran (Media
+  Foundation encoded 1080p HEVC and H.264 in hardware, and Windows.Graphics.Capture captured real pixels from a moving
+  window), but that machine's desktop had no display attached, so its monitor capture, DXGI desktop duplication and the
+  node-to-hub-to-client path have not been seen with real pixels.
 
 The node's report is a tested RFB handshake, not an authenticated session: whether the sign-in and the first frame
 work is only known once the live screen connects with the user's password.

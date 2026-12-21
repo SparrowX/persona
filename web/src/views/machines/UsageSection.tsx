@@ -52,14 +52,14 @@ function dayLabel(tSec: number): string {
   return formatDate(tSec * 1000, { weekday: "short" });
 }
 
-export function UsageSection({ mid, heading }: { mid: string; heading: (right: React.ReactNode) => React.ReactNode }) {
+export function UsageSection({ mid, manager, heading }: { mid: string; manager?: string; heading: (right: React.ReactNode) => React.ReactNode }) {
   // A different computer starts with its own controls, catalogs and request lifetime.
-  return <UsageReport key={mid} mid={mid} heading={heading} />;
+  return <UsageReport key={mid} mid={mid} manager={manager} heading={heading} />;
 }
 
 type ChartMode = "total" | "by_kind" | "rpm";
 
-function UsageReport({ mid, heading }: { mid: string; heading: (right: React.ReactNode) => React.ReactNode }) {
+function UsageReport({ mid, manager, heading }: { mid: string; manager?: string; heading: (right: React.ReactNode) => React.ReactNode }) {
   const [range, setRange] = useState<UsageRange>("24h");
   const [model, setModel] = useState<string | null>(null);
   const [launcher, setLauncher] = useState<string | null>(null);
@@ -67,7 +67,7 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
   const [hidden, setHidden] = useState<Set<UsageKind>>(new Set());
   const stacked = chartMode === "by_kind";
   const rpmMode = chartMode === "rpm";
-  const live = useLiveRate({ machine: mid, model, launcher });
+  const live = useLiveRate({ machine: mid, manager, model, launcher });
   const machineLive = live.report?.machines.find((m) => m.machine === mid);
   const showLive = Boolean(live.report && machineLive?.supported);
   const scope = JSON.stringify([mid, range, model, launcher]);
@@ -144,7 +144,7 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
           aria-checked={range === k}
           onClick={() => (setRange(k), setHover(null))}
           className={cx(
-            "flex h-7 items-center whitespace-nowrap rounded-[6px] px-2.5 text-label transition-[background-color,color] duration-150",
+            "flex h-7 items-center whitespace-nowrap rounded-chip px-2.5 text-label transition-[background-color,color] duration-150",
             range === k ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
           )}
         >
@@ -186,7 +186,7 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
                   aria-checked={chartMode === m}
                   data-usage-chart-mode={m}
                   onClick={() => setChartMode(m)}
-                  className={cx("flex h-6 items-center whitespace-nowrap rounded-[6px] px-2 text-submeta", chartMode === m ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2")}
+                  className={cx("flex h-6 items-center whitespace-nowrap rounded-chip px-2 text-submeta", chartMode === m ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2")}
                 >
                   {m === "by_kind" ? t("machines-usage.by_kind") : m === "rpm" ? t("machines-usage.chart_rpm") : t("machines-usage.total")}
                 </button>
@@ -361,7 +361,7 @@ function Legend({ data, picked, hidden, onToggle }: { data: MachineUsage; picked
             aria-pressed={!off}
             onClick={() => onToggle(k)}
             title={t("machines-usage.legend_hint")}
-            className={cx("flex items-center gap-1.5 whitespace-nowrap rounded-[6px] px-1 py-0.5 text-label hover:bg-inset", off ? "text-ink-3 line-through decoration-ink-3/60" : "text-ink-2")}
+            className={cx("flex items-center gap-1.5 whitespace-nowrap rounded-chip px-1 py-0.5 text-label hover:bg-inset", off ? "text-ink-3 line-through decoration-ink-3/60" : "text-ink-2")}
           >
             <span aria-hidden className="inline-block size-2 rounded-full" style={{ background: off ? "var(--line)" : USAGE_COLOR[k] }} />
             {kindName(k)}
@@ -402,7 +402,7 @@ function Throughput({ data, kinds, hover, onHover, model, launcher, onClear }: {
   return (
     <div ref={box} className="relative mt-1.5">
       {width > 0 && (
-        <svg width={width} height={H + AXIS_H} role="img" aria-label={summary} tabIndex={0} onKeyDown={(e) => keyHover(e, data, picked, onHover)} onBlur={() => onHover(null)} className="block rounded-[4px] outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]">
+        <svg width={width} height={H + AXIS_H} role="img" aria-label={summary} tabIndex={0} onKeyDown={(e) => keyHover(e, data, picked, onHover)} onBlur={() => onHover(null)} className="block rounded-sm outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
           <Grid axis={axis} y={y} W={W} format={formatTokens} />
           <XTicks ticks={ticks} x={x} W={W} range={data.range} hoverX={picked ? mid(picked.t) : null} />
           <ThroughputLayers data={data} layers={layers} tops={tops} stacked={kinds.length > 0} t0={t0} t1={t1} W={W} top={axis.top} />
@@ -467,7 +467,7 @@ function RpmChart({ data, hover, onHover, model, launcher, onClear }: {
   return (
     <div ref={box} className="relative mt-1.5" data-usage-rpm-chart>
       {width > 0 && (
-        <svg width={width} height={H + AXIS_H} role="img" aria-label={summary} tabIndex={0} onKeyDown={(e) => keyHover(e, data, picked, onHover)} onBlur={() => onHover(null)} className="block rounded-[4px] outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]">
+        <svg width={width} height={H + AXIS_H} role="img" aria-label={summary} tabIndex={0} onKeyDown={(e) => keyHover(e, data, picked, onHover)} onBlur={() => onHover(null)} className="block rounded-sm outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
           <Grid axis={axis} y={y} W={W} format={formatRateAxis} />
           <XTicks ticks={ticks} x={x} W={W} range={data.range} hoverX={picked ? mid(picked.t) : null} />
           <RpmLayers data={data} runs={rpmRuns} t0={t0} t1={t1} W={W} top={axis.top} />
@@ -688,7 +688,7 @@ function Shares({ title, shares, selected, onPick }: { title: string; shares: { 
       {shares.map((s, i) => {
         const rate = hitRate(s.tokens);
         return (
-          <button key={s.key} type="button" onClick={() => onPick(s.key)} aria-pressed={selected === s.key} className={cx("block w-full rounded-[6px] py-2 text-left hover:bg-inset/60", i > 0 && "border-t border-line")}>
+          <button key={s.key} type="button" onClick={() => onPick(s.key)} aria-pressed={selected === s.key} className={cx("block w-full rounded-chip py-2 text-left hover:bg-inset/60", i > 0 && "border-t border-line")}>
             <div className="flex items-baseline gap-2">
               <span className={cx("min-w-0 flex-1 truncate text-label", !s.note && "font-mono", selected === s.key ? "text-accent" : "text-ink")}>
                 {s.label}

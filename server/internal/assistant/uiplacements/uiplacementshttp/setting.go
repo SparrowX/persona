@@ -120,9 +120,10 @@ type proposal struct {
 	scopes  []w.UIPlacementScope
 	changes []layoutDiff
 	digest  string
-	// backgroundTouched records an explicit operation targeting the managed fold leaf (set/clear/adopt).
-	// Target-less restore relies on the committed before/after visibility diff instead.
-	backgroundTouched bool
+	// backgroundOps are the validated operations of a non-restore proposal. The shared scope-aware sync decision
+	// derives explicit-leaf intent from them; a target-less restore carries no ops and relies on the committed
+	// before/after visibility diff instead.
+	backgroundOps []w.UIPlacementOp
 }
 
 // Prepare validates the entire edit in memory. A nil proposal means no visible change.
@@ -162,7 +163,7 @@ func (s Setting) Prepare(ctx context.Context, action string, value json.RawMessa
 			return nil, fmt.Errorf("layout edit rejected (%s). Check the entry choices and order with get", result.Rejection.Code)
 		}
 		p.stored = result.Stored
-		p.backgroundTouched = backgroundActivityVisibilityTouched(ops)
+		p.backgroundOps = ops
 	}
 	if err != nil {
 		return nil, err
@@ -233,6 +234,20 @@ func (s Setting) PrepareRestore(ctx context.Context, args json.RawMessage) (*pro
 	return p, nil
 }
 
+// StorageKey identifies the layout row to fence before preparing a batch.
+func (s Setting) StorageKey(ctx context.Context) string {
+	return settingKey(s.hello(ctx).UIPlacementsOwner)
+}
+
+// BackgroundFold includes the linked profile change in the same transaction as the layout.
+func (p *proposal) BackgroundFold() (bool, bool) {
+	target, sync := backgroundCommittedSync(p.undo.Previous, p.stored, presentationPlacementView(), p.backgroundOps)
+	if !sync || p.setting.backgroundActivity == nil {
+		return false, false
+	}
+	return BackgroundActivityFolded(target)
+}
+
 // Stage supplies the exact row precondition and replacement for a guarded batch write.
 func (p *proposal) Stage(ctx context.Context, stage func(string, json.RawMessage, json.RawMessage) error) error {
 	if p.setting.hello(ctx).UIPlacementsOwner != p.owner {
@@ -265,27 +280,22 @@ func (p *proposal) Apply(ctx context.Context) (string, error) {
 	return "Interface Layout saved.", nil
 }
 
-// syncBackgroundActivity mirrors the HTTP route's committed-result sync for persona_settings set/reset/restore.
-// An explicit leaf operation always wins; a target-less restore/undo syncs only when the restored row moves the leaf;
-// unrelated layout edits leave a fold value changed from the canonical settings key untouched.
+// syncBackgroundActivity mirrors the HTTP route's committed-result sync for persona_settings set/reset/restore. The
+// shared scope-aware decision diffs the restored/edited row against the previous image across every scope, so a
+// target-less restore that only brings back a legacy narrower override converges the canonical fold bool; an explicit
+// leaf operation always wins; unrelated layout edits leave a fold value changed from the canonical settings key
+// untouched.
 func (p *proposal) syncBackgroundActivity(ctx context.Context) error {
 	b := p.setting.backgroundActivity
 	if b == nil {
 		return nil
 	}
 	view := presentationPlacementView()
-	afterVis, afterOK := committedBackgroundVisibility(p.stored, view)
-	if !afterOK {
+	target, sync := backgroundCommittedSync(p.undo.Previous, p.stored, view, p.backgroundOps)
+	if !sync {
 		return nil
 	}
-	if p.backgroundTouched {
-		return b.SetVisibility(ctx, afterVis)
-	}
-	beforeVis, beforeOK := committedBackgroundVisibility(p.undo.Previous, view)
-	if beforeOK && beforeVis != afterVis {
-		return b.SetVisibility(ctx, afterVis)
-	}
-	return nil
+	return b.SetVisibility(ctx, target)
 }
 
 // Publish invalidates affected scopes only after a successful commit.

@@ -146,3 +146,72 @@ describe("confirmed permissions for plan launch", () => {
     expect(startPlan.mock.lastCall?.[4]).toEqual({ permissions: refreshed.permissions, startReadyOnly: true });
   });
 });
+
+// A row whose permission is unverified only because nothing proves what agent its launcher runs (owner_confirmable):
+// the owner starts it on their own confirmation, which the start request names (confirm_unverified).
+describe("the owner's own confirmation of an unverified row", () => {
+  const wrapped = makePreview({ requested: "bypassPermissions", source: "launcher", reason: "unverified", owner_confirmable: true,
+    machine: "mac", launcher: "cc-wrap", host: "herdr", agent: "claude", workspace: "/project/a", revision: "mac-v1" });
+  const confirmButton = () => host.querySelector<HTMLButtonElement>("[data-plan-permission-confirm]");
+
+  it("starts a one-task plan at once with the confirmed permission", async () => {
+    const single: TaskPlan = { ...plan, tasks: [plan.tasks[0]!] };
+    const review: PlanPermissionPreview = { permissions: [wrapped], ready_count: 0, blocked_count: 1 };
+    previewPlanPermissions.mockResolvedValue(review);
+    await render(single);
+    expect(primary()).toBeNull();
+    expect(host.querySelector("[data-plan-permission-confirmable]")?.textContent).toContain("无法确认这台电脑上实际会运行哪个 Agent");
+    expect(confirmButton()?.textContent).toBe("我确认，用完全访问启动");
+    await act(async () => confirmButton()?.click());
+    expect(startPlan).toHaveBeenCalledExactlyOnceWith(single, false, undefined, false,
+      { permissions: review.permissions, startReadyOnly: false, confirmUnverified: [0] });
+  });
+
+  it("marks the row in a plan of several and starts it with the ready ones; an unconfirmable row has no button", async () => {
+    const review: PlanPermissionPreview = { permissions: [mixed.permissions[0]!, { ...wrapped, machine: "linux", revision: "linux-v1" }], ready_count: 1, blocked_count: 1 };
+    previewPlanPermissions.mockResolvedValue(review);
+    await render(plan);
+    await act(async () => confirmButton()?.click());
+    expect(startPlan).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-plan-permission-confirmed]")?.textContent).toContain("已确认：开始时用完全访问启动");
+    await clickStart();
+    expect(startPlan).toHaveBeenCalledExactlyOnceWith(plan, false, undefined, false,
+      { permissions: review.permissions, startReadyOnly: false, confirmUnverified: [1] });
+
+    startPlan.mockReset();
+    act(() => root.unmount());
+    root = createRoot(host);
+    previewPlanPermissions.mockResolvedValue({ ...review, permissions: [review.permissions[0]!, { ...review.permissions[1]!, owner_confirmable: undefined }] });
+    await render(plan);
+    expect(confirmButton()).toBeNull();
+    expect(host.querySelectorAll("[data-plan-permission-blocked]")).toHaveLength(1);
+  });
+});
+
+// An unverified row the owner can't confirm says why it can't start and what to do, by the hub's unverified_cause.
+describe("why an unverified row can't start", () => {
+  const rows = (causes: (string | undefined)[]): PlanPermissionPreview => ({ permissions: causes.map((cause, i) => makePreview({
+    requested: "bypassPermissions", reason: "unverified", unverified_cause: cause, machine: i ? "linux" : "mac", launcher: i ? "" : "ship-wrap", revision: `v${i}`,
+  })), ready_count: 0, blocked_count: causes.length });
+  const notes = () => [...host.querySelectorAll("[data-plan-permission-unverified]")].map((n) => n.textContent ?? "");
+
+  it("names the launcher Persona can't identify, the computer that isn't connected, and the next step", async () => {
+    previewPlanPermissions.mockResolvedValue(rows(["agent_unknown", "computer_offline"]));
+    await render(plan);
+    const [agent, offline] = notes();
+    expect(agent).toContain("Persona 认不出启动器「ship-wrap」会运行哪个 Agent");
+    expect(agent).toContain("换成 Claude Code 或 Codex 这类认得出的启动器，或者点「调整启动设置」换一台电脑");
+    expect(offline).toContain("Linux 现在没连上");
+    expect(offline).toContain("等它连上后再开");
+    expect(host.querySelector("[data-plan-permission-confirm]")).toBeNull();
+  });
+
+  it("says what to do for a target it couldn't settle, and for a hub that sends no cause", async () => {
+    previewPlanPermissions.mockResolvedValue(rows(["target_unresolved", undefined]));
+    await render(plan);
+    const [target, older] = notes();
+    expect(target).toContain("没法提前定下这项任务要用的电脑、文件夹或启动器");
+    expect(older).toContain("无法在 Linux 上确认所选权限");
+    expect(older).toContain("点「调整启动设置」选好电脑");
+  });
+});

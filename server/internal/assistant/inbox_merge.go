@@ -272,7 +272,7 @@ func (b *inboxBook) followMerged(changed []*InboxItem, now time.Time) []*InboxIt
 		}
 		b.roundWrite(sv)
 		if it.UpdatedAt.After(sv.UpdatedAt) {
-			sv.UpdatedAt, sv.Preview, sv.Sender = it.UpdatedAt, it.Preview, it.Sender
+			sv.UpdatedAt, sv.Preview, sv.Sender = it.UpdatedAt, it.sourcePreview(), it.Sender
 		}
 		if sv.DoneAt == nil {
 			sv.Read = false
@@ -398,7 +398,7 @@ func (s *Service) mergeInbox(ctx context.Context, targets []inboxBulkTarget, now
 			}
 		}
 		b.forgetListed(changed)
-	}, before, false)
+	}, before, false, nil)
 	if len(failed) > 0 {
 		return out, errMergeFailed
 	}

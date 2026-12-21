@@ -67,6 +67,9 @@ func (d *Default) resolve(ctx context.Context) (assistantwire.ModelBinding, erro
 	if !d.resolved {
 		d.resolved = true
 		if d.purpose, d.err = d.c.ModelPurposeDef(ctx, d.id); d.err == nil {
+			if m := poolMachine(ctx); m != "" {
+				d.purpose.MachineID = m
+			}
 			d.binding, d.speed, d.err = d.c.purposeBinding(ctx, d.id, d.purpose, true)
 		}
 	}
@@ -319,6 +322,11 @@ func (c *Component) FinishModel(ctx context.Context, id string, params map[strin
 		return err
 	}
 	for _, provider := range c.StoredLaunchers(ctx) {
+		if provider.Name == name && b.Model == "" {
+			if model, unlisted := UnlistedGatewayModel(provider, ""); unlisted {
+				return i18n.Err("assistant-model_profiles.err_tier_model_not_listed", i18n.Args{"launcher": provider.Name, "model": model})
+			}
+		}
 		// A direct API provider speaking Messages starts Claude on its gateway (node, contract #2455 §2);
 		// other direct API protocols cannot.
 		if provider.Name == name && provider.Kind == "api" && !MessagesAPI(provider.API) {
@@ -419,6 +427,9 @@ func (c *Component) resolveFallbackLauncherBinding(ctx context.Context, purposeI
 	chosen, ok := fallback.SelectLauncher(fallback.Expand(managedLaunchersOf(stored), name, "", ""), b, func(t proto.FallbackTarget) (bool, bool, bool) {
 		ln, isL := strings.CutPrefix(t.Provider, "launcher.")
 		if !isL || ln == "" || proto.IsExternalLauncher(ln) {
+			return false, false, false
+		}
+		if _, unlisted := unlistedFallbackTarget(stored, t, b.Model); unlisted {
 			return false, false, false
 		}
 		var managedEntry *StoredLauncher

@@ -5,11 +5,12 @@ import { parse, type Route } from "../router";
 import type { LongFrameEntry } from "./frames";
 import { FLUSH_MS } from "./sender";
 import type { SendReply, WebSpan } from "./sender";
-import { NAME_WINDOW_MS, startRum, SWITCH_MAX_MS, TYPING_PAUSE_MS } from "./rum";
+import { BISECT_RUNS } from "./sheet-bisect";
+import { NAME_WINDOW_MS, PROBE_MS, startRum, SWITCH_MAX_MS, TYPING_PAUSE_MS, type RumDeps } from "./rum";
 
 type HubMsg = Record<string, unknown>;
 
-function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?: boolean } = {}) {
+function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?: boolean; sdkSpan?: RumDeps["sdkSpan"]; idle?: boolean; link?: RumDeps["link"]; status?: (url: string) => number } = {}) {
   let t = 1_000;
   let ids = 0;
   const timers: { at: number; id: number; fn: () => void }[] = [];
@@ -61,7 +62,7 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
   const requests: { url: string; headers: Headers }[] = [];
   const original = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     requests.push({ url: String(input), headers: new Headers(init?.headers) });
-    return new Response("{}", { status: init?.method === "POST" ? 202 : 200 });
+    return new Response("{}", { status: opts.status?.(String(input)) ?? (init?.method === "POST" ? 202 : 200) });
   });
   const scope = { fetch: original as unknown as typeof fetch };
 
@@ -86,6 +87,8 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
     pathPattern,
     build: opts.build,
     sdk: () => opts.sdk ?? false,
+    sdkSpan: opts.sdkSpan,
+    link: opts.link,
     crumb: (op, status) => crumbs.push(`${op} ${status}`),
     errorContext: (fn) => (context = fn),
     doc: document,
@@ -98,6 +101,7 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
     frame: (fn) => frames.push(fn),
     setTimer,
     clearTimer,
+    idle: opts.idle ? (fn) => setTimer(fn, 0) : null,
     observe: (type, fn) => {
       if (type !== "long-animation-frame") return null;
       longFrames = fn;
@@ -341,6 +345,30 @@ describe("the page's operations", () => {
     expect(JSON.stringify(ops)).not.toMatch(/"(?:h|i|x|y|q|Shift| )"/);
   });
 
+  it("put the connection on operations and page views, and count an operation's requests that were sent again", async () => {
+    const el = page(`<main><button id="b">Open</button></main>`);
+    let failures = 1;
+    const h = harness({
+      link: { nav: { onLine: true, connection: { effectiveType: "3g", rtt: 350, downlink: 0.7 } }, win: new EventTarget() },
+      status: (url) => (url.includes("/todos") && failures-- > 0 ? 503 : 200),
+    });
+    await h.advance(0);
+    await h.press(el("b"));
+    await h.fetch("/api/v1/todos");
+    await h.advance(300);
+    await h.fetch("/api/v1/todos");
+    await h.advance(FLUSH_MS);
+    h.go("/inbox");
+    await h.advance(FLUSH_MS);
+    const op = h.spans().find((s) => s.kind === "op")!;
+    expect(op.attrs).toMatchObject({ "net.state": "online", "net.effective_type": "3g", "net.rtt": 350, "net.downlink_kbps": 700, requests: 2, retries: 1 });
+    const view = h.spans().find((s) => s.kind === "page")!;
+    expect(view.attrs).toMatchObject({ "net.effective_type": "3g" });
+    const retry = h.spans().find((s) => s.kind === "net")!;
+    expect(retry).toMatchObject({ name: "http.retry", status: "ok" });
+    expect(retry.attrs).toMatchObject({ route: "/todos", method: "GET", attempts: 2, status_code: 200 });
+  });
+
   it("put the page's own build on every span", async () => {
     const el = page(`<main><button data-testid="composer-send" id="send">Send</button></main>`);
     const h = harness({ build: "AbC_d-12" });
@@ -354,5 +382,91 @@ describe("the page's operations", () => {
     const spans = h.spans();
     expect(new Set(spans.map((s) => s.kind))).toEqual(new Set(["op", "http", "page"]));
     for (const s of spans) expect(s.attrs?.build, s.name).toBe("AbC_d-12");
+  });
+});
+
+describe("the layout probe", () => {
+  it("sends one probe a minute at an idle moment of a sampled view, with the inbox seen and the time since the route", async () => {
+    page(`<main><div><textarea data-composer-input></textarea></div></main>`);
+    const h = harness({ idle: true });
+    await h.advance(1_000);
+    h.go("/inbox");
+    await h.advance(5_000);
+    h.go("/s/mac-1/sess-1", "view=chat");
+    await h.advance(PROBE_MS - 6_000 + FLUSH_MS);
+    const probes = h.spans().filter((s) => s.kind === "probe");
+    expect(probes).toHaveLength(1);
+    const p = probes[0]!;
+    expect(p.name).toBe("layout");
+    expect(p.parent_id).toMatch(/^[0-9a-f]{16}$/);
+    expect(p.attrs).toMatchObject({ inbox: 1, since_route_s: 54, age_s: 61 });
+    for (const key of ["layout_us", "style_us", "composer_us", "counts_us", "elements", "sheets", "rules", "has_rules", "fonts", "fonts_loading", "animations"]) {
+      expect(typeof p.attrs?.[key], key).toBe("number");
+    }
+    await h.advance(PROBE_MS);
+    expect(h.spans().filter((s) => s.kind === "probe")).toHaveLength(2);
+  });
+
+  it("sends none while an operation runs, and none without an idle callback", async () => {
+    const el = page(`<main><textarea data-composer-input id="c"></textarea></main>`);
+    const h = harness({ idle: true });
+    await h.advance(PROBE_MS - 500);
+    h.fire(el("c"), "keydown", { key: "a" });
+    await h.advance(500 + FLUSH_MS);
+    expect(h.spans().filter((s) => s.kind === "probe")).toHaveLength(0);
+    const quiet = harness({ idle: false });
+    await quiet.advance(2 * PROBE_MS + FLUSH_MS);
+    expect(quiet.spans().filter((s) => s.kind === "probe")).toHaveLength(0);
+  });
+
+  it("bisects the style sheets through the SDK once they change, at most BISECT_RUNS times, and never without the SDK", async () => {
+    page(`<main><p>words</p></main>`);
+    const addSheet = () => document.head.append(Object.assign(document.createElement("style"), { textContent: ".x { color: red }" }));
+    addSheet();
+    const all: { name: string; attrs: Record<string, string | number> }[] = [];
+    const runs = () => all.filter((r) => r.name === "layout.sheets");
+    const h = harness({ idle: true, sdk: true, sdkSpan: (name, attrs) => all.push({ name, attrs }) });
+    await h.advance(PROBE_MS + FLUSH_MS);
+    expect(runs()).toHaveLength(1);
+    expect(runs()[0]).toMatchObject({ name: "layout.sheets", attrs: { run: 1, measured: 1, left: 0, "sheet.0.src": "other", "sheet.0.kind": "style" } });
+    expect(JSON.stringify(all)).not.toContain("words");
+    await h.advance(PROBE_MS);
+    expect(runs()).toHaveLength(1); // the same sheets: nothing to run again
+    for (let i = 0; i < BISECT_RUNS + 2; i++) {
+      addSheet();
+      await h.advance(PROBE_MS);
+    }
+    expect(runs().map((r) => r.attrs.run)).toEqual(Array.from({ length: BISECT_RUNS }, (_, i) => i + 1));
+    expect(runs().slice(1).every((r) => r.attrs.measured === 1)).toBe(true); // only the sheet new since the last run
+    // no entry sheet on this page: no :has() rule run
+    expect(all.filter((r) => r.name === "layout.has_rules")).toEqual([]);
+
+    const off: unknown[] = [];
+    const without = harness({ idle: true, sdk: false, sdkSpan: (...a) => off.push(a) });
+    await without.advance(2 * PROBE_MS + FLUSH_MS);
+    expect(off).toEqual([]);
+    document.head.innerHTML = "";
+  });
+
+  it("sends what else is on the page through the SDK, again only when something else adds to it", async () => {
+    page(`<main><p>words</p></main>`);
+    const all: { name: string; attrs: Record<string, string | number> }[] = [];
+    const pages = () => all.filter((r) => r.name === "layout.page").map((r) => r.attrs);
+    const h = harness({ idle: true, sdk: true, sdkSpan: (name, attrs) => all.push({ name, attrs }) });
+    await h.advance(PROBE_MS + FLUSH_MS);
+    expect(pages()).toHaveLength(1);
+    expect(pages()[0]).toMatchObject({ shadow_roots: 0, foreign_style_nodes: 0 });
+    for (const key of ["outside_root", "outside_root_unmanaged", "shadow_roots", "foreign_sheets", "foreign_style_nodes", "foreign_link_nodes", "elements"]) {
+      expect(typeof pages()[0][key], key).toBe("number");
+    }
+    await h.advance(PROBE_MS);
+    expect(pages()).toHaveLength(1);
+    const injected = document.createElement("div");
+    injected.attachShadow({ mode: "open" });
+    document.body.append(injected);
+    await h.advance(PROBE_MS);
+    expect(pages()).toHaveLength(2);
+    expect(pages()[1]).toMatchObject({ shadow_roots: 1 });
+    injected.remove();
   });
 });

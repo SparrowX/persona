@@ -1,6 +1,7 @@
 // What the Sentry SDK sends, cut to code-chosen words before it leaves (docs/web/web.md "Sentry SDK"): errors, spans and
 // breadcrumbs keep no text the user wrote or sees, no element selector, no URL but a route template, no host, query,
-// fragment, user, IP or user agent. The rules of lib/error-reports.ts and lib/rum/ apply: an API path is its pattern
+// fragment, user, IP or user agent, no body, and of a request's or a response's headers only those in REQUEST_HEADERS
+// and RESPONSE_HEADERS (how it is typed, sized and encoded, how long to wait, and the server's request id). The rules of lib/error-reports.ts and lib/rum/ apply: an API path is its pattern
 // (`:id` for every segment that is not one of the API's words), a page is its type, a control its listed
 // `data-testid`'s operation or its region. The Persona server forwards what is left as it is; the backend scrubs again.
 import type { Breadcrumb, BreadcrumbHint, BrowserOptions, ErrorEvent, Event as SentryEvent } from "@sentry/react";
@@ -55,6 +56,35 @@ export function frameFile(raw: string | undefined, s: Scrubbers): string | undef
   return "other";
 }
 
+/** The only request and response headers that may leave (lowercase): none names the user, the device or a credential. */
+export const REQUEST_HEADERS = ["accept", "content-type", "content-length", "content-encoding"];
+export const RESPONSE_HEADERS = ["content-type", "content-length", "content-encoding", "cache-control", "retry-after", "vary", "x-request-id"];
+/** User timing marks and measures the SDK leaves out (`userTimingIntegration`'s `ignore`): every one but the app's
+ *  own, named `persona.` (the Inbox's, lib/inbox.ts `markInbox`). A page's others are its browser extensions', and
+ *  would say which the person has installed, with whatever detail they attach. */
+export const FOREIGN_USER_TIMING = /^(?!persona\.)/;
+
+/** headers with only the listed names (any case), each value a short line of printable ASCII; undefined for none. */
+export function keptHeaders(headers: unknown, listed: readonly string[]): Record<string, string> | undefined {
+  if (!headers || typeof headers !== "object") return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+    const name = k.toLowerCase();
+    if (listed.includes(name) && typeof v === "string" && /^[\x20-\x7e]{1,200}$/.test(v)) out[name] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** The numbers of a request or a response the SDK recorded (`size`, a status) and its listed headers. */
+function keptExchange(side: unknown, listed: readonly string[]): Record<string, unknown> | undefined {
+  if (!side || typeof side !== "object") return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(side as Record<string, unknown>)) if (typeof v === "number") out[k] = v;
+  const headers = keptHeaders((side as { headers?: unknown }).headers, listed);
+  if (headers) out.headers = headers;
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** The breadcrumb categories that may leave, and what of them. */
 const OWN_REPORTS = /\/api\/v1\/(?:telemetry\/|error-reports)/;
 
@@ -78,7 +108,7 @@ export function scrubBreadcrumb(crumb: Breadcrumb, hint: BreadcrumbHint | undefi
       if (OWN_REPORTS.test(url)) return null;
       const out: Record<string, unknown> = { url: urlTemplate(url, s) };
       if (typeof data.method === "string") out.method = data.method.toUpperCase();
-      if (typeof data.status_code === "number") out.status_code = data.status_code;
+      for (const k of ["status_code", "request_body_size", "response_body_size"]) if (typeof data[k] === "number") out[k] = data[k];
       return { ...base, data: out };
     }
     case "navigation": {
@@ -93,15 +123,23 @@ export function scrubBreadcrumb(crumb: Breadcrumb, hint: BreadcrumbHint | undefi
 }
 
 /** An error event as it may leave (beforeSend): no user, server name, extra data or request but its URL's template;
- *  messages scrubbed; frames by the app's own file paths; the page's breadcrumbs as beforeBreadcrumb kept them. */
+ *  its transaction the page's type; messages scrubbed; frames by the app's own file paths; the page's breadcrumbs as
+ *  beforeBreadcrumb kept them. */
 export function scrubEvent(event: ErrorEvent, s: Scrubbers): ErrorEvent {
   delete event.user;
   delete event.server_name;
   delete event.extra;
   delete event.modules;
-  event.request = event.request?.url ? { url: urlTemplate(event.request.url, s) } : undefined;
+  const request = event.request;
+  if (request?.url) {
+    event.request = { url: urlTemplate(request.url, s) };
+    if (typeof request.method === "string") event.request.method = request.method.toUpperCase();
+    const headers = keptHeaders(request.headers, REQUEST_HEADERS);
+    if (headers) event.request.headers = headers;
+  } else event.request = undefined;
   if (event.message) event.message = s.scrubText(event.message);
-  if (event.transaction) event.transaction = s.scrubText(event.transaction);
+  // the SDK names an event's transaction by the page's path (a machine's name, a session's id): its type instead
+  if (event.transaction) event.transaction = PAGE.test(event.transaction) ? event.transaction : s.page(event.transaction);
   for (const ex of event.exception?.values ?? []) {
     if (ex.value) ex.value = s.scrubText(ex.value);
     for (const f of ex.stacktrace?.frames ?? []) {
@@ -118,11 +156,13 @@ export function scrubEvent(event: ErrorEvent, s: Scrubbers): ErrorEvent {
     for (const name of Object.keys(contexts)) if (!KEPT_CONTEXTS.has(name)) delete contexts[name];
     const react = contexts.react as { componentStack?: unknown } | undefined;
     if (react && typeof react.componentStack === "string") react.componentStack = s.scrubText(react.componentStack);
+    // a failed request's answer (httpClientIntegration): its status, size and listed headers, never its cookies
+    if (contexts.response) contexts.response = keptExchange(contexts.response, RESPONSE_HEADERS) ?? {};
   }
   return event;
 }
 
-const KEPT_CONTEXTS = new Set(["trace", "react", "os", "browser", "runtime"]);
+const KEPT_CONTEXTS = new Set(["trace", "react", "os", "browser", "runtime", "response"]);
 
 /** Span attributes that never leave: who and where the user is, an element's selector, the server's address. */
 const DROPPED_ATTRIBUTE = /^(?:user\.|client\.|http\.user_agent$|user_agent\.|browser\.script\.invoker$|url\.(?:query|fragment|domain|port|scheme)$|http\.(?:query|fragment|host|flavor)$|server\.(?:address|port)$|net\.|network\.peer|sentry\.replay_id$)/;
@@ -246,6 +286,11 @@ export function scrubRecordingEvent<E>(event: E, s: Scrubbers): E | null {
         if (d) {
           const numbers: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(d)) if (typeof v === "number" || k === "method") numbers[k] = v;
+          // an API request's details (sentry-replay.ts networkDetailAllowUrls): sizes and listed headers, no body
+          const request = keptExchange(d.request, REQUEST_HEADERS);
+          const response = keptExchange(d.response, RESPONSE_HEADERS);
+          if (request) numbers.request = request;
+          if (response) numbers.response = response;
           payload.data = numbers;
         }
       }

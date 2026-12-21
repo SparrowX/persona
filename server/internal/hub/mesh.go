@@ -164,7 +164,7 @@ func (h *Hub) loadPeers(ctx context.Context) {
 			meshWake(ms.seenWake)
 		} else {
 			ms.committedPeers[p.HubID] = p.CredentialID
-			ms.reconcilePeerRecord(p)
+			h.meshHandleLocked().ReconcilePeerRecord(p)
 		}
 	}
 	ms.mu.Unlock()
@@ -292,6 +292,9 @@ func (h *Hub) buildRecord() *hubRecord {
 		ctx, cancel := context.WithTimeout(context.Background(), meshSignInTimeout)
 		rec.SignIn = h.meshSignInIdentity(ctx)
 		cancel()
+		rec.RevokedSync = true
+		rec.RevokedMachines, rec.RevokedNodeUIDs = h.trust.revocations.Snapshot()
+		rec.RevokedEntries = h.trust.revocations.SnapshotEntries(h.machinesWithUID)
 	}
 	return rec
 }
@@ -326,9 +329,24 @@ func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
 	h.admin.dr.RememberInstance(rec.Center, rec.CenterInstance)
 	ms := &h.mesh
 	ms.mu.Lock()
-	cur := ms.records[rec.HubID]
-	if !rec.Newer(cur) || from != nil && !h.activePeerLocked(from) {
+	if from != nil && !h.activePeerLocked(from) {
 		ms.mu.Unlock()
+		return
+	}
+	fromID := ""
+	if from != nil {
+		fromID = from.HubID
+	}
+	cur := ms.records[rec.HubID]
+	if !rec.Newer(cur) {
+		pinChanged := h.meshHandleLocked().ApplyDirectDuplicatePeerPins(fromID, cur, rec)
+		ms.mu.Unlock()
+		if cur != nil && rec.Epoch == cur.Epoch && rec.Rev == cur.Rev {
+			h.maybeSyncCenterRevocations(from, rec)
+		}
+		if pinChanged {
+			h.meshRebuild()
+		}
 		return
 	}
 	ms.records[rec.HubID], ms.seenAt[rec.HubID], ms.dirty = rec, time.Now(), true
@@ -338,21 +356,7 @@ func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
 			others = append(others, l)
 		}
 	}
-	if p, paired := ms.peers[rec.HubID]; paired {
-		fromID := ""
-		if from != nil {
-			fromID = from.HubID
-		}
-		updated, pinChanged := federation.ApplyDirectPeerRecordPins(fromID, rec.HubID, p, rec.FP, rec.FPNext)
-		if pinChanged {
-			p = updated
-			ms.peers[rec.HubID] = p
-		}
-		if pinChanged || cur == nil || cur.Name != rec.Name ||
-			!slices.Equal(cur.Endpoints, rec.Endpoints) || !slices.Equal(cur.PlainEndpoints, rec.PlainEndpoints) {
-			ms.queuePeerSeen(p, rec.Name, rankEndpoints(slices.Concat(rec.Endpoints, rec.PlainEndpoints)))
-		}
-	}
+	h.meshHandleLocked().ApplyPeerRecordUpdate(fromID, cur, rec)
 	ms.mu.Unlock()
 	for _, l := range others {
 		l.SendRecord(rec)
@@ -362,25 +366,14 @@ func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
 		propInst = rec.Instance
 	}
 	h.adoptPeerGroupInstance(from, meshGroup{Center: rec.Center, Term: rec.Term}, propInst, "the record of "+shortID(rec.HubID)) // a larger term elsewhere wins (mesh_group.go)
+	h.maybeSyncCenterRevocations(from, rec)
 	h.meshRebuild()
 }
 
-// Reconcile a topology snapshot with the metadata actually saved for this pairing.
-// Pins are never mutated from persisted/gossiped records; direct peer links publish authenticated updates.
-func (ms *meshState) reconcilePeerRecord(p db.Peer) {
-	if r := ms.records[p.HubID]; r != nil {
-		eps := rankEndpoints(slices.Concat(r.Endpoints, r.PlainEndpoints))
-		if p.Name != r.Name || !slices.Equal(p.Endpoints, eps) {
-			ms.queuePeerSeen(p, r.Name, eps)
-		}
+func (h *Hub) maybeSyncCenterRevocations(from *peerLink, rec *hubRecord) {
+	if from != nil && from.HubID == rec.HubID && !h.isCenter() && rec.HubID == h.centerID() && rec.RevokedSync {
+		go h.syncCenterMachineRevocations(rec)
 	}
-}
-
-// queuePeerSeen coalesces updates while a previous database write is in flight (ms.mu held).
-func (ms *meshState) queuePeerSeen(p db.Peer, name string, endpoints []string) {
-	p.Name, p.Endpoints = name, endpoints
-	meshPut(&ms.seenPending, p.HubID, p)
-	meshWake(ms.seenWake)
 }
 
 func meshWake(ch chan<- struct{}) {
@@ -698,7 +691,8 @@ func (h *Hub) meshHubs() []meshHub {
 	}
 	for id, p := range peers {
 		if v.hubs[id] == nil {
-			rest = append(rest, meshHub{HubID: id, Name: p.Name, Center: id == center, Endpoints: httpsOnly(p.Endpoints), FP: p.FP, FPNext: p.FPNext})
+			fp, fpNext := federation.ResolvedMemberPins(p, true, "", "")
+			rest = append(rest, meshHub{HubID: id, Name: p.Name, Center: id == center, Endpoints: httpsOnly(p.Endpoints), FP: fp, FPNext: fpNext})
 		}
 	}
 	ms.mu.Unlock()

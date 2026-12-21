@@ -171,6 +171,9 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		if reason, deny := n.answerOnly.Deny(sid, in.ToolName, time.Now()); deny { // answer-again is reply-only (#33624 R2-Q5)
 			return preToolDecision("deny", reason), nil
 		}
+		if in.ToolName == "EnterPlanMode" {
+			n.preserveSessionPlanThen(sid, in.PermissionMode, proto.ModePlan)
+		}
 		if name, ok := compat.PersonaMCPTool(in.ToolName); ok {
 			session := n.canonicalAssistantSession(sid)
 			if !n.localToolVisibleThrough(ctx, session, name, toolfold.SOTAAuthority(name)) {
@@ -183,8 +186,8 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 	// looked up (a re-read of the transcript's tail) and its claude is watched (#2474). Never take this fast path
 	// before hub state finishes loading or for any guest/revoked-guest session.
 	isGuestEarly, _, _, _, _ := n.guestSessionInfoFast(sid, in.Cwd)
-	if in.HookEventName == "PreToolUse" && in.ToolName == "Bash" && !bashNamesCua(toolInput) && !bashNamesOp(toolInput) && n.recordsLoaded() && !isGuestEarly && !n.isAssistantSession(sid) && !req.WriteBoundary {
-		return nil, nil // not a conversation started with the write boundary either: that one is checked below
+	if in.HookEventName == "PreToolUse" && in.ToolName == "Bash" && !bashNamesCua(toolInput) && !bashNamesOp(toolInput) && n.recordsLoaded() && !isGuestEarly && !n.isAssistantSession(sid) && !req.WriteBoundary && !n.hasSessionContentTaint(sid) {
+		return nil, nil // not a conversation started with the write boundary or content taint either: checked below
 	}
 
 	createdAt := time.Now().UTC() // legacy client without occurrence transport
@@ -300,6 +303,17 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			return preToolDecision("deny", "Bash is not available in guest sessions."), nil
 		}
 		if !n.isAssistantSession(sid) {
+			if out, handled, err := n.taintPivotOutcome(ctx, sid, in.Cwd, c.Command, in.PermissionMode, ix); handled || err != nil {
+				if err != nil {
+					return nil, err
+				}
+				if out.decision == "deny" || (out.decision != "" && !req.WriteBoundary) {
+					return preToolDecision(out.decision, out.reason), nil
+				}
+				if out.decision == "" {
+					return nil, nil
+				}
+			}
 			if !req.WriteBoundary {
 				return nil, nil
 			}
@@ -330,7 +344,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			Plan string `json:"plan"`
 		}
 		_ = json.Unmarshal(in.ToolInput, &p)
-		ix.Kind, ix.Plan, ix.PlanThen = proto.IxPlan, p.Plan, n.planThen(sid)
+		ix.Kind, ix.Plan, ix.PlanThen = proto.IxPlan, p.Plan, n.exitPlanThen(sid)
 		// The terminal's own dialog may decide the plan while the card still waits (the card is not always
 		// withdrawn then): the footer is watched from now, until the card is answered.
 		ctx, answered, stop := n.decided.Watch(ctx, in)
@@ -362,7 +376,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			return permissionDecision(map[string]any{"behavior": "deny", "message": msg}), nil
 		}
 		n.receipts.Save(ix, res, hooks.PermissionScope(in), hooks.PermissionKey(in))
-		mode := cmp.Or(proto.PlanAfterMode(ix.PlanThen), res.Mode, proto.ModeBypass)
+		mode := secgate.ResolvedPlanAfterMode(ix.PlanThen, res.Mode, proto.ModeBypass, n.isDispatchReadonly(sid))
 		if n.peer != nil && res.ModeActor != nil {
 			_ = n.peer.Notify(proto.EventModeSet, proto.ModeSetEvent{SessionID: sid, From: in.PermissionMode, To: mode, Actor: res.ModeActor})
 		}
@@ -462,7 +476,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		// Inbox handling conversations process untrusted external input, so never offer a whole-tool
 		// Bash session grant that would auto-approve arbitrary later shell mutations (#15267).
 		// Guests never receive hub-remembered Always allow grants.
-		if assistant && !isGuest && !(in.ToolName == "Bash" && n.assistantOrigin(sid) == originInbox) {
+		if assistant && !isGuest && !n.taintEnforcesSession(sid) && !(in.ToolName == "Bash" && n.assistantOrigin(sid) == originInbox) {
 			alwaysKey := "tool:" + in.ToolName
 			if scope := fileRuleScope(in.ToolName, toolInput); scope != "" {
 				// Claude Code matches path rules on Read and Edit only; Edit(path) covers every file-editing tool,
@@ -515,11 +529,11 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			// A malformed envelope (foldOK=false) grants nothing; the MCP server
 			// rejects the call anyway, and the one-shot allow still lets the chain
 			// return its validation error.
-			if res.Always && foldOK {
+			if res.Always && foldOK && !n.taintEnforcesSession(sid) {
 				n.foldGrants.Grant(sid, foldInner)
 				n.logf("fold always-grant %s for session %s", foldInner, short(sid))
 			}
-		case res.Always && !assistant && !isGuest:
+		case res.Always && !assistant && !isGuest && !n.taintEnforcesSession(sid):
 			d["updatedPermissions"] = []any{map[string]any{
 				"type": "addRules", "rules": []any{rule},
 				"behavior": "allow", "destination": "session",

@@ -225,14 +225,17 @@ func newUpdater(h *Hub) *updater {
 	if h.slot != nil {
 		u.exec = u.slotExec
 		h.slot.SetIdle(u.canHandoverIdle)
+		h.slot.SetReleaseCheck(func() error { return h.verifyIdleRoster(true) })
 		u.handover = func(ctx context.Context, target string, build int64) error {
-			u.mu.Lock()
-			now := u.now
-			u.mu.Unlock()
-			if now {
-				return h.slot.Switch(ctx, target, "", hubedge.KindUpdate, build)
-			}
-			return h.slot.SwitchIfIdle(ctx, target, "", hubedge.KindUpdate, build)
+			return hubedge.RunChildHandoverSwitch(ctx, h.slot, target, build, !u.forceRequested(), h.cfg != nil && h.cfg.Assistant.StartsBuiltin(),
+				func() bool { return h.bus.handover.IsHolding(busAssistant) },
+				func(cctx context.Context, method string, params, out any) error {
+					return h.callBusAsIs(cctx, busAssistant, method, params, out)
+				},
+				func() {
+					h.dropProbationConn(busAssistant, "handover abort fallback")
+					_ = h.bus.handover.Abort(busAssistant, 0)
+				}, h.logf)
 		}
 		u.edgeConfirmed = h.slot.Confirmed
 		u.edgeRefresh = h.slot.RefreshEdge
@@ -240,15 +243,18 @@ func newUpdater(h *Hub) *updater {
 	return u
 }
 
-// canHandoverIdle answers the edge's last-moment idle recheck before releasing this slot for an update.
-func (u *updater) canHandoverIdle() bool {
+func (u *updater) forceRequested() bool {
 	u.mu.Lock()
-	now := u.running && u.now
-	u.mu.Unlock()
-	if now {
-		return true
+	defer u.mu.Unlock()
+	return u.running && u.now
+}
+
+// canHandoverIdle answers the edge's last-moment idle recheck before releasing this slot for an update.
+func (u *updater) canHandoverIdle() error {
+	if u.forceRequested() {
+		return nil
 	}
-	return len(u.h.updateBusy()) == 0
+	return updateprogram.BusyRefusal(u.h.updateBusy())
 }
 
 // slotExec is how a slot (the edge started it, hub_edge.go) runs the binary at path instead of exec'ing it: once it
@@ -258,6 +264,11 @@ func (u *updater) slotExec(path string) error {
 	if !u.h.slot.Serving() {
 		u.h.logf("update: starting again on %s", path)
 		os.Exit(hubedge.RespawnCode)
+	}
+	if !u.h.bus.childProbation.Confirmed() {
+		if gen, takeback, ok := hubedge.InheritedChildHandoverSpec(); ok && !takeback {
+			return u.h.slot.SwitchRollbackHandover(context.Background(), path, "", 0, gen)
+		}
 	}
 	return u.h.slot.Switch(context.Background(), path, "", hubedge.KindRollback, 0)
 }
@@ -643,20 +654,31 @@ func (u *updater) confirm(ctx context.Context, p update.Pending) {
 	u.set("confirming", "", "")
 	controlled := p.ControlledAttempt != ""
 	deadline := time.Now().Add(u.confirmIn)
+	childGen, childDeadline := hubedge.ChildConfirmDeadline(controlled, u.h.slot != nil, u.h.cfg != nil && u.h.cfg.Assistant.StartsBuiltin(), time.Now())
+	childConfirmed := childDeadline.IsZero()
 	for ctx.Err() == nil {
+		dbOK := u.h.store == nil
+		if !dbOK {
+			var x updateSettings
+			_, err := u.h.store.Setting(ctx, updateSettingsKey, &x)
+			dbOK = err == nil
+		}
+		if !childConfirmed {
+			var why string
+			if childConfirmed, why = u.h.bus.childProbation.EvaluateConfirmStep(time.Now(), childGen, childDeadline, dbOK, u.h.busConnOf(busAssistant) != nil, u.h.bus.handover.IsHolding(busAssistant)); why != "" {
+				if err := u.rollback(p, why); err != nil {
+					u.settleFailedRollback(ctx, p, why, err)
+				}
+				return
+			}
+		}
 		var missing []string
 		var ready bool
 		if controlled {
 			ready = u.h.builtinManagerReady(p.ToVersion)
 		} else {
 			missing = u.offline(p.Online)
-			ready = len(missing) == 0
-		}
-		dbOK := u.h.store == nil
-		if !dbOK {
-			var x updateSettings
-			_, err := u.h.store.Setting(ctx, updateSettingsKey, &x)
-			dbOK = err == nil
+			ready = len(missing) == 0 && childConfirmed
 		}
 		if dbOK && ready {
 			break
@@ -680,6 +702,7 @@ func (u *updater) confirm(ctx context.Context, p update.Pending) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-u.h.bus.childProbation.WakeIf(!childConfirmed):
 		case <-time.After(2 * time.Second):
 		}
 	}

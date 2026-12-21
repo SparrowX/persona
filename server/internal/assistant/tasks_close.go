@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -185,6 +186,13 @@ func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefu
 	}
 	for _, item := range ready {
 		a, key, id, c, w := item.a, item.key, item.id, item.c, item.w
+		if !w.resumed && screencard.Ended(c) {
+			s.withdrawScreenCards(c, nil)
+		} else if !w.resumed && s.taskScreenStale(ctx, a.machine, c, now) && s.doneTaskAgentStillLinked(a) {
+			if ids := s.taskStartupScreenCards(a.machine, a.session); len(ids) > 0 && len(ids) >= c.PendingInteractions {
+				s.withdrawScreenCards(c, screencard.TaskScreenOccurrence(ids, now))
+			}
+		}
 		if seen.resumedFor(a.machine, c, w) {
 			continue
 		}
@@ -315,6 +323,7 @@ func (s *Service) stopTaskStartup(ctx context.Context, refused taskCloseRefused,
 	}
 	delete(refused, [2]string{a.machine, a.session})
 	s.tasks.softFail.Load().Reset(s.canonical(a.machine), a.session)
+	s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(a.machine), a.session)
 	s.endSessionCards(a.machine, a.session, cards...)
 	s.logf("task %s: stopped agent %s/%s at its startup screen", a.todo, a.machine, a.session)
 	return true
@@ -392,6 +401,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 		}
 		delete(refused, key)
 		s.tasks.softFail.Load().Reset(s.canonical(machine), c.SessionID)
+		s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(machine), c.SessionID)
 		s.logf("%s: closed reversible runtime agent %s/%s via session.retire_guarded", who, machine, c.SessionID)
 		return true
 	}
@@ -405,6 +415,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 	}
 	delete(refused, key)
 	s.tasks.softFail.Load().Reset(s.canonical(machine), c.SessionID)
+	s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(machine), c.SessionID)
 	if msg := taskapp.RetireOutcomeLog(who, machine, c.SessionID, res.Stopped, res.Closed); msg != "" {
 		s.logf("%s", msg)
 	}

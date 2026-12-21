@@ -125,8 +125,8 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			Supervisor     string          `json:"supervisor"`
 			PreviewParents bool            `json:"preview_parents"`
 		}
-		if err := json.Unmarshal(args, &in); err != nil {
-			return "", fmt.Errorf("tasks: %v", err)
+		if err := taskapp.DecodePlanTasks(args, &in); err != nil {
+			return "", err
 		}
 		previewParents = in.PreviewParents
 		var err error
@@ -1266,7 +1266,7 @@ func (s *Service) previewTaskPermission(ctx context.Context, t PlanTask, request
 	}
 	m, ok := s.machineByName(ctx, t.Machine)
 	if !ok || !m.Reachable {
-		return p
+		return permconfirm.Unverified(p, permconfirm.CauseComputerOffline)
 	}
 	t.Machine, t.MachinePolicy = m.ID, machineFixed
 	if defaults, _, apply := s.taskStartDefaults(ctx, &t); apply {
@@ -1282,12 +1282,6 @@ func (s *Service) previewTaskPermission(ctx context.Context, t PlanTask, request
 	}
 	permconfirm.FillTarget(&p, m.ID, m.Engine, r, fit)
 	if t.backendWorkspace() && t.backendHost() != "" && t.backendHost() != p.Host {
-		return p
-	}
-	if fit.Agent == "" || fit.Snapshot == "" {
-		if managed() {
-			permconfirm.MarkAgentManaged(&p)
-		}
 		return p
 	}
 	permconfirm.EvaluateResolvedPermission(&p, m.ID, m.Engine, r, fit, readonly, t.Readonly, t.Permission, t.Capability, t.ExecutionDecisionID, t.PermissionSource, requested, s.settings(ctx).DefaultPermissionMode, t.CallerPermission, func() string { return s.taskPermission(ctx, m.ID, nil) }, managed)
@@ -1517,4 +1511,92 @@ func taskPlanRoutingNotes(tasks []PlanTask) string {
 		task.Dispatch.WriteReceiptNotes(&b, task.Title)
 	}
 	return b.String()
+}
+
+// confirmedExecution returns only an owner-confirmed launch for the current
+// assignment. A conversation's mode or a previous plan is never a task grant.
+func (s *Service) confirmedExecution(ctx context.Context, todo Todo) (*PlanTask, error) {
+	p, i, err := s.findPlanAssignment(ctx, todo, nil)
+	if err != nil || p == nil && todo.PlanID == "" {
+		return nil, err
+	}
+	if p == nil {
+		p, err = s.loadPlan(ctx, todo.PlanID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if i < 0 {
+		// A failed dispatch can leave only a reservation. A direct retry
+		// may proceed on its own authority, never on a reserved grant.
+		for _, t := range p.Tasks {
+			if t.ReservedTodoID == todo.ID && t.TodoID == "" && t.PermissionConfirmation == nil && t.ExecutionDecisionID == "" && !t.PermissionDeferred {
+				return nil, nil
+			}
+		}
+		return nil, permconfirm.ErrExecutionPermissionChanged
+	}
+	t := p.Tasks[i]
+	if err := permconfirm.CheckStartPreconditions(t.PermissionDeferred, t.PermissionConfirmation, t.Permission, t.CallerPermission); err != nil {
+		return nil, err
+	}
+	if t.PermissionConfirmation == nil && t.ExecutionDecisionID == "" {
+		return nil, nil
+	}
+	// Unconfirmed continuations run under the current caller after a handoff.
+	if err := permconfirm.ValidateReplacementOwner(p.Conversation, todo.Origin, t.Supervisor, supervisorOf(todo), func() string {
+		lead, _ := s.defaultPlanSupervisor(ctx, p.Conversation, t.Parent)
+		return lead
+	}); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// Replacements must pass the same target and permission checks as the original
+// launch. Do this before sending the stage prompt, including on session reuse.
+func (s *Service) checkReplacement(ctx context.Context, t *PlanTask, m Device, r assistantwire.ResolvedLaunchWire, fit models.StartAgent, cwd string) error {
+	if t == nil {
+		return nil
+	}
+	if t.ExecutionDecisionID != "" {
+		if err := s.checkExecutionStart(ctx, t, m, r, fit); err != nil {
+			return err
+		}
+		if taskRunDir(*t) != cwd {
+			return permconfirm.ErrExecutionPermissionChanged
+		}
+	}
+	return permconfirm.ValidateTaskPermissionStart(t.PermissionConfirmation, t.Readonly, t.Permission, t.Capability, m.ID, m.Engine, cwd, t.backendHost(), r, fit)
+}
+
+func (t *PlanTask) replacementPermission() (mode, planCap string) {
+	if t == nil {
+		return "", ""
+	}
+	return t.Permission, dispatchcap.PlanLaunchCapability(t.Readonly, t.Permission, t.Capability)
+}
+
+func (t *PlanTask) checkReplacementParams(params map[string]any) error {
+	if t == nil {
+		return nil
+	}
+	return permconfirm.CheckLaunchParams(t.ExecutionDecisionID, t.PermissionConfirmation, taskRunDir(*t), t.Permission, params)
+}
+
+// Some runtimes omit the native mode. Interrupt a contradictory receipt
+// before publishing the worker. Custody already records late responses.
+func (s *Service) checkStartedPermission(ctx context.Context, t *PlanTask, machine string, sess proto.Session, live bool) error {
+	if t == nil || t.PermissionConfirmation == nil && t.ExecutionDecisionID == "" || dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability) ||
+		permconfirm.MatchesWorkerMode(t.Permission, t.Capability, sess.PermissionMode, live) {
+		return nil
+	}
+	if sess.SessionID != "" {
+		ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := s.call(ictx, machine, deviceSessionInterrupt, map[string]any{"session_id": sess.SessionID}, nil); err != nil {
+			return fmt.Errorf("%w (%s: %v)", permconfirm.ErrExecutionPermissionChanged, sess.SessionID, err)
+		}
+	}
+	return fmt.Errorf("%w (%s)", permconfirm.ErrExecutionPermissionChanged, sess.SessionID)
 }

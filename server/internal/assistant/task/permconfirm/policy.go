@@ -73,13 +73,13 @@ func PermissionWorkspace(resolvedPath, resolvedMachine, taskMachine, cwd string,
 // Generic runtimes can degrade auto to bypass, and terminal Codex uses local config for modes
 // other than plan and bypass.
 func SupportsConfirmedMode(machineEngine string, launch assistantwire.ResolvedLaunchWire, fit models.StartAgent, mode string) bool {
-	if mode == "" || fit.Snapshot == "" || fit.Snapshot != fit.Agent || !fit.SupportsPermissionMode(mode) || fit.PermissionModes != 0 && !fit.PermissionModes.Has(mode) ||
-		proto.IsExternalLauncher(launch.LegacyLauncher) {
+	if mode == "" || fit.Snapshot == "" || fit.Snapshot != fit.Agent || !fit.SupportsPermissionMode(mode) || fit.PermissionModes != 0 && !fit.PermissionModes.Has(mode) {
 		return false
 	}
 	host := cmp.Or(launch.Host, machineEngine)
-	terminal := models.IsTerminalLauncherSource(fit.Source, fit.Agent) &&
-		(host == "" || host == proto.EngineHerdrBoth || proto.IsEngineHost(host) && !proto.RuntimeEngine(host))
+	isExternal := proto.IsExternalLauncher(launch.LegacyLauncher) || fit.Source == proto.ExternalLauncherSource
+	terminalHost := host == "" || host == proto.EngineHerdrBoth || proto.IsEngineHost(host) && !proto.RuntimeEngine(host)
+	terminal := (models.IsTerminalLauncherSource(fit.Source, fit.Agent) || isExternal) && terminalHost
 	if mode == proto.ModeBypass {
 		return terminal && (fit.Agent == "claude" || fit.Agent == "codex" || fit.Agent == "agy") ||
 			fit.Agent == "agy" && (host == proto.HostAgy || host == "companion")
@@ -227,13 +227,29 @@ func ValidateExecutionStart(readonly bool, permission, machineID, machineEngine,
 	return nil
 }
 
+// ValidateReplacementOwner checks a saved approval, not the authority to
+// start new work. A space lead may supervise a plan created by another
+// conversation. A transfer must not move the old conversation's grant.
+func ValidateReplacementOwner(planner, origin, assigned, supervisor string, defaultLead func() string) error {
+	if planner != origin {
+		return ErrExecutionPermissionChanged
+	}
+	if supervisor == "" || supervisor == planner || supervisor == assigned {
+		return nil
+	}
+	if assigned == "" && supervisor == defaultLead() {
+		return nil
+	}
+	return ErrExecutionPermissionChanged
+}
+
 // CheckStartPreconditions rejects deferred starts or drifted confirmed permissions before dispatch.
 func CheckStartPreconditions(deferred bool, p *assistantwire.TaskPermissionPreview, permission string, callerPermission *string) error {
 	if deferred {
 		return ErrExecutionPermissionChanged
 	}
 	if p != nil {
-		if p.Reason != "" || p.Revision == "" || p.Effective == "" || permission != p.Effective ||
+		if p.Reason != "" && !ownerConfirmed(*p) || p.Revision == "" || p.Effective == "" || permission != p.Effective ||
 			callerPermission == nil || *callerPermission != p.Effective {
 			return ErrExecutionPermissionChanged
 		}
@@ -242,28 +258,47 @@ func CheckStartPreconditions(deferred bool, p *assistantwire.TaskPermissionPrevi
 }
 
 // ValidateTaskPermissionStart verifies that a confirmed plan task still matches its resolved start target.
-func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonly bool, permission, machineID, machineEngine, workspace, backendHost string, r assistantwire.ResolvedLaunchWire, fit models.StartAgent) error {
+func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonly bool, permission, capability, machineID, machineEngine, workspace, backendHost string, r assistantwire.ResolvedLaunchWire, fit models.StartAgent) error {
 	if p == nil {
 		return nil
 	}
 	actual := assistantwire.TaskPermissionPreview{}
 	FillTarget(&actual, machineID, machineEngine, r, fit)
 	actual.Effective, actual.Workspace = permission, workspace
-	if p.Revision == "" || p.Reason != "" || p.Effective == "" || !SameTarget(*p, actual) || !slices.Contains(p.AllowedModes, permission) ||
+	if p.Revision == "" || p.Reason != "" && !ownerConfirmed(*p) || p.Effective == "" || !SameTarget(*p, actual) || !slices.Contains(p.AllowedModes, permission) ||
 		backendHost != "" && backendHost != p.Host {
 		return ErrExecutionPermissionChanged
 	}
 	if p.Effective == proto.ModePlan {
-		if !fit.SupportsPermissionMode(proto.ModePlan) || !models.StartTakesModes(fit.Agent) || fit.Snapshot == "" {
+		if r.Capability != dispatchcap.PlanLaunchCapability(readonly, permission, capability) ||
+			!fit.SupportsPermissionMode(proto.ModePlan) || !models.StartTakesModes(fit.Agent) || fit.Snapshot == "" {
 			return ErrExecutionPermissionChanged
 		}
 		return nil
 	}
 	if readonly || r.Capability == "readonly" || r.LegacyMode != permission ||
-		!SupportsConfirmedMode(machineEngine, r, fit, permission) {
+		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) ||
+		ownerConfirmed(*p) && overWorkspaceCeiling(permission, capability, r) {
 		return ErrExecutionPermissionChanged
 	}
 	return nil
+}
+
+// overWorkspaceCeiling says mode needs more than a workspace ceiling the task or its resolved launch has: the owner's
+// confirmation of an unverified row never lifts the ceiling, as a verified row leaves such a mode out of its choices.
+func overWorkspaceCeiling(mode, capability string, r assistantwire.ResolvedLaunchWire) bool {
+	return (capability == "workspace" || r.Capability == "workspace") && dispatchcap.ModeRequiredCeiling(mode) == "full"
+}
+
+// MatchesWorkerMode checks a node observation against a confirmed launch.
+// Only a live observation can follow ExitPlanMode. Never treat that transition
+// as permission to skip the initial plan or exceed its approved ceiling.
+func MatchesWorkerMode(permission, capability, actual string, live bool) bool {
+	if actual == "" || actual == permission {
+		return true
+	}
+	return live && permission == proto.ModePlan && proto.PlanAfterMode(actual) != "" &&
+		dispatchcap.Covers(dispatchcap.PlanLaunchCapability(false, permission, capability), dispatchcap.ModeRequiredCeiling(actual))
 }
 
 // CheckLaunchParams verifies that final launch parameters preserve the confirmed cwd and permission mode.
@@ -289,7 +324,28 @@ func EvaluateResolvedPermission(
 	taskPermissionFn func() string,
 	agentManagedFn func() bool,
 ) {
-	if readonly || taskReadonly || r.Capability == "readonly" || r.LegacyMode == proto.ModePlan || dispatchcap.IsPlanCapability(taskCap) {
+	readonlyIntent := readonly || taskReadonly || r.Capability == "readonly" || r.LegacyMode == proto.ModePlan || dispatchcap.IsPlanCapability(taskCap)
+	if fit.Agent == "" || fit.Snapshot == "" {
+		// Nothing proves what agent the launcher runs, so no mode can be verified. The row stays unverified and names
+		// the mode the task explicitly asks for (its own, its workspace's or its role's), the one the owner may confirm
+		// (OwnerConfirmable), not a default guessed from the unproven agent; a read-only task's stays as it was.
+		if agentManagedFn() {
+			MarkAgentManaged(p)
+			return
+		}
+		if *p = Unverified(*p, CauseAgentUnknown); !readonlyIntent {
+			p.Requested = cmp.Or(taskPerm, dispatchcap.TaskWorkspaceMode(taskCap, r, callerPerm, false), r.ConfiguredLegacyMode())
+		}
+		// A mode no start would take reads unsupported, as on the verified path below, so the owner is never offered a
+		// confirmation that cannot launch: one above a workspace task's ceiling, one the launcher's agent does not take,
+		// or any on a continuation bound to an execution grant (its start needs a proven agent, ValidateExecutionStart).
+		if p.Requested != "" && !readonlyIntent && (overWorkspaceCeiling(p.Requested, taskCap, r) ||
+			fit.Agent != "" && !fit.SupportsPermissionMode(p.Requested) || execDecisionID != "") {
+			p.Reason, p.UnverifiedCause = "unsupported", ""
+		}
+		return
+	}
+	if readonlyIntent {
 		p.Effective, p.Source = proto.ModePlan, "explicit"
 		if requested != "" && requested != proto.ModePlan {
 			p.Reason = "readonly"
@@ -339,7 +395,7 @@ func EvaluateResolvedPermission(
 // UnverifiedPreview builds an unverified preview for a task whose target cannot be verified ahead of start.
 func UnverifiedPreview(title, prompt, machine, cwd string, workspace any, launcher, runDir, requested string, rolePipeline any) assistantwire.TaskPermissionPreview {
 	return assistantwire.TaskPermissionPreview{
-		Requested: requested, Reason: "unverified", Machine: machine,
+		Requested: requested, Reason: "unverified", UnverifiedCause: CauseTargetUnresolved, Machine: machine,
 		Launcher: launcher, Workspace: runDir, AllowedModes: []string{},
 		Revision: Revision([]any{title, prompt, machine, cwd, workspace, launcher, requested, rolePipeline}),
 	}
@@ -372,6 +428,11 @@ func BlockDependents(previews []assistantwire.TaskPermissionPreview, afters [][]
 		blocked = blocked[1:]
 		blockedCount++
 		readyCount--
+		// An unverified or owner-confirmable upstream row is not a hard-blocked invalid target;
+		// keep ready downstream tasks unblocked so confirming the upstream row starts the batch cleanly.
+		if previews[idx].Reason == "unverified" || previews[idx].OwnerConfirmable || OwnerConfirmable(previews[idx]) {
+			continue
+		}
 		for _, id := range []string{reservedIDs[idx], reuseIDs[idx]} {
 			if id == "" {
 				continue
@@ -469,6 +530,12 @@ func samePreviewSlice(a, b []assistantwire.TaskPermissionPreview) bool {
 	}
 	for i := range a {
 		pa, pb := a[i], b[i]
+		if ownerConfirms(pa, pb) {
+			pa.Source = pb.Source // the owner's confirmation marks the row it confirms, nothing else differs
+		}
+		// owner_confirmable and unverified_cause are the server's own notes on the row, derived from the rest of it: a
+		// client from before a note drops it when it sends the preview back, and ownerConfirms reads the fresh row only.
+		pa.OwnerConfirmable, pb.OwnerConfirmable, pa.UnverifiedCause, pb.UnverifiedCause = false, false, "", ""
 		if len(pa.AllowedModes) == 0 && len(pb.AllowedModes) == 0 {
 			pa.AllowedModes, pb.AllowedModes = nil, nil
 		}
@@ -482,7 +549,13 @@ func samePreviewSlice(a, b []assistantwire.TaskPermissionPreview) bool {
 // CheckConfirmedReview refuses a plan start whose submitted preview drifted from the fresh review
 // or still has blocked rows when startReadyOnly is false or nothing is ready.
 func CheckConfirmedReview(submitted, fresh []assistantwire.TaskPermissionPreview, readyCount, blockedCount int, startReadyOnly bool) error {
-	if !samePreviewSlice(submitted, fresh) || blockedCount > 0 && (!startReadyOnly || readyCount == 0) {
+	ready, blocked := readyCount, blockedCount
+	for i := range min(len(submitted), len(fresh)) {
+		if ownerConfirms(submitted[i], fresh[i]) {
+			ready, blocked = ready+1, blocked-1
+		}
+	}
+	if !samePreviewSlice(submitted, fresh) || blocked > 0 && (!startReadyOnly || ready == 0) {
 		return &planPermissionConflict{review: assistantwire.PlanPermissionReview{
 			Permissions: fresh, ReadyCount: readyCount, BlockedCount: blockedCount,
 		}}

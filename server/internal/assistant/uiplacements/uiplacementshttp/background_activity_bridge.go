@@ -72,11 +72,29 @@ type BackgroundActivityBridge struct {
 	mu    sync.Mutex
 	read  func(context.Context) (bool, error)
 	write func(context.Context, bool) error
+	// profileRow is set by the settings-row composition. It lets the HTTP route merge the fold field into the same
+	// checked transaction as the layout row instead of calling write after the layout commit.
+	profileRow  bool
+	afterChange func(context.Context)
 }
 
 // NewBackgroundActivityBridge builds the bridge from the Service's canonical accessors.
 func NewBackgroundActivityBridge(read func(context.Context) (bool, error), write func(context.Context, bool) error) *BackgroundActivityBridge {
 	return &BackgroundActivityBridge{read: read, write: write}
+}
+
+// commitsProfileRow reports whether the route can stage the profile fold update itself. The function-ported seam keeps
+// the legacy post-commit write for alternate compositions and tests.
+func (b *BackgroundActivityBridge) commitsProfileRow() bool {
+	return b != nil && b.profileRow
+}
+
+// profileCommitted runs the composition root's cache-invalidation and change notification after a transaction that
+// already wrote the profile row.
+func (b *BackgroundActivityBridge) profileCommitted(ctx context.Context) {
+	if b != nil && b.afterChange != nil {
+		b.afterChange(ctx)
+	}
 }
 
 // Folded returns the authoritative fold state.
@@ -97,8 +115,13 @@ func (b *BackgroundActivityBridge) SetVisibility(ctx context.Context, visibility
 		return nil
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.write(ctx, folded)
+	err := b.write(ctx, folded)
+	b.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	b.profileCommitted(ctx)
+	return nil
 }
 
 // Reconcile overlays the canonical fold result onto a placement read so every client readback agrees, including
@@ -128,8 +151,11 @@ func ReconcileBackgroundActivityState(state *assistantwire.UIPlacementState, fol
 		setExistingWireEntryVisibility(&state.Effective[i], messageProcessBlocks, messageBackgroundActivity, visibility)
 	}
 	// The fold toggle is one global product decision, so every scope sheet carrying a stored leaf must agree with
-	// the canonical value.
-	carried := false
+	// the canonical value. Track whether the global sheet itself carries the leaf: a legacy narrower-only override
+	// (e.g. ios:compact=pinned with no global leaf) must not count as carrying the global decision, otherwise an
+	// expanded canonical value would leave the global override absent and the global projection stuck at baseline
+	// hidden while the narrower sheet reads pinned.
+	globalCarried := false
 	for i := range state.Layout.Overrides {
 		bucket := &state.Layout.Overrides[i]
 		if bucket.RegionID != messageProcessBlocks {
@@ -138,13 +164,15 @@ func ReconcileBackgroundActivityState(state *assistantwire.UIPlacementState, fol
 		for j := range bucket.Entries {
 			if bucket.Entries[j].ID == messageBackgroundActivity {
 				bucket.Entries[j].Visibility = visibility
-				carried = true
+				if bucket.Scope == "global" {
+					globalCarried = true
+				}
 			}
 		}
 	}
-	// No stored leaf means the baseline default (hidden = folded) already matches canonical. Only synthesize a global
+	// No global leaf means the baseline default (hidden = folded) already matches canonical. Only synthesize a global
 	// override when canonical expands (pinned), so default reads stay byte-identical to the stored projection.
-	if !carried && visibility == pinned {
+	if !globalCarried && visibility == pinned {
 		state.Layout.Overrides = upsertGlobalOverride(state.Layout.Overrides, messageProcessBlocks, messageBackgroundActivity, visibility)
 	}
 }

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ErrorEvent } from "@sentry/react";
 import { pathPattern, scrubText } from "../error-reports";
 import { regionOf, testidOp } from "../rum/names";
-import { frameFile, scrubBreadcrumb, scrubEnvelope, scrubEvent, scrubProfile, scrubRecordingEvent, scrubReplayEvent, scrubSpan, scrubUrls, urlTemplate, type Scrubbers, type StreamedSpan } from "./scrub";
+import { FOREIGN_USER_TIMING, frameFile, scrubBreadcrumb, scrubEnvelope, scrubEvent, scrubProfile, scrubRecordingEvent, scrubReplayEvent, scrubSpan, scrubUrls, urlTemplate, type Scrubbers, type StreamedSpan } from "./scrub";
 
 const s: Scrubbers = {
   pathPattern,
@@ -44,9 +44,9 @@ describe("scrubBreadcrumb", () => {
     expect(scrubBreadcrumb({ category: "ui.click", message: "aside > span#contact-bob" }, { event: { target: document.querySelector("span") } }, s)?.message).toBe("panel");
   });
 
-  it("keeps a request's method, pattern and status, and drops the page's own reports and console output", () => {
-    const out = scrubBreadcrumb({ category: "fetch", data: { method: "post", url: "/api/v1/sessions/m/s/messages?x=1", status_code: 202, request_body_size: 10 } }, undefined, s);
-    expect(out?.data).toEqual({ method: "POST", url: "/api/v1/sessions/:id/:id/messages", status_code: 202 });
+  it("keeps a request's method, pattern, status and sizes, and drops the page's own reports and console output", () => {
+    const out = scrubBreadcrumb({ category: "fetch", data: { method: "post", url: "/api/v1/sessions/m/s/messages?x=1", status_code: 202, request_body_size: 10, response_body_size: "12", body: "hi" } }, undefined, s);
+    expect(out?.data).toEqual({ method: "POST", url: "/api/v1/sessions/:id/:id/messages", status_code: 202, request_body_size: 10 });
     expect(scrubBreadcrumb({ category: "fetch", data: { url: "/api/v1/telemetry/envelope" } }, undefined, s)).toBeNull();
     expect(scrubBreadcrumb({ category: "xhr", data: { url: "https://hub.example.com/api/v1/error-reports" } }, undefined, s)).toBeNull();
     expect(scrubBreadcrumb({ category: "console", message: "token=secret" }, undefined, s)).toBeNull();
@@ -65,6 +65,7 @@ describe("scrubEvent", () => {
       message: "failed for me@example.com",
       user: { id: "u1", ip_address: "{{auto}}" },
       server_name: "laptop",
+      transaction: "/sessions/laptop/w1%3At1/aba8a6bb-5315-4fe1-88d3-2876c7300000",
       extra: { draft: "hello" },
       request: { url: "https://hub.example.com/sessions/m/s?draft=hi", headers: { "User-Agent": "UA" } },
       exception: {
@@ -82,6 +83,7 @@ describe("scrubEvent", () => {
     const out = scrubEvent(event, s);
     expect(out.user).toBeUndefined();
     expect(out.server_name).toBeUndefined();
+    expect(out.transaction).toBe("session.chat");
     expect(out.extra).toBeUndefined();
     expect(out.request).toEqual({ url: "/sessions/:id/:id" });
     expect(out.message).toBe("failed for <email>");
@@ -91,6 +93,21 @@ describe("scrubEvent", () => {
     expect(ex.stacktrace!.frames![1]!.filename).toBe("other");
     expect(Object.keys(out.contexts!).sort()).toEqual(["react", "trace"]);
     expect((out.contexts!.react as { componentStack: string }).componentStack).toBe("at Composer (/assets/App-P3jYeJwi.js:1:2)");
+  });
+});
+
+describe("a failed request's event (httpClientIntegration)", () => {
+  it("keeps its method, status, size and listed headers, never a cookie, a credential or a body", () => {
+    const event = {
+      message: "HTTP Client Error with status code: 502",
+      request: { url: "https://hub.example.com/api/v1/sessions/m/s/messages?x=1", method: "post", data: "hello", cookies: { s: "1" },
+        headers: { "Content-Type": "application/json", Authorization: "Bearer secret", Cookie: "s=1", "User-Agent": "UA" } },
+      contexts: { response: { status_code: 502, body_size: 12, cookies: { s: "1" }, data: "oops",
+        headers: { "x-request-id": "r-42", "Set-Cookie": "s=1", "content-encoding": "gzip", "x-other": "x" } } },
+    } as unknown as ErrorEvent;
+    const out = scrubEvent(event, s);
+    expect(out.request).toEqual({ url: "/api/v1/sessions/:id/:id/messages", method: "POST", headers: { "content-type": "application/json" } });
+    expect(out.contexts!.response).toEqual({ status_code: 502, body_size: 12, headers: { "x-request-id": "r-42", "content-encoding": "gzip" } });
   });
 });
 
@@ -157,6 +174,13 @@ describe("session replay", () => {
     const fetchSpan = { type: 5, data: { tag: "performanceSpan", payload: { op: "resource.fetch", description: "https://hub.example.com/api/v1/kb/notes/plan.md?q=1", data: { method: "GET", statusCode: 200, request: { headers: { a: "b" } }, size: 10 } } } };
     scrubRecordingEvent(fetchSpan, s);
     expect(fetchSpan.data.payload).toEqual({ op: "resource.fetch", description: "/api/v1/kb/:id/:id", data: { method: "GET", statusCode: 200, size: 10 } });
+    // an API request's details: its sizes and listed headers, never a body or a cookie
+    const detailed = { type: 5, data: { tag: "performanceSpan", payload: { op: "resource.fetch", description: "/api/v1/sessions", data: { method: "GET", statusCode: 200,
+      request: { size: 0, body: "q", headers: { accept: "application/json", authorization: "Bearer x" } },
+      response: { size: 4096, body: { title: "Trip" }, headers: { "content-encoding": "gzip", "set-cookie": "s=1", "x-request-id": "r-7" } } } } } };
+    scrubRecordingEvent(detailed, s);
+    expect(detailed.data.payload.data).toEqual({ method: "GET", statusCode: 200, request: { size: 0, headers: { accept: "application/json" } },
+      response: { size: 4096, headers: { "content-encoding": "gzip", "x-request-id": "r-7" } } });
   });
 
   it("scrubs a whole envelope's recordings and sets their length again, leaving other items as they are", () => {
@@ -208,5 +232,12 @@ describe("session replay", () => {
     expect(out.user).toBeUndefined();
     expect(out.request).toBeUndefined();
     expect(scrubUrls("a 192.0.2.7:443 b", s)).toBe("a <host> b");
+  });
+});
+
+describe("FOREIGN_USER_TIMING", () => {
+  it("leaves out every mark and measure but the app's own", () => {
+    for (const name of ["Wappalyzer: getDom", "ext:content-script", "persona", "personal.x", ""]) expect(FOREIGN_USER_TIMING.test(name)).toBe(true);
+    for (const name of ["persona.inbox.rows", "persona.inbox.complete"]) expect(FOREIGN_USER_TIMING.test(name)).toBe(false);
   });
 });

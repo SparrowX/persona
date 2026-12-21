@@ -14,11 +14,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/quotaroute"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 const a2aConfirmFor = 10 * time.Minute
@@ -357,7 +359,7 @@ func (s *Engine) A2ACheckQueueAlert(ctx context.Context, st a2aStore, cfg assist
 	if row, ok := s.A2ASessionRow(ctx, t.Target()); ok && strings.TrimSpace(row.Title) != "" {
 		label = strings.TrimSpace(row.Title) + " (" + label + ")"
 	}
-	text := relaypriority.FormatA2AQueueAlert(s.lang(ctx), t.ID, label, now.Sub(msgEv.At), msgEv.DeliveryReason, queuedBehindTask)
+	text := relaypriority.FormatA2AQueueAlert(s.lang(ctx), t.ID, label, now.Round(0).Sub(msgEv.At.Round(0)), msgEv.DeliveryReason, queuedBehindTask)
 	t.QueueAlerted = true
 	t.Append(a2aEvent{ID: "persona-queue-alert-" + t.ID, Kind: "progress", Text: text, Delivery: a2aQueued})
 	t.QueueAlertSeq = t.Events[len(t.Events)-1].Seq
@@ -533,6 +535,9 @@ func (s *Engine) A2ADeliver(ctx context.Context, st a2aStore, cfg assistantwire.
 			return deferOrExpire()
 		}
 		_, params := relaypriority.A2AParams(to.Session, text, id, t.MessageSource(from), true, true)
+		if t.ContentTaint.Active() {
+			params[proto.ParamContentTaint] = t.ContentTaint.Clone()
+		}
 		s.putConversationCategories(ctx, to.Machine, to.Session, params)
 		if err := s.A2AAssistantWakeModel(ctx, to.Machine, to.Session, params); err != nil {
 			s.a2aWakes.finish(to, senderKey, now, true, a2aWakeModelWaitingReason)
@@ -586,6 +591,9 @@ func (s *Engine) A2ADeliver(ctx context.Context, st a2aStore, cfg assistantwire.
 		return false, err
 	}
 	method, params := relaypriority.A2AParams(to.Session, text, id, t.MessageSource(from), resume, sess.Capabilities != nil && sess.Capabilities.A2AWakeOnSend)
+	if t.ContentTaint.Active() {
+		params[proto.ParamContentTaint] = t.ContentTaint.Clone()
+	}
 	if e.Kind == "message" && urgent && (cfg.PriorityQueueEnabled() || cfg.UrgentInterruptEnabled()) {
 		params["a2a_priority"] = cmp.Or(t.Priority, relaypriority.Urgent)
 	}
@@ -669,6 +677,12 @@ func (s *Engine) BudgetA2AReceipt(ctx context.Context, t *a2aTask, e *a2aEvent, 
 	budget := eventA2ABytes
 	if e.Kind == "progress" {
 		budget = eventFYIBytes
+	}
+	if len(e.Text) <= budget {
+		return e.Text, nil
+	}
+	if !s.relayCanExpandEvent(ctx, to.Machine, to.Session) {
+		return textfmt.ClipBytes(e.Text, budget), nil
 	}
 	return s.budgetSystemEvent(ctx, to.Machine, to.Session, systemEvent{
 		budget: budget, key: DeliveryID(t.ID, e.Seq), title: "A2A task " + t.ID, source: MessageSource(from).Title,
@@ -796,6 +810,11 @@ func (s *Engine) A2ALaunch(ctx context.Context, st a2aStore, t *a2aTask) error {
 	request := map[string]any{"cwd": launchCopy.CWD, "session_id": sid,
 		"client_msg_id":  DeliveryID(taskID, 1),
 		"message_source": MessageSource(from)}
+	taintCopy := t.ContentTaint.Clone()
+	if taintCopy.Active() {
+		taintCopy.SessionScoped = true
+		request[proto.ParamContentTaint] = taintCopy
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(s.runCtx(), agentStartTimeout)
 		defer cancel()
@@ -803,6 +822,9 @@ func (s *Engine) A2ALaunch(ctx context.Context, st a2aStore, t *a2aTask) error {
 		var err error
 		if launchCopy.Resolved != nil {
 			resolved = *launchCopy.Resolved
+			if block := s.models().ResolvedGuardrailBlock(models.WithGuardrailWorkload(ctx, quotaroute.WorkloadSubagentBatch), resolved); block != nil {
+				err = errors.New(block.QuotaNote)
+			}
 		} else {
 			ceiling, ceilingSource := launchCopy.CallerCeiling, launchCopy.CallerCeilingSource
 			if ceiling == "" {
@@ -827,6 +849,11 @@ func (s *Engine) A2ALaunch(ctx context.Context, st a2aStore, t *a2aTask) error {
 			started, err = s.startResolved(assistantwire.WithPlacementTask(ctx, taskID), resolved, request, launchCustodyMeta{
 				ParentMachine: from.Machine, ParentSession: from.Session, Origin: proto.SubagentOriginA2A, A2ATaskID: taskID,
 			})
+			if err == nil && started.SessionID != "" && taintCopy.Active() {
+				if tp, ok := s.d.(contentTaintPropagator); ok {
+					tp.RecordSessionContentTaint(cmp.Or(started.MachineID, mid), started.SessionID, taintCopy)
+				}
+			}
 			definite = err != nil && !s.startResultUnknown(err) && !s.sendUnknown(err)
 		}
 		keep, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
