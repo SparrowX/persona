@@ -107,6 +107,8 @@ type runtimeHello struct {
 		// RemoteAgent: the assistant runtime runs remotely (cloud API / extension backend) without local filesystem
 		// tools; node exposes memory_read/memory_write MCP tools and enforces confirm-writes posture.
 		RemoteAgent bool `json:"remote_agent"`
+		// StandingMemory: local runtime reads MEMORY.md into its per-session system layer.
+		StandingMemory bool `json:"standing_memory,omitempty"`
 		// SupervisionPolicy: manager-owned supervision_instructions on its own policy channel (separate from user
 		// messages) on start/send; a nonempty policy it cannot apply fails closed (#11173).
 		SupervisionPolicy bool `json:"supervision_policy"`
@@ -125,6 +127,8 @@ type runtimeHello struct {
 		AssistantWriteProfiles bool `json:"assistant_write_profiles,omitempty"`
 		// EnforceReadonly reports whether a local Antigravity runtime enforces OS-sandboxed read-only sessions.
 		EnforceReadonly bool `json:"enforce_readonly,omitempty"`
+		// ChannelScope reports whether the runtime isolates ACP pools by channel.scope without superseding peers.
+		ChannelScope bool `json:"channel_scope,omitempty"`
 		// Execution reports the actual per-session execution environment via session.execution.
 		Execution bool `json:"execution"`
 		// Modes: the phone's permission mode and effort for its sessions go to it (session.modes).
@@ -250,9 +254,10 @@ type runtimeConn struct {
 	localAgy bool
 	// updateOnly is true when an outdated external agy companion advertising a self-updatable package completed an
 	// update-only hello without registering: it may fetch updatePackage via runtime.package while events are ignored and other RPCs refused.
-	updateOnly    bool
-	updatePackage string
-	updateRuntime string
+	updateOnly     bool
+	updatePackage  string
+	updateRuntime  string
+	writeSandboxed sync.Map
 	// pid is the process at the other end of the socket; 0 when unknown (daemon link, Orca bridge, non-disclosing system).
 	// An assistant runtime vouches for descendants' MCP servers (mcpAssistantOf); hostPIDs records verified sibling desktop PIDs.
 	pid            int
@@ -488,6 +493,12 @@ func (n *Node) isRemoteRuntimeSession(session string) bool {
 	return false
 }
 
+func (h *runtimeConn) standingMemory() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hello.Caps.Assistant && h.hello.Caps.StandingMemory && !h.hello.Caps.RemoteAgent
+}
+
 // supervisionPolicy: the runtime runs assistant conversations and accepts supervision_instructions on its own policy
 // channel (caps.assistant && caps.supervision_policy).
 func (h *runtimeConn) supervisionPolicy() bool {
@@ -616,6 +627,15 @@ func (n *Node) runtimeSupportsEnforcedReadonly(h *runtimeConn) bool {
 	return h.supportsEnforcedReadonlyLocked()
 }
 
+func (h *runtimeConn) supportsChannelScope() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hello.Caps.ChannelScope
+}
+
 func (n *Node) applyAgySessionParams(ctx context.Context, h *runtimeConn, sid, launcher string, params map[string]any, forceRO, setChannel bool) error {
 	if h == nil || h.agent() != agyAgent {
 		return nil
@@ -624,6 +644,7 @@ func (n *Node) applyAgySessionParams(ctx context.Context, h *runtimeConn, sid, l
 	if enforceRO && !n.runtimeSupportsEnforcedReadonly(h) {
 		return readonlyStartUnsupported()
 	}
+	ctx = n.withSessionAgySource(ctx, sid)
 	var ch *agyChannelSpec
 	if launcher != "" && (setChannel || enforceRO) {
 		var err error
@@ -845,15 +866,6 @@ func (h *runtimeConn) isClosed(id string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.closed[id]
-}
-
-func (h *runtimeConn) clearClosed(id string) {
-	if h == nil || id == "" {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	delete(h.closed, id)
 }
 
 type pendingPlanMode struct {

@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "sources": {
+    "rsi-collect-original": {
+      "repository": "https://github.com/nwverse/persona",
+      "revision": "main",
+      "license": "MIT",
+      "license_url": "https://raw.githubusercontent.com/nwverse/persona/main/LICENSE",
+      "license_file": "assets/LICENSE",
+      "attribution": "Original geometric artwork drawn for RSI Collect."
+    },
     "archive": {
       "repository": "https://github.com/internetarchive/iaux",
       "revision": "751a9fff32b938a8ba27b6edf96226ceaab2682a",
@@ -179,6 +187,17 @@
     }
   },
   "icons": {
+    "rsi-collect": {
+      "path": "assets/icon.svg",
+      "source_id": "rsi-collect-original",
+      "source_url": "https://github.com/nwverse/persona/blob/main/extensions/rsi-collect/assets/icon.svg",
+      "sha256": "8bd81eaaab99fad5e4995d14307e1c97a3ca9c591280a83dd617696bb56407e4",
+      "format": "svg",
+      "width": 256,
+      "height": 256,
+      "trademark_owner": "None",
+      "usage": "Original archive-box icon for RSI Collect."
+    },
     "agent-bypass-allow": {
       "path": "assets/icon.png",
       "source_id": "persona",
@@ -1587,6 +1606,72 @@
       "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
     },
     "traelitex": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+    },
+    "briefing": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+    },
+    "cache-monitor": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+    },
+    "web-publishing": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+    },
+    "deploy-health-check": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+    },
+    "deploy-release-file": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+    },
+    "essentials-pack": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",

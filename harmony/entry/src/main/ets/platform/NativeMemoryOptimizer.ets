@@ -1,4 +1,5 @@
 import { AbilityConstant, appMemoryOptimizer } from '@kit.AbilityKit';
+import type { BoundedLruMap } from '../core/RuntimeMemoryBudget';
 
 export const NATIVE_EVICTABLE_LIBRARIES: readonly string[] = [
   'libpersona_core_ohos.so',
@@ -25,6 +26,7 @@ export interface MemoryTrimReport {
 }
 
 export type MemoryTrimListener = (level: number) => void;
+type ReportListener = (report: MemoryTrimReport) => void;
 
 /** Per `@ohos.app.ability.appMemoryOptimizer.d.ts` (error 16000163), only `.so`, `.hap`, and `.hsp` names are legal. */
 export function isValidEvictableFileName(fileName: string): boolean {
@@ -80,9 +82,11 @@ function buildDefaultBackend(): MemoryOptimizerBackend {
 export class NativeMemoryOptimizer {
   private readonly backend: MemoryOptimizerBackend;
   private readonly listeners: Set<MemoryTrimListener> = new Set<MemoryTrimListener>();
+  private readonly observers = new Map<ReportListener, MemoryTrimListener>();
   private readonly evictableFiles: readonly string[];
   private readonly evictableModules: readonly string[];
   private trimCountValue: number = 0;
+  private cacheEvictions: number = 0;
   private disposed: boolean = false;
 
   constructor(
@@ -103,12 +107,32 @@ export class NativeMemoryOptimizer {
     return this.trimCountValue;
   }
 
+  // Count actual JS removals separately from asynchronous native page requests.
+  get cacheEvictionCount(): number { return this.cacheEvictions; }
+
+  addInactiveCacheTrim<V>(cache: BoundedLruMap<string, V>, activeKey: () => string): () => void {
+    return this.addTrimListener((): void => {
+      const active = activeKey();
+      this.cacheEvictions += cache.pruneWhere((_value: V, key: string): boolean => key !== active);
+    });
+  }
+
   addTrimListener(listener: MemoryTrimListener): () => void {
     if (this.disposed) return (): void => {};
     this.listeners.add(listener);
     return (): void => {
       this.listeners.delete(listener);
     };
+  }
+
+  get reportListenerCount(): number { return this.observers.size; }
+
+  // Observers do not count as cache trimmers. Reports describe submitted eviction
+  // requests, not asynchronous OS completion.
+  subscribeReport(listener: ReportListener, before: MemoryTrimListener = (): void => {}): () => void {
+    if (this.disposed) return (): void => {};
+    this.observers.set(listener, before);
+    return (): void => { this.observers.delete(listener); };
   }
 
   isCapabilitySupported(): boolean {
@@ -136,6 +160,9 @@ export class NativeMemoryOptimizer {
     }
 
     this.trimCountValue++;
+    this.observers.forEach((before: MemoryTrimListener): void => {
+      try { before(level); } catch (_) {}
+    });
     let invoked = 0;
     this.listeners.forEach((listener: MemoryTrimListener): void => {
       try {
@@ -178,19 +205,24 @@ export class NativeMemoryOptimizer {
       }
     }
 
-    return {
+    const report: MemoryTrimReport = {
       level,
       trimListenersInvoked: invoked,
       evictedFiles,
       evictedModules,
       capabilitySupported: supported
     };
+    this.observers.forEach((_before: MemoryTrimListener, listener: ReportListener): void => {
+      try { listener(report); } catch (_) {}
+    });
+    return report;
   }
 
   /** Clears all listeners and marks this instance disposed so no callbacks or closures are retained. */
   dispose(): void {
     this.disposed = true;
     this.listeners.clear();
+    this.observers.clear();
   }
 }
 

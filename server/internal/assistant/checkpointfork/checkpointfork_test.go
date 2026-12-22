@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -32,6 +33,8 @@ type testHost struct {
 	roleQueries []string
 	linkEntered chan struct{}
 	linkGate    chan struct{}
+	visitors    map[string]bool // sessions in a private-chat visitor's tree, or whose cannot be told
+	convSources map[string]modelhttp.Source
 }
 
 func newTestHost(t *testing.T) *testHost {
@@ -39,9 +42,23 @@ func newTestHost(t *testing.T) *testHost {
 	return &testHost{FakeBase: platformtest.NewBase(t), rewind: true, allowed: true}
 }
 
-func (h *testHost) LabsOn(context.Context) (bool, bool)                  { return h.rewind, h.roles }
-func (h *testHost) CanonicalMachine(machine string) string               { return machine }
-func (h *testHost) ForkToolAllowed(context.Context, string, string) bool { return h.allowed }
+func (h *testHost) LabsOn(context.Context) (bool, bool)    { return h.rewind, h.roles }
+func (h *testHost) CanonicalMachine(machine string) string { return machine }
+func (h *testHost) ConversationModelSource(_ context.Context, machine, session string) modelhttp.Source {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.convSources != nil {
+		if src, ok := h.convSources[machine+"/"+session]; ok {
+			return src
+		}
+	}
+	return modelhttp.Source{}
+}
+func (h *testHost) Forks(_ context.Context, _, session string) (bool, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.allowed, !h.visitors[session]
+}
 func (h *testHost) ResolveRoleLaunch(_ context.Context, machine, role string) (RoleLaunch, error) {
 	h.mu.Lock()
 	h.roleQueries = append(h.roleQueries, machine+"|"+role)
@@ -569,6 +586,36 @@ func TestForkStartFailureCleansWorktree(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &state)
 	if state.Fork != nil {
 		t.Fatalf("failed start left a record: %+v", state.Fork)
+	}
+}
+
+// A session in a private-chat visitor's tree, or one whose tree cannot be told, is not forked: nothing is asked of its
+// node, by the app's route or the workspace_fork tool; the owner's own session forks.
+func TestForkRefusesAVisitorsSession(t *testing.T) {
+	h, n := fixture(t, 1)
+	register(t, h)
+	h.mu.Lock()
+	h.visitors = map[string]bool{"s1": true}
+	h.mu.Unlock()
+	w := do(t, h, assistantwire.RouteSessionCheckpointFork, http.MethodPost, "/api/v1/sessions/mac/s1/checkpoints/fork",
+		map[string]string{"mid": "mac", "sid": "s1"}, `{"turn":1}`, nil)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"visitor_session"`) {
+		t.Fatalf("fork of a visitor's session = %d %s", w.Code, w.Body)
+	}
+	if _, err := Shared(h).Tool(t.Context(), "mac", "s1", json.RawMessage(`{"action":"fork","turn":1}`)); err == nil ||
+		!strings.Contains(err.Error(), "visitor") {
+		t.Fatalf("workspace_fork of a visitor's session = %v", err)
+	}
+	if got := n.methods(); len(got) != 0 {
+		t.Fatalf("node calls for a visitor's session = %v", got)
+	}
+	h.mu.Lock()
+	h.visitors = nil
+	h.mu.Unlock()
+	w = do(t, h, assistantwire.RouteSessionCheckpointFork, http.MethodPost, "/api/v1/sessions/mac/s1/checkpoints/fork",
+		map[string]string{"mid": "mac", "sid": "s1"}, `{"turn":1}`, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("the owner's own fork = %d %s", w.Code, w.Body)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
+	"github.com/nwverse/persona/server/internal/assistant/directionwake/daemonalert"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
@@ -22,7 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
-	"github.com/nwverse/persona/server/internal/assistant/taskconversation"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/writerlease"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -34,7 +35,6 @@ import (
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"maps"
 	"math"
-	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -281,6 +281,7 @@ type relayState struct {
 }
 type relayBook struct {
 	timingOverride  atomic.Pointer[relayTimings]
+	daemonAlerts    daemonalert.Book // local daemon alert rate/cooldown state; not persisted (queue state is)
 	holdCallbacks   supervisequeue.HoldCallbacks
 	cardWakeActions cardLocks // serialized transcript reconciliation, by conversation
 	mu              sync.Mutex
@@ -987,7 +988,7 @@ func (s *Service) queuedRelays() (map[string][]string, bool) {
 				out[id] = append(out[id], msg.FromTitle+"的新消息") // i18n-ignore: the queue's label, as the task notices'
 				continue
 			}
-			if msg.Tool == extensionEventTool { // an extension's event (extension_event.go): who and what
+			if msg.Tool == extensionEventTool || msg.Tool == assistantwire.DaemonAlertTool { // an extension's event (extension_event.go) or daemon alert: who and what
 				out[id] = append(out[id], msg.FromTitle+": "+msg.Title)
 				continue
 			}
@@ -1141,6 +1142,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 		handed(err)
 		return res, round, supervisequeue.WithWriterRefusal(err)
 	}
+	s.relays.setup.Unreachable().Clear(to) // it took a message: cards go to it again (#38697)
 	if s.isBackground(ctx, to) && res.SessionID != "" && res.SessionID != to {
 		s.registerBackgroundRoundFork(ctx, machine, res.SessionID, to)
 	}
@@ -1152,7 +1154,7 @@ func relayDeliveryText(msg relayMsg, w quoteWords) string {
 	if msg.ApprovalResultMarker != "" {
 		return msg.ApprovalResultMarker + "\n" + msg.Text
 	}
-	if msg.CardRetried || msg.standalonePermission() || msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == extensionEventTool || slices.Contains(relayNoticeSourceTools, msg.Tool) {
+	if msg.CardRetried || msg.standalonePermission() || msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == extensionEventTool || msg.Tool == assistantwire.DaemonAlertTool || slices.Contains(relayNoticeSourceTools, msg.Tool) {
 		return msg.Text
 	}
 	return relayText(msg, w)
@@ -1161,6 +1163,12 @@ func relayDeliveryText(msg relayMsg, w quoteWords) string {
 // relayDelivered notes a message that went into conversation to: the hop it is working on, or the report turn a
 func (s *Service) relayDelivered(ctx context.Context, to string, msg relayMsg) {
 	s.handoffDelivered(to, msg) // what it hands over is taken now (handoffstats)
+	if msg.Tool == assistantwire.DaemonAlertTool {
+		// Reaching the conversation starts the 10-minute same-key cooldown and returns without noteReportTurn,
+		// so the supervisor's answer gets no automatic phone-push marker from this alert.
+		s.relays.daemonAlerts.MarkDelivered(to, msg.From, msg.Key, msg.State, s.relays.daemonAlerts.Clock())
+		return
+	}
 	if msg.standalonePermission() {
 		if ix, ok := s.pendingStandalonePermission(to, msg, time.Now()); ok {
 			if msg.CardRouted {
@@ -1350,8 +1358,7 @@ func conversationName(c proto.Session, main string) string {
 	if c.SessionID == main {
 		return "主对话"
 	}
-	// Not named yet: the node's title is then the directory's name ("assistant") or Claude Code's default.
-	if t := strings.TrimSpace(c.Title); t != "" && t != "Claude Code" && t != path.Base(c.Cwd) {
+	if t, ok := supervisequeue.ConversationTitle(c); ok { // not named yet: the folder's name or Claude Code's default
 		return t
 	}
 	return "新对话"
@@ -1699,7 +1706,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	c, err := s.startSystemEvent(sctx, targetMachine, event, func(machine, body string) (proto.Session, error) {
 		delivery := msg
 		delivery.Text, speed = body, s.models().AssistantStartSpeedOf(sctx, cmp.Or(machine, s.settings(sctx).MachineID), preset)
-		params := StartParams{Task: a.Task, TaskText: a.Text, Text: prompts.MessageSourceText(relayText(delivery, words), msg.source()), MachineID: machine, Space: space, Origin: OriginSpawned, OriginRef: self, Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, ServiceTier: speed.ServiceTier(), RequireLauncher: a.Tier != "", Visitor: requestrole.NotOwner(ctx)}
+		params := StartParams{Task: a.Task, TaskText: a.Text, Text: prompts.MessageSourceText(relayText(delivery, words), msg.source()), MachineID: machine, Space: space, Origin: OriginSpawned, OriginRef: self, Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, ServiceTier: speed.ServiceTier(), RequireLauncher: a.Tier != "", Visitor: requestrole.NotOwner(ctx), DMVisitor: requestrole.Visitor(ctx)}
 		if a.Task {
 			return s.startUserWith(sctx, params, s.startSignedIn)
 		}
@@ -1761,7 +1768,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		}
 	}
 	if a.Task {
-		note += " Task: " + taskconversation.ID(c) + "."
+		note += " Task: " + taskapp.ConversationID(c) + "."
 	}
 	return fmt.Sprintf("Started conversation %s; it is working on the message now and is named after its first turn. It shows up in the app's sidebar.%s", c.SessionID, note), nil
 }
@@ -1793,6 +1800,9 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	c, err := s.accessibleConversation(ctx, self, a.ID)
 	if err != nil {
 		return "", err
+	}
+	if !s.healthOn() && runSpace(c) == SpaceHealth {
+		return "", errHealthDisabled
 	}
 	side, fromSide := ctx.Value(asideCallerKey{}).(asideCallerRef)
 	toSource := fromSide && side.source == self && side.source == c.SessionID && side.session != self
@@ -2112,22 +2122,32 @@ func taskConversationLinks(task Todo) []db.TodoAgentRow {
 	}
 	return links
 }
-func taskConversationRead(task Todo) taskconversation.Task {
-	return taskconversation.Restore(db.TodoRow{ID: task.ID, Title: task.Title, Notes: task.Notes, Origin: task.Origin}, taskConversationLinks(task), task.Supervision != nil, task.DoneAt != nil || task.CancelledAt != nil)
+func taskConversationRead(task Todo) taskapp.ConversationTask {
+	return taskapp.RestoreConversationTask(db.TodoRow{ID: task.ID, Title: task.Title, Notes: task.Notes, Origin: task.Origin}, taskConversationLinks(task), task.Supervision != nil, task.DoneAt != nil || task.CancelledAt != nil)
 }
-func (h taskConversationHost) Find(id string) (taskconversation.Task, bool) {
+func (h taskConversationHost) Find(id string) (taskapp.ConversationTask, bool) {
 	task, exists := h.s.todoNow(id)
 	return taskConversationRead(task), exists
 }
-func (h taskConversationHost) Insert(ctx context.Context, id, request string) (taskconversation.Task, error) {
-	row := h.s.newTaskTodoRow(ctx, id, clip(oneLine(request), 140), request, h.s.settings(ctx).Main, "", "", "", "", "")
+func (h taskConversationHost) Insert(ctx context.Context, id, request string, session proto.Session) (taskapp.ConversationTask, error) {
+	row := h.s.newTaskTodoRow(ctx, id, clip(oneLine(request), 140), request, session.SessionID, "", "", "", "", "")
 	row.ItemType = db.ItemTypeTask
 	task, err := h.s.insertTodo(ctx, row)
 	return taskConversationRead(task), err
 }
 func (h taskConversationHost) Link(ctx context.Context, id string, session proto.Session) error {
 	task, _ := h.s.todoNow(id)
-	return h.s.linkTodoAgentMembership(ctx, id, session.MachineID, session.SessionID, task.Title, session.Cwd, session.Agent, "", "manual", taskconversation.Via, todoAgentLinkMode{started: true})
+	return h.s.linkTodoAgentMembership(ctx, id, session.MachineID, session.SessionID, task.Title, session.Cwd, session.Agent, "", "manual", taskapp.ConversationVia, todoAgentLinkMode{started: true})
+}
+func (h taskConversationHost) Supervisor(ctx context.Context, session proto.Session) string {
+	space, known := h.s.conversationSpace(ctx, session.SessionID)
+	if session.SessionID == "" || !known || h.s.privateSupervisor(ctx, space) || driftTrackPolicyBlocked(h.s.trackPolicy(ctx, space)) {
+		return ""
+	}
+	if rs := runSpace(session); rs != "" && rs != space && (h.s.privateSupervisor(ctx, rs) || driftTrackPolicyBlocked(h.s.trackPolicy(ctx, rs))) {
+		return ""
+	}
+	return h.s.settings(ctx).Main
 }
 func (h taskConversationHost) Supervise(ctx context.Context, id, origin string) error {
 	return h.s.superviseTodo(ctx, id, origin, nil, 0)
@@ -2142,7 +2162,7 @@ func (h taskConversationHost) Send(ctx context.Context, p StartParams, session p
 	if p.Origin == "" || p.Origin == OriginUser {
 		text = prompts.ProtectUserMessage(text)
 	}
-	params := map[string]any{"session_id": session.SessionID, "text": text, "client_msg_id": taskconversation.MessageID(session)}
+	params := map[string]any{"session_id": session.SessionID, "text": text, "client_msg_id": taskapp.ConversationMessageID(session)}
 	if len(p.Images) > 0 {
 		params["images"] = p.Images
 	}
@@ -2158,10 +2178,10 @@ func (h taskConversationHost) Archive(ctx context.Context, session proto.Session
 func (h taskConversationHost) Start(ctx context.Context, p StartParams, start func(context.Context, StartParams) (proto.Session, error)) (proto.Session, error) {
 	return h.s.startUserWith(ctx, p, start)
 }
-func (h taskConversationHost) Tasks() []taskconversation.Task {
+func (h taskConversationHost) Tasks() []taskapp.ConversationTask {
 	h.s.todos.mu.RLock()
 	defer h.s.todos.mu.RUnlock()
-	tasks := make([]taskconversation.Task, 0)
+	tasks := make([]taskapp.ConversationTask, 0)
 	for _, task := range h.s.todos.todos {
 		tasks = append(tasks, taskConversationRead(*task))
 	}
@@ -2171,10 +2191,10 @@ func (h taskConversationHost) Root(ctx context.Context, session string) string {
 	return h.s.logicalSessionRoot(ctx, session)
 }
 func (s *Service) taskConversationOf(ctx context.Context, machine, session string) (Todo, bool, error) {
-	id, found, err := taskconversation.Of(ctx, taskConversationHost{s}, machine, session)
+	id, found, err := taskapp.ConversationOf(ctx, taskConversationHost{s}, machine, session)
 	task, _ := s.todoNow(id)
 	return task, found, err
 }
 func taskConversationBinding(task Todo) (SessionRef, bool) {
-	return taskconversation.Binding(taskConversationLinks(task))
+	return taskapp.ConversationBinding(task.ID, taskConversationLinks(task))
 }

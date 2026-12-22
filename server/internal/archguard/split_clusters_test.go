@@ -42,7 +42,7 @@ var movedClusters = []struct {
 	// out of the node root and the guard now pins its coarse-domain home.
 	{"node", "agentexec/bridgehub", nil, nil},
 	// The secure per-plugin runtime relay socket, short-lived tickets and namespace/pool (W7-2b #34718, review fixes
-	// #34738), with the flat remote-driver wire in agentexec/remotedriver. The root keeps the wiring: plugins.go holds
+	// #34738), with the flat remote-driver wire in node/agentexec/remotedriver. The root keeps the wiring: plugins.go holds
 	// the runtimeRelay field, plugins_run.go leases and starts a plugin relay, and runtimehost.go resolves the hello.
 	// The auto export check covers the whole API; Relay is in autoScanNameSkip because node root still declares the
 	// unrelated byte-pipe helper func Relay in attach.go (the subpackage Relay type is reached by selector).
@@ -59,13 +59,13 @@ var movedClusters = []struct {
 	// Registry and the orthogonal capability interfaces (ModelInvoker, Starter, Sender, Discoverer, HistoryReader,
 	// UsageReader, HookInstaller, Checkpointer, Restorer, …). node root consumes them through eleven files (modelrun.go
 	// wires the registry) and keeps the *Node-coupled dispatch; the contract names must not be re-declared in the root.
-	// The adapter families live below this package (agentexec/codex, agentexec/claude, agentexec/agy, …) and are locked
+	// The adapter families live below this package (agentexec/codex, node/agentexec/claude, node/agentexec/agy, …) and are locked
 	// by their own rows where the root no longer declares their exports.
 	{"node", "agentexec", nil, nil},
 	// The flat remote-driver bridge over the runtime relay (W7-2b #34718/#34738): Conn, Driver, Cap* capability
 	// descriptors and the wire/error types. runtimehost.go is the root caller; the package's New collides with the node
 	// constructor and is the exempt component name, so the automatic export check covers the rest.
-	{"node", "agentexec/remotedriver", nil, nil},
+	{"node", "node/agentexec/remotedriver", nil, nil},
 	// The terminal detector SPI and the built-in Claude/Codex/AGY family claimers plus the arbitrator (W7-1g #34705).
 	// The root declares none of the detector exports; registration is composed in nodecmd/node.go
 	// (RegisterBuiltinTerminalDetectors), and node root reaches the arbitrator through agentexec, so no detector name
@@ -107,33 +107,33 @@ var movedClusters = []struct {
 		"codexhooks.go", "codexhooks_trust.go", "codex_projectsdb.go", "codex_live_tools.go",
 		"codex_models_cache.go", "globalhooks.go", "traex.go"}, nil},
 	// The Cursor ACP bridge/history/interactions/lock/permissions/protocol/route and cursor ask/hooks/pane cluster
-	// (#34345) moved whole into agentexec/cursor. The root keeps the *_wire.go wiring shells
+	// (#34345) moved whole into node/agentexec/cursor. The root keeps the *_wire.go wiring shells
 	// (cursoracp_bridge_wire.go, cursoracp_route_wire.go, cursorask_wire.go, cursor_history_wire.go,
 	// cursorhooks_wire.go, cursor_pane_wire.go, cursor_probe_wire.go, cursor_state_wire.go). W6-5 (#33387)
 	// deleted the cursor_aliases_gen.go pure-alias shell and its call sites now bind the leaf's exported surface
 	// directly (cursor.E…); only the exact moved basenames are prefixes.
-	{"node", "agentexec/cursor", []string{"cursoracp_bridge.go", "cursoracp_history.go",
+	{"node", "node/agentexec/cursor", []string{"cursoracp_bridge.go", "cursoracp_history.go",
 		"cursoracp_interactions.go", "cursoracp_lock_unix.go", "cursoracp_lock_windows.go",
 		"cursoracp_permissions.go", "cursoracp_protocol.go", "cursoracp_route.go", "cursor_history.go",
 		"cursorask.go", "cursorhooks.go", "cursor_pane.go"}, nil},
-	// The Cindy bridge call/discovery/prompts/session files moved into agentexec/cindy (#34345). The root keeps
+	// The Cindy bridge call/discovery/prompts/session files moved into node/agentexec/cindy (#34345). The root keeps
 	// cindybridge.go (the sole importer) and the bridge registry wiring; the underscore family prefix matches only the
 	// moved cindybridge_*.go names and not the retained cindybridge.go.
-	{"node", "agentexec/cindy", []string{"cindybridge_"}, nil},
+	{"node", "node/agentexec/cindy", []string{"cindybridge_"}, nil},
 	// The t3code bridge call/mcp/models/modes/pictures/questions/queue/titles/transcripts/waiting files moved into
-	// agentexec/t3code (#34345). The root keeps t3codebridge.go; "t3codebridge_" selects the moved family only.
-	{"node", "agentexec/t3code", []string{"t3codebridge_"}, nil},
-	// The Claude desktop-envs file moved to agentexec/claude/desktop and the claude peer dial files to claude/peer
+	// node/agentexec/t3code (#34345). The root keeps t3codebridge.go; "t3codebridge_" selects the moved family only.
+	{"node", "node/agentexec/t3code", []string{"t3codebridge_"}, nil},
+	// The Claude desktop-envs file moved to node/agentexec/claude/desktop and the claude peer dial files to claude/peer
 	// (#34322, #34247). The root keeps the same-stem slash/prune/turnask shims (ccplugin_slash.go,
 	// claude_overflow_prune.go, claude_refusal_prune.go, claudedesktop_turnask.go) which import the package, so those
 	// stems are not prefixes; the exact moved names and the claudepeer_ family are.
-	{"node", "agentexec/claude", []string{"claude_desktop_envs.go", "claudepeer_other.go",
+	{"node", "node/agentexec/claude", []string{"claude_desktop_envs.go", "claudepeer_other.go",
 		"claudepeer_windows.go", "claudepeer_"}, nil},
-	// The AGY transcript file and the model-run account-stat platform files moved into agentexec/agy (#34235, #34336).
+	// The AGY transcript file and the model-run account-stat platform files moved into node/agentexec/agy (#34235, #34336).
 	// The root keeps modelrun_agy_pool.go and agyaliases.go as wiring; W6-5 (#33387) deleted the
 	// modelrun_agy_account.go pure-alias shell and call sites bind the leaf directly (agy.X), with the node GOOS
 	// composition agyEffectiveSignInStamp retained in launchercheck.go. The exact moved basenames are the prefixes.
-	{"node", "agentexec/agy", []string{"agytranscript.go", "modelrun_agy_stat_unix.go",
+	{"node", "node/agentexec/agy", []string{"agytranscript.go", "modelrun_agy_stat_unix.go",
 		"modelrun_agy_stat_other.go"}, nil},
 	// The Hermdr/ORCA terminal host stream/launch/layout/sessions/watch and the orca close platform files moved into
 	// agentexec/termhost (#34375, #34250). The root keeps hostherdr.go, hostherdrcore*.go, herdrinstall.go,
@@ -144,27 +144,29 @@ var movedClusters = []struct {
 		"hostherdr_launch.go", "hostherdr_layout.go", "hostherdr_sessions.go", "hostherdr_stream.go",
 		"hostherdr_watch.go", "orca_close_darwin.go", "orca_close_linux.go", "orca_close_other.go"}, nil},
 	// The lightweight provider/companion/discovery/disk/family/history/pane/resume/transcript cores (#34242) were
-	// extracted as symbols into agentexec/light; no root file left wholesale. The root keeps the bridge/wiring files
+	// extracted as symbols into node/agentexec/light; no root file left wholesale. The root keeps the bridge/wiring files
 	// pi.go, pi_providers.go, pifamily.go, kirobridge.go, opencode.go, opencodebridge.go, paseobridge.go, ompdisk.go,
 	// omp_history.go, ompresume.go and omp_transcript.go, so no broad family prefix is used; the export check locks the
 	// moved names without touching those retained bridges.
-	{"node", "agentexec/light", nil, nil},
+	{"node", "node/agentexec/light", nil, nil},
 	// The built-in terminal detector/descriptor helpers (#34575) and the agentutil primitives (#34235) are new
 	// agentexec cores consumed by the root wiring close_occupant.go, modes.go and start_agent.go; the root declares none
 	// of their exports, so the automatic check locks them.
 	{"node", "agentexec/builtin", nil, nil},
 	{"node", "agentexec/agentutil", nil, nil},
 	// The session-execution / runner-handover split (#33560): routes, queues, deliveries, receipt and stream types and
-	// the runner constructors moved to the sibling internal/sessionexec. Eighteen node-root files import it
+	// the runner constructors moved to internal/node/sessionexec (W10-2g #33387, from the former top-level
+	// internal/sessionexec). Eighteen node-root files import it
 	// (assistant_runner.go, runner_handover.go, node.go, node_methods.go, gateproxy.go and the route_* files). The root
 	// keeps its own Admission request descriptor in node_methods.go:28, a separate root-side admission type, so
 	// Admission is in autoScanNameSkip; every other immediate export is auto-checked.
-	{"node", "sessionexec", nil, nil},
+	{"node", "node/sessionexec", nil, nil},
 	// The Wave-4 Lark gateway extraction (#34265, #33387) moved thirteen root files into the sibling
-	// internal/larkgate. The root keeps the larkgate.go entry plus the shim/seam/edit/env/host-method/message-preview/
-	// refresh/usage files and larkcli_runtime.go, so the broad larkgate_ stem is unsafe; each exact moved basename is a
-	// prefix and the 375 exported names are additionally auto-checked.
-	{"node", "larkgate", []string{"larkcli_flags_generated.go", "larkcligate.go", "lark_family.go",
+	// internal/larkgate, now internal/node/larkgate after W10-2c. The root keeps the larkgate.go entry plus the
+	// shim/seam/edit/env/host-method/message-preview/refresh/usage files and larkcli_runtime.go, so the broad
+	// larkgate_ stem is unsafe; each exact moved basename is a prefix and the 375 exported names are additionally
+	// auto-checked.
+	{"node", "node/larkgate", []string{"larkcli_flags_generated.go", "larkcligate.go", "lark_family.go",
 		"larkgate_card_context.go", "larkgate_inline.go", "larkgate_loops.go", "larkgate_normalize.go",
 		"larkgate_parse.go", "larkgate_readonly.go", "larkgate_rules.go", "larkgate_summary.go",
 		"larkgate_text.go", "larkgate_wrappers.go"}, nil},
@@ -181,7 +183,7 @@ var movedClusters = []struct {
 	{"node", "node/netdiag", nil, nil},
 	// The display inventory moved whole as displays.go into displays (#32156); browser.go, computer.go and
 	// lcu_status.go stay as root callers. W8-2c (#33387) folded node/displays into machineops/displays.
-	{"node", "machineops/displays", []string{"displays"}, nil},
+	{"node", "node/machineops/displays", []string{"displays"}, nil},
 	// The background match helper moved whole from bgmatch.go (#32970); bgscan.go stays as the root scanner caller.
 	// W8-2c (#33387) folded node/bgmatch into the transcript leaf domain as transcript/bgmatch.
 	{"node", "transcript/bgmatch", []string{"bgmatch"}, nil},
@@ -200,8 +202,8 @@ var movedClusters = []struct {
 	// Compaction liveness (#33733) extracted from the retained compact_before_send.go.
 	{"node", "node/compactliveness", nil, nil},
 	// Goal-pause coordination (#33849/#33940) extracted from the retained codex_goal_sync.go. W8-2c (#33387) folded
-	// node/goalpause into sessionexec/goalpause.
-	{"node", "sessionexec/goalpause", nil, nil},
+	// node/goalpause into sessionexec/goalpause; W10-2g moved it to node/sessionexec/goalpause.
+	{"node", "node/sessionexec/goalpause", nil, nil},
 	// Hub watch stdio-silence / transcript rendering (#30709); stdio_stop.go and node.go stay root.
 	{"node", "node/hubwatch", nil, nil},
 	// Checkpoint rewind (#32176) extracted from the retained checkpoint.go and its platform process files.
@@ -261,8 +263,9 @@ var movedClusters = []struct {
 	{"node", "node/workspace", nil, nil},
 	// Transcript index store (#33309) and tail reader (#8026) extracted while the root transcript files remain callers.
 	{"node", "node/transcriptindex", nil, nil},
-	// W8-2c (#33387) folded the flat node/transcripttail reader into sessionexec/transcripttail.
-	{"node", "sessionexec/transcripttail", nil, nil},
+	// W8-2c (#33387) folded the flat node/transcripttail reader into sessionexec/transcripttail; W10-2g moved it to
+	// node/sessionexec/transcripttail.
+	{"node", "node/sessionexec/transcripttail", nil, nil},
 	// Assistant TUI submit (#33116) extracted from the retained assistant_tui_*.go family.
 	{"node", "node/tuisubmit", nil, nil},
 	// Scoped memory selection (#29628) moved into the coarse node/localext domain by W8-1b (#33387); the localext row
@@ -271,8 +274,8 @@ var movedClusters = []struct {
 	{"node", "node/localext", nil, nil},
 	// Terminal /model pick (#34244) and Claude session discovery (#32762) extracted from the retained claude root files.
 	// The discovery helpers now share node/mcpcatalog with the startup Persona-MCP recovery state (#35329). W8-2c
-	// (#33387) folded node/claudemodelpick into agentexec/modelswitch/claudemodelpick.
-	{"node", "agentexec/modelswitch/claudemodelpick", nil, nil},
+	// (#33387) folded node/claudemodelpick into node/agentexec/modelswitch/claudemodelpick.
+	{"node", "node/agentexec/modelswitch/claudemodelpick", nil, nil},
 	{"node", "node/mcpcatalog", nil, nil},
 	// Codex Desktop queue/Windows pipe (#32992), in-place rewrite (#32987) and recycled spare (#32756) extracted while the
 	// many retained codex_desktop*.go / codex root files and assistant.go stay as wiring. W8-2c (#33387) deleted the
@@ -1292,7 +1295,18 @@ var movedClusters = []struct {
 		// are locked here; the moved standalone TestIsPublicArtifactStateRoute moved to state_route_test.go.
 		"artifactStateItemOf", "artifactStateListOf", "injectArtifactBanner", "artifactBannerHTML",
 		"isLoopbackArtifactHost",
-	}},
+	}}, {
+		// Phase 2 Hub artifact state convergence (#34788): the pending-confirmation dual index, page-state commands,
+		// blob/upload storage, view-count recovery, assistant draft submission, owner draft lifecycle, version and
+		// restore orchestration, owner projections and conversation listing moved into hub/artifacts/app. The root
+		// keeps HTTP decoding, owner admission, bus/mesh transport and narrow dependency adapters; the old file stems
+		// remain as those adapters, so only the moved entry-point names are locked against flowing back.
+		"hub", "hub/artifacts/app", nil, []string{
+			"SubmitDraft", "ListConversations", "MatchesCallerSession",
+			"ListOwnerDrafts", "GetOwnerDraft", "CreateOwnerDraft", "PublishOwnerDraft",
+			"NewOwnerPages", "OwnerPages", "UpdateInput", "VersionDTO",
+			"NewPresenter", "Presenter", "Pending", "Operation", "Blobs", "Uploads", "Views", "NewPage",
+		}},
 	// The Feishu/Lark liaison's stateless rules (#34788, Lane M2 Wave 1) moved from the three
 	// collab_lark*.go manager files into the existing collabport neutral port as Lark* rules
 	// (command/interjection parsing, mention/seat/roster selection, pair/digest fingerprints,
@@ -1463,12 +1477,24 @@ func nodeChildPackages(packages []string) []string {
 	return out
 }
 
+// nodeContractExecutorRoots are the local executors of plane-neutral Shared
+// contract roots. They belong to the device plane but are not Wave 10 domain
+// groups. Both taskworkspace paths stay recognized during the hybrid window.
+var nodeContractExecutorRoots = []string{
+	"internal/taskworkspace/local",
+	"internal/node/taskworkspace/local",
+	"internal/preview/local",
+}
+
 // nodeDomainGroupKey maps a device-plane package path to its canonical Wave 10 domain
 // group. An internal/node/<group> package keys to <group>; a legacy top-level device
 // root in nodeDeviceDomainRoots (and anything beneath it) keys to the same <group> so
-// the old and new paths are one group during the hybrid window. Non-device paths return
-// "". The match is segment-aware.
+// the old and new paths are one group during the hybrid window. Contract executors
+// and other non-device paths return "". The match is segment-aware.
 func nodeDomainGroupKey(pkg string) string {
+	if slices.ContainsFunc(nodeContractExecutorRoots, func(root string) bool { return under(pkg, root) }) {
+		return ""
+	}
 	if rest, ok := strings.CutPrefix(pkg, "internal/node/"); ok {
 		if group, _, found := strings.Cut(rest, "/"); found {
 			return group
@@ -1602,7 +1628,9 @@ func TestNodeDomainGroupCountingPlanted(t *testing.T) {
 		"internal/larkgate",
 		// Contract / dual-host roots are not migrating node groups.
 		"internal/taskworkspace",
-		"internal/taskworkspace/local",
+		"internal/taskworkspace/local", // W10-1a0 path remains recognized
+		"internal/node/taskworkspace/local",
+		"internal/node/taskworkspace/local/managedworkspace",
 		"internal/preview",
 		"internal/preview/local",
 		"internal/usagemeter",
@@ -1679,12 +1707,12 @@ var componentNames = []string{"New", "Options"}
 // Every entry is keyed by the row's subpackage and names the exact root declaration it coexists with; new entries
 // need a comment on the row explaining why the root symbol stays.
 var autoScanNameSkip = map[string]map[string]bool{
-	"agentexec/cursor":  {"Launch": true},                                                             // cursor export.go Launch is the ACP launch constructor alias; root managed.go Launch is the managed launch entry
-	"node/runtimerelay": {"Relay": true},                                                              // subpkg Relay is the relay connection type; root attach.go Relay is the byte-copy pipe helper
-	"node/localext":     {"Probe": true, "MemoryFile": true},                                          // localext.Probe is the catalog probe func (absorbed mcpcatalog); root launcherprobe.go Probe is the launcher probe struct. localext.MemoryFile is the card engine's alias to its unexported shape; root memory.go keeps the manager-facing JSON wire record MemoryFile (frozen node record baseline) and converts at the seam.
-	"sessionexec":       {"Admission": true},                                                          // subpkg Admission is the route admission; root node_methods.go Admission is the root request descriptor
-	"hub/updateprogram": {"AdmitDirectSwitch": true},                                                  // package AdmitDirectSwitch is the home-rooted rule; root AdmitDirectSwitch is the public hubcli entry delegating to it
-	"hub/httpauth":      {"AdminCommand": true, "AdminConfig": true, "Machine": true, "Device": true}, // AdminCommand is the public hubcli CLI wrapper delegating to the package; AdminConfig is the root config alias ~20 test/config sites construct; Machine/Device are pre-existing root core types the moved wire aliases share names with
+	"node/agentexec/cursor": {"Launch": true},                                                             // cursor export.go Launch is the ACP launch constructor alias; root managed.go Launch is the managed launch entry
+	"node/runtimerelay":     {"Relay": true},                                                              // subpkg Relay is the relay connection type; root attach.go Relay is the byte-copy pipe helper
+	"node/localext":         {"Probe": true, "MemoryFile": true},                                          // localext.Probe is the catalog probe func (absorbed mcpcatalog); root launcherprobe.go Probe is the launcher probe struct. localext.MemoryFile is the card engine's alias to its unexported shape; root memory.go keeps the manager-facing JSON wire record MemoryFile (frozen node record baseline) and converts at the seam.
+	"node/sessionexec":      {"Admission": true},                                                          // subpkg Admission is the route admission; root node_methods.go Admission is the root request descriptor
+	"hub/updateprogram":     {"AdmitDirectSwitch": true},                                                  // package AdmitDirectSwitch is the home-rooted rule; root AdmitDirectSwitch is the public hubcli entry delegating to it
+	"hub/httpauth":          {"AdminCommand": true, "AdminConfig": true, "Machine": true, "Device": true}, // AdminCommand is the public hubcli CLI wrapper delegating to the package; AdminConfig is the root config alias ~20 test/config sites construct; Machine/Device are pre-existing root core types the moved wire aliases share names with
 }
 
 func TestMovedClustersStayOut(t *testing.T) {

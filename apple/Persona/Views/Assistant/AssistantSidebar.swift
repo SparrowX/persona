@@ -829,9 +829,9 @@ struct AssistantSidebar: View {
     var onOpenExtension: ((ExtensionNavRoute) -> Void)? = nil
     /// Health: the health space's page (docs/assistant/health.md); nil leaves the row out.
     var openHealth: (() -> Void)? = nil
-    /// The `health` module provides Health's page (#14278); while it is off the row is left out. Observed: a hello that
+    /// Without the module the same row opens existing conversations read-only. Observed: a hello that
     /// turns it on or off draws the sidebar again.
-    private var hasHealth: Bool { Modules.registry.shellPage(id: SidebarRoute.healthPage) != nil }
+    private var hasHealth: Bool { model.showsHealthDestination }
     /// A domain space (#13500, docs/apple/ios.md "Domain spaces"): its home and space-bound composer; and New
     /// space. nil leaves the Spaces section out.
     var openSpace: ((String) -> Void)? = nil
@@ -1803,7 +1803,7 @@ extension AssistantSidebar {
     /// what (`MeetingWords.running`) and opens it.
     @ViewBuilder private var meetingRow: some View {
         #if os(iOS)
-        if let openRecordingsPage, showsEntry("recordings") {
+        if let openRecordingsPage, showsEntry("recordings"), RecordingModule.showsLibrary {
             action(MeetingWords.running ?? MeetingWords.place,
                    Theme.Icon.meeting, id: "sidebar-meeting-recording", place: .recordings, run: openRecordingsPage)
         }
@@ -2240,7 +2240,8 @@ extension AssistantSidebar {
         // A segment of its own (#28975): unoptimized, every slot of the list's chain above holds a copy of what is here,
         // and this section put the sidebar and the shell over their stack ceilings (`MainPagesStackTests`).
         waitingSection(sections, tree: tree).stackSegment()
-        if !sections.recent.isEmpty || sections.foldAt == .recent {
+        let showsRecent = !sections.recent.isEmpty || sections.foldAt == .recent
+        if showsRecent {
             recentHeading(sections.recent, fold: sections.foldAt == .recent ? sections.folded : nil, tree: tree)
         }
         // The Tab Bar layout's drawer ends the chats with View All Chats, as the web's sidebar does (#25970), and the
@@ -2249,6 +2250,9 @@ extension AssistantSidebar {
         if tabDrawer {
             viewAllChatsRow
         } else {
+            if isShell, showsRecent {
+                VStack { Divider() }.padding(.horizontal, Theme.Space.m).padding(.vertical, Theme.Space.s)
+            }
             allChatsRow
             archivedRow(archived)
         }
@@ -2291,8 +2295,10 @@ extension AssistantSidebar {
                 Text("All Chats").font(Theme.Font.body).foregroundStyle(Color.primary).lineLimit(1)
                 Spacer(minLength: Theme.Space.xs)
                 ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
+                    .sidebarTrailingSlot(isShell)
             }
-            .padding(.horizontal, Theme.Space.m)
+            .padding(.leading, Theme.Space.m)
+            .padding(.trailing, isShell ? 0 : Theme.Space.m)
             .padding(.vertical, Theme.Sidebar.rowPadding)
             .scaledFrame(minHeight: Theme.Sidebar.row)
             .contentShape(.rect)
@@ -2305,14 +2311,25 @@ extension AssistantSidebar {
     @ViewBuilder private func archivedRow(_ n: Int) -> some View {
         if n > 0 {
             Button { ui.showArchived = true } label: {
-                Label("Archived (\(n))", systemImage: Theme.Icon.archive)
-                    .font(Theme.Font.secondary)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, Theme.Space.m)
-                    .padding(.vertical, Theme.Space.m)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
+                Group {
+                    if isShell {
+                        HStack {
+                            Text("Archived")
+                            Spacer(minLength: Theme.Space.xs)
+                            Text(n, format: .number).monospacedDigit().sidebarTrailingSlot()
+                        }
+                    } else {
+                        Label("Archived (\(n))", systemImage: Theme.Icon.archive)
+                    }
+                }
+                .font(Theme.Font.secondary)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.leading, Theme.Space.m)
+                .padding(.trailing, isShell ? 0 : Theme.Space.m)
+                .padding(.vertical, Theme.Space.m)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("sidebar-archived")
@@ -2447,6 +2464,7 @@ extension AssistantSidebar {
                 DisclosureChevron(open: open)
                     .font(Theme.Font.captionStrong)
                     .foregroundStyle(Theme.accent)
+                    .sidebarTrailingSlot(isShell && !tabDrawer)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, Theme.Space.m)

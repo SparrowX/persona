@@ -222,6 +222,22 @@ struct HealthRecordsTests {
         #expect(capped.map(\.id) == ["7", "8", "9"])
     }
 
+    /// A page of only deletions has no samples, but newer samples may still wait behind its anchor.
+    @Test func deletionsCountTowardAFullPage() {
+        func page(_ samples: Int, _ deleted: Int) -> HealthRecords.Page {
+            HealthRecords.Page(
+                samples: (0..<samples).map { HealthStoredSample(id: "s\($0)", end: Date(timeIntervalSince1970: 0), json: .object([:])) },
+                deleted: (0..<deleted).map { "d\($0)" },
+                anchor: Data([1])
+            )
+        }
+        #expect(page(0, 20).mayHaveMore(limit: 20))
+        #expect(page(5, 15).mayHaveMore(limit: 20))
+        #expect(page(20, 0).mayHaveMore(limit: 20))
+        #expect(!page(3, 2).mayHaveMore(limit: 20))
+        #expect(!page(0, 0).mayHaveMore(limit: 20))
+    }
+
     @Test func aLockedPhoneAnswersFromTheWatchedSnapshotInPages() async throws {
         let now = Date()
         let asOf = now.addingTimeInterval(-600)
@@ -319,8 +335,14 @@ struct HealthRecordsTests {
         let previous = HealthDataLock.isProtectedDataAvailable
         HealthDataLock.isProtectedDataAvailable = { false }
         defer { HealthDataLock.isProtectedDataAvailable = previous }
-        let watcher = HealthSampleWatcher(store: FakeSampleStore(), defaults: defaults, registersObservers: false)
+        var loaded = true
+        let watcher = HealthSampleWatcher(store: FakeSampleStore(), defaults: defaults, registersObservers: false,
+                                          isLoaded: { loaded })
         #expect(await watcher.set(["heart_rate", "step_count", "heart_rate"], stop: false) == ["heart_rate", "step_count"])
+        loaded = false
+        watcher.start()
+        #expect(await watcher.set(["heart_rate"], stop: true) == ["heart_rate", "step_count"])
+        loaded = true
         #expect(await watcher.set(["heart_rate"], stop: true) == ["step_count"])
         let many = HealthCatalog.readable(kind: .quantity).map(\.name)
         #expect(await watcher.set(many, stop: false).count == HealthSampleWatcher.maximumTypes)

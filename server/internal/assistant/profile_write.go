@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/directionwake"
+	"github.com/nwverse/persona/server/internal/assistant/directionwake/daemonalert"
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/instprep"
@@ -119,6 +120,14 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		in.OwnerWordsTriageEnabled = moduleValue(value)
 	}
+	if fields.Has(daemonalert.ProfileField) {
+		targets, targetErr := daemonalert.CheckTargets(in.DaemonAlertTargets)
+		if targetErr != nil {
+			apierr.Write(w, http.StatusBadRequest, targetErr)
+			return
+		}
+		in.DaemonAlertTargets = targets
+	}
 	labsSeen, err := settings.NormalizeLabsSeen(in.LabsSeen)
 	if err != nil {
 		apierr.Write(w, http.StatusBadRequest, err)
@@ -136,7 +145,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	resets := settings.UILabResets(raw, in.UILabs, in.ExpectedUILabs)
 	if (in.Permission != nil || in.WorkGuide != nil || in.PromptRuntimeSlim != nil || in.ConversationTopicsContext != nil || in.ConversationTopicsAuto != nil ||
-		in.AutoApproveReversibleSettings != nil ||
+		in.AutoApproveReversibleSettings != nil || fields.Has(daemonalert.ProfileField) ||
 		in.UsageTaskOutcomes != nil || in.AgentNotesDispatch != nil || in.AgentNotesDispatchBytes != nil || in.AgentBackgroundSearch != nil || settings.ToolBudgetsTouched(in.ToolBudgets) ||
 		in.RestartAutoResume != nil || in.TasksKernel != nil || jsonHasKey(raw, "tasks_kernel") ||
 		in.TodosV2AutoSeen != "" || in.TodosV2PendingReviewSLAHours != nil ||
@@ -630,6 +639,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.OwnerAliases != nil {
 			v.OwnerAliases = knowledge.OwnerAliases(in.OwnerAliases)
 		}
+		if fields.Has(daemonalert.ProfileField) {
+			v.DaemonAlertTargets = in.DaemonAlertTargets
+		}
 		settings.ApplyOptionalBools(
 			settings.CopyBool(&v.MainTasksQuiet, in.MainTasksQuiet),
 			settings.CopyBool(&v.SupervisedTasksQuietUnread, in.SupervisedTasksQuietUnread),
@@ -1053,6 +1065,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.todoRevisionChanged()
 	}
 	strengthAtlasChanged := settings.BoolOn(beforeTodoSettings.HealthStrengthAtlas) != settings.BoolOn(saved.HealthStrengthAtlas)
+	sidebarDerivedNavChanged := saved.on(featurechannel.FeatureSidebarDerivedNav()) != beforeTodoSettings.on(featurechannel.FeatureSidebarDerivedNav())
 	if notify || strengthAtlasChanged || retentionTouched || todoProjectionChanged || leadersReordered || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
 		saved.todosV2QuietHours() != beforeTodoSettings.todosV2QuietHours() ||
 		saved.todosV2DigestWindowMinutes() != beforeTodoSettings.todosV2DigestWindowMinutes() ||
@@ -1064,8 +1077,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		saved.collaborationRolesOn() != beforeTodoSettings.collaborationRolesOn() ||
 		settings.VisualAnswersChanged(beforeTodoSettings.VisualAnswersDensity, saved.VisualAnswersDensity, beforeTodoSettings.IntelligentUIV1, saved.IntelligentUIV1, beforeTodoSettings.VisualAnswersLane2B, saved.VisualAnswersLane2B) ||
 		settings.BoolOn(saved.WorktreeBuildCache) != settings.BoolOn(beforeTodoSettings.WorktreeBuildCache) ||
-		settings.BoolOn(saved.SidebarDerivedNav) != settings.BoolOn(beforeTodoSettings.SidebarDerivedNav) ||
-		saved.supervisedTasksQuietUnreadOn() != beforeTodoSettings.supervisedTasksQuietUnreadOn() || saved.FeatureChannel != beforeTodoSettings.FeatureChannel {
+		sidebarDerivedNavChanged || (beforeTodoSettings.SidebarDerivedNav == nil) != (saved.SidebarDerivedNav == nil) || saved.supervisedTasksQuietUnreadOn() != beforeTodoSettings.supervisedTasksQuietUnreadOn() || saved.FeatureChannel != beforeTodoSettings.FeatureChannel {
 		broadcastSettingsChanged(ctx, s)
 	}
 	if agyIdleAutoCompactOf(beforeTodoSettings) != agyIdleAutoCompactOf(saved) {
@@ -1074,8 +1086,8 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if settings.BoolOn(beforeTodoSettings.WorktreeBuildCache) != settings.BoolOn(saved.WorktreeBuildCache) {
 		s.logf("assistant: worktree_build_cache changed: %t -> %t (route=PUT /api/v1/assistant client=%q)", settings.BoolOn(beforeTodoSettings.WorktreeBuildCache), settings.BoolOn(saved.WorktreeBuildCache), r.Header.Get("X-Persona-Client"))
 	}
-	if settings.BoolOn(beforeTodoSettings.SidebarDerivedNav) != settings.BoolOn(saved.SidebarDerivedNav) {
-		s.logf("assistant: sidebar_derived_nav changed: %t -> %t (route=PUT /api/v1/assistant client=%q)", settings.BoolOn(beforeTodoSettings.SidebarDerivedNav), settings.BoolOn(saved.SidebarDerivedNav), r.Header.Get("X-Persona-Client"))
+	if sidebarDerivedNavChanged {
+		s.logf("assistant: sidebar_derived_nav changed: %t -> %t (route=PUT /api/v1/assistant client=%q)", beforeTodoSettings.on(featurechannel.FeatureSidebarDerivedNav()), saved.on(featurechannel.FeatureSidebarDerivedNav()), r.Header.Get("X-Persona-Client"))
 	}
 	s.settingsChanged(ctx)
 	if schedulesPausedOf(beforeTodoSettings) != schedulesPausedOf(saved) {

@@ -20,10 +20,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -2233,7 +2233,7 @@ func TestGuestRuntimeGuardsRound12Regressions(t *testing.T) {
 			"notify",
 			"direction.create",
 			"direction.progress",
-			"conversation.quiet_send",
+			"conversation.quiet_send", "conversation.daemon_alert",
 			"direction.file",
 			"direction.filing",
 			"decision.raise",

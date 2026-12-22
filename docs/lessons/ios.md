@@ -433,6 +433,17 @@ steady typing.
   it. `testNeedsYouAtTheLargestTextSize` lets the page settle without asking for anything, and counts the rows at its
   first look.
 
+## A grid's cards are only as tall as what they hold (#38461)
+
+- `LazyVGrid` sizes a row to its tallest cell but leaves every cell at its own height, at the row's top (`GridItem`'s
+  alignment). More's cards ended up 5 pt apart in a row at the default size and 6 pt at xxxLarge.
+- SF Symbols at one font are not one height: Meetings' people were 5 pt taller than Overview's grid at `Font.title`. A
+  count's capsule (`CountBadge`) hangs below a title's line in a first-baseline `HStack`: with the symbols in one
+  frame, the cards with a count were still 1 pt taller.
+- Equal rows: a layout that offers each cell its row's height (`ExtensionColumnsLayout`, `EqualColumns`), and a cell
+  that fills it (`.frame(maxHeight: .infinity)`, a `Spacer` between head and foot). Equal cards across rows: a symbol in
+  a fixed `scaledFrame`, a capsule that hangs over its line (negative vertical padding as big as its own).
+
 ## A split's posture belongs to SwiftUI (#4206)
 
 - **Don't set what `NavigationSplitView` sets.** SwiftUI writes the `UISplitViewController`'s `preferredSplitBehavior`,
@@ -3097,6 +3108,17 @@ The watch only prunes by age. Segments the phone has not confirmed stay up to `u
 - An `accessibilityIdentifier` on a container covers the identifiers of the buttons laid out directly in it (the drawer's
   `assistant-sidebar` over its header, a popover's list over its actions); a scroll view or list in between keeps its rows'.
   Put a container's identifier on the part that holds rows, and let UI tests also accept the covering one.
+
+## A cover presented from a live card goes when the card does (2026-12-22, #38698)
+
+- A `fullScreenCover` or sheet lives as long as the view that presents it: when that view's identity changes or it leaves,
+  the presentation is dismissed without a word. Pending cards are keyed by the hub's id (`PendingCards`' `ForEach`, the
+  pager's `.id(card.id)`), and the hub withdraws a terminal's question and makes it again (another dialog revision is
+  another id) while the phone's terminal is up, so the terminal View Terminal brought up closed seconds later.
+- Present from the page that hosts the cards, and keep what is shown in the page's state (`CardTerminalPresenter`, keyed
+  by the session); the card only asks for it. A view drawn from live data does not own a presentation meant to outlast it.
+- Test it by changing the data under the open presentation (`/mock/card-churn`): opening and closing it alone passes
+  either way.
 
 ## The link card's pooled web views share one script handler table (2026-11-10, #150)
 

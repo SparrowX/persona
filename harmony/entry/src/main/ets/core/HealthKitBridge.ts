@@ -2,6 +2,8 @@
  * Pure-TS bridge models, payload converters, and localization key helpers for Huawei Health Service Kit sync.
  */
 
+import { sha256Hex } from './DraftSha256.ts';
+
 export type HealthKitSyncState = 'unavailable' | 'unauthorized' | 'ready' | 'syncing' | 'error';
 
 export interface HealthKitDailySummaryInput {
@@ -63,10 +65,49 @@ export interface HealthDailyActivitySampleDelta {
   hasValidMetric: boolean;
 }
 
-export interface HealthWatchedSampleLike {
+export interface HealthSyncCursor {
   id: string;
   endMs: number;
+}
+
+export interface HealthWatchedSampleLike extends HealthSyncCursor {
   json: Record<string, Object>;
+}
+
+export function compareHealthCursor(a: HealthSyncCursor, b: HealthSyncCursor): number {
+  if (a.endMs !== b.endMs) return a.endMs - b.endMs;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Select an oldest-first page without moving the committed cursor. The ID breaks ties
+ * when a page boundary splits multiple samples at the same millisecond. A caller
+ * reconciling a retention window can also supply its known IDs for late arrivals. */
+export function nextHealthSyncBatch<T extends HealthSyncCursor>(
+  samples: readonly T[],
+  cursor: HealthSyncCursor,
+  throughMs: number,
+  limit: number = MAX_WATCHED_SAMPLES_PER_TYPE,
+  retainedIds?: Set<string>
+): T[] {
+  if (!Number.isSafeInteger(throughMs) || !Number.isSafeInteger(cursor.endMs) || cursor.endMs < 0 ||
+    typeof cursor.id !== 'string' || throughMs < cursor.endMs || !Number.isSafeInteger(limit) || limit < 1) return [];
+  const byId = new Map<string, T>();
+  for (const sample of samples) {
+    if (!sample || !Number.isSafeInteger(sample.endMs) || sample.endMs <= 0 || sample.endMs > throughMs ||
+      typeof sample.id !== 'string' || !sample.id || sample.id.trim() !== sample.id ||
+      sample.id === cursor.id || (retainedIds ? retainedIds.has(sample.id) : compareHealthCursor(sample, cursor) <= 0)) continue;
+    const prior = byId.get(sample.id);
+    if (!prior || prior.endMs < sample.endMs) byId.set(sample.id, sample);
+  }
+  const ordered = Array.from(byId.values());
+  ordered.sort((a: T, b: T): number => {
+    // A replay of an over-capacity window must not starve forward progress.
+    const aLate = compareHealthCursor(a, cursor) <= 0;
+    const bLate = compareHealthCursor(b, cursor) <= 0;
+    if (aLate !== bLate) return aLate ? 1 : -1;
+    return aLate ? compareHealthCursor(b, a) : compareHealthCursor(a, b);
+  });
+  return ordered.slice(0, Math.min(limit, MAX_WATCHED_SAMPLES_PER_TYPE));
 }
 
 function clampNonNegative(value: number | undefined, max: number = Number.MAX_SAFE_INTEGER): number {
@@ -103,8 +144,41 @@ export function isDemoHealthScope(scope: string | undefined | null): boolean {
 export function sanitizeHealthScopeKey(scope: string | undefined | null): string {
   if (typeof scope !== 'string') return 'default';
   const cleaned = scope.replace(/[\u0000-\u001f\u007f]/g, '').trim();
-  if (!cleaned) return 'default';
-  return cleaned.slice(0, 128);
+  // RDB keys and in-memory queues must keep the complete, canonical scope.
+  return cleaned || 'default';
+}
+
+export const LEGACY_CONSENT_LIMIT: number = 128;
+const OPT_IN_PREFIX: string = 'opt_in:';
+const AUTO_WORKOUT_REPORTS_PREFIX: string = 'auto_workout_reports:';
+
+function compactHealthOwner(hubId: string): string {
+  return 'v2:' + sha256Hex(hubId).slice(0, 32) + ':';
+}
+
+/** Keep existing unambiguous keys. For overflow, index by owner and hash the full tuple
+ * separately so Forget can find inactive managers without conflating their consent. */
+export function healthConsentKey(scope: string, workoutReports: boolean): string {
+  const prefix = workoutReports ? AUTO_WORKOUT_REPORTS_PREFIX : OPT_IN_PREFIX;
+  const clean = sanitizeHealthScopeKey(scope);
+  if (clean.length <= LEGACY_CONSENT_LIMIT) return prefix + clean;
+  const fields = JSON.parse(clean) as string[];
+  if (!Array.isArray(fields) || fields.length !== 2 || typeof fields[0] !== 'string' || typeof fields[1] !== 'string') {
+    throw new Error('invalid_health_scope');
+  }
+  return prefix + compactHealthOwner(fields[0]) + sha256Hex(clean).slice(0, 32);
+}
+
+export function matchesHealthConsentKey(key: string, hubId: string): boolean {
+  let scope: string;
+  if (key.startsWith(OPT_IN_PREFIX)) scope = key.slice(OPT_IN_PREFIX.length);
+  else if (key.startsWith(AUTO_WORKOUT_REPORTS_PREFIX)) scope = key.slice(AUTO_WORKOUT_REPORTS_PREFIX.length);
+  else return false;
+  if (scope.startsWith('v2:')) return scope.startsWith(compactHealthOwner(hubId));
+  const owner = '[' + JSON.stringify(hubId) + ',';
+  // Legacy truncation can even lose the owner delimiter. Never read that ambiguous
+  // consent for a new tuple; discard it on Forget of any possible owner.
+  return scope.startsWith(owner) || (owner.length > LEGACY_CONSENT_LIMIT && scope === owner.slice(0, LEGACY_CONSENT_LIMIT));
 }
 
 /**

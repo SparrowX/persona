@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { ClientModel } from './ClientModel';
-import { Wire } from './Wire';
+import { ResourceRow, Wire } from './Wire';
 import { HttpFailure } from '../platform/HubTransport';
 import { NativeCalendarEvents } from '../platform/NativeCalendarEvents';
 import { nativeLiveView } from '../platform/NativeLiveView';
@@ -33,8 +33,11 @@ import {
   parseOverviewDigestResponse,
   parseOverviewInteractionsList,
   parseOverviewRoutinesList,
-  parseOverviewTodosList
+  parseOverviewTodosList,
+  mergeOverviewTodoPages,
+  mergeOverviewTodoRows
 } from '../core/OverviewCore';
+import { readAllCursorPages } from './TaskRouteCompat';
 import type {
   FleetCpuTrendSeries,
   OverviewAttentionMetricsData,
@@ -58,6 +61,20 @@ interface OwnedMachineRef {
   readonly owner: ClientModel;
   readonly scope: string;
   readonly gen: number;
+}
+
+/** Whether the target client advertises the Personal To-dos module (roster authoritative, hello fallback). */
+function overviewPersonalTodosEnabled(client: ClientModel): boolean {
+  const manager = client.profile?.manager || client.rosterDefaultId || '';
+  const roster = client.managers || [];
+  if (roster.length > 0) {
+    const entry = roster.find((row: ResourceRow): boolean => row.id === manager);
+    const features = entry ? Wire.strings(entry.data(), 'module_features') : [];
+    if (features.includes('module.personal-todos')) return true;
+    if (features.includes('modules')) return false;
+  }
+  const isDefault = !manager || manager === client.rosterDefaultId || roster.length === 0;
+  return isDefault && (client.features || []).includes('module.personal-todos');
 }
 
 @ObservedV2
@@ -252,6 +269,7 @@ export class OverviewModel {
     if (!force && this.loading) return;
 
     const rev = ++this.loadRevision;
+    const meetingRevision = nativeLiveView.reserveMeetingRevision();
     this.loading = true;
     const stillCurrent = (): boolean => this.loadRevision === rev && client.owns(generation, scope);
     const requestWidgetScope = typeof client.currentWidgetOwnerScope === 'function'
@@ -416,9 +434,30 @@ export class OverviewModel {
 
     const todosTask = (async (): Promise<void> => {
       try {
-        const raw = await client.repo().call('/api/v1/todos', 'GET');
+        // H1 domain cutover + #38498 MA P2 #3/#5: page the canonical Core task list to completion (Core
+        // defaults to 50/page; follow next_cursor), and when Personal To-dos is advertised merge the owner
+        // reminder page so personal reminders survive the open count, needs-you and calendar projections.
+        // The parser accepts {tasks}/{todos}/{items} and the Core phase vocabulary. Any module failure
+        // degrades to Core-only; a Core failure keeps the existing caught-empty behavior.
+        const tasksRead = await readAllCursorPages('/api/v1/tasks', (path: string): Promise<Record<string, Object>> =>
+          client.repo().call(path, 'GET'));
+        if (!stillCurrent()) return;
+        let mergedRaw: OverviewRawTodo[] = parseOverviewTodosList(mergeOverviewTodoPages(tasksRead.pages));
+        if (overviewPersonalTodosEnabled(client)) {
+          try {
+            const personalRead = await readAllCursorPages('/api/v1/modules/personal-todos/items',
+              (path: string): Promise<Record<string, Object>> => client.repo().call(path, 'GET'));
+            if (stillCurrent() && personalRead.pages.length > 0 &&
+              (Wire.has(personalRead.pages[0], 'items') || Wire.has(personalRead.pages[0], 'todos'))) {
+              const personalRows = parseOverviewTodosList(mergeOverviewTodoPages(personalRead.pages));
+              mergedRaw = mergeOverviewTodoRows(mergedRaw, personalRows);
+            }
+          } catch (_) {
+            // Module off / 403 / 500: Overview keeps the Core rows; the strict transport already retried absence.
+          }
+        }
         if (stillCurrent()) {
-          liveTodos = parseOverviewTodosList(raw);
+          liveTodos = mergedRaw;
           todosOk = true;
         }
       } catch (_) {}
@@ -565,7 +604,8 @@ export class OverviewModel {
         projectedMeetings,
         Date.now(),
         client.profile.id,
-        client.profile.manager
+        client.profile.manager,
+        meetingRevision
       ).catch(() => {});
       if (typeof client.updateWidgetMeetings === 'function') {
         client.updateWidgetMeetings(projectedMeetings, requestWidgetScope, requestWidgetEpoch);

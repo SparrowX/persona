@@ -32,6 +32,21 @@ func TestPlantedExecutionImports(t *testing.T) {
 	}
 }
 
+func TestPlantedMachineopsKeepsTypedPayloadScope(t *testing.T) {
+	// Plane recognition and the authoritative home-isolation graph cover machineops,
+	// but the typed-payload ratchet keeps its pre-move scope: its CLI/MCP root was not
+	// a strict execution domain, while machineops/local was a local executor.
+	if !executionDomain("internal/node/machineops") {
+		t.Fatal("executionDomain must retain W10 dual-path plane recognition for machineops")
+	}
+	if strictExecutionDomain("internal/node/machineops") {
+		t.Fatal("machineops root must not enter the strict typed-payload scope just by moving under internal/node")
+	}
+	if !strictExecutionDomain("internal/node/agentexec/codex") {
+		t.Fatal("agentexec must remain in the strict typed-payload scope in its node home")
+	}
+}
+
 func TestPlantedExecutionPayloads(t *testing.T) {
 	const src = `package adapter
 type payload = map[string](any)
@@ -67,7 +82,6 @@ func TestWave10DualPathExecutionRecognition(t *testing.T) {
 		"internal/node/hooks/hookreceipt",
 		"internal/node/execpolicy",
 		"internal/node/machineops",
-		"internal/node/larkgate",
 	} {
 		if !executionDomain(pkg) {
 			t.Errorf("executionDomain(%q) = false, want true for the Wave 10 node home", pkg)
@@ -84,6 +98,9 @@ func TestWave10DualPathExecutionRecognition(t *testing.T) {
 		}
 	}
 	for _, pkg := range []string{
+		// larkgate is an ordinary node policy domain: nodePart still enforces the four-plane boundary, but it is
+		// not one of the strict execution domains.
+		"internal/node/larkgate",
 		"internal/node/secgate", // ordinary node domain, not an executionDomain root
 		"internal/taskworkspace",
 		"internal/preview",
@@ -92,7 +109,7 @@ func TestWave10DualPathExecutionRecognition(t *testing.T) {
 		"internal/node/agentexecutive", // segment look-alike
 	} {
 		if executionDomain(pkg) {
-			t.Errorf("executionDomain(%q) = true, want false (contract/dual-host/look-alike)", pkg)
+			t.Errorf("executionDomain(%q) = true, want false (ordinary node/contract/dual-host/look-alike)", pkg)
 		}
 	}
 

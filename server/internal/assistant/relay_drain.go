@@ -56,10 +56,6 @@ const (
 
 	relayRankAnswer   = supervisequeue.RankAnswer
 	relayRankDecision = supervisequeue.RankDecision
-	relayRankUrgentP0 = supervisequeue.RankUrgentP0
-	relayRankUrgent   = supervisequeue.RankUrgent
-	relayRankReport   = supervisequeue.RankReport
-	relayRankHandover = supervisequeue.RankHandover
 	relayRankOther    = supervisequeue.RankOther
 )
 
@@ -472,7 +468,11 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 	b := &s.relays
 	b.mu.Lock()
 	empty := !s.relayLocked(context.Background()) || len(b.st.Queue) == 0
+	quiet := b.setup.UnconfirmedRestDue(list, time.Now(), supervisequeue.UnconfirmedRestAfter) // a message that may not have gone in, told once (#38479)
 	b.mu.Unlock()
+	for _, c := range quiet {
+		go s.reportRelaySetupHeld(context.Background(), machine, c.SessionID, supervisequeue.InputUnconfirmed, nil)
+	}
 	if empty {
 		return
 	}

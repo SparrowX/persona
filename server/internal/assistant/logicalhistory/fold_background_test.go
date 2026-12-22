@@ -18,7 +18,7 @@ func logicalBackgroundRound() []proto.Item {
 		{ID: "u1", Seq: 1, TS: ts(1), Role: "user", Kind: proto.KindText, Text: "patrol",
 			Source:   &proto.MessageSource{Kind: proto.SourcePatrol, Title: "routine"},
 			Injected: &proto.Injected{Kind: proto.InjectedFollowup, State: "daily"}},
-		{ID: "a2", Seq: 2, TS: ts(2), Role: "assistant", Kind: proto.KindText, Text: "checked"},
+		{ID: "a2", Seq: 2, TS: ts(2), Role: "assistant", Kind: proto.KindText, Text: "checked", Narration: true},
 		{ID: "d3", Seq: 3, TS: ts(3), Kind: "turn_duration", TurnDuration: &proto.TurnDuration{DurationMS: 10, Source: "test"}},
 	}
 }
@@ -114,6 +114,37 @@ func TestLogicalBackgroundFoldStartsAfterClearFloor(t *testing.T) {
 	if len(page.TimelineEntries) != 1 || page.TimelineEntries[0].Anchor.Seq != 4 ||
 		page.TimelineEntries[0].Anchor.ThroughSeq != 6 {
 		t.Fatalf("post-clear timeline entries = %+v", page.TimelineEntries)
+	}
+}
+
+func TestLogicalTimelineBeforePageWithholdsTruncatedTail(t *testing.T) {
+	conv := &db.LogicalConversation{
+		MachineID: "server", SessionID: "logical-before", History: "logical:h3",
+		Segments: []logwire.Segment{
+			{ID: "seg-1", Ordinal: 1, MachineID: "server", SessionID: "live", SourceHistory: "h-live", Offset: 0, State: "active"},
+		},
+	}
+	host := narrowPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}, pages: map[string]string{
+		"live": logicalPageJSON("h-live", 0, 3, logicalBackgroundRound()),
+	}}
+	stored := *conv
+	st := &narrowLogicalStore{conv: &stored}
+	component := New(host, nil)
+	before := 4
+	page, err := component.Page(t.Context(), st, conv, durablehistory.Params{Before: &before, FoldClasses: "patrol_followup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.TimelineEntries) != 0 || len(logicalFoldAnchors(page.Items)) != 0 {
+		t.Fatalf("before page published a truncated final round: entries=%+v items=%+v", page.TimelineEntries, page.Items)
+	}
+
+	page, err = component.Page(t.Context(), st, conv, durablehistory.Params{FoldClasses: "patrol_followup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.TimelineEntries) != 1 || len(logicalFoldAnchors(page.Items)) != 1 {
+		t.Fatalf("latest logical page lost its complete round: entries=%+v items=%+v", page.TimelineEntries, page.Items)
 	}
 }
 

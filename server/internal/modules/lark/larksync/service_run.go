@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	extauth "github.com/nwverse/persona/server/extensions/lark/larkauth"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kbwire"
@@ -309,14 +310,14 @@ func (s *Service) accessToken(ctx context.Context, key, refused string) (string,
 	if err != nil {
 		return "", err
 	}
-	tok, err := ua.Refresh(ctx, app, refresh)
+	tok, err := extauth.RefreshToken(ctx, func(rctx context.Context) (larksyncwire.Token, error) { return ua.Refresh(rctx, app, refresh) })
 	if err != nil {
 		if errorKindOf(err) == larksyncwire.ErrKindInvalidGrant {
-			s.host.Logf("lark sync: %s: the refresh token was refused: authorize again", key)
-			_, _ = s.change(ctx, func(st *syncState) error {
+			detail := errorDetail(err)
+			s.host.Logf("lark sync: %s: the refresh token was refused (%s): authorize again", key, detail)
+			_, _ = s.change(context.WithoutCancel(ctx), func(st *syncState) error {
 				if b := st.binding(key); b != nil {
-					b.Health, b.LastError = larksyncwire.HealthNeedsReauth, errorDetail(err)
-					b.FullSync = b.FullSync.Observe(now, 0, connectorwire.SyncReadLoginRefused)
+					b.Health, b.LastError, b.AuthFailedAt = larksyncwire.HealthNeedsReauth, detail, now
 				}
 				return nil
 			})
@@ -329,6 +330,7 @@ func (s *Service) accessToken(ctx context.Context, key, refused string) (string,
 	if err := s.saveToken(ctx, key, tok); err != nil {
 		if !errors.Is(err, errNoBinding) {
 			rt.unsaved = &tok
+			s.host.Logf("lark sync: %s: persist rotated token failed after retries (kept in memory): %v", key, err)
 		}
 		return "", err
 	}
@@ -337,30 +339,27 @@ func (s *Service) accessToken(ctx context.Context, key, refused string) (string,
 
 // saveToken keeps a refreshed pair on key's binding, sealed (rt.refreshMu held).
 func (s *Service) saveToken(ctx context.Context, key string, tok larksyncwire.Token) error {
-	access, err := s.seal(tok.AccessToken)
+	access, refresh, err := extauth.SealTokenPair(tok.AccessToken, tok.RefreshToken, s.seal)
 	if err != nil {
 		return err
 	}
-	refresh, err := s.seal(tok.RefreshToken)
-	if err != nil {
-		return err
-	}
-	_, err = s.change(ctx, func(st *syncState) error {
-		b := st.binding(key)
-		if b == nil {
-			return errNoBinding
-		}
-		b.AccessTokenEnc, b.RefreshTokenEnc, b.TokenExpiresAt = access, refresh, tok.ExpiresAt
-		if !tok.RefreshExpiresAt.IsZero() {
-			b.RefreshExpiresAt = tok.RefreshExpiresAt
-		}
-		if len(tok.Scopes) > 0 {
-			b.GrantedScopes = slices.Clone(tok.Scopes)
-			st.clearDegradedIfVerified(b.BotID)
-		}
-		return nil
-	})
-	return err
+	return extauth.PersistToken(ctx, func(attemptCtx context.Context) (syncState, error) {
+		return s.change(attemptCtx, func(st *syncState) error {
+			b := st.binding(key)
+			if b == nil {
+				return errNoBinding
+			}
+			b.AccessTokenEnc, b.RefreshTokenEnc, b.TokenExpiresAt = access, refresh, tok.ExpiresAt
+			if !tok.RefreshExpiresAt.IsZero() {
+				b.RefreshExpiresAt = tok.RefreshExpiresAt
+			}
+			if len(tok.Scopes) > 0 {
+				b.GrantedScopes = slices.Clone(tok.Scopes)
+				st.clearDegradedIfVerified(b.BotID)
+			}
+			return nil
+		})
+	}, errNoBinding)
 }
 
 // errorDetail is err as a binding's last error: the platform's words, never a token.
@@ -370,7 +369,7 @@ func errorDetail(err error) string {
 	}
 	var e *larksyncwire.Error
 	if errors.As(err, &e) && e != nil {
-		return strings.TrimSpace(e.Kind + ": " + e.Msg)
+		return extauth.FormatErrorDetail(e.Kind, e.Code, e.Msg)
 	}
 	return cutUTF8(err.Error(), 300)
 }
@@ -1285,16 +1284,12 @@ func (s *Service) logSearchOutcome(key string, moved map[string]string, errs []l
 			s.host.Logf("lark sync: %s: %s failed (%s): %s", key, e.Resource, e.Kind, e.Detail)
 		}
 	}
-	if raw := strings.TrimSpace(moved[larksyncwire.ResDocSearch]); raw != "" {
-		var prog docSearchProgress
-		if err := json.Unmarshal([]byte(raw), &prog); err == nil && prog.Done && prog.LastHits == 0 {
-			s.host.Logf("lark sync: %s: %s completed with 0 hits (windows=%d, zero_runs=%d)", key, larksyncwire.ResDocSearch, prog.WindowsChecked, prog.ZeroRuns)
-		}
-	}
-	if raw := strings.TrimSpace(moved[larksyncwire.ResMinuteSearch]); raw != "" {
-		var prog minuteSearchProgress
-		if err := json.Unmarshal([]byte(raw), &prog); err == nil && prog.Done && prog.LastHits == 0 {
-			s.host.Logf("lark sync: %s: %s completed with 0 hits (windows=%d, zero_runs=%d)", key, larksyncwire.ResMinuteSearch, prog.WindowsChecked, prog.ZeroRuns)
+	for _, res := range []string{larksyncwire.ResDocSearch, larksyncwire.ResMinuteSearch} {
+		if raw := strings.TrimSpace(moved[res]); raw != "" {
+			var prog docSearchProgress
+			if err := json.Unmarshal([]byte(raw), &prog); err == nil && prog.Done && prog.LastHits == 0 {
+				s.host.Logf("lark sync: %s: %s completed with 0 hits (windows=%d, zero_runs=%d)", key, res, prog.WindowsChecked, prog.ZeroRuns)
+			}
 		}
 	}
 }
@@ -1545,8 +1540,8 @@ func (s *Service) finishRun(ctx context.Context, key, mode string, res larksyncw
 			}
 			health = healthOf(worst)
 		}
-		if health == larksyncwire.HealthNeedsReauth || b.Health == larksyncwire.HealthNeedsReauth && runErr != nil {
-			health = larksyncwire.HealthNeedsReauth
+		if b.Health == larksyncwire.HealthNeedsReauth && runErr != nil && health != larksyncwire.HealthNeedsReauth {
+			health, detail = larksyncwire.HealthNeedsReauth, extauth.PreserveReauthError(b.LastError, detail, runErr)
 		}
 		o := runOutcome{at: now, code: syncHealthCode(health), partial: res.Partial}
 		if failed {

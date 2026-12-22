@@ -36,7 +36,8 @@ type MCPData struct {
 	Sota                 bool
 	// CoveredByTask renders the covered_by_todo_id argument into task_review (#31238). Default false keeps the
 	// historical schema byte-for-byte; the assistant passes the owner's covered_by_task setting.
-	CoveredByTask bool
+	CoveredByTask           bool
+	ExternalDeploymentWaits bool
 }
 
 // SOTATool returns the compact Assistant version of a tool with a distinct SOTA surface.
@@ -54,7 +55,8 @@ func SOTAToolWithRoles(name, lang string, roles bool) MCPTool {
 		"supervision_finish": "mcp/assistant/supervision_finish", "conversations_list": "mcp/assistant/conversations_list",
 		"kb_search": "mcp/kb/kb_search", "kb_get": "mcp/kb/kb_get",
 		"agents_list": "mcp/agents/agents_list", "interaction_answer": "mcp/agents/interaction_answer",
-		"agent_read": "mcp/agents/agent_read", "conversation_send": "mcp/assistant/conversation_send",
+		"ask_escalate": "mcp/agents/ask_escalate",
+		"agent_read":   "mcp/agents/agent_read", "conversation_send": "mcp/assistant/conversation_send",
 		"task_list": "mcp/task/task_list", "task_get": "mcp/task/task_get", "task_create": "mcp/task/task_create",
 		"task_update":    "mcp/task/task_update",
 		"list_followups": "mcp/schedule/list_followups", "leader_progress": "mcp/agents/leader_progress",
@@ -257,6 +259,20 @@ func TaskPlanWithPools(lang string, roles bool) MCPTool {
 		panic(err)
 	}
 	return tool
+}
+
+// WaitUntilTool exposes external deployment targets only while the Assistant's verifier setting is on.
+func WaitUntilTool(lang string, externalDeploy bool) proto.Tool {
+	name := "wait_until"
+	tool := Tool(name, lang)
+	if externalDeploy {
+		var err error
+		tool, err = renderMCPTool(name, "mcp/supervisor/wait_until", MCPData{Lang: lang, ExternalDeploymentWaits: true})
+		if err != nil {
+			panic(err)
+		}
+	}
+	return proto.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema}
 }
 
 // TaskReviewTool renders the task_review definition with the covered_by_todo_id argument included only when the

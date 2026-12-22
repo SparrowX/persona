@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
-	"github.com/nwverse/persona/server/internal/agentexec/agy/panebind"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/agentexec/codex/focusbox"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -29,46 +29,49 @@ import (
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/errreport"
 	"github.com/nwverse/persona/server/internal/errreport/nodeerrors"
-	"github.com/nwverse/persona/server/internal/execpolicy"
-	"github.com/nwverse/persona/server/internal/hooks"
-	"github.com/nwverse/persona/server/internal/hooks/hookreceipt"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/localpath"
-	"github.com/nwverse/persona/server/internal/machineops"
-	filelocal "github.com/nwverse/persona/server/internal/machineops/local"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/actionbatchgate"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
+	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/node/clipshare"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
+	"github.com/nwverse/persona/server/internal/node/execpolicy"
+	"github.com/nwverse/persona/server/internal/node/hooks"
+	"github.com/nwverse/persona/server/internal/node/hooks/hookreceipt"
 	"github.com/nwverse/persona/server/internal/node/hubwatch"
+	"github.com/nwverse/persona/server/internal/node/machineops"
+	filelocal "github.com/nwverse/persona/server/internal/node/machineops/local"
 	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	previewlocal "github.com/nwverse/persona/server/internal/node/preview/local"
 	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/screenport"
+	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
+	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/node/turnresume"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
-	previewlocal "github.com/nwverse/persona/server/internal/preview/local"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/quota"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/sessionexec"
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/stoploss"
 	"github.com/nwverse/persona/server/internal/streams"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
-	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/transcript/diskindex"
@@ -77,7 +80,7 @@ import (
 
 type Node struct {
 	logical                  *sessionexec.Binding[context.Context]
-	readonlyReports          map[string]readonlyReportGrant
+	readonlyReports          *readonlyreport.Registry
 	answerOnly               steerrest.AnswerOnlyGuards // answer-again turns must not execute/write tools (#33624 R2-Q5)
 	cacheWarm                *assistantCachePool
 	pollExists               pollExistsCache
@@ -454,9 +457,9 @@ type Node struct {
 	// permission_mode is passed (node.configure cursor_default_permission_mode); defaults to bypassPermissions.
 	cursorDefaultMode atomic.Pointer[string]
 	// cursorPanes: which conversation each Cursor pane runs and its turn (cursor_pane.go)
-	cursorPanes cursorPanes
+	cursorPanes cursor.PaneStore
 	// cursorAsk: when each open Cursor approval card was first seen (cursorask.go)
-	cursorAsk cursorAsks
+	cursorAsk cursor.AskTracker
 
 	// usageRetried: when a conversation's message was last sent again after its transcript's usage was repaired
 	// (assistant_usage.go): once in a while at most. Under mu; nil until the first.
@@ -867,6 +870,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	n.serveCtx = ctx
+	defer n.releaseReadonlyReports() // standalone ends grants; resident shares them through carry
 	if n.keeper() != nil {
 		defer n.handOverAssistants() // last, once nothing of this connection runs (assistant_keep.go)
 	}
@@ -929,7 +933,12 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	defer n.streams.CloseAll()
 	defer n.mfUps.abortAll()
 	defer n.archiveStreams.closeAll()
-	defer n.closeFulls()           // none of the web's full herdr clients outlives this hub connection (fullclient.go)
+	defer n.closeFulls() // none of the web's full herdr clients outlives this hub connection (fullclient.go)
+	defer func() {
+		if n.keeper() == nil {
+			n.existingSourceProxy().Close()
+		}
+	}() // release standalone Node attribution proxy after warm agy pool stops
 	defer n.closeAgyModelRunPool() // tear down any warm agy acp model.run worker before Serve exits (modelrun_agy_pool.go)
 	n.peer.OnEventContext = func(ctx context.Context, event string, params json.RawMessage) {
 		if n.resident.HandoverHold().HandleEvent(ctx, n.resident.ManagerEpochs(), &n.mgrEpoch, n.peer, event, params) {
@@ -1151,6 +1160,8 @@ func (n *Node) fetchState(ctx context.Context) bool {
 		}
 	}
 	n.mu.Unlock()
+	n.cursor.roots.SetAuthorityReady(true)
+	n.cursor.roots.Restore(n.cursorBridgeHost())
 	return true
 }
 
@@ -1182,7 +1193,7 @@ func (n *Node) recoverAssistantTasksAfterConfig(ctx context.Context, send func(i
 // Inbox session would be indistinguishable from an ordinary one and could recover with ordinary built-in tools.
 // Keep its lost tasks for the next connection instead. A known ordinary record retains the older-hub fallback.
 func (n *Node) recoverAssistantSend(ctx context.Context, id, text string) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 150*time.Second) // covers the Persona tools wait (65s) and one reload (45s)
 	defer cancel()
 	if err := n.stopLoss.WaitReady(ctx); err != nil {
 		return err
@@ -1650,7 +1661,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		// waiting for its first message, a runtime's session (Paseo's too), a stopped omp, an agy or Cursor pane, and
 		// session.send below. Those that read the text from params read it there.
 		if noted := n.withSessionMentions(ctx, p.SessionID, p.Text); noted != p.Text {
-			p.Text, params = noted, withParam(params, "text", noted)
+			p.Text, params = noted, codexask.WithParam(params, "text", noted)
 		}
 	}
 	clearPreviousID := wireids.SessionID(p.SessionID)
@@ -1658,7 +1669,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		// A Codex opened with no first message (codex_waiting.go): the thread it became since the client looked, or
 		// what its row answers while it waits.
 		if t := n.codexAttachedThread(p.SessionID); t != "" {
-			p.SessionID, params = t, withSessionID(params, t)
+			p.SessionID, params = t, codexask.WithSessionID(params, t)
 		} else if w := n.codexWaitByID(p.SessionID); w != nil {
 			if method == "session.send" {
 				if hasSelectedSkills {
@@ -1673,10 +1684,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	}
 	if strings.HasPrefix(method, "session.") {
 		if id := n.resolveSessionAlias(method, p.SessionID); p.SessionID != "" && id != p.SessionID {
-			p.SessionID, params = id, withSessionID(params, id)
+			p.SessionID, params = id, codexask.WithSessionID(params, id)
 		}
 		if id := n.resolveAlias(p.ResumeSessionID); p.ResumeSessionID != "" && id != p.ResumeSessionID {
-			p.ResumeSessionID, params = id, withParam(params, "resume_session_id", id)
+			p.ResumeSessionID, params = id, codexask.WithParam(params, "resume_session_id", id)
 		}
 	}
 	if sessionSend || method == "session.start" && p.ResumeSessionID != "" {
@@ -1711,6 +1722,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		ctx = context.WithValue(ctx, idleCompactionInputKey{}, input)
 		n.noteIdleCompactionInput(p.SessionID, input)
 	}
+	if method == proto.MethodSessionContextDetail {
+		return n.sessionContextDetail(ctx, p.SessionID)
+	}
 	if method == "session.skills" {
 		return n.sessionSkillCatalog(ctx, p.SkillOwner, p.SessionID)
 	}
@@ -1743,13 +1757,16 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				pick.Cancel && (p.Model != "" || p.Effort != "") || !p.Orchestrator.Empty() {
 				return nil, i18n.Err("model-queue.separate_request")
 			}
-			if hasRoute && route.Kind != proto.SessionRouteTerminal {
-				return nil, routeUnavailable(route)
+			// A runtime queues its own (Antigravity, #38181): the request goes on to it below.
+			if _, _, runtime := n.runtimes.belongs(p.SessionID); !runtime {
+				if hasRoute && route.Kind != proto.SessionRouteTerminal {
+					return nil, routeUnavailable(route)
+				}
+				if hasRoute {
+					ctx = withSessionRoute(ctx, route)
+				}
+				return n.queuedModelModes(ctx, p.SessionID, p.Model, p.Effort, pick.Cancel)
 			}
-			if hasRoute {
-				ctx = withSessionRoute(ctx, route)
-			}
-			return n.queuedModelModes(ctx, p.SessionID, p.Model, p.Effort, pick.Cancel)
 		}
 	}
 	// Runtime sessions accept their current launcher and keep their normal mode dispatch. For a terminal session,
@@ -2232,6 +2249,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// CursorDefaultPermissionMode: default permission mode for new Cursor sessions when no explicit
 			// permission_mode is passed (cursoracp_route.go, cursoracp_bridge.go). Defaults to bypassPermissions.
 			CursorDefaultPermissionMode *string `json:"cursor_default_permission_mode"`
+			// LegacyCursorAssistant: ignored compatibility field so partial {"cursor_assistant": bool}
+			// updates from older hubs do not wipe claude_dirs.
+			LegacyCursorAssistant json.RawMessage `json:"cursor_assistant"`
 		}
 		if err := json.Unmarshal(params, &c); err != nil {
 			return nil, err
@@ -2284,7 +2304,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if c.ClaudeDirs != nil || ((c.HubFeatures == nil || c.MachineID != "") &&
 			c.Keep == nil && c.AgyIdleCompaction == nil && c.PendingInteractionSessions == nil &&
 			c.BotmuxOwnerUnionID == nil && c.ManagerFeatures == nil && c.CodexDirsBlocked == nil &&
-			c.CursorHistory == nil && c.CursorACP == nil && c.CursorDefaultPermissionMode == nil) { // partial updates leave the directories
+			c.CursorHistory == nil && c.CursorACP == nil && c.CursorDefaultPermissionMode == nil && len(c.LegacyCursorAssistant) == 0) { // partial updates leave the directories
 			n.setKnownClaudeDirsWithExplicit(c.ClaudeDirs, c.ClaudeConfigDirs)
 		}
 		if c.CodexDirsBlocked != nil {
@@ -2454,7 +2474,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}
 		}
 		shell, rcFile := launcherShell()
-		out := map[string]any{"launchers": typedLaunchers(launcherQuotaScopes(n.withManagedCodexReadonly(ls))), "shell": shell, "rc_file": rcFile}
+		out := map[string]any{"launchers": typedLaunchers(launcherQuotaScopes(cursor.WithAssistantCap(n.withManagedCodexReadonly(ls), n.cursorAssistantCapable()))), "shell": shell, "rc_file": rcFile}
 		if p.Host != "" {
 			out["host"] = p.Host // answered for that host: a terminal's (or an engine away), whose launchers these are
 		}
@@ -2873,7 +2893,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			tab = *p.TabName
 		}
 		rp = runtimeStartParams{Cwd: p.Cwd, Prompt: taskFallback(taskFallback(p.Prompt, p.TaskInstructions), p.TaskAttachments), Launcher: p.Launcher, Model: p.Model, PermissionMode: p.PermissionMode,
-			Effort: p.Effort, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Orchestrator: p.Orchestrator, WorkspaceID: p.WorkspaceID, DesktopProjectID: p.DesktopProjectID, Resume: p.ResumeSessionID, AgentType: p.AgentType, ClientMsgID: p.ClientMsgID, Images: runtimeImages, RequireLauncher: p.RequireLauncher, DeferMCP: p.DeferMCP}
+			Effort: p.Effort, PlanThen: p.PlanThen, EnforceReadonly: p.EnforceReadonly, Orchestrator: p.Orchestrator, ModelSource: p.ModelSource, WorkspaceID: p.WorkspaceID, DesktopProjectID: p.DesktopProjectID, Resume: p.ResumeSessionID, AgentType: p.AgentType, ClientMsgID: p.ClientMsgID, Images: runtimeImages, RequireLauncher: p.RequireLauncher, DeferMCP: p.DeferMCP}
 		if (isDesktopLauncher(p.Launcher) || isCodexAppLauncher(p.Launcher)) &&
 			strings.TrimSpace(p.Prompt) == "" && strings.TrimSpace(p.TaskAttachments) == "" {
 			// Platform instructions configure a task; they are not a desktop conversation's first message.
@@ -3531,7 +3551,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		n.dropSuggestion(p.SessionID)
 		if err == nil {
+			n.logf("session %s: sending Esc source=session.interrupt at_ms=%d", p.SessionID, time.Now().UnixMilli())
 			err = n.sendKeys(ctx, pane, "esc")
+			if err == nil {
+				n.withdraws.rearm(p.SessionID)
+			}
 		}
 		if err == nil && qPath != "" {
 			n.forgetMeta(qPath)
@@ -4429,6 +4453,13 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if n.runtimeAssistant(p.SessionID) { // the runtime keeps the conversation; a running turn stops, as a process would
 			n.runtimes.revokeOriginStartsForSession(nil, p.SessionID)
 			n.runtimes.revokeGuestStartsForSession(nil, p.SessionID)
+			if h, _, _ := n.runtimes.belongs(p.SessionID); h != nil && h.id() == cursor.ECursorACPRuntimeID {
+				return ok(n.closeCursorACPAssistantSession(ctx, h, p.SessionID))
+			} else if n.isCursorACPSession(p.SessionID) {
+				if ch := n.cursorACPRuntime(); ch != nil {
+					return ok(n.closeCursorACPAssistantSession(ctx, ch, p.SessionID))
+				}
+			}
 			if s, _, listed := n.runtimes.rowOf(p.SessionID); listed && s.Status == proto.StatusWorking {
 				_ = n.assistantInterruptRuntime(ctx, p.SessionID)
 			}

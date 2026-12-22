@@ -1,9 +1,10 @@
 import type { Todo, TodoCreateOptions } from "./todos";
-import { confirmTodoCreate } from "./todos";
+import { confirmCoreTaskCreate } from "./todos";
 import { api, ApiError, credentialOwner, getToken, pastHub } from "./api";
 import { safeWebURL } from "./format";
 import { MANAGER_HEADER } from "./manager-choice";
 import { apiTaskTwin } from "./task-twin";
+import { normalizeTaskWriteReply } from "./task-write-ack";
 import { parseRepository, type RepositoryIdentity } from "./repository-identity";
 
 /** Canonical task-workspace module prefix for the item repository twin (#34745 Wave 0 S3). */
@@ -548,10 +549,17 @@ export async function createTodoWithRepositories(context: RepositoryRequestConte
   if (!bindings || !revision(bindings.catalog_revision) || !hasIdentities || !validRepositoryDraft(repositories, identities)) throw new Error("Invalid repository association draft");
   const withImages = Boolean(creation?.images?.length);
   const request = repositoryRequestOptions(context);
-  const result = await api<{ todo?: Todo; state?: string }>("/todos", {
+  // Repository bindings are a Core Task (AI/Agent association) create: POST /tasks first with the strict
+  // pre-handler N-1 fallback to POST /todos. The same manager/auth request options drive confirmation and the
+  // image-mismatch compensation DELETE, so the created domain and owner never diverge.
+  const raw = await apiTaskTwin<unknown>("/tasks", "/todos", {
     ...request, method: "POST",
     headers: withImages ? { ...request.headers, "X-Persona-Op-Id": creation!.operationId! } : request.headers,
     json: { title: title.trim(), notes: notes.trim() || undefined, ...due, repository_bindings: { ...bindings, repositories }, ...(withImages ? { images: creation!.images } : {}) },
   });
-  return confirmTodoCreate(result, creation?.images, request);
+  const reply = normalizeTaskWriteReply(raw);
+  const result: { todo?: Todo; state?: string } = { todo: reply.todo as Todo | undefined };
+  // The Core POST receipt is the narrow scalar without images: read the authoritative detail once so a genuinely
+  // saved image set is not mistaken for a missing one and rolled back by the compensation DELETE.
+  return confirmCoreTaskCreate(result, creation?.images, request);
 }

@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,8 +65,9 @@ type convOrigin struct {
 	// Ext is the extension whose token opened it (SessionView.OpenedBy): noted by the start only, never backfilled, so
 	// one opened before it was noted has none.
 	Ext string `json:"ext,omitempty"`
-	// Visitor: someone else holds it (StartParams.Visitor); noted by the start only, and kept once noted.
-	Visitor bool `json:"visitor,omitempty"`
+	// Visitor: someone else holds it; DM: whose private-DM visitor's tree it is (StartParams). Noted by the start, for good.
+	Visitor bool   `json:"visitor,omitempty"`
+	DM      string `json:"dm,omitempty"`
 }
 
 type originBook struct {
@@ -79,6 +81,7 @@ type originBook struct {
 	pending    map[string][]proto.Session // latest list needing a backfill, by machine
 	extAgents  webpublishadapt.ExternalAgentOriginStore
 	publishing *webpublishadapt.Port
+	holds      conversationhistory.OriginHolds[convOrigin] // the starts that noted an id before asking its computer (originRelease)
 }
 
 // originsLocked reads the book once; b.mu is held. A failed read leaves it unloaded (nothing is saved over it).
@@ -120,27 +123,30 @@ func (s *Service) originSet(ctx context.Context, machine, id, origin, ref, ext s
 	s.noteOrigin(ctx, id, convOrigin{MachineID: machine, Origin: origin, Ref: ref, Ext: ext})
 }
 
-// noteOrigin is originSet of n (its machine, origin, ref, ext and visitor), which keeps a visitor noted before.
-func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) {
+// noteOrigin is originSet of n, which keeps a visitor noted before; an error: not noted (the book unread or unsaved, or
+// n a visitor's (DM) while a start noted id someone else's: never theirs).
+func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) error {
 	if id == "" {
-		return
+		return nil
 	}
 	n.Origin = firstNonEmpty(n.Origin, OriginUser)
 	b := &s.origins
 	b.mu.Lock()
-	if !s.originsLocked(ctx) {
+	if !s.originsLocked(ctx) || n.DM != "" && b.m[id] != nil && b.m[id].By != originByBackfill && b.m[id].DM != n.DM {
 		b.mu.Unlock()
-		return
+		return errors.New("the conversations' origins could not be read, or name it someone else's")
 	}
 	o := b.m[id]
-	n.Visitor = n.Visitor || o != nil && o.Visitor
-	if o != nil && o.By == originByStart && o.Origin == n.Origin && o.Ref == n.Ref && o.Ext == n.Ext && o.Visitor == n.Visitor {
+	n.Visitor, n.DM = n.Visitor || o != nil && o.Visitor, cmp.Or(cmp.Or(o, &convOrigin{}).DM, n.DM)
+	if o != nil && o.By == originByStart && o.Origin == n.Origin && o.Ref == n.Ref && o.Ext == n.Ext && o.Visitor == n.Visitor && o.DM == n.DM {
 		b.mu.Unlock()
-		return
+		return nil
 	}
 	n.By, n.At = originByStart, time.Now().UTC()
 	b.m[id] = &n
+	b.holds.Noted(id, o == nil, n)
 	err := s.saveOriginsLocked(ctx)
+	b.loaded = err == nil // read again after a failed save: what is saved is what holds
 	b.mu.Unlock()
 	if err != nil {
 		s.logf("conversation origins operation=save outcome=unavailable reason=store_write machine_id=%s session_id=%s", n.MachineID, id)
@@ -155,6 +161,7 @@ func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) {
 			}
 		}
 	}
+	return err
 }
 
 // originMadeMain drops the extension that opened conversation id, which becomes the main one: it is the user's from
@@ -304,31 +311,11 @@ type originEvidence struct {
 
 // gatherOriginEvidence reads the inbox's agents and the tasks' conversations (their own, and those in the history).
 func (s *Service) gatherOriginEvidence(ctx context.Context) originEvidence {
-	ev := originEvidence{inbox: map[string]*InboxItem{}, tasks: map[string]string{}}
-	b := &s.inbox
-	if b.loaded.Load() {
+	ev := originEvidence{inbox: map[string]*InboxItem{}, tasks: s.schedule().OwnConversations(ctx)}
+	if b := &s.inbox; b.loaded.Load() {
 		b.mu.Lock()
 		ev.inbox = b.originAgentCopiesLocked()
 		b.mu.Unlock()
-	}
-	if sc, err := s.schedule().LockedSchedule(ctx); err == nil {
-		into := map[string]bool{} // conversations tasks send into: the user's, not the task's
-		for _, t := range sc.Tasks {
-			if t.SessionID != "" {
-				into[t.SessionID] = true
-			}
-		}
-		for _, t := range sc.Tasks {
-			if t.RunSessionID != "" {
-				ev.tasks[t.RunSessionID] = t.ID
-			}
-		}
-		for _, r := range sc.Runs {
-			if r.SessionID != "" && !into[r.SessionID] && ev.tasks[r.SessionID] == "" {
-				ev.tasks[r.SessionID] = r.RefID
-			}
-		}
-		sc.Mu.Unlock()
 	}
 	return ev
 }
@@ -681,6 +668,24 @@ func (s *Service) originsOf(ctx context.Context, origin string) []originRecord {
 	}
 	slices.SortFunc(out, func(a, b originRecord) int { return strings.Compare(a.session, b.session) })
 	return out
+}
+
+// originRelease ends a start's hold on id, whose origin it noted before its computer was asked (startConversationOn):
+// the note goes with the last hold unless a conversation may run under id (conversationhistory.OriginHolds).
+func (s *Service) originRelease(ctx context.Context, id string) {
+	b := &s.origins
+	b.mu.Lock()
+	if read := s.originsLocked(ctx); !b.holds.End(b.m, id, read) {
+		b.mu.Unlock()
+		return
+	}
+	err := s.saveOriginsLocked(ctx)
+	b.loaded = err == nil // as noteOrigin: what is saved is what holds
+	b.mu.Unlock()
+	if err != nil {
+		s.logf("conversation origins operation=forget outcome=unavailable reason=store_write session_id=%s", id)
+	}
+	s.publishSoon()
 }
 
 // originDrop forgets conversation id's origin (a meeting's room deleted with its transcript).

@@ -98,6 +98,25 @@ func IsReadonlyReportTool(name string) bool {
 	return slices.Contains(ReadonlyReportToolNames, name)
 }
 
+// ReadonlyReportTools keeps only allowlisted reporting tools, canonicalizes their
+// names with identity and clears generic loading/folding marks so the reporting
+// catalog is advertised whole to the sandbox-external MCP helper.
+func ReadonlyReportTools(tools []proto.Tool, identity func(string) string) []proto.Tool {
+	out := make([]proto.Tool, 0, min(len(tools), len(ReadonlyReportToolNames)))
+	for _, tool := range tools {
+		name := tool.Name
+		if identity != nil {
+			name = identity(name)
+		}
+		if !IsReadonlyReportTool(name) {
+			continue
+		}
+		tool.Name, tool.DeferLoading = name, false
+		out = append(out, tool)
+	}
+	return out
+}
+
 // A2AToolNames are the A2A tools every session in scope gets, whatever its harness: the node binds their caller
 // (node.callerTools) and the A2A-only catalogs (session MCP tickets, daemons, `personad tool`) keep exactly these.
 // a2a_read reads another session's recent conversation (#13831).
@@ -314,6 +333,9 @@ const (
 	MethodAgentTabName = "agents.tab_name"
 	// MethodAgentManualTitle reads the current user-set title of an Agent.
 	MethodAgentManualTitle = "agents.manual_title"
+	// MethodAgentForks: AgentForksParams → AgentForksResult: whether a new session may carry the session's conversation
+	// (a branch, a side chat or its promotion, a new chat that continues it), asked before the hub sends one.
+	MethodAgentForks = "agents.forks"
 	// MethodAgentExternalOrigin records that a non-owner credential (extension or scoped token) started an Agent session.
 	MethodAgentExternalOrigin = "agents.external_origin"
 	// EventAgentTabNameStarted: AgentTabNameStart, one way: a start has its session, so its model name can finish off the caller's path.
@@ -327,6 +349,31 @@ var AgentTabNameMethod = buswire.Method[AgentTabNameParams, AgentTabNameResult]{
 
 // AgentManualTitleMethod asks the owning manager for an Agent's manual title.
 var AgentManualTitleMethod = buswire.Method[SessionRef, AgentManualTitleResult]{Name: MethodAgentManualTitle}
+
+// AgentForksMethod asks the session's manager whether a new session may carry its conversation.
+var AgentForksMethod = buswire.Method[AgentForksParams, AgentForksResult]{Name: MethodAgentForks}
+
+// AgentForksParams is the session asked of, and the start the hub makes from it once it may (Start: a branch, a side
+// chat, a cleared session; none for a check alone), which the manager notes as the owner's start under way on its
+// computer until the hub's start_ended of that start names the session it made. FirstMessage: that start is a plain
+// message to a row its computer lists as awaiting_first_message, which begins that row's thread (not a clear, a switch's
+// message or any other start from it; false from an older hub).
+type AgentForksParams struct {
+	SessionRef
+	Start        StartKey `json:"start,omitempty"`
+	FirstMessage bool     `json:"first_message,omitempty"`
+}
+
+// StartKey names one start the hub makes for an app, from agents.start_params (or agents.forks) to its
+// session.start_ended and its to-do's assistant.todo_link, so the manager ends that start alone ("" none: an older
+// hub's, or a link no start of this hub's made).
+type StartKey string
+
+// AgentForksResult says whether a new session may carry a session's conversation: not when it is a private-DM
+// visitor's (their full session, or what it opened or started), nor while whose it is cannot be told.
+type AgentForksResult struct {
+	Forks bool `json:"forks"`
+}
 
 // AgentExternalOriginRole classifies a non-owner token role that started an Agent session.
 type AgentExternalOriginRole string
@@ -383,6 +430,7 @@ type AgentTabNameResult struct {
 // NameFrom supplies the local tab placeholder and Lang localizes refusals.
 type AgentStartParams struct {
 	MachineID string            `json:"machine_id"`
+	Start     StartKey          `json:"start,omitempty"`
 	Params    map[string]any    `json:"params,omitempty"`
 	Plan      *AgentStartIntent `json:"plan,omitempty"`
 	NameFrom  string            `json:"name_from,omitempty"`

@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
-	"github.com/nwverse/persona/server/internal/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -327,6 +327,7 @@ func (n *Node) carryOutEngine(ctx context.Context, c *engineCarry) (string, erro
 		}
 	}
 	c.legs = append(slices.Clone(p.legs), proto.EngineLeg{SessionID: legID, Agent: p.from, Until: time.Now().UTC()})
+	n.switches().carrying(c.id, legID)
 	n.logf("session %s: switching from %s (launcher %s) to %s (launcher %s, model %q) in %s", c.id, engineName(p.from), p.own,
 		engineName(p.to), c.ps.Launcher, p.model, a.PaneID)
 	if quit, err := n.quitAgent(ctx, c.id, a.PaneID); err != nil || !quit {
@@ -561,12 +562,16 @@ func (n *Node) watchLateCodex(c *engineCarry, prompt string) {
 	n.mu.Lock()
 	if n.panes[pane] == c.id {
 		delete(n.panes, pane)
+		n.readonlyRegistryLocked().RevokePane(pane)
 	}
 	if n.codexStarting == nil {
 		n.codexStarting = map[string]bool{}
 	}
 	n.codexStarting[pane] = true
 	n.mu.Unlock()
+	// The switch is dropped (applyEngineSwitch), yet a thread may still come: listed as waiting, a row of its own if need be.
+	looked := n.switches().looking(proto.Session{SessionID: c.id, Cwd: p.cwd, Launcher: p.own, Agent: p.from, Status: proto.StatusOffline,
+		StartedByPersona: c.had, UpdatedAt: time.Now().UTC(), WorkspaceID: p.a.WorkspaceID, SessionPending: &proto.SessionPending{PendingSwitch: new(c.ps)}}, c.legs[len(c.legs)-1].SessionID)
 	n.state.update(c.id, func(v *sessionState) bool {
 		if v.Pane != pane {
 			return false
@@ -577,12 +582,7 @@ func (n *Node) watchLateCodex(c *engineCarry, prompt string) {
 	n.firstWait.Add(1)
 	go func() {
 		defer n.firstWait.Done()
-		defer func() {
-			n.mu.Lock()
-			delete(n.codexStarting, pane)
-			n.mu.Unlock()
-			n.notifySessions()
-		}()
+		defer func() { n.mu.Lock(); delete(n.codexStarting, pane); n.mu.Unlock(); looked(); n.notifySessions() }()
 		ctx, cancel := context.WithTimeout(context.Background(), lateCodexWait)
 		defer cancel()
 		for ctx.Err() == nil && !n.paneAtShell(ctx, pane) {
@@ -895,7 +895,7 @@ const stretchGrace = 2 * time.Minute
 
 // --- modelswitch compatibility aliases ---
 // Compact compatibility aliases for the engine/launcher rule core sunk into
-// agentexec/modelswitch. The node root keeps the shell/process helpers and the
+// node/agentexec/modelswitch. The node root keeps the shell/process helpers and the
 // Node orchestration; these names preserve every existing call site and the
 // white-box test surface without copying the implementations back.
 var (

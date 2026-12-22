@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
-	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -24,19 +25,16 @@ type codexThreadOptions struct {
 	mode          string
 	compactLimit  int
 	compactPrompt string
+	routine       string
 }
 
-func (c *codexConn) assistantMCPNames() []string {
-	names := []string{"persona"}
-	if !c.p.personaMCPOnly {
-		names = append(names, compat.MCPServer)
-	}
-	return names
+func (e modelExecution) codexRoutineScope(mode string) string {
+	return nodekit.CodexRoutineScope(codexModeIsReadOnly(mode), e.Strict, e.Source.Role, e.Source.Routine)
 }
 
 func (n *Node) codexAssistantConfig(key string, servers []string, opts codexThreadOptions) map[string]any {
 	return nodekit.CodexAssistantConfig(nodekit.CodexThreadConfig(opts.compactLimit, opts.compactPrompt),
-		servers, n.bin, assistantMCPEnv(key, n.dir), codexToolTimeout)
+		servers, n.bin, nodekit.AssistantMCPEnv(key, n.dir), codexToolTimeout, opts.routine)
 }
 
 // start does the handshake and opens the thread: thread/start for a new conversation (Codex picks the id),
@@ -86,7 +84,8 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 	mainCodex := c.p.agent == "codex" && c.p.model.IsMain && c.p.origin != originInbox
 	writeBoundary := mainCodex && n.codexBoundaryApplies(ctx, c.p.writeLaunchPolicy)
 	if c.p.agent == "codex" {
-		config := n.codexAssistantConfig(c.key, c.assistantMCPNames(), opts)
+		opts.routine = c.p.codexRoutine
+		config := n.codexAssistantConfig(c.key, nodekit.CodexAssistantServers(c.p.personaMCPOnly), opts)
 		if writeBoundary {
 			if err := c.trustBoundaryHook(ctx, cwd, config); err != nil {
 				return err
@@ -96,6 +95,7 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 			nodekit.DefaultMainToolOutput(ctx, cwd, config, c.call)
 		}
 		params["config"] = config
+		c.startup.Arm(mcpcatalog.RequiresSpaceTools(identity.InSpace(c.p.cwd), c.p.origin == originInbox, c.p.guest, c.p.codexRoutine+c.p.model.Source.Routine, c.p.toolSet), n.logf)
 	}
 	if writeBoundary && !codexModeIsReadOnly(mode) {
 		params["approvalPolicy"], params["approvalsReviewer"] = "on-request", "user"
@@ -313,6 +313,7 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	}
 	c.p.mu.Lock()
 	sessionID := c.p.id
+	execution := c.p.model
 	model := c.p.model.Model
 	isMain := c.p.model.IsMain
 	useEffort, modelEffort := c.p.model.UseEffort, c.p.model.Effort
@@ -321,6 +322,10 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	thread, turn := c.threadID, c.turnID
 	waiting := len(c.asks) != 0
 	c.mu.Unlock()
+	mode := n.codexPermissionMode(sessionID)
+	if c.p.agent == "codex" && c.p.codexRoutine != execution.codexRoutineScope(mode) {
+		return errAssistantOriginBusy
+	}
 	_, main := n.writeBoundaryMain(sessionID)
 	writeBoundary := c.p.agent == "codex" && (main || isMain) && c.p.origin != originInbox && n.codexBoundaryApplies(ctx, c.p.writeLaunchPolicy)
 	if writeBoundary {
@@ -345,7 +350,6 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 		}
 	}
 	_, effort := n.modesOf(sessionID)
-	mode := n.codexPermissionMode(sessionID)
 	if useEffort {
 		effort = modelEffort
 	}
@@ -380,8 +384,8 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	c.mu.Lock()
 	c.policy.EndTurn()
 	c.mu.Unlock()
-	sentAt := time.Now()
-	if err := c.call(ctx, "turn/start", params, &res); err != nil {
+	sentAt, err := c.startup.StartTurn(ctx, thread, c.call, params, &res)
+	if err != nil {
 		return err
 	}
 	if c.p != nil {

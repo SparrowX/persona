@@ -328,7 +328,7 @@ the failure times and notice receipt in `assistant.kb_outage` so they survive a 
    Any other failure puts the chat off for 10 minutes, doubled with each failure in a row up to 6 hours (`compress_failures` / `compress_retry_at` in `meta.json`, cleared on success);
    a paused model connection, or no model set up for it, does not count: the chat stays due without a log line of its own, and the round's compression stops there (#10435; before, no model counted as a failure of each chat, put it off up to 6 hours and logged a line for each). Before this, a chat whose batch the model refused was sent again every round, every two minutes for days.
 3. **Evolution (evo)**: merge projects mentioned in compression into `projects/` (names or aliases equal after stripping punctuation and case are merged; otherwise create), append progress to `log.md`
-   and mark dirty. A chat the user holds to no project (`held_off_projects` in its `meta.json`, below) is not linked into any of them, nor are its people; its progress is still logged (before, it was linked again into every project it named that had not excluded it). Only aliases belonging to this project are accepted: names / aliases of other unmerged projects, single characters or two-letter abbreviations, and generic terms are rejected; at most 12 automatic aliases per project
+   and mark dirty. The progress line is dated by the messages the compression read, not by when it ran (#38893): the newest minute its window read, else the chat's last message, never later than now. A backlog compressed late (a model that failed for days, a knowledge base switched on over old history) keeps each update on its own day, so lines are appended in the order they are written, not always by date; topic distillation takes a stretch's date floor from its earliest line. A chat the user holds to no project (`held_off_projects` in its `meta.json`, below) is not linked into any of them, nor are its people; its progress is still logged (before, it was linked again into every project it named that had not excluded it). Only aliases belonging to this project are accepted: names / aliases of other unmerged projects, single characters or two-letter abbreviations, and generic terms are rejected; at most 12 automatic aliases per project
    (#2546: previously, several projects accumulated hundreds of aliases after a week and crossed into each other). Manual aliases from `kb_update` have no limit; `remove_aliases` deletes them. If several unmerged projects match a name,
    exact names outrank aliases; ties use most recently updated, not directory order.
    Aliases collected before these rules are pruned when the knowledge base opens (`PruneProjectAliases`): another unmerged project's name or slug, the project's own name, repeats, generic ones,
@@ -888,6 +888,7 @@ source pacing responses and other methods keep their original thresholds.
 
 One slow call doubles the interval up to the profile cap unless the drawn base interval is already longer. Three slow calls among the last 20
 trigger a rest and the slowest pace. On `steady`, the third slow call instead doubles the multiplier with a minimum of 4 and the same cap.
+An empty `deferred` history page that is slow (below the very slow threshold) is isolated to per-chat retry backoff (at least 2 minutes) while fewer than three distinct chats show deferred slowness within the last 20 calls: it leaves the source-wide multiplier and healthy recovery streak intact. Once three distinct chats show deferred slowness in the window, or on any non-deferred slow call, error, source pace hint, or very slow response, global backoff applies in full.
 Each run of 25 normal calls on `careful` or `standard`, or 15 on `steady`, reduces the multiplier by 20%. Ten normal local calls halve it.
 Restoring after two hours without calls applies one recovery step while respecting the slow-start floor. Snapshots without a call time retain
 their multiplier. Another very slow call within 30 minutes after the very slow rest stops remote imports (`very_slow_twice`). The one exception is a connector's coded read timeout: a page answered `deferred` with `retry` and reason `read_timeout`, or an anchor search answered with no anchors and a pace (not a stop) with reason `read_timeout`. That chat backs off on its own retry schedule, or the anchor search goes again from the same cursor, and the source rests once more for the longest very slow rest (30 minutes) with a new watch window, instead of stopping. A timed-out anchor search that was very slow rests for the very slow rest rather than only the pace's shorter wait. Local reads
@@ -906,7 +907,7 @@ slow calls, the batch and long rest, today's quiet periods and baseline, and how
 | `not_ready` right after a call of ours went through (nothing but the interval between) | Stop (`not_ready_after_call`): the call may have caused it |
 | A pause that would pass 2 hours since the last call that went through | Stop |
 | `unreadable`, or `not_found` / `gone` | Chat `unreadable`, skipped; not a failure |
-| `deferred` / `deferred_reason` | Chat `deferred`, cursor and position state kept, not done and out of the active queue; retried after a read-mode change or `requeue_deferred` |
+| `deferred` / `deferred_reason` | Chat `deferred`, cursor and position state kept, not done and out of the active queue; retried after a read-mode change or `requeue_deferred`. A `retry` deferred chat stalls to `stalled:<reason>` after 6 non-decreasing answers or 8 consecutive zero-yield deferred answers (even when `remaining` decreases). Chats listed in `defer_chats` stay `deferred` (`config_deferred`) without modifying `kb.Selection` until unlisted and requeued |
 | A refused query (`connectorwire.ErrQuery`), `forbidden`, `permission_denied`, `not_member` | Chat `error`, never retried |
 | `pace.stop`, a timeout of any kind, a closed connection, any other code, an error without one | Stop |
 | Two very slow calls within 30 minutes | Stop |
@@ -1679,6 +1680,7 @@ A person's summary.md (`WritePersonSummary`) is written from what is known: the 
 | The inbox's AI twin (drafts and sends replies) | `inbox` | Facts and commitments only |
 | Lark `/agent` (answers in chats other people read) | `lark_agent` | Facts and commitments only |
 | Any conversation an extension opens (its answers go to the extension, which may send them on) | `extension`, or any origin with `opened_by` | Facts and commitments only |
+| A private-DM visitor's: the larkx guest, its opt-in full session, and every conversation, scheduled run or Agent that session's tree opens, schedules or starts (told by where it came from: noted `dm` before its start, the conversation that opened it, the start's own record kept before it is made, an Agent's custody and to-do, so a restart keeps it) | `channel` + `dm`, a `larkx_dm` guest | Facts and commitments only |
 | The main conversation, the user's other conversations, a channel's (the owner's private chat) | `user`, `channel`, … | Everything |
 | An extension with `kb.read` (`kb.get`, `kb.search`) | — | Everything, as before |
 
@@ -1820,6 +1822,31 @@ every client shows the same numbers:
   when it last took in a change: the time its manifest was written, which an update does whenever it read, dropped
   or merged anything (`kb.Store.SearchIndexUpdated`; "Search index" below). Absent while there is no index; an index
   that is up to date with files that have not changed keeps the time of its last change.
+
+## Command line: `personad kb search` / `list` / `get`
+
+External Agents, Skills and local scripts can read the knowledge base without a hub token through the resident node on
+the same computer:
+
+```bash
+personad kb search --query "release plan" --limit 20
+personad kb list --kind docs --tag reading --limit 30 --offset 0
+personad kb get --kind docs --id release-plan --recent-chars 12000
+```
+
+`search` accepts `--messages=false`; `list` also accepts `--include-untitled`; `get --recent-chars 0` omits recent
+messages. Each successful command prints the existing `kb.search`, `kb.list` or `kb.get` RPC JSON object as one line:
+`hits`, `items` plus `tags` and pagination, or `detail`. These are the same hit, entry and detail shapes as the
+corresponding `kb.read` HTTP routes; `list` keeps the RPC's `total` and optional `next_offset` fields for paging.
+Failures go to stderr. Exit codes are `0` success, `1` rejected or a malformed reply, `2` bad flags or manager
+`invalid_params`, `3` the local node, hub link or knowledge base unavailable, and `130` interrupted. The commands do
+not write an output file or keep a local cache.
+
+The socket file is `0600` in the user's data directory, and the node applies the same local-owner check as
+`personad notify` and `personad kb put-doc`. The node has a closed whitelist for the three existing read RPCs and
+cannot turn one into `kb.update`, `kb.put_doc` or another write. No command reads `hub.json`, no extension scope is
+added, and the manager keeps applying its existing reader grants. An older node that does not know these kinds
+returns `unknown kind`, which the CLI reports as unavailable rather than retrying another path.
 
 ## Command line: `personad kb put-doc`
 

@@ -71,6 +71,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 		settings.PromptRuntimeSlimKey, settings.PromptDirectKey, settings.PromptWorkerSlimKey,
 		modapi.OwnerWordsTriageEnabledKey, settings.PromptContextDedupKey,
 		settings.ScheduleConclusionRelayKey, settings.ScheduleLauncherFallbackKey,
+		settings.ExternalDeployVerifiersKey,
 	)
 	assistant(advanced, high, off, "agent_communication", "agent_cards_to_owner", "inbox_signals")
 	add(account, advanced, high, off,
@@ -103,6 +104,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 		"memory_entity_non_main", "memory_applicability", "memory_handoff_standing",
 	)
 	add(account, experimental, high, off, "inbox.todo_forward.enabled")
+	add(account, advanced, medium, off, "tasks.require_owner_acceptance")
 	add(account, advanced, medium, "int:10", "inbox.triage_cooldown_minutes")
 	add(account, advanced, medium, "int:60", "inbox.recheck_minutes")
 	assistant(advanced, high, "choice:rules_and_model", "outbound_privacy")
@@ -179,6 +181,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	add(account, advanced, high, "policy:profile_binding_inheritance", "model_profiles.bindings")
 	add(account, advanced, high, "policy:live_role_defaults", "model_profiles.tiers")
 	add(device, advanced, high, off, settings.DiscoveredOptInKey)
+	add(account, advanced, high, "empty:list", settings.LaunchersHiddenKey)
 	add(followAccount, advanced, high, "policy:platform_admission_limits", "assistant.admission")
 	assistant(basic, low, "choice:all_autonomous", "todos_v2_auto_seen")
 	assistant(advanced, medium, "int:24", "todos_v2_pending_review_sla_hours")

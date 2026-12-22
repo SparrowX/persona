@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	larkgate "github.com/nwverse/persona/server/internal/larkgate"
+	larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
 	"mvdan.cc/sh/v3/syntax"
 
-	"github.com/nwverse/persona/server/internal/hooks/hookwire"
+	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 

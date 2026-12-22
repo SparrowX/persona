@@ -18,7 +18,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,11 +28,14 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/supervise/liveness"
+	"github.com/nwverse/persona/server/internal/sysmon"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -86,7 +91,8 @@ type Spec struct {
 	StartEnv func() []string
 	// CleanEnv: the program gets only the basics of the hub's environment (PassEnv), not all of it: the hub's may
 	// hold its own credentials (a database URL). An installed plugin's is clean; the hub's own and hub.json's are not.
-	CleanEnv bool
+	CleanEnv  bool
+	Resources *extension.Resources // declared sandbox quotas, before enforcement defaults
 	// Wrap, when set, is the command line that really runs Command and Args (a sandbox around it), and more environment
 	// for that one start; asked at each start.
 	Wrap func(command string, args []string) (string, []string, []string, error)
@@ -1533,16 +1539,7 @@ func (p *Proc) spawn(ctx context.Context) (*child, io.Reader, error) {
 	cmd := exec.Command(name, args...)
 	cmd.ExtraFiles = files
 	cmd.Dir = p.spec.Dir
-	base := os.Environ()
-	if p.spec.CleanEnv {
-		base = basics(base)
-	}
-	env := p.spec.Env
-	if p.spec.StartEnv != nil {
-		env = append(slices.Clone(env), p.spec.StartEnv()...)
-	}
-	env = append(slices.Clone(env), wrapEnv...)
-	cmd.Env = identity.Environment(base, env...)
+	cmd.Env = p.spec.launchEnv(os.Environ(), wrapEnv, sysmon.CgroupMemoryLimit)
 	cmd.SysProcAttr = osproc.GroupAttr() // so stopping it takes its children too
 	ch := &child{cmd: cmd, exited: make(chan struct{})}
 	// The log and RPC pipes are ours, not cmd.StderrPipe/StdinPipe/StdoutPipe: Wait closes those once the program
@@ -1785,6 +1782,141 @@ func (p *Proc) run(event, detail string) {
 	if p.spec.Observe != nil {
 		p.spec.Observe.Run(event, detail)
 	}
+}
+
+const (
+	containerMemoryEnv = "PERSONA_CONTAINER_MEMORY_LIMIT_BYTES"
+	extensionMemoryEnv = "PERSONA_EXTENSION_MEMORY_LIMIT_BYTES"
+)
+
+func (s *Spec) launchEnv(base, wrapEnv []string, containerLimit func() int64) []string {
+	if s.CleanEnv {
+		base = basics(base)
+	}
+	updates := slices.Clone(s.Env)
+	if s.StartEnv != nil {
+		updates = append(updates, s.StartEnv()...)
+	}
+	sandboxed := false
+	for _, entry := range wrapEnv {
+		if canonicalLaunchEnvName(entry) == sandbox.ExtensionEnv {
+			_, value, _ := strings.Cut(entry, "=")
+			sandboxed = sandboxed || value == "1"
+		}
+	}
+	env := identity.Environment(base, append(updates, wrapEnv...)...)
+	// Reserve both memory names and the sandbox marker even when the value is absent. Filter after alias expansion so
+	// inherited or configured legacy keys cannot supply a canonical value. Only the trusted wrapper's marker survives,
+	// and only as 1; the proxy variables in the same wrapEnv still override the hub's.
+	env = slices.DeleteFunc(env, func(entry string) bool {
+		name := canonicalLaunchEnvName(entry)
+		return name == containerMemoryEnv || name == extensionMemoryEnv || name == sandbox.ExtensionEnv
+	})
+	if sandboxed {
+		env = append(env, sandbox.ExtensionEnv+"=1")
+		// The sandbox has no direct route to hub-machine loopback; its proxy contract keeps both bypass lists empty.
+		env = identity.Environment(env, "NO_PROXY=", "no_proxy=")
+	} else if hasExtensionProxyEnv(env) {
+		env = withExtensionLoopbackNoProxy(env)
+	}
+	if runtime.GOOS == "linux" && (s.Wrap != nil || s.Prepare != nil) {
+		if limit := containerLimit(); limit > 0 {
+			env = append(env, containerMemoryEnv+"="+strconv.FormatInt(limit, 10))
+		}
+		if r := s.Resources; r != nil && r.MemoryMB > 0 {
+			env = append(env, extensionMemoryEnv+"="+strconv.FormatInt(int64(r.MemoryMB)*1024*1024, 10))
+		}
+	}
+	return env
+}
+
+// canonicalLaunchEnvName applies the old-name alias rule to one KEY=VALUE entry.
+func canonicalLaunchEnvName(entry string) string {
+	key, _, _ := strings.Cut(entry, "=")
+	name, _ := compat.EnvNames(key)
+	return name
+}
+
+// hasExtensionProxyEnv reports whether the child ends up with a non-empty proxy setting, in either case spelling.
+func hasExtensionProxyEnv(env []string) bool {
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || strings.TrimSpace(value) == "" {
+			continue
+		}
+		switch key {
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy":
+			return true
+		}
+	}
+	return false
+}
+
+// withExtensionLoopbackNoProxy keeps an unsandboxed extension's requests to the hub machine off the host's upstream proxy.
+// It merges both case spellings (so every HTTP client sees the same list), preserves every existing entry, removes
+// case-insensitive duplicates and appends the loopback names that are missing. A standalone "*" entry is a global
+// bypass: both spellings are left alone when both carry it, or aligned to "*" when only one does. A suffix wildcard
+// such as "*.corp.example" is an ordinary entry and still gets the loopback names appended.
+func withExtensionLoopbackNoProxy(env []string) []string {
+	upper := launchEnvValue(env, "NO_PROXY")
+	lower := launchEnvValue(env, "no_proxy")
+	upperWildcard := hasStandaloneNoProxyWildcard(upper)
+	lowerWildcard := hasStandaloneNoProxyWildcard(lower)
+	if upperWildcard || lowerWildcard {
+		if upperWildcard && lowerWildcard {
+			return env
+		}
+		return identity.Environment(env, "NO_PROXY=*", "no_proxy=*")
+	}
+	merged := mergeExtensionNoProxy(upper, lower)
+	return identity.Environment(env, "NO_PROXY="+merged, "no_proxy="+merged)
+}
+
+// hasStandaloneNoProxyWildcard reports whether one comma-separated item is exactly "*".
+func hasStandaloneNoProxyWildcard(value string) bool {
+	for _, item := range strings.Split(value, ",") {
+		if strings.TrimSpace(item) == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+func launchEnvValue(env []string, key string) string {
+	value := ""
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && k == key {
+			value = v
+		}
+	}
+	return value
+}
+
+func mergeExtensionNoProxy(lists ...string) string {
+	var parts []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			return
+		}
+		key := strings.ToLower(item)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		parts = append(parts, item)
+	}
+	for _, list := range lists {
+		for _, item := range strings.Split(list, ",") {
+			add(item)
+		}
+	}
+	for _, item := range []string{"127.0.0.1", "localhost", "::1"} {
+		add(item)
+	}
+	return strings.Join(parts, ",")
 }
 
 // PassEnv are the variables of the hub's environment a plugin with a clean environment still gets: where things are,

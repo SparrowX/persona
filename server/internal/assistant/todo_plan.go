@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
@@ -503,6 +504,9 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 			}
 		}
 	}
+	if applied && out.DoneAt != nil && cur.DoneAt == nil {
+		s.syncRolePipelineTaskReview(ctx, out, rolepipeline.TaskReviewClosed, "", now)
+	}
 	if wasOpen && row.DoneAt != nil {
 		// Done by THIS edit (the live row was open under the writer lock just before): what the task came to goes in
 		// its decisions and its projects' timelines (#2820). cur still has the agents that were working on it. A close
@@ -732,8 +736,8 @@ func (s *Service) remind(ctx context.Context, id string, at, now time.Time) {
 // todoReminderPrivate is whether a reminder of t saying text leaves as only a notice (exitPolicy: the text's own
 // categories and its origin track's), whether its origin could be told, and its track.
 func (s *Service) todoReminderPrivate(ctx context.Context, t Todo, text string) (private, known bool, space string) {
-	space, known = s.selfSpace(ctx, t.Origin)
-	return s.exitPolicy(ctx, text, t.Origin, space).Redact, known, space
+	space, known = s.todoSourceSpace(ctx, t)
+	return s.todoPolicy(ctx, t).Redact || s.exitPolicy(ctx, text, t.Origin, space).Redact, known, space
 }
 
 // reminderChannelText applies the outbound rule to the phone and channel copies of t's reminder saying title and

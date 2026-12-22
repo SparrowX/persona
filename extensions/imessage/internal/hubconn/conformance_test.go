@@ -62,7 +62,7 @@ func conformanceConn(t *testing.T) *Conn {
 func connectorProgram(c *Conn, manifest []byte) ext.Program {
 	return ext.Program{
 		ID:       imessagewire.ID,
-		Version:  "1.0.0",
+		Version:  "1.0.1",
 		Manifest: manifest,
 		Namespaces: map[string]ext.Handler{
 			ext.ConnectorNamespace: c.Handle,
@@ -192,15 +192,16 @@ func TestManifestDeclaresTheE2Connector(t *testing.T) {
 			} `json:"connectors"`
 		} `json:"contributes"`
 		Node struct {
-			Command  map[string]string `json:"command"`
-			Args     []string          `json:"args"`
-			Machines string            `json:"machines"`
+			Command     map[string]string `json:"command"`
+			Args        []string          `json:"args"`
+			Machines    string            `json:"machines"`
+			KeepRunning string            `json:"keep_running"`
 		} `json:"node"`
 	}
 	if err := json.Unmarshal(readPackageManifest(t), &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != imessagewire.ID || m.Version != "1.0.0" {
+	if m.ID != imessagewire.ID || m.Version != "1.0.1" {
 		t.Fatalf("id/version = %q %q", m.ID, m.Version)
 	}
 	for _, platform := range []string{"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"} {
@@ -233,8 +234,8 @@ func TestManifestDeclaresTheE2Connector(t *testing.T) {
 			t.Errorf("node.command[%s] = %q != runtime %q", platform, m.Node.Command[platform], m.Runtime.Command[platform])
 		}
 	}
-	if !equalStrings(m.Node.Args, []string{"node"}) || m.Node.Machines != "machines" {
-		t.Errorf("node args/machines = %v/%q", m.Node.Args, m.Node.Machines)
+	if !equalStrings(m.Node.Args, []string{"node"}) || m.Node.Machines != "machines" || m.Node.KeepRunning != "lease" {
+		t.Errorf("node args/machines/keep_running = %v/%q/%q", m.Node.Args, m.Node.Machines, m.Node.KeepRunning)
 	}
 }
 

@@ -3,6 +3,8 @@ package capturelive
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -23,12 +25,14 @@ type LiveTranscriber struct {
 	s  *Service
 	id string
 
-	mu       sync.Mutex
-	session  TranscriptionSession
-	closed   bool
-	started  bool
-	degraded bool
-	problem  string
+	mu          sync.Mutex
+	session     TranscriptionSession
+	cancel      context.CancelFunc
+	closed      bool
+	closeFailed bool
+	started     bool
+	degraded    bool
+	problem     string
 
 	// done is closed by the read pump when it exits, making the run drainable.
 	done     chan struct{}
@@ -61,9 +65,11 @@ func (s *Service) StartLiveTranscription(ctx context.Context, id string) (*LiveT
 	if err != nil {
 		return nil, wrapWireError(502, codeUnavailable, "transcription dial failed", err)
 	}
-	lt := &LiveTranscriber{s: s, id: id, session: sess, done: make(chan struct{})}
+	runCtx, cancel := context.WithCancel(context.Background())
+	lt := &LiveTranscriber{s: s, id: id, session: sess, cancel: cancel, done: make(chan struct{})}
 	start := wire.TranscriptionFrame{Type: wire.TFStart, Mode: wire.TranscriptionLive, Language: ""}
 	if err := sess.Send(ctx, start); err != nil {
+		cancel()
 		_ = sess.Close()
 		return nil, wrapWireError(502, codeUnavailable, "transcription start failed", err)
 	}
@@ -74,13 +80,14 @@ func (s *Service) StartLiveTranscription(ctx context.Context, id string) (*LiveT
 		// Another creator won despite the per-id lock only if a stale entry was
 		// replaced concurrently; keep the first healthy run and close ours.
 		s.liveMu.Unlock()
+		cancel()
 		_ = sess.Close()
 		return old, nil
 	}
 	s.liveRuns[id] = lt
 	s.liveMu.Unlock()
 
-	go lt.readLoop(context.Background())
+	go lt.readLoop(runCtx)
 	return lt, nil
 }
 
@@ -110,6 +117,7 @@ func (s *Service) writeLiveAudio(ctx context.Context, id string, pcm []byte) {
 
 // CloseLiveTranscription closes and removes one recording's shared run and
 // waits for its read pump to exit or ctx to end. It is safe when no run exists.
+// A run whose read pump has not exited is retained for a later close attempt.
 func (s *Service) CloseLiveTranscription(ctx context.Context, id string) error {
 	s.liveMu.Lock()
 	lt := s.liveRuns[id]
@@ -118,31 +126,81 @@ func (s *Service) CloseLiveTranscription(ctx context.Context, id string) error {
 	if lt == nil {
 		return nil
 	}
-	if err := lt.Close(); err != nil {
-		return err
-	}
-	return lt.waitDone(ctx)
+	return s.closeLiveRun(ctx, id, lt)
+}
+
+type liveRunRef struct {
+	id string
+	lt *LiveTranscriber
 }
 
 // closeAllLiveTranscriptions drains every shared run after the audio admits
-// have reached zero.
+// have reached zero. Every run is closed and waited on; failures are joined
+// instead of abandoning the remaining runs.
 func (s *Service) closeAllLiveTranscriptions(ctx context.Context) error {
 	s.liveMu.Lock()
-	runs := make([]*LiveTranscriber, 0, len(s.liveRuns))
+	runs := make([]liveRunRef, 0, len(s.liveRuns))
 	for id, lt := range s.liveRuns {
 		delete(s.liveRuns, id)
-		runs = append(runs, lt)
+		runs = append(runs, liveRunRef{id: id, lt: lt})
 	}
 	s.liveMu.Unlock()
-	for _, lt := range runs {
-		if err := lt.Close(); err != nil {
-			return err
-		}
-		if err := lt.waitDone(ctx); err != nil {
-			return err
+
+	var errs []error
+	// Trigger every upstream close before waiting on any read pump, so one
+	// blocked session cannot prevent the others from being closed.
+	for _, run := range runs {
+		if err := run.lt.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close transcription %s: %w", run.id, err))
 		}
 	}
-	return nil
+	for _, run := range runs {
+		if err := run.lt.waitDone(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("wait for transcription %s: %w", run.id, err))
+		}
+		s.restoreLiveRunIfRunning(run.id, run.lt)
+	}
+	return errors.Join(errs...)
+}
+
+// closeLiveRun closes one run, waits for its read pump even when Close fails,
+// and keeps the run reachable when the pump is still alive.
+func (s *Service) closeLiveRun(ctx context.Context, id string, lt *LiveTranscriber) error {
+	var errs []error
+	if err := lt.Close(); err != nil {
+		errs = append(errs, fmt.Errorf("close transcription %s: %w", id, err))
+	}
+	if err := lt.waitDone(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("wait for transcription %s: %w", id, err))
+	}
+	s.restoreLiveRunIfRunning(id, lt)
+	return errors.Join(errs...)
+}
+
+// restoreLiveRunIfRunning makes an unfinished run visible to a later Drain,
+// Resume or CloseLiveTranscription. A newer run for the same recording wins;
+// the old one is never overwritten.
+func (s *Service) restoreLiveRunIfRunning(id string, lt *LiveTranscriber) {
+	if lt.doneClosed() {
+		return
+	}
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	if _, exists := s.liveRuns[id]; !exists {
+		s.liveRuns[id] = lt
+	}
+}
+
+func (lt *LiveTranscriber) doneClosed() bool {
+	if lt.done == nil {
+		return true
+	}
+	select {
+	case <-lt.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (lt *LiveTranscriber) waitDone(ctx context.Context) error {
@@ -170,14 +228,25 @@ func (lt *LiveTranscriber) WriteAudio(ctx context.Context, pcm []byte) error {
 // Close ends the upstream session. It is idempotent.
 func (lt *LiveTranscriber) Close() error {
 	lt.mu.Lock()
-	already := lt.closed
+	shouldClose := !lt.closed || lt.closeFailed
 	lt.closed = true
 	sess := lt.session
+	cancel := lt.cancel
 	lt.mu.Unlock()
-	if sess != nil && !already {
-		return sess.Close()
+	// Cancellation unblocks Read even when the provider Close fails. A failed
+	// Close remains retryable on a later drain; a successful one need not be
+	// repeated.
+	if cancel != nil {
+		cancel()
 	}
-	return nil
+	if sess == nil || !shouldClose {
+		return nil
+	}
+	err := sess.Close()
+	lt.mu.Lock()
+	lt.closeFailed = err != nil
+	lt.mu.Unlock()
+	return err
 }
 
 // Degraded reports whether the upstream stream broke and live mode degraded.
@@ -208,7 +277,9 @@ func (lt *LiveTranscriber) readLoop(ctx context.Context) {
 		}
 		frame, err := sess.Read(ctx)
 		if err != nil {
-			lt.markDegraded("session_dropped")
+			if ctx.Err() == nil {
+				lt.markDegraded("session_dropped")
+			}
 			return
 		}
 		lt.handleFrame(frame)

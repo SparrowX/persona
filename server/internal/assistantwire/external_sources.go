@@ -107,6 +107,12 @@ type ExternalWatchInput struct {
 	NewConversation bool                   `json:"new_conversation,omitempty"`
 	Space           string                 `json:"space,omitempty"`
 	AckText         string                 `json:"ack_text,omitempty"`
+	// CreatorVisitor/CreatorDMVisitor are server-derived provenance of who created the rule (#34993):
+	// whether it was a non-owner conversation and, for a private-DM visitor's tree, the root the wake
+	// must open under. They are set only by the root dispatch and never read from client/model JSON
+	// (json:"-"); an empty pair is the owner.
+	CreatorVisitor   bool   `json:"-"`
+	CreatorDMVisitor string `json:"-"`
 }
 
 // ExternalWatch is a persisted deterministic watch rule.
@@ -363,4 +369,35 @@ type ExternalRoutingConfiguration struct {
 	Policies []ExternalScopedPolicy
 	Bindings []ExternalBinding
 	Watches  []ExternalWatch
+}
+
+// ExternalCandidateStatus is the state of a live routing candidate shown to the model.
+type ExternalCandidateStatus string
+
+const (
+	ExternalCandidateOpen   ExternalCandidateStatus = "open"
+	ExternalCandidateActive ExternalCandidateStatus = "active"
+)
+
+func (s ExternalCandidateStatus) Valid() bool {
+	return s == ExternalCandidateOpen || s == ExternalCandidateActive
+}
+
+// ExternalCandidateBrief is the complete candidate record sent to the triage model.
+type ExternalCandidateBrief struct {
+	ExternalInboxTarget
+	Title  string                  `json:"title"`
+	Scope  string                  `json:"scope"`
+	Status ExternalCandidateStatus `json:"status"`
+}
+
+type ExternalTriageInput struct {
+	Candidates []ExternalCandidateBrief `json:"candidates"`
+	Summaries  []string                 `json:"summaries"`
+}
+
+type ExternalVerdict struct {
+	Disposition string                `json:"disposition"`
+	Owner       *ExternalInboxTarget  `json:"action_owner,omitempty"`
+	FYI         []ExternalInboxTarget `json:"fyi,omitempty"`
 }

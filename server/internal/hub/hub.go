@@ -385,11 +385,10 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 		}
 	}
 	// Reserve a tiny control-plane bulkhead for auth token lookups so primary-pool traffic spikes never fail auth with 503.
-	const hubControlConns = 2
 	database, err := db.Open(
 		ctx, cfg.DatabaseURL, db.HubSet,
 		db.WithMigrationCompatibility(db.CurrentCompatibility(db.HubMigrationTrack())),
-		db.WithRolePool(db.PoolControl, hubControlConns),
+		db.WithHubPoolLimitsFromEnv(),
 		db.WithLogf(h.logf),
 	)
 	if err != nil {
@@ -682,6 +681,7 @@ func dropReplacedPhoneToolsLocked(registrations map[string]db.PhoneToolRegistrat
 // first for every conversation and agent (app.call phone, fleet_link.go).
 func (h *Hub) phoneToolList() []proto.Tool {
 	hints := h.phoneDeviceHints()
+	healthOff := h.healthModuleDisabled()
 	h.mu.Lock()
 	ids := make([]string, 0, len(h.phoneTools))
 	for id := range h.phoneTools {
@@ -694,7 +694,7 @@ func (h *Hub) phoneToolList() []proto.Tool {
 		reg := h.phoneTools[id]
 		isIPad := h.isRegIPadLocked(reg, hints)
 		for _, tool := range reg.Tools {
-			if isIPad && isPhoneHealthTool(tool.Name) {
+			if (isIPad || healthOff) && isPhoneHealthTool(tool.Name) {
 				continue
 			}
 			if i, ok := byName[tool.Name]; ok {
@@ -759,6 +759,9 @@ func phoneToolAutonomousEligible(name string, args json.RawMessage) bool {
 }
 
 func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args json.RawMessage, report func(proto.MCPWaitKind), autonomous bool) proto.ToolResult {
+	if isPhoneHealthTool(name) && h.healthModuleDisabled() {
+		return proto.TextResult("Health plugin is disabled; enable Health in Settings › Integrations to use phone health tools.", true)
+	}
 	if result, handled := h.phoneWriteTool(ctx, name, args); handled {
 		return result
 	}

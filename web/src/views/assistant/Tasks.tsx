@@ -5,6 +5,7 @@
 // dock and the tasks' questions are in TaskRows.tsx, which only lazy parts load: the chat reaches this file from the
 // first screen, so nothing here may import it.
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, Component, type ErrorInfo, type ReactNode } from "react";
+import { isOpenPipelineState, rolePipelineEffectiveState } from "./role-pipeline-status";
 import { assistantEntries, entryStatus } from "../../lib/assistant-entries";
 import { withTrayFinished, withTrayRunning } from "../../lib/conversation-tray";
 import { tellHubOfKeptRestores } from "../../lib/todo-restore";
@@ -175,7 +176,7 @@ function dotState(st: TodoStatus, starting = true): AgentState {
 function TaskMark({ status, size = 9, starting }: { status: TodoStatus; size?: number; starting?: boolean }) {
   if (status === "usage_limit") return <Icon name="clock" size={size + 4} stroke={2.4} className="text-orange" />;
   if (status === "waiting") return <Icon name="clock" size={size + 4} stroke={2.4} className="text-ink-2" />;
-  if (status === "failed" || status === "interrupted") return <Icon name="info" size={size + 4} stroke={2.4} className="text-red" />;
+  if (status === "failed" || status === "interrupted") return <Icon name="x" size={size + 4} stroke={2.4} className="text-red" />;
   if (status === "done" || status === "unread")
     return <Icon name="check" size={size + 4} stroke={2.4} className={status === "done" ? "text-ink-3" : "text-green"} />;
   return <StatusMark state={dotState(status, starting)} />;
@@ -735,7 +736,9 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   const hasOpenPipeline = useStore((s) =>
     s.assistant?.collaboration_roles === true &&
     s.todos.some((todo) => {
-      if (todo.done_at || !todo.role_pipeline || todo.role_pipeline.state === "cancelled" || todo.role_pipeline.state === "completed") return false;
+      const state = rolePipelineEffectiveState(todo.role_pipeline);
+      if (!todo.role_pipeline || !isOpenPipelineState(state)) return false;
+      if (todo.done_at && state !== "failed") return false;
       if (manager && !sameManager(todo.manager, manager)) return false;
       if (directWaiting) return true;
       return (

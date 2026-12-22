@@ -51,6 +51,7 @@ func (s *Service) Run(ctx context.Context) {
 	if !s.schedule().RestoreDelayedWaits(ctx) {
 		go s.schedule().DelayedWaitsRecoveryLoop(ctx) // usage-limit retries, pending dispatches and task receipt rechecks left by the previous manager
 	}
+	dreamBackground := s.memoryDreams().Background()
 	go s.failedStartBatchRecoveryLoop(ctx) // deferred leader failures, including when every failed to-do is closed
 	go s.taskCloseLoop(ctx)                // the agents of finished tasks (tasks_close.go)
 	go s.projectReviewLoop(ctx)            // owner input and task events to the configured review session (project_review.go)
@@ -66,7 +67,7 @@ func (s *Service) Run(ctx context.Context) {
 	go s.urgentcall().Loop(ctx)            // urgent calls' retries and reminders (urgentcall/urgent_call_loop.go)
 	go s.attentionLoop(ctx)                // the attention mode's end (attention.go)
 	go s.channelLoop(ctx)                  // the channels' runs that lost their watcher (channels.go)
-	go s.memoryDreamLoop(ctx)              // consolidating assistant memory, off by default
+	go dreamBackground.Loop(ctx)           // optional idle proposal generator
 	go s.mainAutoRotateLoop(ctx)           // archiving idle main chats with a summary handoff, off by default
 	go s.autoFreshSegmentLoop(ctx)         // opt-in idle fresh_segment rotation keeping logical IDs, off by default
 	go s.memoryMergeLoop(ctx)              // telling the user what the node merged into the one memory (memory_merge.go)
@@ -84,7 +85,9 @@ func (s *Service) Run(ctx context.Context) {
 	go s.machineHandoffsLoop(ctx)
 	go s.interactiveTurnsLoop(ctx) // accepted app starts and Inbox handoffs
 	go s.keptMessages().Loop(ctx)  // the owner's messages that could not go in (assistant/undelivered)
-	go s.healthTell().Loop(ctx)
+	if s.healthOn() {
+		go s.healthTell().Loop(ctx)
+	}
 	go s.schedule().FailureNoticeLoop(ctx) // retrying scheduled failure/recovery notices (schedule_failure_notices.go)
 	go s.schedule().WakeOnLoop(ctx)        // follow-ups that wait for a reply in a chat (schedule_wake_on.go)
 	go s.commandGate.Run(ctx)
@@ -95,10 +98,9 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // Close stops background timers and drains in-flight work for callers/tests that did not drive Run: the supervision
-// of tasks stops for good first, and the receipt rechecks and settle timers under way are waited for.
+// of tasks stops for good first, and the drain waits with a timeout for receipt rechecks, settle timers and reports.
 func (s *Service) Close() {
 	stopTasks(s)
-	s.stopReceiptRechecks()
 	shutdown(s, 2*time.Second)
 	_ = spendcap.Default().FlushWithTimeout(2 * time.Second)
 }

@@ -175,17 +175,34 @@ var (
 	legacyExecutionDomains = []string{"internal/agentexec", "internal/sessionexec", "internal/hooks", "internal/execpolicy"}
 	// nodeExecutionDomainRoots are the new internal/node/<domain> homes Plan C sinks
 	// to in W10-1 (new clusters land directly) and W10-2 (the rest git-move). The
-	// machineops/larkgate homes are recognized now even though their moves land in
-	// W10-2, so the hybrid window never loses the edge.
+	// machineops home is recognized now even though its move lands in W10-2, so the
+	// hybrid window never loses the edge.
 	nodeExecutionDomainRoots = []string{
 		"internal/node/agentexec", "internal/node/sessionexec", "internal/node/hooks", "internal/node/execpolicy",
-		"internal/node/machineops", "internal/node/larkgate",
+		"internal/node/machineops",
 	}
 	// executionDomains recognizes BOTH the legacy top-level paths and the new node
 	// namespace during the W10-1/W10-2 hybrid window.
 	executionDomains = slices.Concat(legacyExecutionDomains, nodeExecutionDomainRoots)
-	localExecutors   = []string{"internal/taskworkspace/local", "internal/preview/local", "internal/machineops/local"}
-	nodePart         = slices.Concat([]string{"internal/node"}, executionDomains, localExecutors)
+	// strictExecutionDomains is the standalone Agent-execution family whose code must
+	// stay free of node-root and manager imports and typed in its payloads. machineops
+	// is a device-plane domain home in nodeExecutionDomainRoots, but its pre-W10-2
+	// scope was not this strict whole-domain check (machineops/local was only an
+	// import-graph local executor); relocating it must not newly reject its CLI,
+	// MCP and sibling node-domain adapters.
+	strictExecutionDomains = slices.Concat(legacyExecutionDomains, []string{
+		"internal/node/agentexec", "internal/node/sessionexec", "internal/node/hooks", "internal/node/execpolicy",
+	})
+	// localExecutors keeps the W10-1a0 taskworkspace and preview paths recognized
+	// alongside their W10-2 node homes during the hybrid window; the shared contract
+	// roots stay neutral. machineops/local retains the same dual recognition after
+	// W10-2e.
+	localExecutors = []string{
+		"internal/taskworkspace/local", "internal/node/taskworkspace/local",
+		"internal/preview/local", "internal/node/preview/local",
+		"internal/machineops/local", "internal/node/machineops/local",
+	}
+	nodePart = slices.Concat([]string{"internal/node"}, executionDomains, localExecutors)
 	// dualHostCollectors are device-local collector leaves linked by both the standalone node
 	// and the manager process (which embeds the local node). Wave 10 (#33387 Plan C) keeps them at
 	// their top-level paths in W10-2 instead of moving them under internal/node/<domain>. The
@@ -215,9 +232,11 @@ func TestPartsStayApart(t *testing.T) {
 	used := map[string]bool{}
 	for _, r := range rules {
 		for _, root := range r.roots {
-			// Include adapters even before the composition root wires them in.
+			// Include adapters even before the composition root wires them in. Both execution
+			// domains and local executors are checked as trees; the "..." form also lets a legacy
+			// dual-path entry that has already moved match no packages instead of failing go list.
 			pattern := root
-			if slices.Contains(executionDomains, root) {
+			if slices.Contains(executionDomains, root) || slices.Contains(localExecutors, root) {
 				pattern += "/..."
 			}
 			for _, dep := range goList(t, "{{.ImportPath}}", true, pattern) {

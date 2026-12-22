@@ -59,7 +59,8 @@ function defaultPairedContext(overrides = {}) {
       'inbox_sources',
       'extension_manager',
       'modules',
-      'module.recording'
+      'module.recording',
+      'module.health'
     ],
     hasScreenSharing: true,
     hasAlarms: true,
@@ -215,11 +216,25 @@ test('unpaired and demo visibility gating hides Hub-only groups cleanly', () => 
   assert.ok(!modIds.includes('phone_meeting_options'));
   assert.ok(!modIds.includes('phone_live_screen'));
   assert.ok(!modIds.includes('phone_native_alarms'));
-  assert.ok(modIds.includes('phone_health_reports'));
+  assert.ok(!modIds.includes('phone_health_reports'));
 
-  // Older hubs without `modules` marker fail open for Meetings.
+  // Enabling health alone exposes phone_health_reports without enabling phone_meeting_options.
+  const healthOnlyMods = settingsV2EntriesInCategory('modules', defaultPairedContext({ features: ['model_configuration', 'modules', 'module.health'] })).map((e) => e.id);
+  assert.ok(healthOnlyMods.includes('phone_health_reports'));
+  assert.ok(!healthOnlyMods.includes('phone_meeting_options'));
+
+  // Older hubs without `modules` marker cannot express explicit opt-in, so Meetings and Health stay off.
   const olderHubMods = settingsV2EntriesInCategory('modules', defaultPairedContext({ features: ['model_configuration'] })).map((e) => e.id);
-  assert.ok(olderHubMods.includes('phone_meeting_options'));
+  assert.ok(!olderHubMods.includes('phone_meeting_options'));
+  assert.ok(!olderHubMods.includes('phone_health_reports'));
+
+  // Unpaired or paired-but-disconnected state keeps both off even if stale features array is non-empty.
+  const disconnectedMods = settingsV2EntriesInCategory('modules', defaultPairedContext({ pairedHub: false, features: ['modules', 'module.recording', 'module.health'] })).map((e) => e.id);
+  assert.ok(!disconnectedMods.includes('phone_meeting_options'));
+  assert.ok(!disconnectedMods.includes('phone_health_reports'));
+  const pairedOfflineMods = settingsV2EntriesInCategory('modules', defaultPairedContext({ pairedHub: true, connected: false, features: ['modules', 'module.recording', 'module.health'] })).map((e) => e.id);
+  assert.ok(!pairedOfflineMods.includes('phone_meeting_options'));
+  assert.ok(!pairedOfflineMods.includes('phone_health_reports'));
 
   assert.deepEqual(settingsV2EntriesInCategory('integrations', minimalPaired).map((e) => e.id), ['integrations']);
   assert.equal(resolveSettingsV2CategoryDestination('integrations', minimalPaired).page, 'integrations');
@@ -489,8 +504,10 @@ test('SettingsV2View, SettingsPage, Index, and LabsSettingsPage obey design syst
   assert.match(settingsRootBlock, /onDemo:\s*\(\)\s*=>/);
   assert.match(settingsRootBlock, /onExitDemo:\s*\(\)\s*=>/);
   assert.match(indexSrc, /isSettingsV2CategoryPage\(this\.phoneSettingsPage\)/);
-  assert.match(indexSrc, /!this\.model\.profile\.id && \['notifications', 'translation', 'diagnostics'\]\.includes\(page\)/);
-  assert.match(indexSrc, /if \(page === 'weekly_review'\) \{ this\.phoneSettingsShown = false; this\.spacesShown = false; this\.openWeeklyReviewSheet\(\); return; \}/);
+  const routes = readFileSync(path.join(HARMONY_ROOT, 'entry/src/main/ets/models/ShellRoutes.ets'), 'utf8');
+  assert.match(routes, /!this\.model\.profile\.id && \['notifications', 'translation', 'diagnostics'\]\.includes\(page\)/);
+  assert.match(routes, /if \(page === 'weekly_review'\) \{ this\.phoneSettingsShown = false; this\.spacesShown = false; this\.host\.openWeeklyReview\(\); return; \}/);
+  assert.match(indexSrc, /openWeeklyReview: \(\): void => this\.sheets\.openWeeklyReviewSheet\(\)/);
 
   // Legacy page keys (phone_settings_advanced, settings_v2, weekly_review) remain routable.
   assert.match(indexSrc, /this\.phoneSettingsPage==='phone_settings_advanced'/);

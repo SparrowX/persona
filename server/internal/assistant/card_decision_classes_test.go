@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -449,7 +450,7 @@ func TestGenuineOwnerDecisionsPushAndHaveZeroLedgerBugs(t *testing.T) {
 			},
 		},
 	}
-	trustScreen.DecisionClass = screenDecisionClass(trustScreen)
+	trustScreen.DecisionClass = ownercard.ScreenClass(trustScreen)
 
 	deleteScreen := proto.Interaction{
 		ID: "scr_owner_delete", MachineID: "mac", SessionID: "standalone-scr2",
@@ -466,7 +467,7 @@ func TestGenuineOwnerDecisionsPushAndHaveZeroLedgerBugs(t *testing.T) {
 			},
 		},
 	}
-	deleteScreen.DecisionClass = screenDecisionClass(deleteScreen)
+	deleteScreen.DecisionClass = ownercard.ScreenClass(deleteScreen)
 
 	cards := []struct {
 		ix      proto.Interaction
@@ -762,8 +763,8 @@ func TestUnparsedAndNonSupervisableScreenCardsClassifyInPerson(t *testing.T) {
 			},
 		}
 		for _, tc := range cases {
-			if got := screenDecisionClass(tc.ix); got != tc.want {
-				t.Errorf("%s: screenDecisionClass = %q, want %q", tc.name, got, tc.want)
+			if got := ownercard.ScreenClass(tc.ix); got != tc.want {
+				t.Errorf("%s: ownercard.ScreenClass = %q, want %q", tc.name, got, tc.want)
 			}
 		}
 	})
@@ -810,75 +811,6 @@ func TestUnparsedAndNonSupervisableScreenCardsClassifyInPerson(t *testing.T) {
 //  2. Ordinary permissions, local file edits, and Skill loads stay untagged and route to supervisors.
 //  3. Spoofed DecisionClass/OutwardWrite from untrusted nodes/Codex cannot bypass supervisor routing.
 func TestNodeAndCodexPermissionDecisionClassAndAntiSpoofing(t *testing.T) {
-	t.Run("permissionClass_matrix", func(t *testing.T) {
-		cases := []struct {
-			name string
-			ix   proto.Interaction
-			want proto.DecisionClass
-		}{
-			{
-				name: "bash_delete_word",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "delete user records permanently"},
-				want: proto.DecisionIrreversible,
-			},
-			{
-				name: "bash_outward_word",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"gh pr comment 12 --body ok"}`)},
-				want: proto.DecisionOutward,
-			},
-			{
-				name: "bash_money_word",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "购买云主机套餐"}, // i18n-ignore: synthetic owner-decision test payload
-				want: proto.DecisionMoney,
-			},
-			{
-				name: "tool_verb_delete",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "records_delete"},
-				want: proto.DecisionIrreversible,
-			},
-			{
-				name: "tool_verb_buy",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "plan_purchase"},
-				want: proto.DecisionMoney,
-			},
-			{
-				name: "tool_verb_send",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "chat_send"},
-				want: proto.DecisionOutward,
-			},
-			{
-				name: "ordinary_bash_stays_untagged",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"set -euo pipefail\nNAS_HOST=example.local\nssh $NAS_HOST uptime"}`)},
-				want: "",
-			},
-			{
-				name: "skill_load_stays_untagged",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "Skill", ToolInput: json.RawMessage(`{"skill":"check","args":"不发送邮件"}`)}, // i18n-ignore: synthetic skill payload
-				want: "",
-			},
-			{
-				name: "local_file_edit_stays_untagged",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "Write", ToolInput: json.RawMessage(`{"content":"delete old comment"}`)},
-				want: "",
-			},
-			{
-				name: "secret_permission_keeps_secret_form",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "delete", Secret: true},
-				want: "",
-			},
-			{
-				name: "outward_write_keeps_outbound_write",
-				ix:   proto.Interaction{Kind: proto.IxPermission, ToolName: "Feishu", OutwardWrite: true, Summary: "delete"},
-				want: "",
-			},
-		}
-		for _, tc := range cases {
-			if got := permissionClass(tc.ix); got != tc.want {
-				t.Errorf("%s: permissionClass = %q, want %q", tc.name, got, tc.want)
-			}
-		}
-	})
-
 	t.Run("nodeInteraction_six_class_pushes_with_zero_agent_permission_bugs", func(t *testing.T) {
 		e := newRouteEnv(t, nil, true)
 		now := time.Now().UTC()

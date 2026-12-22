@@ -1,5 +1,19 @@
 # Lessons: hub / node and networking
 
+## Metered totals and confirmed attribution need separate checkpoints (#38369)
+
+A provenance lookup failure is missing evidence, not proof of an unknown or manual owner. Advancing persisted
+session counters while leaving old owner allocations behind makes the next replay see zero growth and can lock
+an otherwise recoverable balance. Save the metered total but retain both confirmed allocation and session-counter
+checkpoints; resume from their matching token vectors after lookup recovery. Exercise repeated lookup failures,
+an unchanged successful replay and overlapping writers against Postgres. Scope provenance queries by the batch's
+machines and session IDs, use the background pool, and inspect both custom and generic query plans.
+
+A Go method value captures its receiver immediately. When wiring a callback before assigning a service pointer,
+pass the pointer slot and a method expression to a deferred binder, or close over the pointer variable. Return a
+recoverable error if invoked before initialization. Test callback construction before assignment, an early call,
+and a later call after assignment; tests that assemble only an already initialized service miss this defect.
+
 ## A lease renewed on the run's context lapses during the stop (#35996)
 
 The manager renewed its writer lease on its run context and released the lease at the end of its stop. A stop began
@@ -3356,7 +3370,7 @@ On TestFlight 224 an extension's **Review** spun for two minutes and then failed
 ## A fact about a directory does not go on every row in it (2026-11-13, #994)
 
 - #4637 put a project identity on each session (`inventory` on `proto.Session`, more attributes on `sessionlist.Item`) so the paged list could group a repository across computers. `Item` went from 200 to 328 bytes, a 150-row reindex allocated 17% more, two allocation guards failed, and it was reverted the same day (#4744). `proto.Session` is at 1,528 bytes with one spare byte, so a new string there costs every row copied anywhere 256 bytes.
-- A repository's remote is the same for every row in a directory and changes about never. The catalog (`server/internal/hub/sessions_catalog.go`) keeps it per directory instead: the index counts the filtered rows by machine and project in one scan when a client asks, and the hub asks each directory's computer what it holds (`git.status` with `identity_only`, which the nodes already answer), remembering the answer for 30 minutes. No row, item, push or page changed, and the allocation guards did not move.
+- A repository's remote is the same for every row in a directory and changes about never. The catalog (`server/internal/hub/sessions_read.go`) keeps it per directory instead: the index counts the filtered rows by machine and project in one scan when a client asks, and the hub asks each directory's computer what it holds (`git.status` with `identity_only`, which the nodes already answer), remembering the answer for 30 minutes. No row, item, push or page changed, and the allocation guards did not move.
 - Before adding a per-row attribute, ask what it is a fact about. If many rows share it through something they already carry (a directory, a machine, a space), keep it beside that key and look it up where it is shown.
 
 ## What the port relay costs, hop by hop (2026-11-10, #3067)
@@ -4236,5 +4250,5 @@ The root-size ratchet counts test lines with plain newline counts and, under `CI
 base's actual count (`min(baseline ceiling, base count)`). Rewriting aliases to qualified leaf names adds one import line
 per touched test file, which can raise `test_lines` even as deleting the alias file removes hundreds of source lines.
 Offset it by moving pure leaf tests to the owning package (the `KeepsFileSignIn` filesystem test moved to
-`agentexec/agy`) or compacting the guarded reads; do not edit `testdata/node_root.txt` to make room — the baseline only
+`node/agentexec/agy`) or compacting the guarded reads; do not edit `testdata/node_root.txt` to make room — the baseline only
 falls, and the global tightening is tracked separately.

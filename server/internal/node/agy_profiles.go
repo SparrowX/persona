@@ -1,20 +1,18 @@
 package node
 
 import (
-	"cmp"
 	"io"
 	"os"
-	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/agentexec/agy/profile"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/profile"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
 // Managed Antigravity profile registry constants and the thin node-side adapter.
 // The registry format, validation, home preparation, login/status and remove
-// state machine live in agentexec/agy/profile; the node root keeps the
+// state machine live in node/agentexec/agy/profile; the node root keeps the
 // *Node launch wiring and injects the local socket drain and CLI finder.
 
 const (
@@ -94,26 +92,5 @@ func WriteAgyProfileStatus(home, id string, asJSON bool, out io.Writer) error {
 // withAgyProfileLaunchers replaces any native agy@ launchers with enabled
 // managed profiles, sorted by priority then id.
 func (n *Node) withAgyProfileLaunchers(list []proto.Launcher) []proto.Launcher {
-	profiles, err := loadAgyProfiles(n.home)
-	if err != nil || len(profiles) == 0 {
-		return list
-	}
-	slices.SortFunc(profiles, func(a, b agyProfile) int {
-		return cmp.Or(cmp.Compare(a.Priority, b.Priority), cmp.Compare(a.ID, b.ID))
-	})
-	out := slices.DeleteFunc(slices.Clone(list), func(l proto.Launcher) bool {
-		return strings.HasPrefix(l.Name, agyProfilePrefix)
-	})
-	canEnforceReadonly := n.runtimes != nil && n.runtimes.supportsEnforcedReadonly(agyAgent)
-	for _, p := range profiles {
-		if p.Enabled {
-			out = append(out, proto.Launcher{
-				Name: agyProfilePrefix + p.ID, Agent: agyAgent, Source: agyProfileSource,
-				DisplayName: p.DisplayName, ProfileID: proto.AgyProfileID(p.ID), IsolationMode: "file",
-				QuotaScope: agyProfileScope(p.ID), Assistant: true, SupervisionPolicy: true, ModelRun: true,
-				EnforceReadonly: canEnforceReadonly,
-			})
-		}
-	}
-	return out
+	return profile.WithLaunchers(n.home, list, n.runtimes != nil && n.runtimes.supportsEnforcedReadonly(agyAgent))
 }

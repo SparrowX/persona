@@ -275,6 +275,7 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
     clients: ["web", "ios", "android", "harmony", "macos"],
     variants: [
       { id: "default", titleKey: "settings-ui-layout.variant_conv_default", descKey: "settings-ui-layout.variant_conv_default_desc", thumb: "standard" },
+      { id: "three-column", titleKey: "settings-ui-layout.variant_conv_three_column", descKey: "settings-ui-layout.variant_conv_three_column_desc", thumb: "enhanced" },
       { id: "compact", titleKey: "settings-ui-layout.variant_conv_compact", descKey: "settings-ui-layout.variant_conv_compact_desc", thumb: "compact" },
     ],
     limitConfig: {
@@ -297,14 +298,14 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
         id: "core/navigation.conversation-display",
         titleKey: "settings-ui-layout.item_sidebar_row_display",
         descKey: "settings-ui-layout.item_sidebar_row_display_desc",
-        icon: "sliders",
+        icon: "chevron",
         defaultVisibility: "pinned",
       },
       {
         id: "core/navigation.conversation-create",
         titleKey: "settings-ui-layout.item_sidebar_new_chat",
         descKey: "settings-ui-layout.item_sidebar_new_chat_desc",
-        icon: "compose",
+        icon: "plus",
         defaultVisibility: "pinned",
       },
       {

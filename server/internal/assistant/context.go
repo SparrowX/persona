@@ -15,7 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	assistantsettings "github.com/nwverse/persona/server/internal/assistant/settings"
-	"github.com/nwverse/persona/server/internal/assistant/taskconversation"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -92,7 +92,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 			s.live.turnRecall.BeginTurnWithContext(p.SessionID, dedup, p.Query, p.Cwd)
 			return s.contextResult(ctx, p, text, "", false)
 		}
-		snapshot, revision = s.contextSnapshotRev(ctx, s.snapshotScope(ctx, p.SessionID), background, s.isMain(ctx, p.SessionID), leaderDirect, mainKnown, p.MachineID, p.SessionID, func() string {
+		snapshot, revision = s.contextSnapshotRev(ctx, s.snapshotScope(ctx, p.MachineID, p.SessionID), background, s.isMain(ctx, p.SessionID), leaderDirect, mainKnown, p.MachineID, p.SessionID, func() string {
 			return s.tierLookup(ctx, p.MachineID, p.SessionID, background)
 		})
 		switch {
@@ -138,7 +138,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 	}
 	s.notePromptProfile(p.SessionID, c)
 	text := prompts.RenderAssistantContext(c)
-	if modelLed && (cleanRound || s.runsScheduledTask(ctx, p.SessionID)) {
+	if modelLed && (cleanRound || s.runsScheduledTask(ctx, p.SessionID)) && s.visitor(ctx, p.MachineID, p.SessionID) == "" { // not the owner's queue
 		if q := s.scheduledWorkQueueBlock(ctx, p.SessionID); q != "" {
 			text = strings.TrimRight(text, "\n") + "\n\n" + q
 		}
@@ -359,7 +359,7 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	if out.NoOverview && cs.phone.Active(machine, self, out.Now) && (!background || backgroundKeepsContext(cfg)) {
 		out.NoPhone, out.Apps = false, snap.Apps
 	}
-	return livesnapshot.Fit(out, autonomy.SnapshotBudget(s.settings(ctx).OrchestrationPolicy, snapshotBudget)), rev
+	return livesnapshot.Fit(livesnapshot.Visitor(out, s.visitor(ctx, machine, self) != ""), autonomy.SnapshotBudget(s.settings(ctx).OrchestrationPolicy, snapshotBudget)), rev // a visitor's: none of the owner's own life
 }
 
 func (s *Service) addSnapshotRoles(ctx context.Context, out *prompts.Snapshot) {
@@ -382,8 +382,10 @@ func (s *Service) tierLookup(ctx context.Context, machine, session string, backg
 	return livesnapshot.PickTierLookupTool(tools, tierLookupTools)
 }
 
-func (s *Service) snapshotScope(ctx context.Context, id string) string {
-	if id == "" || s.settings(ctx).Main == "" || s.isMain(ctx, id) || s.isBackgroundSession(ctx, id) || s.runsScheduledTask(ctx, id) {
+// snapshotScope: "" (every task) for main, the background supervisor, a scheduled task's own conversation and while
+// there is no main conversation; else, and always for a visitor's (on machine), id: the tasks it handed out (#8666).
+func (s *Service) snapshotScope(ctx context.Context, machine, id string) string {
+	if id == "" || s.visitor(ctx, machine, id) == "" && (s.settings(ctx).Main == "" || s.isMain(ctx, id) || s.isBackgroundSession(ctx, id) || s.runsScheduledTask(ctx, id)) {
 		return ""
 	}
 	return id
@@ -556,9 +558,7 @@ func (s *Service) ProfileChanged(ctx context.Context) {
 const (
 	snapshotAgentOutside  = livesnapshot.AgentOutside
 	snapshotAgentNeedsYou = livesnapshot.AgentNeedsYou
-	snapshotAgentWorking  = livesnapshot.AgentWorking
 	snapshotAgentAwaiting = livesnapshot.AgentAwaiting
-	snapshotAgentWaiting  = livesnapshot.AgentWaiting
 	snapshotAgentDone     = livesnapshot.AgentDone
 	snapshotAgentUnread   = livesnapshot.AgentUnread
 )
@@ -751,9 +751,12 @@ func (s *Service) taskConversationContext(ctx context.Context, p ContextParams) 
 	if !found {
 		return ContextResult{}, false
 	}
-	space, _ := s.conversationSpace(ctx, p.SessionID)
+	space, _, known := s.contextSpace(ctx, p, false)
+	if !known || s.spaceProfile(ctx, space).ContextMode == "none" {
+		return s.contextResult(ctx, p, "", "", true), true
+	}
 	ctx = memoryapp.WithTurn(ctx, space, p.Query)
-	text := taskconversation.Context(answerLanguage(s.hello(ctx).Locale), task.ID, task.Title, task.Notes, task.DoneAt != nil || task.CancelledAt != nil)
+	text := taskapp.ConversationContext(answerLanguage(s.hello(ctx).Locale), task.ID, task.Title, task.Notes, task.DoneAt != nil || task.CancelledAt != nil)
 	dedup := memrecall.NewTurnDedup()
 	text = s.withStandingMemoryWith(ctx, p.MachineID, p.SessionID, text, dedup)
 	text = appendSnapshotSection(text, s.entityMemorySectionWith(ctx, p.MachineID, p.SessionID, p.Query, dedup))

@@ -44,6 +44,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/infotagwait"
 	"github.com/nwverse/persona/server/internal/assistant/inturn"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
@@ -72,7 +73,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/rulebooks"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
-	"github.com/nwverse/persona/server/internal/assistant/savedplaces"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
@@ -80,6 +80,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/setuproutes"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/todo/categories"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
@@ -176,6 +177,12 @@ type Options struct {
 	RelayNow func() time.Time
 	// StartAutoRetry overrides startAutoRetryBackoff for automatic task-start retries (tests; nil uses the default).
 	StartAutoRetry []time.Duration
+	// TaskTimings overrides task-supervision cadences for tests (zero fields keep defaults).
+	TaskTimings struct {
+		ReportDelay, ReportRetry, AcceptTick, DeployTick, CloseEvery, CloseIdle, QuietMarkKeep time.Duration
+	}
+	// WriterLeaseFence binds task-supervision outbound calls to a writer-lease fence (tests; production uses StartWriterLeaseSession).
+	WriterLeaseFence writerlease.Fence
 }
 
 // Service is the assistant. It implements Handler.
@@ -496,7 +503,6 @@ type Service struct {
 	poolOwners     poolOwnerBook          // pool_owners.go: which execution pool started which work
 	placementSched placementSchedulerBook // placement_queue.go: pending_placement scheduler leases and fallback loop
 	adoptMu        sync.Mutex             // agent_control.go: one agent_supervise at a time
-	placeBook      placeBook              // places.go
 	accept         acceptBook             // acceptance.go
 	decisionSends  decisionAnswerSendBook // decision_answer_receipt.go
 	pushQuiet      quietSwitch            // push_quiet.go: the hub's low-distraction switch as last read
@@ -679,8 +685,12 @@ func New(o Options) *Service {
 	}
 	bootEpoch := "boot_" + randomHex(8)
 	s.recoveryBootEpoch.Store(&bootEpoch)
+	s.tasks.timings = o.TaskTimings
+	s.reports.delay, s.reports.retry = o.TaskTimings.ReportDelay, o.TaskTimings.ReportRetry
 	s.setStore(o.Store)
+	s.writerLease.SetFence(o.WriterLeaseFence)
 	s.tasks.turns.judging.Observe(s.observeStoreWriteErr) // a supervision write the writer lease refused stops the manager
+	s.tasks.turns.judging.Bind(s.writerLease.Bind)        // task supervision's model, node and card calls end with the writer lease
 	s.inbox.lang = func() i18n.Lang { return s.lang(context.Background()) }
 	s.remoteImages = remoteimage.New(remoteimage.Options{CacheDir: o.RemoteImageCache, Logf: o.Logf, DoH: func() string { return remoteimagehttp.DoH(s.repositoryConfig) }})
 	if _, ok := s.store().(logicalhistory.LogicalConversationStore); ok && s.devs != nil {
@@ -720,7 +730,6 @@ func New(o Options) *Service {
 	s.trackRoutes()
 	s.captureRoutes()      // captures/captures.go: quick capture
 	s.notifyLog().Routes() // notifylog/notifications_log.go: unified notification log
-	s.healthTell().Routes()
 	s.keptMessages().Routes()
 	s.standingAuthorizationRoutes()
 	s.outboundMessageRoutes()
@@ -766,14 +775,17 @@ func New(o Options) *Service {
 	s.interactiveTurnWake = make(chan struct{}, 2)
 	s.startRoutes()
 	s.capabilityInventory().InventoryRoutes(s.handle)
-	s.workouts().Routes()
 	s.healthRoutes(o.HealthCatalogDir) // the Health module (health_layer.go)
+	if s.healthOn() {
+		s.healthTell().Routes()
+		s.workouts().Routes()
+	}
 	s.schedule().ScheduleRoutes()
 	s.schedule().ScheduleGrantRoutes()
-	s.overviewDigestRoutes() // PR-D2: server-owned overview digest (overviewdigest component)
-	s.savedPlaces().Routes()
-	reg := s.newRegistry() // the typed seam the modules register through (seam_ports.go)
-	defer reg.Seal()       // New returns it sealed: registering later is a defect
+	s.overviewDigestRoutes()        // PR-D2: server-owned overview digest (overviewdigest component)
+	reg := s.newRegistry()          // the typed seam the modules register through (seam_ports.go)
+	defer reg.Seal()                // New returns it sealed: registering later is a defect
+	assembly.Register(reg, s.store) // the core components, before optional modules load (kernel/assembly)
 	// saved's legacy untyped ports, until #15222 types them; a new module takes typed ports through its NewModule.
 	reg.Register(saved.NewModule(func() any { return s.store() }, s.event))
 	reg.Register(s.externalSources().SourceRoutes())
@@ -782,7 +794,6 @@ func New(o Options) *Service {
 	s.capabilityCatalogRoutes()
 	reg.Register(source.NewModule(ownerWordsHost{s, s}))   // owner_messages (ownerwords/source; its host: owner_agent_words.go)
 	reg.Register(hometerm.NewModule(ownerWordsHost{s, s})) // home_terminal_read (#24424; listed: homeTerminalTools)
-	reg.Register(savedplaces.NewModule(s.savedPlaces()))   // list_places (savedplaces/module.go)
 	// The capture-sort loop lives in the optional captures module and starts via s.captureLoop in Service.Run.
 	reg.Register(rulebooks.NewModule(s.rulebooks()))                                       // rulebook_read tool and rulebook-views loop (rulebooks/module.go)
 	reg.Register(turnchanges.NewModule(s))                                                 // the Changed files card's switch (#23287)
@@ -970,6 +981,19 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			return beforeNodeWrite(method, rpc.NotSent(err))
 		}
 	}
+	kept, before := "", (func(string) (bool, error))(nil) // a visitor's start: kept as theirs under the id it is given, and the one it answers unless known before (larkxdm/visitor_starts.go)
+	if p := larkxComponent(s).StartRequest(params, agentnaming.StartsSession(method) || method == DeviceAssistantSend); agentnaming.StartsSession(method) || method == DeviceAssistantSend && p["session_id"] == nil || method == "assistant.aside" {
+		todo, _ := s.todoNow(cmp.Or(p["todo_creation_id"], p["creation_id"], ctx.Value(placementTaskKey{}), any("")).(string)) // the to-do it is for
+		from, _ := ctx.Value(startFromKey{}).(string)                                                                          // else what started it
+		root, known, err := larkxComponent(s).KeepStart(ctx, cmp.Or(requestrole.Visitor(ctx), s.visitor(ctx, "", cmp.Or(todo.Origin, from))), cmp.Or(todo.Origin, from), device, method, p, s.startRuns, s.knownBefore)
+		if kept, before = root, known; err != nil {
+			return beforeNodeWrite(method, rpc.NotSent(err)) // (outward_reader.go)
+		} else if root != "" {
+			params = p // a typed request too: as kept, under the id it is given
+		} else if known != nil {
+			defer known("") // the owner's: under way until it answers, or is not sent (unless its answer was lost)
+		}
+	}
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)
 	// A write is checked/counted under the guard's read side, never held across the node call (#18578).
 	if conversationWrite(method) {
@@ -1004,6 +1028,9 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		}
 	}
 	taken := false // the node took this send (or may have): a direction's notes block it carried counts as given
+	if p, ok := params.(map[string]any); ok && agentnaming.StartsSession(method) {
+		models.SessionStartModelSource(p, func(id string) modelhttp.Source { return s.conversationModelSource(ctx, device, id) })
+	}
 	if p, ok := params.(map[string]any); ok && (method == DeviceAssistantSend || method == DeviceAssistantWarm || sessionSend ||
 		method == assistantwire.DeviceAssistantAnswerAgain || method == assistantwire.DeviceAssistantResumeTurn) {
 		id, _ := p["session_id"].(string)
@@ -1240,7 +1267,8 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 	if attempted, ok := ctx.Value(launchAttemptedKey{}).(*atomic.Bool); ok && attempted != nil {
 		attempted.Store(true)
 	}
-	res, err := s.callDevice(cctx, p)
+	res, err := larkxComponent(s).FirstMessage(device, method, params, s.nodeSession, func() (json.RawMessage, error) { return s.callDevice(cctx, p) })
+	res, err = larkxComponent(s).KeepAnswer(ctx, kept, device, method, params, res, err, before) // answered under another id: kept theirs too, stopped, or refused (larkxdm/visitor_starts.go; FirstMessage: a waiting Codex's first message, the owner's start)
 	if err != nil && sessionSend {
 		if sent, ok := params.(map[string]any); ok {
 			id, _ := sent["session_id"].(string)
@@ -1307,7 +1335,7 @@ func (s *Service) appCall(ctx context.Context, app, method string, params, out a
 	p := AppCall{AppID: app, Method: method, Params: raw}
 	res, ok, err := s.localFleetAppCall(ctx, p) // the interaction queue (fleet_routes.go)
 	if !ok {
-		res, err = s.hub.AppCall(ctx, p)
+		res, err = roundbind.DoSend(ctx, func(fctx context.Context) (json.RawMessage, error) { return s.hub.AppCall(fctx, p) })
 	}
 	if err != nil || out == nil || len(res) == 0 {
 		return err
@@ -1413,6 +1441,7 @@ type startParams struct {
 	LegacyTaskExecution bool
 	PromptSelections    bool
 	Visitor             bool                 // not the owner's (StartParams.Visitor): a task a conversation not the owner's scheduled
+	DMVisitor           string               // whose private-DM visitor's tree (StartParams.DMVisitor): a task one of theirs scheduled
 	Text                string               `json:"text"`
 	PermissionMode      string               `json:"permission_mode,omitempty"`
 	Purpose             string               `json:"purpose,omitempty"` // the model configuration's purpose; "" is the assistant's

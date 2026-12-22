@@ -1758,9 +1758,10 @@ freezes and the rolling-upgrade gates — is recorded in
   on first use, also for a `Service` a test builds as a literal. The `Host` asks for values (the conversations,
   whether one is available or deleted, the deletion ledger read once per sweep, the machine, whether the store is
   durable) and for the read side of the lock a deletion takes, not for the settings or the store's to-dos. The root
-  keeps what a deletion takes along besides the index (`finishDeletedConversation` in `conversation_delete.go`),
-  the command that empties the index (`SearchReindexCommand` in `owndb_wire.go`, which reads `hub.json`; the emptying
-  itself moved on to `assistant/owndb`), and the `searchKey` and `searchTitleOf` that `supervise_owner_result.go` and
+  keeps what a deletion takes along besides the index (`finishDeletedConversation` in `conversation_delete.go`).
+  The command that empties the index lives in `managercli/database_commands.go` (`searchReindexCommand`, which reads
+  `hub.json` through `managerhost.ReadHubConfigAt`; the emptying itself moved on to `assistant/owndb`), and the
+  `searchKey` and `searchTitleOf` that `supervise_owner_result.go` and
   `investigation_findings.go`, which #19908's lane owns, read unchanged. The root's integration tests of the index stay
   in the root while they build a `Service`, and take its fakes, sweeps, reads, cursors, retries and lock through
   `hooks.go`; the tests that need no root production code are the component's own.
@@ -2312,11 +2313,12 @@ freezes and the rolling-upgrade gates — is recorded in
   environment and opens databases. `main.go` calls it itself. `assistant/owndb/search_reindex.go` followed later
   (`server/scripts/assistant_extract/dbleaf.map`): where the built-in manager runs now, making nothing
   (`BuiltinDatabaseNow`), and the emptying of a manager's chat search index for `search-reindex` (`ResetChatSearch`).
-  The root keeps `owndb_wire.go`, with what reads `hub.json` through `main.go`'s `readHubConfig` and
-  `internal/managercli` calls: `DropSharedCommand`, `SearchReindexCommand` and `BuiltinDatabaseURL`; and
-  `SearchReindex`, a one-line forwarder `internal/manager` calls (the package's name for it differs, since the root may
-  declare no name the package exports). The package's tests, the database ones included, are its own, on a fixture with
-  the parts of the root's database kit they use; the root's `owndb_test.go` keeps that kit, which its other tests share,
+  The built-in manager's database maintenance commands live in `managercli/database_commands.go`: they read `hub.json`
+  through `managerhost.ReadHubConfigAt` and call the leaf directly (`dropSharedCommand`, `searchReindexCommand` and
+  `builtinDatabaseURL`). `internal/manager` calls `owndb.ResetChatSearch` directly for a manager made in the app. The
+  leaf's tests, the database ones included, are its own, on a fixture with the parts of the root's database kit they
+  use; `managercli/database_commands_test.go` drives the commands against scratch databases it makes and drops; the
+  root's `owndb_test.go` keeps that kit, which its other tests share,
   and the second database's name test, which reads `ownDatabaseName` through `hooks.go` because the legacy name it
   checks is registered for that path only.
 - **The manager's deep-health report** is in the leaf `assistant/dbpools` (#7891), beside the connection pools that
@@ -2342,15 +2344,14 @@ freezes and the rolling-upgrade gates — is recorded in
   their coordinates and reminder radius, kept in the manager's settings (`assistant.places`), the routes the app adds,
   changes and deletes them with (`/api/v1/assistant/places`), and the `list_places` and `save_place` tools
   (`docs/apple/phone-tools.md` "Saved places"). `places.go` moved with the codemod
-  (`server/scripts/assistant_extract/savedplaces.map` has the replay command and the hand edits). Its one state is the
-  book under which one change at a time reads, changes and writes the places: the `Service`'s `placeBook` keeps its
-  name, its type being the root's alias of the component's `Book`, which `New` is handed, so the `Service` gains no
-  field. The root makes it at each use through `s.savedPlaces()` (`savedplaces_wire.go`), and its `Host` is
-  `platform.Base` and `platform.Routes` and nothing else, so the adapter holds no `*Service`. `New` binds the
-  component's routes itself (`s.savedPlaces().Routes()`), and `tools.go` compiles unchanged through one-line forwarders
-  in the wire file. The root's integration tests run the tools through `tools.go`'s dispatch, and reach the bound on the
-  places and the book each use takes through `hooks.go`; the routes' tests, and the book each change holds, are the
-  component's own tests, on a `platformtest.FakeBase`.
+  (`server/scripts/assistant_extract/savedplaces.map` has the replay command and the hand edits). The component takes
+  only a `func() platform.Store` accessor, reads the current store on each use and keeps the lock under which one
+  change at a time reads, changes and writes the places. `kernel/assembly` constructs it once while `assistant.New`
+  runs, before the seam registry is sealed and before optional modules load; the component's `Register` installs the
+  four routes and both `list_places` and `save_place` through `kernel/seam`, and `tools.go` answers `save_place` through
+  the registry rather than a central case. The root's integration tests run the tools through its dispatch and take
+  only the place limit from `hooks.go`; the routes, the lock each change holds and both registered tools are the
+  component's own tests.
 - **An existing Lark /agent conversation following its purpose's model** is `assistant/larkagentmodel` (#7891): before
   each new input to such a conversation it applies the Lark /agent purpose's binding when the conversation's execution
   stays the same, and otherwise queues one automatic first-turn switch onto the purpose's launcher in the conversation
@@ -3050,7 +3051,7 @@ When no iPhone is connected, the hub wakes the newest iOS registration that offe
 
 ### Runtime list catalog
 
-`catalog=1` on the paged runtime list (`docs/protocol/protocol.md`, "Projects and spaces"; `server/internal/hub/sessions_catalog.go`) names the filtered list's projects and spaces, and says each space's folder, read off the space's kept rows as its name is. The index counts the rows by machine and project and by machine and group (`sessionlist.PlaceCounts`, a scan at request time); the hub's adapter turns each directory into a project. What repository a directory holds is not on the row: the adapter asks the directory's computer (`git.status` with `identity_only`), remembers the answer in memory for 30 minutes, and falls back to the folder's name. `place` and `space` are the matching filters, sets of machine and project (or group) pairs.
+`catalog=1` on the paged runtime list (`docs/protocol/protocol.md`, "Projects and spaces"; `server/internal/hub/sessions_read.go`) names the filtered list's projects and spaces, and says each space's folder, read off the space's kept rows as its name is. The index counts the rows by machine and project and by machine and group (`sessionlist.PlaceCounts`, a scan at request time); the hub's adapter turns each directory into a project. What repository a directory holds is not on the row: the adapter asks the directory's computer (`git.status` with `identity_only`), remembers the answer in memory for 30 minutes, and falls back to the folder's name. `place` and `space` are the matching filters, sets of machine and project (or group) pairs.
 
 Why not a field on the row: `proto.Session` has no word left in its size class and `sessionlist.Item` none in a 150-row batch (`docs/lessons/server.md`, "A field that pushes a row past its size class"), and a repository's remote is a fact about a directory, the same for every row in it. Asked per directory when a client opens the view, it costs nothing on a list update, a push or a page, works with the nodes already deployed, and is lost with nothing else when the hub restarts.
 

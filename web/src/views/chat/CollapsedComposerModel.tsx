@@ -7,7 +7,7 @@ import { useStore } from "../../lib/store";
 import { usePickedEffort, usePickedLauncher, usePickedModel, usePickedServiceTier, usePickedStartMachine } from "../../lib/assistant-chat";
 import { isBackgroundSupervisor } from "../../lib/background-supervisor";
 import { executionMachineId } from "../../lib/mesh";
-import { launchModelForSession } from "../../lib/new-agent";
+import { launchModelForSession } from "../../lib/new-agent-open";
 import { sessionLauncher } from "../../lib/model-switch";
 import {
   ASSISTANT_MODEL_PICK_FEATURE,
@@ -69,8 +69,9 @@ export const CollapsedAgentModel = memo(function CollapsedAgentModel({ session }
   useEffect(() => {
     void readModels(mid, own, { first: true, host: ownHost });
   }, [mid, own, ownHost]);
-  // A pending switch is the model the next message runs on; prefer it in the collapsed cue.
-  const pending = pendingView(session, (name) => modelList(mid, name));
+  // A pending switch is the model the next message runs on; prefer it in the collapsed cue. The session's own launcher
+  // is read on its host, as AgentModelPill reads it (a model waiting for the turn is named from that list, #38384).
+  const pending = pendingView(session, (name) => (name === own ? modelList(mid, own, undefined, ownHost) : modelList(mid, name)));
   return <CollapsedModelSummary view={pending ?? view} />;
 });
 

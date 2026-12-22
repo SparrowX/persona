@@ -237,9 +237,15 @@ type setupEntry struct {
 // conversations the owner was already pushed about for a refusal that FoldsRefusalNotice names.
 // Callers synchronize access under their relay queue mutex.
 type SetupTracker struct {
-	entries map[string]setupEntry
-	refused map[string]string // conversation → the folded refusal code the owner was pushed about
+	entries     map[string]setupEntry
+	refused     map[string]string          // conversation → the folded refusal code the owner was pushed about
+	unconfirmed map[string]unconfirmedRest // conversation → its rest with messages whose delivery is unconfirmed
+	unreachable Unreachable                // conversations that refuse every message; its own leaf lock
 }
+
+// Unreachable is the conversations that refuse every message. It has its own leaf lock, so unlike the rest of the
+// tracker it may be used without the relay queue mutex, and under the fleet lock.
+func (t *SetupTracker) Unreachable() *Unreachable { return &t.unreachable }
 
 // FoldsRefusalNotice reports whether a refusal for good with code refuses every later message to the same
 // conversation too, so the owner hears of it once rather than once per message (#36759): an Antigravity conversation
@@ -312,6 +318,7 @@ func (t *SetupTracker) Len() int { return len(t.entries) }
 // refusal conv was pushed about: after a message went in, a new refusal is news again.
 func (t *SetupTracker) Clear(conv string) bool {
 	delete(t.refused, conv)
+	t.unreachable.Clear(conv) // a message went in, also one confirmed after an in-doubt send (#38803)
 	if _, ok := t.entries[conv]; !ok {
 		return false
 	}
@@ -456,7 +463,10 @@ func ExtractMissingLauncher(err error, code string) string {
 func SetupHeldNotice(lang i18n.Lang, machine, conv, convName, code, launcher string) assistantwire.Notification {
 	title := i18n.T(lang, "assistant-conversations.relay_setup_held_title")
 	body := i18n.T(lang, "assistant-conversations.relay_setup_held_generic", i18n.Args{"conversation": convName})
-	if ToolSetupCode(code) {
+	if code == InputUnconfirmed {
+		title = i18n.T(lang, "assistant-conversations.input_unconfirmed_title")
+		body = i18n.T(lang, "assistant-conversations.input_unconfirmed", i18n.Args{"conversation": convName})
+	} else if ToolSetupCode(code) {
 		// The launcher is there; its tools did not load. Nothing for the owner to fix first: delivery resumes by itself.
 		title = i18n.T(lang, "assistant-conversations.relay_tools_held_title")
 		body = i18n.T(lang, "assistant-conversations.relay_tools_held", i18n.Args{"conversation": convName})

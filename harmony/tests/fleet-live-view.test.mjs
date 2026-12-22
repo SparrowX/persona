@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
+import { resolveArkTSImport } from './support/arkts-import.mjs';
 import { readFileSync } from 'node:fs';
 import {
   FLEET_LIVE_VIEW_ID,
@@ -33,14 +34,8 @@ registerHooks({
     if (specifier === '@kit.AbilityKit') return { url: 'liveview-test:ability', shortCircuit: true };
     if (specifier === '@ohos.wantAgent') return { url: 'liveview-test:want', shortCircuit: true };
     if (specifier.endsWith('/design/Strings')) return { url: 'liveview-test:strings', shortCircuit: true };
-    if (specifier.endsWith('/core/FleetLiveState')) {
-      return { url: new URL('../core/FleetLiveState.ts', context.parentURL).href, shortCircuit: true };
-    }
-    if (specifier.endsWith('/core/HubModules')) {
-      return { url: new URL('../core/HubModules.ts', context.parentURL).href, shortCircuit: true };
-    }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
-      return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
+      return resolveArkTSImport(specifier, context.parentURL);
     }
     return next(specifier, context);
   },
@@ -139,6 +134,14 @@ function resetLiveMocks() {
   liveState.wants = [];
   liveState.storage = new Map();
 }
+
+test('fleet elapsed time is finite even when the sampled clock is not', () => {
+  const state = { ...emptyFleetState(false), phase: 'working', working: 1, workingSince: 1700000000 };
+  for (const now of [NaN, Infinity, -Infinity]) {
+    assert.equal(buildFleetLiveViewSpec(state, strings, now).timerElapsedMs, 0);
+  }
+  assert.equal(buildFleetLiveViewSpec(state, strings, 1700000001500).timerElapsedMs, 1500);
+});
 
 test('FleetState decoding, privacy masking, single-vs-multi deep-link routing, and background progress match iOS spec', () => {
   const hubFrame = {
@@ -263,7 +266,10 @@ test('NativeLiveView starts, deduplicates, recovers 1003500006/1003500009, persi
   assert.equal(liveState.started.length, 1);
   assert.equal(liveState.started[0].lifeCycleMode, 1);
   assert.equal(liveState.wants[0].wants[0].action, LIVE_VIEW_ACTION);
-  assert.deepEqual(liveState.wants[0].wants[0].parameters, { profile: 'hub-1', manager: 'work', machine: 'studio', session: 's1' });
+  assert.deepEqual(liveState.wants[0].wants[0].parameters, {
+    profile: 'hub-1', manager: 'work', machine: 'studio', session: 's1', dest: 'session',
+    personaCardUri: 'persona://open/liveview?dest=session&profile=hub-1&manager=work&machine=studio&session=s1'
+  });
 
   // Duplicate event within renew window does not re-call updateLiveView.
   await controller.receiveFleetEvent(fakeModel, frame, 9000);

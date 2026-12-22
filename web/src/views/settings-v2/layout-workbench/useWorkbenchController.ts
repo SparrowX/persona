@@ -5,12 +5,15 @@ import { saveOverview } from "../../../lib/overview-card-more";
 import { getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
 import { restoreSidebarPrefs } from "../../../lib/sidebar-page-more";
 import {
-  buildGroupedAdoptEdit,
+  buildGroupedAdoptOperations,
+  buildOverallAdoptOperations,
   COMPACT_FOCUS_PRESET_ID,
+  planOverallLayoutAdoption,
   planPresetApply,
-  planRegionGroupedAdopt,
+  type OverallAdoptionPlan,
   type PresetApplyPlan,
   type RegionAdoptionPlan,
+  type RegionAdoptionPlanOptions,
 } from "../../../lib/ui-placements-edits";
 import {
   uIPlacementID,
@@ -49,6 +52,10 @@ import {
   type ResolvedWorkbenchItem,
   type ResolvedWorkbenchRegion,
 } from "../interface-layout-model";
+import {
+  dismissRecommendationDigest,
+  useDismissedRecommendationDigest,
+} from "./overall-adoption-dismiss";
 import { reorderableOrderOf } from "./projection";
 import { planCopyScopeDiff, type CopyScopeDiffPlan } from "./scope-diff";
 import {
@@ -65,6 +72,8 @@ import { useWorkbenchSidebar } from "./useWorkbenchSidebar";
 export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const [pendingPreview, setPendingPreview] = useState<PendingPublicPreview | null>(null);
   const [pendingAdoptionRegionId, setPendingAdoptionRegionId] = useState<string | null>(null);
+  const [overallAdoptOpen, setOverallAdoptOpen] = useState(false);
+  const [overallAdoptConflictNotice, setOverallAdoptConflictNotice] = useState<string | null>(null);
   const [pendingPresetId, setPendingPresetId] = useState<UIPlacementPresetID | null>(null);
   const [presetConflictNotice, setPresetConflictNotice] = useState<string | null>(null);
   const indentDebounceRef = useRef<{
@@ -459,36 +468,57 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     return planCopyScopeDiff(snapshot, resolvedRegions, effectiveScope, pendingCopyTarget);
   }, [effectiveScope, pendingCopyTarget, resolvedRegions, snapshot]);
 
-  const adoptionPlansByRegion = useMemo(() => {
-    const map = new Map<string, RegionAdoptionPlan>();
-    if (!snapshot) return map;
+  const overallAdoptionPlan = useMemo<OverallAdoptionPlan>(() => {
+    const regionIds: ReturnType<typeof uIPlacementRegionID>[] = [];
+    const optionsByRegion = new Map<string, RegionAdoptionPlanOptions>();
     for (const resolved of resolvedRegions) {
       if (resolved.region.owner !== "ui_placements") continue;
+      const regionId = uIPlacementRegionID(resolved.region.id);
+      regionIds.push(regionId);
       const excludedEntryIds = new Set<string>();
       const visibilityLockedEntryIds = new Set<string>();
       for (const item of resolved.region.items) {
         if (item.hostProtected) excludedEntryIds.add(item.id);
         if (item.visibilityLocked) visibilityLockedEntryIds.add(item.id);
       }
-      const plan = planRegionGroupedAdopt(
-        snapshot,
-        uIPlacementRegionID(resolved.region.id),
-        effectiveScope,
-        { excludedEntryIds, visibilityLockedEntryIds },
-      );
-      if (plan.changes.length > 0) map.set(resolved.region.id, plan);
+      optionsByRegion.set(regionId, { excludedEntryIds, visibilityLockedEntryIds });
+    }
+    return planOverallLayoutAdoption(snapshot, effectiveScope, regionIds, {
+      regionOptions: (regionId) => optionsByRegion.get(regionId),
+    });
+  }, [effectiveScope, resolvedRegions, snapshot]);
+
+  const adoptionPlansByRegion = useMemo(() => {
+    const map = new Map<string, RegionAdoptionPlan>();
+    for (const group of overallAdoptionPlan.regions) {
+      map.set(group.regionId, group.plan);
     }
     return map;
-  }, [effectiveScope, resolvedRegions, snapshot]);
+  }, [overallAdoptionPlan.regions]);
+
+  const overallAdoptionDismissed = useDismissedRecommendationDigest(
+    snapshot?.layout.owner,
+    effectiveScope,
+    overallAdoptionPlan.recommendationDigest,
+  );
+  const canShowOverallAdoptionBanner =
+    publicWritable && overallAdoptionPlan.safeCount > 0 && !overallAdoptionDismissed;
+
+  useEffect(() => {
+    if (overallAdoptOpen && (!publicWritable || overallAdoptionPlan.safeCount === 0)) {
+      setOverallAdoptOpen(false);
+      setOverallAdoptConflictNotice(null);
+    }
+  }, [overallAdoptOpen, overallAdoptionPlan.safeCount, publicWritable]);
 
   const activeAdoptionPlan = pendingAdoptionRegionId ? adoptionPlansByRegion.get(pendingAdoptionRegionId) ?? null : null;
   const activeAdoptionResolved = pendingAdoptionRegionId ? regionsById.get(pendingAdoptionRegionId) ?? null : null;
 
   useEffect(() => {
-    if (pendingAdoptionRegionId && !activeAdoptionPlan) {
+    if (pendingAdoptionRegionId && (!publicWritable || !activeAdoptionPlan || activeAdoptionPlan.safeCount === 0)) {
       setPendingAdoptionRegionId(null);
     }
-  }, [activeAdoptionPlan, pendingAdoptionRegionId]);
+  }, [activeAdoptionPlan, pendingAdoptionRegionId, publicWritable]);
 
   const handleOpenAdoptPreview = useCallback(
     (regionId: string) => {
@@ -505,11 +535,11 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const handleConfirmGroupedAdopt = useCallback(
     async (plan: RegionAdoptionPlan, selectedKeys: ReadonlySet<string>) => {
       if (!snapshot) return;
-      const edit = buildGroupedAdoptEdit(plan, selectedKeys);
-      if (!edit) return;
+      const batch = buildGroupedAdoptOperations(plan, selectedKeys);
+      if (!batch.operations.length || batch.exceedsLimit) return;
       const resolved = regionsById.get(plan.regionId);
       const areaTitle = resolved ? t(resolved.region.titleKey) : plan.regionId;
-      const result = await runPlacementPatch([edit], {
+      const result = await runPlacementPatch(batch.operations, {
         scope: plan.scope,
         skipUndo: true,
         skipOptimistic: true,
@@ -520,6 +550,66 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       }
     },
     [regionsById, runPlacementPatch, snapshot],
+  );
+
+  const handleOpenOverallAdoptPreview = useCallback(() => {
+    if (!publicWritable || overallAdoptionPlan.safeCount === 0) return;
+    navigation.setFloatBar(null);
+    navigation.setRegionPopover(null);
+    setOverallAdoptConflictNotice(null);
+    setOverallAdoptOpen(true);
+  }, [navigation, overallAdoptionPlan.safeCount, publicWritable]);
+
+  const handleCloseOverallAdoptPreview = useCallback(() => {
+    setOverallAdoptOpen(false);
+    setOverallAdoptConflictNotice(null);
+  }, []);
+
+  const handleDismissOverallAdopt = useCallback(() => {
+    if (!snapshot || !overallAdoptionPlan.recommendationDigest) return;
+    dismissRecommendationDigest(
+      snapshot.layout.owner,
+      effectiveScope,
+      overallAdoptionPlan.recommendationDigest,
+    );
+    setOverallAdoptOpen(false);
+    setOverallAdoptConflictNotice(null);
+    setPendingAdoptionRegionId(null);
+  }, [effectiveScope, overallAdoptionPlan.recommendationDigest, snapshot]);
+
+  const handleConfirmOverallAdopt = useCallback(
+    async (plan: OverallAdoptionPlan, selectedKeys: ReadonlySet<string>) => {
+      if (!snapshot) return;
+      const batch = buildOverallAdoptOperations(plan, selectedKeys);
+      if (!batch.operations.length || batch.exceedsLimit) return;
+      const selectedCount = plan.regions.reduce(
+        (sum, group) => sum + group.changes.filter((change) => selectedKeys.has(change.key)).length,
+        0,
+      );
+      setOverallAdoptConflictNotice(null);
+      const result = await runPlacementPatch(batch.operations, {
+        scope: plan.scope,
+        skipUndo: true,
+        skipOptimistic: true,
+        successToast: t("settings-ui-layout.overall_adopt_done", { count: selectedCount }),
+      });
+      if (result?.status === "saved") {
+        setOverallAdoptOpen(false);
+        setOverallAdoptConflictNotice(null);
+      } else if (result?.status === "conflict") {
+        setOverallAdoptConflictNotice(
+          t(
+            result.reason === "outcome_unknown"
+              ? "settings-ui-layout.save_failed_reverted"
+              : "settings-ui-layout.overall_adopt_conflict_refreshed",
+          ),
+        );
+      } else if (result?.status === "read_only") {
+        setOverallAdoptOpen(false);
+        setOverallAdoptConflictNotice(null);
+      }
+    },
+    [runPlacementPatch, snapshot],
   );
 
   const protectedUndoAvailable =
@@ -739,11 +829,22 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     },
     adoption: {
       plansByRegion: adoptionPlansByRegion,
-      activePlan: activeAdoptionPlan,
+      activePlan: publicWritable && activeAdoptionPlan && activeAdoptionPlan.safeCount > 0 ? activeAdoptionPlan : null,
       activeResolved: activeAdoptionResolved,
       expand: handleOpenAdoptPreview,
       closePreview: handleCloseAdoptPreview,
       confirmAdoption: handleConfirmGroupedAdopt,
+    },
+    overallAdoption: {
+      plan: overallAdoptionPlan,
+      dismissed: overallAdoptionDismissed,
+      canShowBanner: canShowOverallAdoptionBanner,
+      open: overallAdoptOpen && publicWritable && overallAdoptionPlan.safeCount > 0,
+      conflictNotice: overallAdoptConflictNotice,
+      expand: handleOpenOverallAdoptPreview,
+      closePreview: handleCloseOverallAdoptPreview,
+      dismiss: handleDismissOverallAdopt,
+      confirm: handleConfirmOverallAdopt,
     },
     preset: {
       available: presetAvailable,

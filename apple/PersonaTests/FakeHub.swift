@@ -41,6 +41,9 @@ final class FakeHub: @unchecked Sendable {
     /// gate per-target routes instead of the hello aggregate.
     var taskRouteManagers: [String: TaskRouteFeatures] = [:]
     var taskRouteDefaultManager: String?
+    /// Whether `/api/v1/tasks` answers carry the owner-row honoring header. A modern Hub honors `include=owner_rows`;
+    /// a test for an older Hub that ignores it clears this.
+    var honorsTaskOwnerRows = true
 
     var client: APIClient {
         var c = APIClient(config: ServerConfig(url: url, token: "t"))
@@ -49,6 +52,14 @@ final class FakeHub: @unchecked Sendable {
             TaskRouteCapabilities.apply(managers: taskRouteManagers, defaultManager: taskRouteDefaultManager, to: &c)
         }
         c.transport = { [self] req in try await self.answer(req) }
+        c.transportResponseHeaders = { [weak self] path, _ in
+            guard let self else { return [:] }
+            return self.lock.withLock {
+                path == "/api/v1/tasks" && self.honorsTaskOwnerRows
+                    ? [APIClient.taskOwnerRowsHeader: "1"]
+                    : [:]
+            }
+        }
         return c
     }
 
@@ -62,7 +73,11 @@ final class FakeHub: @unchecked Sendable {
             return (routes["\(req.method) \(req.path)"], asyncRoutes["\(req.method) \(req.path)"])
         }
         if let asyncRoute { return try await asyncRoute(req) }
-        guard let route else { throw APIError(status: 404, message: "FakeHub: no route for \(req.method) \(req.path)") }
+        guard let route else {
+            // The hub's router answers an undeclared route with its standard pre-handler 404 text and no domain code.
+            let error = "The requested resource was not found."
+            throw APIError(status: 404, message: error, rawBody: Data(error.utf8), requestPath: req.path)
+        }
         return try route(req)
     }
 }

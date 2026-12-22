@@ -6,7 +6,7 @@ import { compatibleEnvelope, setCompatibilityFeatures } from "./compatibility";
 // App-wide state: what the hub pushes over the WebSocket (machines, sessions, interactions), plus the assistant.
 // Views read it with useStore(selector); per-session item streams go to listeners (ChatView subscribes).
 
-import { chosenManager, defaultKnown, defaultManager, fromShownManager, MANAGER_HEADER, managerHeaderFor, messageManager, noteConversation, noteItemManager, onDefaultManager, onManagerChoice, sameManager, shownManager } from "./manager-choice";
+import { chosenManager, defaultKnown, defaultManager, fromShownManager, MANAGER_HEADER, managerHeaderFor, messageManager, noteConversation, noteItemManager, onDefaultManager, onManagerChoice, sameManager, shownManager, stampedHeaders } from "./manager-choice";
 import { BASE } from "./base";
 import { todoReadsChanged } from "./todo-read-changes";
 import { mainConversationMachine, clearMemoryPages, discardFeedCache, feedCacheScope, readFeedCache } from "./feed-cache";
@@ -25,7 +25,7 @@ import { applySessionDelta, SESSIONS_DELTA_FEATURE, sessionRefreshed, sessionSna
 import { dueMarks, heldRows, liveMarks, markOver, newMark, nextDue, seenCopy, settleMarks, unansweredMarks, unseen, type SeenMark, type SeenMarks } from "./seen-outbox";
 import { manualRead, onManualReadChange } from "./manual-read";
 import { probeEdge } from "./edge-auth";
-import { api, ApiError, CLIENT_FEATURES, CLIENT_PONG_TIMEOUT, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_VERSION, errorText, getToken, isCompatCode, isTemporaryViewSession, isWriteBlockedByCompat, MIN_HUB_PROTOCOL, noteClientCompatRefusal, notifyUnauthorized, onClientCompatRefusal, resetClientCompatRefusal, credentialOwner, invalidateInFlightGets, onCredentialChange, sessionPath, type ClientCompatCode, type ClientCompatRefusal } from "./api";
+import { api, ApiError, CLIENT_FEATURES, CLIENT_PONG_TIMEOUT, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_VERSION, enc, errorText, getToken, isCompatCode, isTemporaryViewSession, isWriteBlockedByCompat, MIN_HUB_PROTOCOL, noteClientCompatRefusal, notifyUnauthorized, onClientCompatRefusal, resetClientCompatRefusal, credentialOwner, invalidateInFlightGets, onCredentialChange, sessionPath, type ClientCompatCode, type ClientCompatRefusal } from "./api";
 import { takeEarlyAssistant } from "./early-reads";
 import { clientInstance, helloDeviceId } from "./device-id";
 import { currentLanguage, t } from "../i18n";
@@ -43,6 +43,34 @@ import { answersIn } from "./delegate-reads";
 import { nextLaunchExpiry, registerLaunchRowObserver, settledLaunches } from "./launch-handoff";
 import type { AgentLaunch } from "./new-agent";
 import { isClosedForHistory, isSpacesSupported, makeSessionLookup, TODO_LIST_CLOSED_LIMIT, type SessionLookup, type Todo } from "./todos";
+import {
+  enrichDomainTaskRows,
+  mergeDomainTodoRows,
+  moduleFeatureEnabled,
+  personalItemToTodo,
+  strictClosedManagerIds,
+  taskDetailEnrichmentNeeded,
+  taskDetailToTodoRow,
+  taskDomainBackboneEnabled,
+  taskSummaryToTodo,
+  TASK_INCLUDE_OWNER_ROWS,
+  TASK_OWNER_ROWS_HEADER,
+  PERSONAL_TODOS_MODULE_FEATURE,
+  TASK_WORKSPACE_MODULE_FEATURE,
+} from "./todo-domain-wire";
+import { apiTaskTwin, isPreHandlerRouteAbsent, taskOwnerHeaders } from "./task-twin";
+import type { TaskDetailsResponse } from "../features/tasks/types";
+import {
+  domainDetailGeneration,
+  domainDetailGenerationCurrent,
+  domainDetailOwnerCache,
+  invalidateDomainDetailCache,
+  resetDomainDetailCache,
+} from "./domain-detail-cache";
+export { invalidateDomainDetailCache } from "./domain-detail-cache";
+// currentRoster/initialRosterRead are read at call time only; the managers module already imports store, and the cycle
+// is safe because neither side reads the other's binding during module evaluation.
+import { currentRoster, initialRosterRead } from "./managers";
 import { HANDOFF_TODO_LEGACY_GRACE_MS } from "./handoff-todo-sync";
 import { releaseAttachments } from "./attachment-reads";
 import { dropElicitationDraft } from "./elicitation-drafts";
@@ -921,7 +949,7 @@ const hubListeners = new Map<string, Set<HubListener>>();
 // Private UI trees retain their original JSON for strict numeric/schema validation.
 const privateStreamListeners = new Set<(raw: string) => void>();
 const uiPlacementListeners = new Set<HubListener>();
-const socketListeners = new Set<(connected: boolean) => void>();
+const socketListeners = new Set<(connected: boolean, code?: number) => void>();
 export function onPrivateUIStream(listener: (raw: string) => void) {
   privateStreamListeners.add(listener);
   return () => { privateStreamListeners.delete(listener); };
@@ -931,14 +959,15 @@ export function onUIPlacementMessage(listener: HubListener) {
   uiPlacementListeners.add(listener);
   return () => { uiPlacementListeners.delete(listener); };
 }
-export function onAppSocket(listener: (connected: boolean) => void) {
+/** Called at each hello (true) and when the socket goes down (false, with its close event's code when it closed). */
+export function onAppSocket(listener: (connected: boolean, code?: number) => void) {
   socketListeners.add(listener);
   return () => { socketListeners.delete(listener); };
 }
 let receiptOwner: string | undefined;
-function socketChanged(connected: boolean) {
+function socketChanged(connected: boolean, code?: number) {
   if (!connected) { authenticatedSocket = null; receiptOwner = undefined; }
-  socketListeners.forEach((listener) => listener(connected));
+  socketListeners.forEach((listener) => listener(connected, code));
 }
 /** A WebSocket open event or cached features cannot substitute for this connection's authenticated hello. */
 export function appSocketReady() { return authenticatedSocket !== null && authenticatedSocket === ws && socketToken === getToken() && isOpen(); }
@@ -1141,7 +1170,7 @@ export function connect() {
     const wasLive = authenticatedSocket === sock;
     ws = null;
     setCompatibilityFeatures([]);
-    socketChanged(false);
+    socketChanged(false, ev.code);
     if (ev.code === 1008 && isCompatCode(ev.reason)) {
       noteClientCompatRefusal(ev.reason);
       return;
@@ -2298,9 +2327,19 @@ type TodosListAnswer = TodoBoardRead & TodoReadMetadata & { todos: Todo[]; todo_
 let todoBoardReads: typeof import("../features/tasks/board-reads") | undefined;
 let keptTodos: { owner: string; etag: string; revision: string } | null = null;
 
-async function readTodos(dedupe = false) {
-  const owner = credentialOwner();
-  const kept = keptTodos?.owner === owner ? keptTodos : null;
+/** The normalized result every backbone reader returns; applyTodos consumes exactly this shape. */
+interface TodosRead {
+  answer: TodosListAnswer;
+  owner: string;
+  etag: string;
+  revision: string;
+  writeSeq: number;
+  notModified: boolean;
+  boardReady: boolean;
+}
+
+/** The legacy merged `/todos` backbone read, unchanged for N-1 hubs and as the single strict fallback. */
+async function readTodosLegacy(dedupe: boolean, kept: { etag: string } | null, owner: string): Promise<TodosRead> {
   let etag = "", revision = "", writeSeq = 0, notModified = false;
   const answer = await api<TodosListAnswer>("/todos", {
     query: { closed_limit: TODO_LIST_CLOSED_LIMIT, fields: "list" },
@@ -2320,11 +2359,258 @@ async function readTodos(dedupe = false) {
   return { answer, owner, etag, revision, writeSeq, notModified, boardReady };
 }
 
+interface DomainTasksPage {
+  tasks?: Parameters<typeof taskSummaryToTodo>[0][];
+  next_cursor?: string;
+}
+interface DomainPersonalPage {
+  items?: Parameters<typeof personalItemToTodo>[0][];
+}
+
+/**
+ * Maximum number of waiting rows whose rich detail is fetched per backbone read. The candidate set is the small
+ * "needs the owner / owner verification" slice of the active list, so the cap only bounds a pathological hub; the
+ * remaining rows keep the conservative fallback projection instead of fanning out an unbounded N+1.
+ */
+const DOMAIN_DETAIL_ENRICH_MAX = 30;
+/** Detail reads out at once, matching the cold lookup batch's concurrency. */
+const DOMAIN_DETAIL_ENRICH_CONCURRENCY = 4;
+/** A detail is reused across backbone refreshes while the summary row is unchanged and this long is fresh. */
+const DOMAIN_DETAIL_REMEMBER_MS = 60_000;
+/** Total budget for the bounded enrichment batch; rows still pending keep the classification floor this read. */
+const DOMAIN_DETAIL_BUDGET_MS = 8_000;
+
+/**
+ * Fetch the rich `GET /tasks/{id}` detail for the few waiting rows a narrow summary cannot classify or render. Each
+ * read uses the strict canonical-first twin with the same pre-handler N-1 fallback as the cold lookup and the owning
+ * manager header. Auth/login fences are captured per read so an answer from a previous credential is discarded.
+ * Failures are swallowed per id and never thrown: the caller applies the conservative classification floor, and the
+ * next list/push read retries. Returns only the details that arrived; rows absent from the map get the floor.
+ */
+async function enrichDomainWaitingRows(
+  summaries: NonNullable<DomainTasksPage["tasks"]>,
+  owner: string,
+): Promise<Map<string, Todo>> {
+  const candidates = summaries.filter(taskDetailEnrichmentNeeded).slice(0, DOMAIN_DETAIL_ENRICH_MAX);
+  const details = new Map<string, Todo>();
+  if (!candidates.length) return details;
+  const cache = domainDetailOwnerCache(owner);
+  const now = Date.now();
+  const pending: NonNullable<DomainTasksPage["tasks"]> = [];
+  for (const summary of candidates) {
+    const kept = cache.get(summary.id);
+    if (kept && kept.updatedAt === summary.updated_at && now - kept.at < DOMAIN_DETAIL_REMEMBER_MS) {
+      details.set(summary.id, kept.todo);
+    } else {
+      cache.delete(summary.id);
+      pending.push(summary);
+    }
+  }
+  const startedAt = Date.now();
+  const budgetLeft = () => Date.now() - startedAt < DOMAIN_DETAIL_BUDGET_MS;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < pending.length && budgetLeft()) {
+      const summary = pending[cursor++];
+      const id = summary.id;
+      const current = () => owner === credentialOwner();
+      // Capture the invalidation generation before the request: a decision write landing while this read is in
+      // flight must not let the stale answer repopulate the cache (#38691 P2).
+      const generation = domainDetailGeneration(id);
+      const encodedId = enc(id);
+      const ownerHeaders = taskOwnerHeaders(encodedId, summary.manager);
+      try {
+        const body = await apiTaskTwin<{ todo?: Todo } | TaskDetailsResponse>(
+          `/tasks/${encodedId}`,
+          `/todos/${encodedId}`,
+          // A slow detail must not hold the whole backbone paint: the classification floor keeps the row visible, and
+          // the next read retries. Shorter than the default 45s list timeout.
+          { timeout: 8_000, isAuthContextCurrent: current, ...(ownerHeaders ? { headers: ownerHeaders } : {}) },
+        );
+        if (!current()) return;
+        const todo = "task" in body ? taskDetailToTodoRow(body.task) : body.todo;
+        if (todo && todo.id === id) {
+          details.set(id, todo);
+          // Only cache when no write/change invalidated this id during the read. The returned map may still paint
+          // this read; the next read refetches the post-write detail.
+          if (domainDetailGenerationCurrent(id, generation)) {
+            cache.set(id, { updatedAt: summary.updated_at, at: Date.now(), todo });
+          }
+        }
+      } catch {
+        // A failed/missing detail is not fatal: enrichDomainTaskRows applies the conservative classification floor.
+      }
+    }
+  };
+  const pool = Promise.all(Array.from({ length: Math.min(DOMAIN_DETAIL_ENRICH_CONCURRENCY, pending.length) }, worker));
+  // A total budget keeps a slow/overloaded hub from delaying the whole list paint. The pool keeps settling in the
+  // background and fills the cache for the next read; rows it has not returned use the classification floor now.
+  let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+  const budget = new Promise<void>((resolve) => { budgetTimer = setTimeout(resolve, DOMAIN_DETAIL_BUDGET_MS); });
+  await Promise.race([pool.finally(() => clearTimeout(budgetTimer)), budget]);
+  clearTimeout(budgetTimer);
+  return details;
+}
+
+/**
+ * Strict domain backbone (#34745 / #34278, PR-W1): read the Core task domain, the Personal To-dos module and the
+ * Task Workspace board separately and fold them into the same whole-list answer `applyTodos` consumes.
+ *
+ * Module sources degrade independently: a switched-off/absent module (a non-JSON 404 or any module-route absence)
+ * simply contributes no rows/board. The Core `/tasks` read is the one load-bearing route: when it is provably absent
+ * *before a handler ran* (an N-1 hub), this makes exactly one legacy `/todos` request and returns its full envelope
+ * (board + metadata included). Any handler-level refusal or transport error is rethrown without a replay.
+ */
+async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | null, owner: string): Promise<TodosRead> {
+  let tasksRevision = "";
+  let tasksEtag = "";
+  // The Core `/tasks` validator lives in its own `tr-task-v1` ETag namespace; a legacy `t1-` tag from the merged
+  // `/todos` route must never be sent to it. Push-driven revision checks carry the current tasks revision instead.
+  const tasksHeaders: Record<string, string> = {};
+
+  const activeTasks: NonNullable<DomainTasksPage["tasks"]> = [];
+  let cursor: string | undefined;
+  // Page the active domain to the whole open list the legacy `/todos` backbone carried (the Core route caps one
+  // page at 200). A safety bound keeps a pathological cursor from looping; the closed window stays bounded below.
+  // The include opt-in repeats on every cursor page: the cursor binds to the owner_rows projection.
+  for (let page = 0; page < 10; page += 1) {
+    let pageBody: DomainTasksPage;
+    let pageHonored = false;
+    try {
+      pageBody = await api<DomainTasksPage>("/tasks", {
+        query: { filter: "active", limit: "200", include: TASK_INCLUDE_OWNER_ROWS, ...(cursor ? { cursor } : {}) },
+        dedupe: page === 0 ? dedupe : false,
+        headers: tasksHeaders,
+        onResponse: (headers) => {
+          pageHonored = headers?.get(TASK_OWNER_ROWS_HEADER) === "1";
+          if (page === 0) {
+            tasksEtag = headers?.get("ETag") ?? "";
+            tasksRevision = headers?.get("X-Persona-Tasks-Revision") ?? "";
+          }
+        },
+      });
+    } catch (error) {
+      // Only the first request may trigger the single N-1 legacy fallback; a later page failure keeps the rows read.
+      if (page === 0 && isPreHandlerRouteAbsent(error)) return readTodosLegacy(dedupe, null, owner);
+      if (page === 0) throw error;
+      break;
+    }
+    // A marker-less 200 is an N-1 peer that ignored include=owner_rows: the strict projection omits standalone
+    // concerns and expired asks, so the complete legacy /todos ledger is the authoritative whole list.
+    if (!pageHonored) return readTodosLegacy(dedupe, null, owner);
+    if (Array.isArray(pageBody.tasks)) activeTasks.push(...pageBody.tasks);
+    cursor = pageBody.next_cursor;
+    if (!cursor) break;
+  }
+
+  // The narrow active summaries lack the rich projections the Needs-you / To-verify trays and their decision cards
+  // consume (`ask`/`supervision`/`view`/`agents`/`origin`/`delivery`). Fetch details only for the small waiting slice
+  // (bounded concurrency/cap) and fold them over the summaries; failed reads keep a conservative classification floor.
+  // This runs alongside the per-manager closed window and the module reads so the enrichment never serializes the
+  // first paint behind up to 30 detail requests.
+  const detailsPromise = enrichDomainWaitingRows(activeTasks, owner);
+
+  // The bounded closed window mirrors legacy `closed_limit=20`. The merged `/tasks` cursor is a cross-manager keyset
+  // that a manager-stamped `loadOlderClosed(manager)` replay cannot use, so each owner's closed window is read directly
+  // and its own cursor seeded into `closed_cursors` (the same per-manager shape the merged `/todos` answer carries).
+  // Wait for the roster when a cold read started before it landed; row managers and the local default cover gaps.
+  const closedWindowPromise = (async (): Promise<{ closedTasks: Todo[]; closedCursors: Record<string, TodoClosedCursor> }> => {
+    if (!currentRoster()) await initialRosterRead()?.catch(() => undefined);
+    const closedCursors: Record<string, TodoClosedCursor> = {};
+    const closedTasks: Todo[] = [];
+    const managerIds = strictClosedManagerIds(
+      currentRoster(),
+      activeTasks.map((task) => task?.manager),
+      defaultManager(),
+    );
+    await Promise.all(managerIds.map(async (manager) => {
+      try {
+        const closedPage = await api<DomainTasksPage>("/tasks", {
+          // include=owner_rows keeps the closed owner-only rows and mints a cursor bound to that projection; the
+          // matching loadOlderClosed replay sends the same include (the server rejects a cursor across projections).
+          query: { filter: "closed", limit: TODO_LIST_CLOSED_LIMIT, include: TASK_INCLUDE_OWNER_ROWS },
+          dedupe: false,
+          headers: stampedHeaders(manager),
+        });
+        for (const summary of Array.isArray(closedPage.tasks) ? closedPage.tasks : []) {
+          closedTasks.push(taskSummaryToTodo(summary));
+        }
+        closedCursors[manager] = closedPage.next_cursor
+          ? { next_cursor: closedPage.next_cursor, has_more: true }
+          : { next_cursor: "", has_more: false };
+      } catch {
+        // One manager's closed window must not lose the open backbone or the other managers' history. No cursor is
+        // seeded; a cursor already held in state survives the answer merge.
+      }
+    }));
+    return { closedTasks, closedCursors };
+  })();
+
+  // Personal domain: only when the module is advertised. An absent module degrades to no personal rows.
+  const personalPromise: Promise<Todo[]> = moduleFeatureEnabled(state.features, PERSONAL_TODOS_MODULE_FEATURE)
+    ? api<DomainPersonalPage>("/modules/personal-todos/items", { dedupe })
+        .then((personal) => (Array.isArray(personal.items) ? personal.items : [])
+          // schedule_only items are represented by their delegated Core task row; never double-count them.
+          .filter((item) => item?.schedule_only !== true)
+          .map((item) => personalItemToTodo(item)))
+        .catch((error) => {
+          if (isPreHandlerRouteAbsent(error)) return [];
+          throw error;
+        })
+    : Promise.resolve([]);
+
+  // Workspace board projection is the exact TodoBoardProjection shape the legacy list carried.
+  const boardPromise: Promise<TodoBoardProjection | undefined> = moduleFeatureEnabled(state.features, TASK_WORKSPACE_MODULE_FEATURE)
+    ? api<TodoBoardProjection>("/modules/task-workspace/board", { dedupe })
+        .catch((error) => {
+          if (isPreHandlerRouteAbsent(error)) return undefined;
+          throw error;
+        })
+    : Promise.resolve(undefined);
+
+  const [details, closedWindow, personalRows, board] = await Promise.all([detailsPromise, closedWindowPromise, personalPromise, boardPromise]);
+  const { closedTasks, closedCursors } = closedWindow;
+  const coreRows = [
+    ...enrichDomainTaskRows(activeTasks, details),
+    ...closedTasks,
+  ];
+
+  const todos = mergeDomainTodoRows(coreRows, personalRows);
+  const answer: TodosListAnswer = {
+    todos,
+    ...(Object.keys(closedCursors).length ? { closed_cursors: closedCursors } : {}),
+    ...(board ? { board } : {}),
+  };
+  // The lazy board-read chunk still powers scoped per-manager board refresh.
+  const boardReady = !board
+    || !!(todoBoardReads ??= await import("../features/tasks/board-reads").catch(() => undefined));
+  return {
+    answer,
+    owner,
+    etag: tasksEtag,
+    revision: tasksRevision,
+    writeSeq: 0,
+    notModified: false,
+    boardReady,
+  };
+}
+
+async function readTodos(dedupe = false) {
+  const owner = credentialOwner();
+  const kept = keptTodos?.owner === owner ? keptTodos : null;
+  // Capability-gated strict domain cutover: hubs that advertise the Core Task contract (or the kernel profile) read
+  // the split domains; an unadvertised/N-1 hub keeps the merged legacy transport. The domain reader itself performs
+  // the one strict pre-handler fallback when the `/tasks` route is missing despite the advertisement.
+  if (taskDomainBackboneEnabled(state.features, state.assistant?.tasks_kernel)) {
+    return readTodosByDomains(dedupe, kept, owner);
+  }
+  return readTodosLegacy(dedupe, kept, owner);
+}
+
 export function applyScopedTodoBoard(scopedTodoBoard: NonNullable<State["scopedTodoBoard"]>, source: TodoBoardProjection) {
   if (!state.boardsByManager && state.todoBoard === source) publishTodoCache({ scopedTodoBoard });
 }
 
-type TodosRead = Awaited<ReturnType<typeof readTodos>>;
 const todosAsked = numbered("/todos");
 const assistantAsked = numbered("/assistant");
 
@@ -2442,7 +2728,7 @@ async function refreshState(readAssistant: () => Promise<unknown> = refreshAssis
 
 function applyTodos({ answer, owner, etag, revision, writeSeq, notModified, boardReady }: TodosRead) {
   if (notModified) {
-    if (revision && keptTodos?.etag === etag) keptTodos.revision = revision;
+    if (revision && keptTodos && keptTodos.etag === etag) keptTodos.revision = revision;
     set({ todosLoaded: true, todosSupported: true, todosError: null, ...(writeSeq ? { todoWriteSeq: writeSeq } : {}) });
     return;
   }
@@ -2558,6 +2844,9 @@ export function putTodo(todo: Todo, insert = false) {
   const cache = confirmedTodoCache();
   const before = cache.todos.find((t) => t.id === todo.id && (!todo.manager || sameManager(t.manager, todo.manager)));
   todoReadsChanged({ id: todo.id, manager: todo.manager ?? before?.manager });
+  // A confirmed local write may have changed projections that do not move `updated_at` (decision_later,
+  // decision_review); drop the enriched detail so the next backbone refresh refetches it (#38691 P2).
+  invalidateDomainDetailCache(todo.id);
   if (!before && !insert) return;
   todosAsked.forget();
   if (todo.manager) noteItemManager(`/todos/${encodeURIComponent(todo.id)}`, todo.manager);
@@ -2611,32 +2900,47 @@ export function todosPushed() {
     if (epoch !== pushedEpoch) return;
     pushedHidden = false;
     if (!m) {
-      if (pageInFront()) void refreshTodos();
+      if (pageInFront()) void refreshTodos({ invalidateDetails: true });
       else pushedHidden = true;
       return;
     }
     resetPushedTodos = m.reset;
     // Positional hooks keep their property names out of the first-screen chunk; the lazy module names the tuple.
+    // The revision token and endpoint follow the active backbone domain: the strict `/tasks` domain reuses only the
+    // Core snapshot (`X-Persona-Tasks-Revision`), while personal-side changes keep the coarse full-list refresh.
+    const domainBackbone = taskDomainBackboneEnabled(state.features, state.assistant?.tasks_kernel);
     m.push([
-      () => hubHas(state.features, "todo_revision") && keptTodos?.owner === credentialOwner() ? keptTodos.revision : "",
-      refreshTodos,
+      () => {
+        if (!keptTodos || keptTodos.owner !== credentialOwner()) return "";
+        if (domainBackbone) return keptTodos.revision;
+        return hubHas(state.features, "todo_revision") ? keptTodos.revision : "";
+      },
+      // A push-triggered full read follows an external change (e.g. another device deferred/resumed or dismissed a
+      // decision). Those projections live outside the task row and do not move `updated_at`, so drop the enriched
+      // detail cache before reading; the push loop's 200ms settle + 2s gap still bounds the fan-out (#38691 P2).
+      () => refreshTodos({ invalidateDetails: true }),
       pageInFront,
       api,
       () => todoReadsChanged("detail"),
+      () => domainBackbone ? "/tasks/revision" : "/todos/revision",
+      () => !domainBackbone,
     ]);
   });
 }
 
-export function refreshTodos(opts?: { coalesce?: boolean; invalidate?: boolean }): Promise<void> {
+export function refreshTodos(opts?: { coalesce?: boolean; invalidate?: boolean; invalidateDetails?: boolean }): Promise<void> {
   return refreshTodosApplied(opts).then(() => undefined);
 }
 
 /** The read result is for ensureTodo; the public refresh keeps its historical void result. */
-async function refreshTodosApplied(opts?: { coalesce?: boolean; invalidate?: boolean }): Promise<boolean> {
+async function refreshTodosApplied(opts?: { coalesce?: boolean; invalidate?: boolean; invalidateDetails?: boolean }): Promise<boolean> {
   if (opts?.invalidate) {
     todosAsked.forget();
     keptTodos = null;
   }
+  // Push-triggered or explicit invalidating reads may follow writes to projections that do not move `updated_at`
+  // (decision_later/decision_review); drop the enriched detail cache so the read refetches them (#38691 P2).
+  if (opts?.invalidateDetails || opts?.invalidate) invalidateDomainDetailCache();
   todoRefreshCalls++;
   if (todoRefreshCalls === 1) set({ todoRefreshing: true });
   let applied = false;
@@ -3237,6 +3541,7 @@ export function reset() {
   // a /todos or /assistant answer still on its way belongs to the old login
   todosAsked.forget();
   keptTodos = null; // and its list's validators
+  resetDomainDetailCache(); // and the waiting-row detail cache of the old login
   clearTodoEnsureTimers();
   todoReadsChanged("reset");
   pendingTodoSeen.clear();

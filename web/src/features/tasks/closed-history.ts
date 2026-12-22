@@ -2,12 +2,16 @@ import { api, credentialOwner, errorText } from "../../lib/api";
 import { noteItemManager, stampedHeaders } from "../../lib/manager-choice";
 import { getState, setClosedHistoryLoading, updateTodoCache, type State } from "../../lib/store";
 import { isClosedForHistory, type Todo } from "../../lib/todos";
+import { taskDomainBackboneEnabled, taskSummaryToTodo } from "../../lib/todo-domain-wire";
+import type { TaskSummary } from "./types";
 
 import type { TodoClosedCursor, TodoPageMetadata } from "../../lib/todo-board-wire";
 
 export const TODO_RELATED_CONVERSATION_FEATURE = "todo_related_conversation";
 
 type TodoPageAnswer = TodoPageMetadata & { todos: Todo[] };
+/** The strict Core closed page envelope (`GET /tasks?filter=closed`). */
+type TaskClosedPageAnswer = { tasks?: TaskSummary[]; next_cursor?: string };
 type ClosedHistoryState = Pick<State, "closedCursors" | "closedErrors" | "closedLoading">;
 
 export function closedHistoryError({ closedCursors, closedErrors, closedLoading }: ClosedHistoryState, manager: string): string | null {
@@ -16,7 +20,26 @@ export function closedHistoryError({ closedCursors, closedErrors, closedLoading 
   return !closedLoading && cursor?.has_more && error && error.cursor === cursor.next_cursor ? error.message : null;
 }
 
-/** Walk a bounded number of pages per manager. A page with only duplicates may lead to an older one. */
+/**
+ * A Core `/tasks` cursor is base64 JSON of `{updated_at, manager, id, owner?}` while the legacy `/todos` cursor is
+ * `{created_at, id}`. The dialect is therefore self-describing, which lets a refresh that fell back to the legacy
+ * ledger still page its own cursors even when the capability gate advertises the strict domain. A cursor that cannot
+ * be decoded keeps the capability-gated transport.
+ */
+function cursorTransport(cursor: string, domainGate: boolean): "tasks" | "legacy" {
+  try {
+    const raw = JSON.parse(atob(cursor.replace(/-/g, "+").replace(/_/g, "/"))) as { manager?: unknown; updated_at?: unknown; created_at?: unknown };
+    if (typeof raw?.manager === "string" && typeof raw.updated_at === "string") return "tasks";
+    if (typeof raw?.created_at === "string") return "legacy";
+  } catch {
+    // Opaque/non-base64 cursor: fall through to the advertised gate.
+  }
+  return domainGate ? "tasks" : "legacy";
+}
+
+/** Walk a bounded number of pages per manager. A page with only duplicates may lead to an older one. Each cursor
+ *  chooses its own transport (strict Core `/tasks?filter=closed` or legacy `/todos`); the conversation-scoped page
+ *  below always uses `related_conversation_id`. */
 async function readOlderClosed(
   starts: [string, TodoClosedCursor][],
   previousErrors: State["closedErrors"],
@@ -25,21 +48,39 @@ async function readOlderClosed(
   const cursors: Record<string, TodoClosedCursor> = {};
   const added = new Map<string, Todo>();
   const errors = { ...previousErrors };
+  const domainGate = taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel);
   for (const [manager, start] of starts) {
     delete errors[manager];
     let cursor = start.next_cursor;
     for (let page = 0; cursor && page < 3; page++) {
       try {
-        const query = new URLSearchParams({ limit: "50", cursor, fields: "list" });
-        const answer = await api<TodoPageAnswer>(`/todos?${query}`, { headers: stampedHeaders(manager) });
-        const known = currentIds();
-        if (!known) return;
-        const before = added.size;
-        for (const todo of answer.todos ?? []) {
-          if (isClosedForHistory(todo) && !known.has(todo.id) && !added.has(todo.id)) added.set(todo.id, todo);
+        const domain = cursorTransport(cursor, domainGate) === "tasks";
+        if (domain) {
+          // The backbone seeds these cursors from an include=owner_rows closed window; the server binds the cursor to
+          // that projection and rejects a replay without the same include.
+          const query = new URLSearchParams({ filter: "closed", limit: "50", cursor, include: "owner_rows" });
+          const answer = await api<TaskClosedPageAnswer>(`/tasks?${query}`, { headers: stampedHeaders(manager) });
+          const known = currentIds();
+          if (!known) return;
+          const before = added.size;
+          for (const summary of answer.tasks ?? []) {
+            const todo = taskSummaryToTodo(summary);
+            if (isClosedForHistory(todo) && !known.has(todo.id) && !added.has(todo.id)) added.set(todo.id, todo);
+          }
+          cursor = answer.next_cursor || "";
+          if (added.size > before) break;
+        } else {
+          const query = new URLSearchParams({ limit: "50", cursor, fields: "list" });
+          const answer = await api<TodoPageAnswer>(`/todos?${query}`, { headers: stampedHeaders(manager) });
+          const known = currentIds();
+          if (!known) return;
+          const before = added.size;
+          for (const todo of answer.todos ?? []) {
+            if (isClosedForHistory(todo) && !known.has(todo.id) && !added.has(todo.id)) added.set(todo.id, todo);
+          }
+          cursor = answer.has_more ? answer.next_cursor || "" : "";
+          if (added.size > before) break;
         }
-        cursor = answer.has_more ? answer.next_cursor || "" : "";
-        if (added.size > before) break;
       } catch (reason) {
         if (!currentIds()) return;
         errors[manager] = { cursor, message: errorText(reason) };

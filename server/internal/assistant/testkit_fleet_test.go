@@ -169,7 +169,7 @@ func (d *fleetDevs) Has(id string) bool {
 }
 
 func (d *fleetDevs) NodeAnnounced(_, capability string) bool {
-	return capability == nodeproto.ParkWatch
+	return capability == nodeproto.ParkWatch || capability == nodeproto.StartSessionID // a node that takes the hub's session id
 }
 func (d *fleetDevs) SetKeep(map[string][]string) {}
 
@@ -1708,6 +1708,9 @@ func startCalls(f *fakeHub, routes ...bool) []map[string]any {
 		}
 		var p map[string]any
 		_ = json.Unmarshal(c.Params, &p)
+		if len(routes) == 0 {
+			delete(p, "model_source")
+		}
 		if id, _ := p["client_msg_id"].(string); len(routes) == 0 && (strings.HasPrefix(id, "agent-resume:") || strings.HasPrefix(id, "task-start:") || strings.HasPrefix(id, "asend_")) {
 			// Routing ids (agent-resume:/task-start:) and the random per-call agent_send fallback
 			// (#26924) are not part of the exact start-param contract under assertion.
@@ -4774,7 +4777,7 @@ func (e *privacyExt) AgentTools(_ context.Context, assistant bool) ([]proto.Tool
 
 func (e *privacyExt) CallTool(ctx context.Context, machine, session, name string, args json.RawMessage, assistant bool) (proto.ToolResult, bool) {
 	if name == "mail_search" {
-		e.called = append(e.called, name)
+		e.Called = append(e.Called, name)
 		return proto.TextResult("mail result", false), true
 	}
 	if !assistant {
@@ -4784,7 +4787,7 @@ func (e *privacyExt) CallTool(ctx context.Context, machine, session, name string
 }
 
 func (e *privacyExt) AssistantLark(context.Context) (proto.AssistantLark, error) {
-	e.called = append(e.called, "assistant.lark")
+	e.Called = append(e.Called, "assistant.lark")
 	return e.lark, nil
 }
 

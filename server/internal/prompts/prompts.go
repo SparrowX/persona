@@ -120,6 +120,8 @@ var funcs = template.FuncMap{
 	"hasPrefix": strings.HasPrefix,
 	// ctx is text for inside a context block, unable to close it (ContextBody).
 	"ctx": ContextBody,
+	// acpInterruptedBody escapes tags used inside <persona-acp-interrupted> blocks losslessly.
+	"acpInterruptedBody": EscapeCursorACPInterruptedBody,
 	// guestBody is the block-outer visitor question: ctx escaping plus neutralization of client-parsed tags
 	// such as <attached_images> that a typed guest could otherwise forge (GuestQuestionBody).
 	"guestBody": GuestQuestionBody,
@@ -155,4 +157,20 @@ var funcs = template.FuncMap{
 		}
 		return list
 	},
+	// outputLanguage normalizes an owner/interface language code or native name into an English language name.
+	"outputLanguage": outputLanguage,
+}
+
+func outputLanguage(language string) string {
+	trimmed := strings.TrimSpace(language)
+	switch strings.ToLower(trimmed) {
+	case "", "zh", "zh-hans", "zh-cn", "chinese", "simplified chinese", "中文", "简体中文": // i18n-ignore: language aliases
+		return "Simplified Chinese"
+	case "en", "english":
+		return "English"
+	case "ja", "japanese", "日本語": // i18n-ignore: language aliases
+		return "Japanese"
+	default:
+		return trimmed
+	}
 }
