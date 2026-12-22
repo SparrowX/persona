@@ -21,8 +21,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
-	"github.com/nwverse/persona/server/internal/agentexec/codex/codexask"
-	"github.com/nwverse/persona/server/internal/agentexec/codex/focusbox"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -36,6 +34,8 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/actionbatchgate"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/focusbox"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/node/clipshare"
@@ -1862,6 +1862,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				return nil, refusal("codex_read_only", codexNoTerminal, nil)
 			}
 			if err := n.sendCodexQueuedNow(ctx, p.SessionID); err != nil {
+				n.reconcileNothingQueued(nil, "", 0, err)
 				return nil, err
 			}
 			return map[string]any{"sent": true}, nil
@@ -4419,6 +4420,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			send = n.assistantSendNow // #4342
 		}
 		if err := send(ctx, p.SessionID); err != nil {
+			n.reconcileNothingQueued(nil, "", 0, err)
 			return nil, err
 		}
 		return map[string]any{"sent": true}, nil

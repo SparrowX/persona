@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/nwverse/persona/server/internal/agentexec/codex/codexlivetools"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexlivetools"
 )
 
 const backChunk = codexlivetools.BackChunk
