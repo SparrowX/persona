@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/machineops/local/archive/archivetest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -29,10 +30,9 @@ func TestSessionUsageRequestsKeepIdentityAndCacheTiers(t *testing.T) {
 	proj := filepath.Join(home, ".claude", "projects", "-work")
 	dir := filepath.Join(proj, usageSession, "subagents")
 	mkdir(t, filepath.Join(dir, "workflows", "run"))
-	path := filepath.Join(proj, usageSession+".jsonl")
 	first := usageReply("shared", "opus", `{"input_tokens":3,"output_tokens":1,"cache_read_input_tokens":10,"cache_creation_input_tokens":8,"cache_creation":{"ephemeral_1h_input_tokens":5},"speed":"fast"}`)
 	last := usageReply("shared", "opus", `{"input_tokens":3,"output_tokens":7,"speed":"fast"}`)
-	writeUsageLines(t, path, usagePrompt, first, last, usageReply("second", "other", `{"input_tokens":5}`), first)
+	writeUsageLines(t, filepath.Join(proj, usageSession+".jsonl"), usagePrompt, first, last, usageReply("second", "other", `{"input_tokens":5}`), first)
 	writeUsageLines(t, filepath.Join(proj, fork+".jsonl"), usagePrompt, first)
 	writeUsageLines(t, filepath.Join(dir, "agent-a.jsonl"), usagePrompt, first, usageReply("child", "other", `{"output_tokens":10}`))
 	writeUsageLines(t, filepath.Join(dir, "workflows", "run", "agent-b.jsonl"), usagePrompt, usageReply("workflow", "other", `{"output_tokens":12}`))
@@ -208,7 +208,7 @@ func TestSessionUsageRolloutReadFailure(t *testing.T) {
 	record := `{"timestamp":"2026-11-12T08:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3},"total_token_usage":{"total_tokens":3}}}}`
 	writeUsageLines(t, filepath.Join(dir, "rollout-2026-11-12T09-00-00-"+id+"_"+usageSession+".jsonl"), header, record)
 	old := filepath.Join(dir, "rollout-2026-11-12T08-00-00-"+id+".jsonl.zst")
-	valid := compressZstd(t, []byte(header+"\n"+record+"\n"))
+	valid := archivetest.Zstd(t, []byte(header+"\n"+record+"\n"))
 	mustErr(t, os.WriteFile(old, append(valid, []byte("broken zstd frame")...), 0600))
 	if got := querySessionUsage(t, n, id); len(got) != 0 {
 		t.Fatalf("read failure should omit the snapshot: %+v", got)
