@@ -137,6 +137,10 @@ const (
 	CapabilityHTTPBodyStream = "http_body_stream"
 	// CapabilityExtensionInfoAccessScoped: the manager includes its own trust verdict with recognized extension tokens.
 	CapabilityExtensionInfoAccessScoped = "extension_info_access_scoped"
+	// CapabilityQuickActions: the manager accepts typed quick-action discovery and calls (`?quick=1`,
+	// prepare/execute/receipt) and binds tickets and occurrences. The hub forwards it only from the live default
+	// manager, so an older manager keeps explicitly negotiating the legacy client flow.
+	CapabilityQuickActions = "quick_actions"
 	// CapabilityMCPWait: the manager accepts enum-only mcp.wait updates through devices.notify for an explicitly
 	// opted-in MCP call. The hub sends them only when this capability and the call's opaque id are both present.
 	CapabilityMCPWait = "mcp_wait_v1"
@@ -343,6 +347,10 @@ const (
 	// EventConversationSent (ConversationSent): how an app's message to one of the assistant's conversations went, as
 	// the hub sent it (the north star's availability, docs/assistant/north-star.md). An older manager ignores it.
 	EventConversationSent = "session.assistant_sent"
+
+	// EventInputQueued (InputQueued): a send the hub delivered that the node answered queued, told to the machine's
+	// manager (the one session.user_spoke goes to), never to the node.
+	EventInputQueued = "session.input_queued"
 
 	// EventPushDeliveryFailed (PushDeliveryFailed): an alert push targeted at least one APNs/relay device, finished
 	// with zero devices accepting (every device refused or unknown), and no live WebSocket or Web Push delivery took it.

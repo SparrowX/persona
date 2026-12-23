@@ -47,12 +47,28 @@ func Program() ext.Program {
 		Init:     gateway.init,
 		Drain:    gateway.drainRPC,
 		Namespaces: map[string]ext.Handler{
-			"kb": func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
+			"kb": func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 				if method != "changed" {
 					return nil, ext.UnknownMethod(method)
 				}
 				if app := gateway.app.Load(); app != nil {
+					release, err := app.gate.admit()
+					if err != nil {
+						// A paused or frozen candidate deliberately drops only this wake root. Resume rescans durable
+						// state; admitting checkPhoneStopped here would create an untracked write after freeze.
+						return struct{}{}, nil
+					}
+					defer release()
 					app.background.wakeUp()
+					app.final.kick()
+					app.maintenance.kick()
+					var ev wire.KBChangedEvent
+					if json.Unmarshal(params, &ev) == nil && ev.Kind == "recordings" && ev.ID != "" {
+						app.queuePhotoForward(ev.ID)
+						checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostEventWait)
+						app.checkPhoneStopped(checkCtx, ev.ID)
+						cancel()
+					}
 				}
 				return struct{}{}, nil
 			},
@@ -78,12 +94,34 @@ func (g *recordingGateway) init(ctx context.Context, _ *ext.Init, hub *ext.Hub) 
 	if err != nil {
 		return nil, err
 	}
+	if err := app.beginC5dPausedStart(); err != nil {
+		return nil, err
+	}
 	g.app.Store(app)
 	app.background.start(ctx)
+	app.final.start(ctx)
+	app.maintenance.start(ctx)
 	return nil, nil
 }
 
 func (g *recordingGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/c5d/enhancement" || r.URL.Path == "/c5d/room-tool" {
+		app := g.app.Load()
+		if app == nil {
+			writeGatewayError(w, http.StatusServiceUnavailable, "recording_not_ready", "recording extension is initializing")
+			return
+		}
+		if !validBearer(r.Header.Get("Authorization"), g.token) {
+			writeGatewayError(w, http.StatusUnauthorized, "unauthorized", "a valid recording API credential is required")
+			return
+		}
+		if r.URL.Path == "/c5d/room-tool" {
+			app.serveC5dRoomTool(w, r)
+			return
+		}
+		app.serveC5dEnhancement(w, r)
+		return
+	}
 	if isCapturePath(r.URL.Path) {
 		app := g.app.Load()
 		if app == nil {
@@ -107,8 +145,8 @@ func (g *recordingGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeGatewayError(w, http.StatusUnauthorized, "unauthorized", "a valid recording API credential is required")
 			return
 		}
-		role := r.Header.Get("X-Persona-Role")
-		if role != "" && role != "full" {
+		role, ok := recordingRoleHeader(r)
+		if !ok || (role != "" && role != "full" && !(role == "extension" && isMinutesTodosPath(r))) {
 			writeGatewayError(w, http.StatusForbidden, "forbidden", "full recording credentials are required")
 			return
 		}
@@ -118,6 +156,39 @@ func (g *recordingGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusNotFound)
 	_, _ = w.Write([]byte(`{"code":"recording_http_not_declared","error":"recording_http_not_declared"}`))
+}
+
+// recordingRoleHeader reads the single X-Persona-Role value the Manager sets.
+// Missing is allowed for direct tests; multiple values, blanks and any other
+// role are refused here (minutes/todos may additionally accept extension).
+func recordingRoleHeader(r *http.Request) (string, bool) {
+	total := 0
+	raw := ""
+	for key, vals := range r.Header {
+		if !strings.EqualFold(key, "X-Persona-Role") {
+			continue
+		}
+		total += len(vals)
+		if len(vals) == 1 {
+			raw = vals[0]
+		}
+	}
+	if total == 0 {
+		return "", true
+	}
+	if total != 1 {
+		return "", false
+	}
+	role := strings.TrimSpace(raw)
+	if role == "" {
+		return "", false
+	}
+	return role, true
+}
+
+func isMinutesTodosPath(r *http.Request) bool {
+	return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, recordingAPIPrefix+"/") &&
+		strings.HasSuffix(r.URL.Path, "/minutes/todos")
 }
 
 func isCapturePath(path string) bool {
@@ -157,8 +228,13 @@ func (g *recordingGateway) drainRPC(ctx context.Context, req wire.DrainParams) (
 	case wire.DrainActionStatus:
 		return app.drainStatus(), nil
 	case wire.DrainActionResume:
-		app.capture.Resume()
-		app.background.resume()
+		if app.c5dActivationPending() {
+			if err := app.activateC5d(req.Reason); err != nil {
+				return app.drainStatus(), err
+			}
+		} else {
+			app.resumeAdmission()
+		}
 		result := app.drainStatus()
 		result.Resumed = true
 		return result, nil
@@ -168,12 +244,37 @@ func (g *recordingGateway) drainRPC(ctx context.Context, req wire.DrainParams) (
 			ctx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond)
 			defer cancel()
 		}
-		app.capture.BeginQuiesce()
-		backgroundErr := app.background.drain(ctx)
-		captureErr := app.capture.Drain(ctx)
+		if app.capture != nil {
+			app.capture.BeginQuiesce()
+		}
+		app.gate.beginQuiesce()
+		var backgroundErr, finalErr, maintenanceErr, captureErr error
+		if app.background != nil {
+			backgroundErr = app.background.drain(ctx)
+		}
+		finalErr = app.final.drain(ctx)
+		maintenanceErr = app.maintenance.drain(ctx)
+		gateErr := app.gate.drain(ctx)
+		if app.capture != nil {
+			captureErr = app.capture.Drain(ctx)
+		}
+		drainErr := errors.Join(backgroundErr, finalErr, maintenanceErr, gateErr, captureErr)
 		result := app.drainStatus()
-		result.Drained = backgroundErr == nil && captureErr == nil && result.SafeToCutover
-		return result, errors.Join(backgroundErr, captureErr)
+		if drainErr != nil || ctx.Err() != nil {
+			// A canceled or timed-out ordinary drain reopens admission on the same instance. Before first activation
+			// the Manager owns that decision and a failed verification must leave every write root closed.
+			if !app.c5dActivationPending() {
+				app.resumeAdmission()
+			}
+			result = app.drainStatus()
+			result.Drained = false
+			if drainErr == nil {
+				drainErr = ctx.Err()
+			}
+			return result, drainErr
+		}
+		result.Drained = result.SafeToCutover
+		return result, nil
 	default:
 		return wire.DrainResult{}, ext.UnknownMethod("drain:" + string(req.Action))
 	}

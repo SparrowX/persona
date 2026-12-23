@@ -22,13 +22,6 @@ const (
 
 func TestLimitFallbackAgyQuota(t *testing.T) {
 	at := time.Now().Add(-time.Minute)
-	t.Run("classification and relative reset", func(t *testing.T) {
-		got := limitOfTurn(proto.Session{TurnError: agyQuotaFailure, UpdatedAt: at})
-		if got.TurnErrorKind != proto.TurnErrorUsageLimit || got.TurnErrorResetsAt == nil || !got.TurnErrorResetsAt.Equal(at.Add(2*time.Hour+30*time.Minute)) {
-			t.Fatalf("agy quota was not decorated: %+v", got)
-		}
-	})
-
 	t.Run("configured order and continuation", func(t *testing.T) {
 		r, sends := newLimitFallbackRig(t)
 		ctx := context.Background()
@@ -62,29 +55,6 @@ func TestLimitFallbackAgyQuota(t *testing.T) {
 			t.Fatalf("fallback changed global settings: before=%+v after=%+v", before, after)
 		}
 	})
-}
-
-func TestLimitFallbackAgyRateLimitStaysTransient(t *testing.T) {
-	row := proto.Session{TurnError: "⚠ UNAVAILABLE (code 503): Slow down.", UpdatedAt: time.Now()}
-	decorateLimit(&row)
-	if row.TurnErrorKind == proto.TurnErrorUsageLimit || !turnErrorTransient(row) {
-		t.Fatalf("non-quota throttling became a permanent usage wait: %q", row.TurnErrorKind)
-	}
-}
-
-func TestLimitFallbackAgyQuotaWithoutLiteralWord(t *testing.T) {
-	row := proto.Session{TurnError: "⚠ RESOURCE_EXHAUSTED (code 429): Account budget exhausted. Resets in 30m.", UpdatedAt: time.Now()}
-	decorateLimit(&row)
-	if row.TurnErrorKind != proto.TurnErrorUsageLimit || row.TurnErrorResetsAt == nil {
-		t.Fatalf("agy CLI quota was not decorated consistently with health: %+v", row)
-	}
-}
-
-func TestLimitFallbackUnknownModelIsNotTransient(t *testing.T) {
-	row := proto.Session{TurnError: unknownModelError, TurnErrorKind: proto.TurnErrorTransient}
-	if turnErrorTransient(row) {
-		t.Fatal("an unknown model must not be retried on the same launcher")
-	}
 }
 
 func TestLimitFallbackUnknownModelScopes(t *testing.T) {

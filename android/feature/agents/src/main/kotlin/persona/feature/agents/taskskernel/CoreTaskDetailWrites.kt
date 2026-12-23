@@ -52,6 +52,8 @@ import persona.core.contracts.generated.TodoAskAnswer
 import persona.core.contracts.generated.TodoAskAnswerOutcome
 import persona.core.contracts.generated.TodoAskAnswered
 import persona.core.designsystem.BlockedRoundSection
+import persona.core.designsystem.DecisionVisualEvidenceSection
+import persona.core.designsystem.TodoCardLinks
 import persona.core.designsystem.ExecutionPermissionBox
 import persona.core.designsystem.ExecutionPermissionChoice
 import persona.core.designsystem.FeedbackStyle
@@ -263,6 +265,9 @@ internal fun CoreTaskAskCardHost(
         blockedReason = refusal?.reason ?: deliveryRecord?.reason,
         deliveryRecord = deliveryRecord,
         hasLocalRefusal = refusal != null,
+        todoId = address.id.raw,
+        manager = address.manager.raw.takeIf(String::isNotBlank),
+        loadImageBytes = { _, imageId, _ -> controller.api.image(address, imageId) },
     )
 }
 
@@ -398,6 +403,9 @@ internal fun CoreTaskAskCard(
     blockedReason: String? = null,
     deliveryRecord: TodoAnswerDeliveryRecord? = null,
     hasLocalRefusal: Boolean = false,
+    todoId: String? = null,
+    manager: String? = null,
+    loadImageBytes: (suspend (todoId: String, imageId: String, manager: String?) -> ByteArray)? = null,
 ) {
     val askedAt = ask.askedAt.takeIf(String::isNotBlank) ?: return
     val decisionAskId = CoreTaskDetailFormat.decisionAskId(ask)
@@ -437,6 +445,16 @@ internal fun CoreTaskAskCard(
             Text(text = prompt, style = PersonaTheme.type.bodyStrong, color = PersonaTheme.palette.ink)
             ask.detail?.takeIf(String::isNotBlank)?.let { detail ->
                 Text(text = detail, style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
+            }
+            TodoCardLinks(links = ask.links, legacy = ask.link)
+            if (!todoId.isNullOrBlank()) {
+                DecisionVisualEvidenceSection(
+                    todoId = todoId,
+                    evidence = ask.visualEvidence,
+                    manager = manager,
+                    loadImageBytes = loadImageBytes,
+                    testTagPrefix = "core-detail-ask-visual-evidence",
+                )
             }
             if (isPendingOrSettled && deliveryRecord != null) {
                 RecordedAnswerDeliveryBanner(

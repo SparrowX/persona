@@ -15,7 +15,7 @@ import (
 // before: another process key, a busy or interactive process, another agent, a model the launcher can only name by
 // its default, a refused or unanswered set_model.
 func (n *Node) liveSwitch(ctx context.Context, p *assistantProc, launcher string, execution modelExecution) bool {
-	if p == nil || p.launcher != launcher || !p.alive() {
+	if p == nil || p.launcher != launcher || !p.alive() || p.visitor || execution.Visitor {
 		return false
 	}
 	p.mu.Lock()
@@ -68,7 +68,7 @@ func (n *Node) liveSwitch(ctx context.Context, p *assistantProc, launcher string
 	p.mu.Lock()
 	p.model.Model, p.model.ExplicitModel, p.model.ModelAliases = execution.Model, execution.ExplicitModel, execution.ModelAliases
 	p.model.Effort, p.model.UseEffort = execution.Effort, execution.UseEffort
-	p.model.Exec = execution.Exec
+	p.model.Exec, p.model.supervision = execution.Exec, execution.supervision
 	p.model.Fingerprint, p.model.ProcFingerprint = execution.Fingerprint, execution.ProcFingerprint // the hub's includes the model
 	model := p.model
 	p.mu.Unlock()

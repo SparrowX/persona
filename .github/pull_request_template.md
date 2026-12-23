@@ -7,7 +7,7 @@
 ## Why this must change the core
 
 <!-- Only when the PR changes a path in schema/core-paths.txt (tests-only changes excepted): add the label `core-change` and answer all three questions below with falsifiable evidence, not "n/a". Triage in this order, first fit wins:
-  1. Standalone extension under top-level extensions/<id>/ (published to github:nwverse/persona-extensions) — the default for every new vertical feature;
+  1. Standalone extension under top-level extensions/<id>/ — the default for every new vertical feature;
   2. Thinnest generic or explicitly experimental Core seam, with the business still shipped in extensions/<id>/;
   3. Bundled server/extensions/<id> — only for a hard offline-first / startup-before-install / existing-install migration constraint, with Core approval and a builtin_standard entry;
   4. Persona Core change — this section, the last resort.
@@ -42,6 +42,7 @@ Domain model: a new server package declares its layer; each declared package it 
      UI changes also paste the "UI change self-check" from docs/design/DESIGN_SYSTEM.md. -->
 
 - [ ] 1 Defaults first: the default in one plain sentence; works on a fresh install with untouched settings.
+- [ ] 1b Zero unintended UI drift: new optional UI entries are registered and **hidden by default** (`spec/ui-governance/slots.json`), and any deliberate default-visibility or layout adjustment is explicitly scoped in the issue/PR with before/after screenshots (`docs/architecture/core-ui-governance.md`).
 - [ ] 2 Progressive disclosure: advanced options off by default, in Settings or an advanced group; primary screens unchanged with the feature off.
 - [ ] 3 User control: each new setting is visible, changeable and reversible; an Agent changing it explains, confirms and offers rollback; new numbers say what they count.
 - [ ] 4 Consistency first: components, patterns and count definitions reused are named; anything new has its reason in the docs.

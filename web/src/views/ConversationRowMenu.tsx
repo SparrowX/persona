@@ -4,8 +4,9 @@ import { canStartFreshSession, COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../lib/
 import { canConvertDirectionToPin, canPinConversation, endDirectionAndPin, setConversationPinned } from "../lib/assistant-conversation-pin-actions";
 import { conversationPinsOrthogonal, isConversationPinned } from "../lib/assistant-conversation-pins";
 import { groupOf } from "../lib/conversation-group-actions";
-import { groupWriteCurrent, type GroupWriteContext } from "../lib/conversation-groups-scope";
-import type { GroupEditorSource } from "./use-sidebar-groups";
+import { groupHoldText } from "../lib/conversation-group-hold";
+import { groupWriteCurrent } from "../lib/conversation-groups-scope";
+import type { GroupEditorSource, RowGroups } from "./use-sidebar-groups";
 import { useCanDeleteConversation } from "../lib/conversation-delete";
 import { canFileSessionToDirection, useDirectionSessionsOn } from "../lib/direction-sessions-gate";
 import { useDirectionTree } from "../lib/direction-tree";
@@ -167,10 +168,8 @@ export interface ConversationRowMenuProps {
    *  chat is in (""): New group… / Move to group › / Remove from group. `onGroup`'s "" takes it out of its group. */
   groups?: readonly ConversationGroup[];
   group?: string;
-  /** Captured at menu open. The row may have been decorated or replaced before this module loads. */
-  groupSource?: {
-    action: GroupWriteContext;
-    chat: Session;
+  /** The groups as the sidebar has them now, or why this chat's cannot be changed at the moment (use-sidebar-groups.ts). */
+  groupSource?: RowGroups & {
     onChoose?: () => void;
     edit: (source: GroupEditorSource) => void;
   };
@@ -491,7 +490,7 @@ interface ConversationRowMenuBodyProps {
   hasCustomItems: boolean;
   controlledItems?: readonly MenuItem[];
   orderItems: MenuItem[];
-  groupMenu?: { groups: readonly ConversationGroup[]; group: string; choose: NonNullable<ConversationRowMenuProps["onGroup"]> };
+  groupMenu?: { groups: readonly ConversationGroup[]; group: string; /** Why nothing here can be chosen now: the items stay, greyed. */ blocked?: string; choose: NonNullable<ConversationRowMenuProps["onGroup"]> };
   menuPlacements: ResolvedSidebarConversationMenuPlacements;
   effectiveEpoch: number;
   deletingGen: number;
@@ -700,44 +699,10 @@ function ConversationRowMenuBody({
       },
     });
   }
-  if (groupMenu && !builtIn) {
-    const pick = (action: { kind: "new" } | { kind: "move"; tag: string }) => () => {
-      if (isMenuCurrent()) groupMenu.choose(action);
-    };
-    const groupItems: MenuItem[] = [
-      // projected through core/navigation.conversation-group
-      { key: "group-new", label: t("conversation-groups.new_group"), icon: "tag", onSelect: pick({ kind: "new" }) },
-    ];
-    if (groupMenu.groups.length > 0) {
-      groupItems.push(
-        // projected through core/navigation.conversation-group
-        {
-        key: "group-move",
-        label: t("conversation-groups.move_to_group"),
-        icon: "cornerDownRight",
-        onSelect: () => {},
-        children: [
-          ...groupMenu.groups.map((g): MenuItem => ({
-            key: `group:${g.tag}`,
-            label: g.tag,
-            lead: <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ background: hue(g.color) }} />,
-            radio: true,
-            checked: g.tag === groupMenu.group,
-            onSelect: pick({ kind: "move", tag: g.tag }),
-          })),
-          // projected through core/navigation.conversation-group
-          { key: "group-new-sub", label: t("conversation-groups.new_group"), icon: "tag", divider: true, onSelect: pick({ kind: "new" }) },
-        ],
-      });
-    }
-    if (groupMenu.group) {
-      groupItems.push(
-        // projected through core/navigation.conversation-group
-        { key: "group-out", label: t("conversation-groups.remove_from_group"), icon: "logout", onSelect: pick({ kind: "move", tag: "" }) },
-      );
-    }
+  const grouping = conversationGroupItems(groupMenu, builtIn, isMenuCurrent);
+  if (grouping.length) {
     if (baseItems[0]) baseItems[0] = { ...baseItems[0], divider: true };
-    baseItems.unshift(...groupItems);
+    baseItems.unshift(...grouping);
   }
   // "Open in new tab" heads the menu, above the groups; the direction's details, another way to open, stay beside it
   const tabAt = baseItems.findIndex((it) => it.key === "open-tab");
@@ -820,14 +785,68 @@ function ConversationRowMenuBody({
   return <ConversationRowMenuView {...viewProps} />;
 }
 
+function conversationGroupItems(
+  groupMenu: ConversationRowMenuBodyProps["groupMenu"],
+  builtIn: boolean | undefined,
+  isMenuCurrent: () => boolean,
+): MenuItem[] {
+  if (groupMenu && !builtIn) {
+    const blocked = Boolean(groupMenu.blocked);
+    const pick = (action: { kind: "new" } | { kind: "move"; tag: string }) => () => {
+      if (isMenuCurrent()) groupMenu.choose(action);
+    };
+    const groupItems: MenuItem[] = [
+      // projected through core/navigation.conversation-group
+      { key: "group-new", label: t("conversation-groups.new_group"), icon: "tag", disabled: blocked, detail: groupMenu.blocked, onSelect: pick({ kind: "new" }) },
+    ];
+    if (groupMenu.groups.length > 0) {
+      groupItems.push(
+        // projected through core/navigation.conversation-group
+        {
+          key: "group-move",
+          label: t("conversation-groups.move_to_group"),
+          icon: "cornerDownRight",
+          disabled: blocked,
+          onSelect: () => {},
+          children: blocked ? undefined : [
+            ...groupMenu.groups.map((g): MenuItem => ({
+              key: `group:${g.tag}`,
+              label: g.tag,
+              lead: <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ background: hue(g.color) }} />,
+              radio: true,
+              checked: g.tag === groupMenu.group,
+              onSelect: pick({ kind: "move", tag: g.tag }),
+            })),
+            // projected through core/navigation.conversation-group
+            { key: "group-new-sub", label: t("conversation-groups.new_group"), icon: "tag", divider: true, onSelect: pick({ kind: "new" }) },
+          ],
+        },
+      );
+    }
+    if (groupMenu.group) {
+      groupItems.push(
+        // projected through core/navigation.conversation-group
+        { key: "group-out", label: t("conversation-groups.remove_from_group"), icon: "logout", disabled: blocked, onSelect: pick({ kind: "move", tag: "" }) },
+      );
+    }
+    return groupItems;
+  }
+  return [];
+}
+
+export function conversationGroupMenuItems(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement): MenuItem[] {
+  const menu = sidebarGroupMenu(source, anchor);
+  return conversationGroupItems(menu, false, () => Boolean(source.action && groupWriteCurrent(source.action)));
+}
+
 function sidebarGroupMenu(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement): ConversationRowMenuBodyProps["groupMenu"] {
-  const { action, chat, onChoose, edit } = source;
-  if (!groupWriteCurrent(action)) return;
+  const { chat, onChoose, edit } = source;
+  if (!source.action) return { groups: source.groups, group: groupOf(chat.tags, source.groups), blocked: groupHoldText(source.hold), choose: () => {} };
+  const { action } = source;
   return {
     groups: action.expected,
     group: groupOf(chat.tags, action.expected),
     choose: choice => {
-      if (!groupWriteCurrent(action)) return;
       onChoose?.();
       if (choice.kind === "new") edit({ action, anchor, chat });
       else void import("../lib/conversation-groups-save").then(m => m.moveToGroup(action, chat, choice.tag));

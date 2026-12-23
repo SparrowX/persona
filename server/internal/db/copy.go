@@ -60,9 +60,11 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 	mine := ManagerTables()
 	var tables []string
 	for _, t := range order {
-		// Each database's own records: of the copy, and of the key its secrets are sealed with (sealed.go; the
-		// copied ones are sealed with the hub's, which the key rotation re-seals after the move).
-		if slices.Contains(mine, t) && t != "manager_moved" && t != "sealing_key" {
+		// Each database's own records: of the copy and of the key its secrets are sealed with (sealed.go; the
+		// copied ones are sealed with the hub's, which the key rotation re-seals after the move). The Health
+		// authority row is copied separately below so a FROZEN source cannot reset to LEGACY; claimed sources are
+		// rejected by requireBaselineManagerData before any copy.
+		if slices.Contains(mine, t) && t != "manager_moved" && t != "sealing_key" && t != "health_authority" {
 			tables = append(tables, t)
 		}
 	}
@@ -71,7 +73,7 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 		return rep, err
 	}
 	defer src.Release()
-	srcTx, err := src.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	srcTx, err := src.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return rep, err
 	}
@@ -80,9 +82,21 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 	if _, err := srcTx.Exec(ctx, `SET LOCAL statement_timeout = '0'`); err != nil {
 		return rep, err
 	}
+	var authority HealthAuthority
+	var authorityEvidence, authorityCheckpoint []byte
+	err = srcTx.QueryRow(ctx, `SELECT state, epoch, target_extension, target_storage_key, target_space_id,
+		installation_generation, claim_evidence, migration_checkpoint, failure_stage, error_class, updated_at
+		FROM health_authority WHERE singleton = 1 FOR SHARE`).Scan(&authority.State, &authority.Epoch,
+		&authority.Target.Extension, &authority.Target.StorageKey, &authority.Target.SpaceID,
+		&authority.Target.InstallationGeneration, &authorityEvidence, &authorityCheckpoint,
+		&authority.FailureStage, &authority.ErrorClass, &authority.UpdatedAt)
+	if err != nil {
+		return rep, fmt.Errorf("source health authority: %w", err)
+	}
 	if err := requireBaselineManagerData(ctx, srcTx); err != nil {
 		return rep, fmt.Errorf("source: %w", err)
 	}
+	hasAuthority := true
 	if err := dumpFormats(ctx, srcTx); err != nil {
 		return rep, err
 	}
@@ -127,6 +141,15 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 		if moved {
 			return ErrNotEmpty
 		}
+		var destinationState string
+		var destinationEpoch int64
+		if err := tx.QueryRow(ctx, `SELECT state, epoch FROM health_authority WHERE singleton = 1 FOR UPDATE`).
+			Scan(&destinationState, &destinationEpoch); err != nil {
+			return fmt.Errorf("destination health authority: %w", err)
+		}
+		if destinationState != HealthAuthorityLegacy || destinationEpoch != 1 {
+			return fmt.Errorf("%w (health_authority)", ErrNotEmpty)
+		}
 		for _, t := range tables {
 			var any bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+pgx.Identifier{t}.Sanitize()+`)`).Scan(&any); err != nil {
@@ -135,6 +158,15 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 			if any {
 				return fmt.Errorf("%w (%s)", ErrNotEmpty, t)
 			}
+		}
+		// The rows come with what the source's triggers made of them: run again here, one would write rows of a table
+		// copied later (node_session_creation) or change those copied.
+		if err := userTriggers(ctx, tx, tables, "DISABLE"); err != nil {
+			return err
+		}
+		restoreConstraints, err := dropUnvalidated(ctx, tx, tables)
+		if err != nil {
+			return err
 		}
 		for _, t := range tables {
 			if !have[t] {
@@ -167,10 +199,78 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 				return fmt.Errorf("%s: sequences: %w", t, err)
 			}
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO manager_moved (direction, peer) VALUES ('in', $1)`, fromID)
+		if err := restoreConstraints(); err != nil {
+			return err
+		}
+		if err := userTriggers(ctx, tx, tables, "ENABLE"); err != nil {
+			return err
+		}
+		if hasAuthority {
+			if _, err := tx.Exec(ctx, `ALTER TABLE health_authority DISABLE TRIGGER health_authority_row_guard`); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `UPDATE health_authority SET
+				state = $1, epoch = $2, target_extension = $3, target_storage_key = $4,
+				target_space_id = $5, installation_generation = $6, claim_evidence = $7,
+				migration_checkpoint = $8, failure_stage = $9, error_class = $10, updated_at = $11
+				WHERE singleton = 1 AND state = 'LEGACY' AND epoch = 1`, authority.State, authority.Epoch,
+				authority.Target.Extension, authority.Target.StorageKey, authority.Target.SpaceID,
+				authority.Target.InstallationGeneration, authorityEvidence, authorityCheckpoint,
+				authority.FailureStage, authority.ErrorClass, authority.UpdatedAt)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return fmt.Errorf("%w (health_authority changed during copy)", ErrNotEmpty)
+			}
+			if _, err := tx.Exec(ctx, `ALTER TABLE health_authority ENABLE TRIGGER health_authority_row_guard`); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO manager_moved (direction, peer) VALUES ('in', $1)`, fromID)
 		return err
 	})
 	return rep, err
+}
+
+// dropUnvalidated drops the tables' NOT VALID constraints in tx until restore adds them again as they were: rows older
+// than such a constraint may break it, and a copy of them is a new row to it (pg_dump adds them after the data too).
+func dropUnvalidated(ctx context.Context, tx pgx.Tx, tables []string) (restore func() error, err error) {
+	rows, err := tx.Query(ctx, `SELECT format('ALTER TABLE %s DROP CONSTRAINT %I', conrelid::regclass, conname),
+		format('ALTER TABLE %s ADD CONSTRAINT %I %s', conrelid::regclass, conname, pg_get_constraintdef(k.oid))
+		FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND c.relname = ANY ($1) AND NOT k.convalidated AND k.contype IN ('c', 'f')
+		ORDER BY k.oid`, tables)
+	if err != nil {
+		return nil, err
+	}
+	var drops, adds []string
+	var drop, add string
+	if _, err := pgx.ForEachRow(rows, []any{&drop, &add}, func() error {
+		drops, adds = append(drops, drop), append(adds, add)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	run := func(statements []string) error {
+		for _, q := range statements {
+			if _, err := tx.Exec(ctx, q); err != nil {
+				return fmt.Errorf("%s: %w", q, err)
+			}
+		}
+		return nil
+	}
+	return func() error { return run(adds) }, run(drops)
+}
+
+// userTriggers turns the tables' own triggers off or on (action DISABLE or ENABLE) in tx; foreign keys stay checked.
+func userTriggers(ctx context.Context, tx pgx.Tx, tables []string, action string) error {
+	for _, t := range tables {
+		if _, err := tx.Exec(ctx, `ALTER TABLE `+pgx.Identifier{t}.Sanitize()+` `+action+` TRIGGER USER`); err != nil {
+			return fmt.Errorf("%s: triggers: %w", t, err)
+		}
+	}
+	return nil
 }
 
 // The copy knows the additive table set. A controlled cutover can change which tables hold manager data.

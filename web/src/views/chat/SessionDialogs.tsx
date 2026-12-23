@@ -2,10 +2,9 @@
 // Session info and Rename / Rename space / Delete load as chunks of their own, with their worktree cleanup beside them;
 // what stays here is what the first screen uses.
 import { useEffect, useRef } from "react";
-import { api, errorText, HubTimeoutError, pastHub, sessionPath } from "../../lib/api";
-import { BYPASS_MODE, renameUnifiedBody } from "../../lib/session-actions";
-import { bypassRestarts } from "../../lib/header-mode";
-import { sessionLauncher, stoppedClaudeModes } from "../../lib/model-switch";
+import { api, errorText, sessionPath } from "../../lib/api";
+import { renameUnifiedBody } from "../../lib/session-actions";
+import { agentCatalogScope, assistantCatalogScope } from "../../lib/session-models";
 import type { QueueStep } from "../../lib/session-panel";
 import { getSession, refreshAssistant, upsertSession } from "../../lib/store";
 import type { Session } from "../../lib/types";
@@ -85,108 +84,95 @@ export function useTitleEditor(session: Session, title: string, value: string, o
   return { input, commit, keys };
 }
 
-/** The hub gives a mode call 90 seconds. Five more lets its own refusal arrive first; a lost response still ends Apply. */
-const MODE_CONFIRM_MS = pastHub(90_000);
+/** Where a session's mode writes go: the signed-in account and, for the Assistant, its manager. */
+export const writeScope = (s: Session) => (s.assistant && assistantCatalogScope()) || agentCatalogScope();
 
-function modeChangeError(e: unknown) {
-  toast(e instanceof HubTimeoutError ? t("chat-sessiondialogs.change_unconfirmed") : t("chat-sessiondialogs.change_failed", { error: errorText(e) }), "error");
+// The mode writes (session-mode-writes.ts): a chunk of their own, loaded when the permission menu opens or with the
+// model panels (they import it), else at the first change, which then waits for it. One promise for every caller, so
+// changes made while it loads run in the order they were made; a failed load is asked again by the next one.
+let modeWrites: Promise<typeof import("./session-mode-writes")> | undefined;
+const loadModeWrites = () => modeWrites ??= import("./session-mode-writes").catch((e: unknown) => {
+  modeWrites = undefined;
+  throw e;
+});
+/** The account or the Assistant changed while the writes loaded: the change is not sent anywhere. */
+function scopeMoved(): false {
+  toast(t("chat-sessiondialogs.change_scope_moved"), "error");
+  return false;
 }
-
-/** POST …/modes with a patch, drawn at once and put back if it is refused (the error toasted). A timeout may mean the
- *  change ran but its response was lost, so it stays drawn for the session push. `latest` is the session as it is now:
- *  a pick applies the model and then the effort, and the second must build on the session the first changed. */
-export async function applyModes(latest: () => Session, patch: { permission_mode?: string; effort?: string; model?: string } | QueueStep): Promise<boolean> {
-  if ("queue" in patch || "cancel_queued_model" in patch) return queueModel(latest, patch);
-  const base = latest();
-  const before = {
-    permission_mode: base.permission_mode,
-    effort: base.effort,
-    model: base.model,
-    requested_model: base.requested_model,
-    bypass_pending: base.bypass_pending,
-  };
-  // Full access the agent reaches only by a restart (#6476): drawn as waiting for it, in the mode it still runs in;
-  // any other mode drops a restart that waits
-  const restart = patch.permission_mode === BYPASS_MODE && bypassRestarts(base);
-  const drawn: Partial<Session> = restart ? { ...patch, permission_mode: base.permission_mode, bypass_pending: true } : patch.permission_mode ? { ...patch, bypass_pending: undefined } : { ...patch };
-  if (patch.model !== undefined && stoppedClaudeModes(base)) {
-    drawn.requested_model = patch.model === "default" ? "" : patch.model;
-  }
-  upsertSession({ ...base, ...drawn });
-  try {
-    const res = await api<{ applied?: string } | undefined>(`${sessionPath(base.machine_id, base.session_id)}/modes`, { method: "POST", json: patch, timeout: MODE_CONFIRM_MS });
-    if (res?.applied === "resume") {
-      const settled: Partial<Session> = { ...patch, bypass_pending: undefined };
-      if (patch.model !== undefined) {
-        settled.requested_model = patch.model === "default" ? "" : patch.model;
-      }
-      upsertSession({ ...latest(), ...settled });
-      toast(t("chat-sessiondialogs.saved_next_start"));
-    }
-    return true;
-  } catch (e) {
-    if (!(e instanceof HubTimeoutError)) upsertSession({ ...latest(), ...Object.fromEntries(Object.keys(drawn).map((k) => [k, before[k as keyof typeof before]])) });
-    modeChangeError(e);
-    return false;
-  }
+/** The scope a change made under `clicked` is written to now: the same one, or the same account whose Assistant list had
+ *  not answered at the click (on a cold start the manager joins the scope once it does: not a move). Undefined: the
+ *  account or the Assistant changed. */
+function scopeNow(session: Session, clicked: string): string | undefined {
+  const now = writeScope(session);
+  if (now === clicked) return now;
+  const was = JSON.parse(clicked) as { owner?: string; manager?: string | null };
+  const is = JSON.parse(now) as { owner?: string; manager?: string | null };
+  return was.owner === is.owner && !was.manager ? now : undefined;
 }
-
-/** A model picked while the session works, kept for after its turn, or the one that waits dropped (#38181, docs/protocol/
- *  protocol.md "Queuing a model change"): drawn as pending_model at once, put back if it is refused. A session that came
- *  to rest meanwhile takes the pick at once (no `queued` in the answer): drawn as its model then. */
-async function queueModel(latest: () => Session, step: QueueStep): Promise<boolean> {
-  const base = latest();
-  const before = base.pending_model;
-  const queued = "queue" in step ? { model: step.model, ...(step.effort ? { effort: step.effort } : {}), at: new Date().toISOString() } : undefined;
-  upsertSession({ ...base, pending_model: queued });
-  try {
-    const res = await api<{ queued?: boolean } | undefined>(`${sessionPath(base.machine_id, base.session_id)}/modes`, { method: "POST", json: step, timeout: MODE_CONFIRM_MS });
-    if (queued && !res?.queued) upsertSession({ ...latest(), pending_model: undefined, model: queued.model, ...(queued.effort ? { effort: queued.effort } : {}) });
-    return true;
-  } catch (e) {
-    if (!(e instanceof HubTimeoutError)) upsertSession({ ...latest(), pending_model: before });
-    modeChangeError(e);
-    return false;
-  }
+/** A change chosen relative to the mode shown (the Plan toggle) whose session left that mode while the writes loaded. */
+function modeMoved(): false {
+  toast(t("chat-sessiondialogs.change_mode_moved"), "error");
+  return false;
+}
+/** How long a change waits for its code. A load that ends later sends nothing: the change was already called off. */
+const MODE_LOAD_MS = 15_000;
+type ModeWrites = typeof import("./session-mode-writes");
+function withModeWrites(write: (m: ModeWrites) => Promise<boolean>): Promise<boolean> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (result: Promise<boolean> | boolean) => {
+      done = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => { if (!done) finish(notLoaded()); }, MODE_LOAD_MS);
+    loadModeWrites().then((m) => { if (!done) finish(write(m)); }, () => { if (!done) finish(notLoaded()); });
+  });
+}
+// The newest permission pick for each conversation. One made while the writes load and replaced by a later pick before
+// they are in is dropped unsent, as the writes drop an unsent elevation behind a newer choice.
+const picks = new Map<string, object>();
+/** Their chunk did not load (offline, or a page from before an update): nothing was sent and nothing was drawn ahead,
+ *  so the controls still show the session as it is. Say the change did not happen and what to do about it. */
+function notLoaded(): false {
+  toast(t("chat-sessiondialogs.change_not_loaded"), "error");
+  return false;
+}
+/** Starts loading the mode writes, once (a failed load is asked again by the next open or change). */
+export function preloadModeWrites(): void {
+  void loadModeWrites().catch(() => {});
+}
+type ModePatch = { permission_mode?: string; effort?: string; model?: string } | QueueStep;
+/** A change is aimed when it is made: the session and its scope are read at the call, as when the writes ran here, so a
+ *  slow load cannot send it to the conversation or account shown by then. `from`: the permission mode a relative change
+ *  (the Plan toggle) was chosen from; the change is dropped if the session left it before the write could start. */
+export function applyModes(latest: () => Session, patch: ModePatch, from?: { permission_mode?: string }): Promise<boolean> {
+  const session = latest();
+  const scope = writeScope(session);
+  const key = JSON.stringify([scope, session.machine_id, session.session_id]);
+  const pick = "permission_mode" in patch && patch.permission_mode ? {} : undefined;
+  if (pick) picks.set(key, pick);
+  return withModeWrites(async (m) => {
+    if (pick && picks.get(key) !== pick) return false;
+    const at = scopeNow(session, scope);
+    if (!at) return scopeMoved();
+    if (from && (getSession(session.machine_id, session.session_id) ?? session).permission_mode !== from.permission_mode) return modeMoved();
+    return m.applyModes(() => session, patch, at);
+  }).finally(() => {
+    if (pick && picks.get(key) === pick) picks.delete(key);
+  });
 }
 
 /** applyModes for one session: the composer's permission picker and model pill, the header's mode. */
 export function useModeSet(session: Session) {
   const latest = useRef(session);
   latest.current = session;
-  const set = (patch: { permission_mode?: string; effort?: string; model?: string } | QueueStep): Promise<boolean> => applyModes(() => latest.current, patch);
-  /** POST …/modes {launcher, from, model?, effort?} (#5035): another launcher records a switch that the user's next
-   *  message carries out, the session's own drops one; `from` is the launcher the pick was made against, so one made on
-   *  a session that switched meanwhile is refused (`switch_stale`). The pending switch shows at once (the pill's clock)
-   *  and goes back to what it was if the hub says no, with its words. `agent`: the engine a launcher of the other engine
-   *  runs (#5054), drawn as the node will record it (`pending_switch.agent`); it is not sent. */
-  const switchLauncher = async (step: { launcher: string; from?: string; model?: string; effort?: string }, agent?: string): Promise<boolean> => {
-    const base = latest.current;
-    const before = base.pending_switch;
-    const pending = { launcher: step.launcher, model: step.model, effort: step.effort, ...(agent ? { agent } : {}), at: new Date().toISOString() };
-    const next: Session = { ...base, pending_switch: step.launcher === sessionLauncher(base) ? undefined : pending };
-    upsertSession(next);
-    latest.current = next; // a step after this one builds on it before the push draws it
-    try {
-      await api(`${sessionPath(base.machine_id, base.session_id)}/modes`, { method: "POST", json: step, timeout: MODE_CONFIRM_MS });
-      return true;
-    } catch (e) {
-      if (!(e instanceof HubTimeoutError)) upsertSession({ ...latest.current, pending_switch: before });
-      modeChangeError(e);
-      return false;
-    }
+  const set = (patch: ModePatch): Promise<boolean> => applyModes(() => latest.current, patch);
+  const switchLauncher = (step: { launcher: string; from?: string; model?: string; effort?: string }, agent?: string): Promise<boolean> => {
+    const at = latest.current;
+    const scope = writeScope(at);
+    return withModeWrites(async (m) => scopeNow(at, scope) ? m.switchLauncher(latest, step, agent, at) : scopeMoved());
   };
   return { set, latest, switchLauncher };
-}
-
-/** POST …/modes {service_tier}: Codex's speed (the Speed submenu, the model pill). Nothing is drawn ahead of it: the
- *  session's push after the agent took it owns what is shown (DESIGN_SYSTEM.md "Codex speed controls"). */
-export async function setServiceTier(s: Session, tier: string): Promise<boolean> {
-  try {
-    await api(`${sessionPath(s.machine_id, s.session_id)}/modes`, { method: "POST", json: { service_tier: tier }, timeout: MODE_CONFIRM_MS });
-    return true;
-  } catch (e) {
-    modeChangeError(e);
-    return false;
-  }
 }

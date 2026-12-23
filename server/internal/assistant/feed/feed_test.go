@@ -124,6 +124,28 @@ func plan(tasks ...[2]string) *testPlan {
 	return p
 }
 
+// A line the manager writes about no one to-do goes with the to-dos it tells of: it may list what each waits for.
+func TestExtensionFeedLeavesOutALineAboutATodoItIsNotShown(t *testing.T) {
+	h := &fakeHost{FakeBase: platformtest.NewBase(t), hiddenTodos: map[string]bool{"kept": true, "shown": false, "todo_0000000000000aaa": true},
+		titles: map[string]string{"kept": "Quarterly blood results", "shown": "Renew the passport", "todo_0000000000000aaa": "The name it has"}}
+	at := time.Now()
+	line := func(id, text string) assistantwire.FeedItem {
+		return card(id, feedNotice, "", at, map[string]any{"text": text})
+	}
+	items := []assistantwire.FeedItem{
+		line("own", "The computer is on again"),
+		line("of-shown", "Waiting for you:\n• Renew the passport — which form"),
+		line("of-both", "Waiting for you:\n• Renew the passport — which form\n• Quarterly blood results — which clinic"),
+		line("cut", "Didn’t start: Quarterly bl…"),
+		line("feed_start_1f2e_todo_0000000000000aaa", "Didn’t start: the name it had"),
+		line("feed_start_1f2e_todo_0000000000000bbb", "Didn’t start: one deleted since"),
+	}
+	out, _, _ := ExtensionFeed(New(h), context.Background(), items, map[string]*testPlan{}, planTasks, h.said)
+	if want := []string{"own", "of-shown", "feed_start_1f2e_todo_0000000000000bbb"}; !slices.Equal(ids(out), want) {
+		t.Errorf("lines %v, want %v", ids(out), want)
+	}
+}
+
 // An extension's token is shown a feed's items, plans and task cards only for what it may see, failing closed: a
 // to-do judged hidden or not judged at all, a plan with a hidden to-do or a task in a hidden space, a health card,
 // a routine's provider digest are left out; the conversation's own notices are kept.
@@ -158,7 +180,7 @@ func TestExtensionFeedFailsClosed(t *testing.T) {
 		"planB": plan([2]string{"hidden", ""}),
 		"planC": plan([2]string{"shown", healthDir}),
 	}
-	out, shownPlans, cardShown := ExtensionFeed(New(h), context.Background(), items, plans, planTasks)
+	out, shownPlans, cardShown := ExtensionFeed(New(h), context.Background(), items, plans, planTasks, h.said)
 	if want := []string{"i-shown", "i-notice", "i-message", "i-plan", "i-view"}; !slices.Equal(ids(out), want) {
 		t.Fatalf("items %v, want %v", ids(out), want)
 	}

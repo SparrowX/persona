@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -65,14 +66,24 @@ func (n *Node) hostNoticesIn(id string, s *proto.Session, a host.Agent, pass *co
 func (n *Node) sessionList(ctx context.Context, refreshAgents bool) []proto.Session {
 	return n.sessionListIn(ctx, refreshAgents, newCodexListPass())
 }
-
 func (n *Node) sessionListWithCompleteness(ctx context.Context, refreshAgents bool) ([]proto.Session, bool) {
 	pass := newCodexListPass()
 	list := n.sessionListIn(ctx, refreshAgents, pass)
-	return list, n.sessionListIncomplete(pass, true) || ctx.Err() != nil
+	decision := n.writerSnapshotDecision(pass)
+	if decision.retry {
+		pass = n.newPollListPass()
+		list = n.sessionListIn(ctx, false, pass)
+		decision = n.writerSnapshotDecision(pass)
+	}
+	return list, n.sessionListIncompleteWithWriters(pass, true, decision.incomplete) || ctx.Err() != nil
 }
 
 func (n *Node) sessionListIncomplete(pass *codexListPass, recordLog bool) bool {
+	decision := n.writerSnapshotDecision(pass)
+	return n.sessionListIncompleteWithWriters(pass, recordLog, decision.incomplete)
+}
+
+func (n *Node) sessionListIncompleteWithWriters(pass *codexListPass, recordLog, writersIncomplete bool) bool {
 	unavailableHomes := 0
 	var snap runtimeListSnapshot
 	if pass != nil {
@@ -83,7 +94,6 @@ func (n *Node) sessionListIncomplete(pass *codexListPass, recordLog bool) bool {
 	if unlistedRuntime && unlistedName == "" {
 		unlistedName = "unknown"
 	}
-	writersIncomplete := n.writersIncomplete(pass)
 	incomplete := unavailableHomes > 0 || unlistedRuntime || writersIncomplete
 	if recordLog {
 		if prev := n.listIncomplete.Swap(incomplete); prev != incomplete {
@@ -98,7 +108,6 @@ func (n *Node) sessionListIncomplete(pass *codexListPass, recordLog bool) bool {
 	return incomplete
 }
 
-// sessionListIn is sessionList looking up through pass (nil: each time).
 func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *codexListPass) []proto.Session {
 	if refreshAgents {
 		_ = n.refreshHosts(ctx)
@@ -125,7 +134,6 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 
 	n.checkMissingQueuedModels(agents)
 
-	// Hand the row agents to the pass so per-row transcript lookup can skip the TRAE probe for non-TRAE rows.
 	if pass != nil {
 		if n.codices != nil {
 			pass.index = &n.codices.index
@@ -955,7 +963,12 @@ func sortNewestFirst(list []proto.Session) {
 		}
 	}
 }
-
+func (m quickMeta) claudeTurnOpen() bool { return m.claudeTurn && !m.turnClosed }
+func (n *Node) claudeTranscriptOpen(id, path string, pass *codexListPass) bool {
+	p := cmp.Or(path, n.transcriptPathIn(id, pass))
+	st, err := pass.stat(p)
+	return p != "" && err == nil && n.meta(p, st).claudeTurnOpen()
+}
 func (n *Node) decorate(s *proto.Session) { n.decorateIn(s, nil) }
 
 // decorateIn is decorate looking up through a list pass (codexListPass; nil: each time).
@@ -969,6 +982,8 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 		s.Compaction = st.Compaction
 		s.SetEngineHistory(st.EngineHistory) // engine_switch.go
 	}
+	pc, _ := n.ccPlugins.compaction(s.SessionID)
+	n.hooks.ApplyIdleCompaction(s, pc.Started, pc.Pid, pc.ProcStart, ccPluginCompactionTTL, func() { n.ccPlugins.endCompaction(s.SessionID, pc.Pid) }, func() bool { return n.claudeTranscriptOpen(s.SessionID, "", pass) }, processAlive, time.Now())
 	n.decorateModelRecovery(s) // node-owned recovery marker, and the shipped fallback-card projection (#7824)
 	n.decorateAssistantExitError(s)
 	if hasState && st.TaskExecution {
@@ -1216,9 +1231,7 @@ func (n *Node) pollAgents(ctx context.Context) {
 				due = append(due, h)
 			}
 		}
-		// The transcripts (revs) are checked every tick regardless; a host that does not answer (not installed or not
-		// running) does not stop the list: runtimes, the assistant and the transcripts do not need it. Its agents stay
-		// as last seen (refreshHosts).
+		// Host failures leave the last agent snapshot in place.
 		if len(due) > 0 {
 			failed, _ := n.refreshHostsWithFailures(ctx, due...)
 			now = time.Now()
@@ -1231,30 +1244,25 @@ func (n *Node) pollAgents(ctx context.Context) {
 		pass := n.newPollListPass()
 		list := n.sessionListIn(ctx, false, pass)
 		listed = time.Now()
-		if n.outsideListGen.Load() != gen {
+		decision := n.writerSnapshotDecision(pass)
+		if n.outsideListGen.Load() != gen || decision.retry {
 			gen = n.outsideListGen.Load()
 			pass = n.newPollListPass()
 			list = n.sessionListIn(ctx, false, pass)
 			listed = time.Now()
+			decision = n.writerSnapshotDecision(pass)
 		}
-		if revs := n.publishGen(list, gen, n.sessionListIncomplete(pass, true)); len(revs) > 0 {
+		if revs := n.publishGen(list, gen, n.sessionListIncompleteWithWriters(pass, true, decision.incomplete)); len(revs) > 0 {
 			n.kickPorts() // a tool call ran: it may have started (or stopped) a server (ports.go)
 		}
 		n.feedOwnerLines(list, pass) // the lines the Agents' transcripts gained, for the manager alone (ownerlines.go)
 	}
 }
 
-// publish pushes a rebuilt list to the hub: the whole list when anything it shows changed, else only the revs that
-// moved (a transcript grew: a few bytes instead of the list, so the app can pull those sessions). It returns the
-// revs that moved. Runtimes (runtimes.go) publish through it too when their list changes. Nothing goes while the hub
-// has yet to say whether botmux's sessions are listed (botmuxPending), nor a list the manager holds already, byte for
-// byte (sessions_sent.go).
 func (n *Node) publish(list []proto.Session, incomplete bool) map[string]int64 {
 	return n.publishChecked(list, incomplete, false, 0)
 }
 
-// publishGen is publish that drops a pollAgents snapshot if outsideListGen advanced while the list was being built or
-// before it reached the wire, preventing a stale Approve=false snapshot from overwriting a freshly flushed list.
 func (n *Node) publishGen(list []proto.Session, gen uint64, incomplete bool) map[string]int64 {
 	return n.publishChecked(list, incomplete, true, gen)
 }
@@ -1293,17 +1301,8 @@ func (n *Node) publishChecked(list []proto.Session, incomplete, checkGen bool, g
 	return revs
 }
 
-// rememberSessionProbeList retains the node-built visible inventory for the
-// non-blocking sessions.exists probe. Rows and their referenced data are treated
-// as immutable after listing, as they are for the manager's own list copies.
-// An incomplete result invalidates the previous answer immediately. Keeping its
-// timestamp would still allow a false negative for a newly started session.
 func (n *Node) rememberSessionProbeListLocked(list []proto.Session, incomplete bool) {
-	if incomplete {
-		n.sessionProbeList, n.sessionProbeAt = nil, time.Time{}
-		return
-	}
-	n.sessionProbeList, n.sessionProbeAt = list, time.Now()
+	n.sessionProbeList, n.sessionProbeAt = sessionexec.ProbePublication(n.sessionProbeList, list, incomplete, time.Now())
 }
 
 func (n *Node) rememberSessionProbeList(list []proto.Session, incomplete bool) {

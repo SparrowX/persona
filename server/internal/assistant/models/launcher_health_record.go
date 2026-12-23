@@ -917,14 +917,21 @@ func (c *Component) LauncherLimitTurnSettled(ctx context.Context, machine, sid s
 	if !ok || sess.Launcher == "" {
 		return
 	}
-	if (sess.Status == proto.StatusIdle || sess.Status == proto.StatusDone) && sess.LastText != "" {
-		if text, _ := c.host.LatestTurnError(sess); text == "" {
+	if (sess.Status == proto.StatusIdle || sess.Status == proto.StatusDone) && strings.TrimSpace(sess.LastText) != "" {
+		if text, kind := c.host.LatestTurnError(sess); text == "" && kind == "" {
+			agy := sess.Model != "" && (sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher))
+			var h LauncherHealth
+			if agy {
+				h, _ = c.LauncherHealth(ctx, machine, sess.Launcher)
+				if scope := sess.QuotaScope(); h.earlierAgyAccountTurn(scope, sess.UpdatedAt) ||
+					scope != "" && h.QuotaScope != "" && scope != h.QuotaScope {
+					return
+				}
+			}
 			c.ObserveSessionTurn(ctx, machine, sess, "", assistantwire.TriageConfig{}, time.Now())
-			if sess.Model != "" && (sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher)) {
-				if h, found := c.LauncherHealth(ctx, machine, sess.Launcher); found && h.Kind == ErrKindUsageLimit {
-					if matchedKey, _, blocked := c.agyModelQuotaMatch(ctx, machine, sess.Launcher, sess.Model, h, false); blocked && sess.UpdatedAt.After(h.agyModelCooldown(matchedKey).CheckedAt) {
-						c.RecordHealth(ctx, machine, sess.Launcher, HealthResult{Ok: true, Agent: "agy", Model: sess.Model, Scope: cmp.Or(sess.QuotaScope(), h.QuotaScope), Source: HealthSourceSession, At: sess.UpdatedAt})
-					}
+			if agy && h.Kind == ErrKindUsageLimit {
+				if matchedKey, _, blocked := c.agyModelQuotaMatch(ctx, machine, sess.Launcher, sess.Model, h, false); blocked && sess.UpdatedAt.After(h.agyModelCooldown(matchedKey).CheckedAt) {
+					c.RecordHealth(ctx, machine, sess.Launcher, HealthResult{Ok: true, Agent: "agy", Model: sess.Model, Scope: cmp.Or(sess.QuotaScope(), h.QuotaScope), Source: HealthSourceSession, At: sess.UpdatedAt, Observed: &h})
 				}
 			}
 			return
@@ -1039,6 +1046,7 @@ var startRequestErr = lazyre.New(`^directory .* does not exist$|^invalid launche
 var startRefusalCodes = []string{"bad_request", "codex_needs_prompt", "codex_resume", "codex_read_only", "orca_resume", "open_elsewhere", "runtime_session",
 	"native_archive_failed", "native_archive_busy", "native_archive_live",
 	proto.CodeResumeUnknown, "identity_conflict", "ultracode_unsupported", "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable, proto.CodeNodeOutdated,
+	"visitor_ownership_unavailable", "visitor_unsupported", "visitor_session_mismatch",
 	proto.CodeLauncherKindMissing, proto.CodeLauncherIncompatible, proto.CodeAgyCompanionOffline,
 	proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout,
 	proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive}

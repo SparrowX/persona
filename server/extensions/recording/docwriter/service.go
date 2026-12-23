@@ -88,6 +88,9 @@ func (s *Service) zoneFor(m *Meta) *time.Location {
 func (s *Service) loadMeta(ctx context.Context, id kbdoc.DomainID) (*Meta, int64, bool, error) {
 	snap, err := s.store.ReadSnapshot(ctx, id, kbdoc.DocMeta)
 	if err != nil {
+		if IsRecordingDeleted(err) {
+			return nil, 0, false, ErrRecordingDeleted
+		}
 		if isNotFound(err) {
 			return &Meta{ID: RecordID(id)}, 0, false, nil
 		}

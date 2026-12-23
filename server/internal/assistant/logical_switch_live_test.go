@@ -241,15 +241,6 @@ func sendPreparedTurns(t *testing.T, s *Service, d *db.DB, directFirst bool) {
 	}
 }
 
-func TestLogicalHandoffExecution(t *testing.T) {
-	items := []proto.Item{{Role: "assistant", Kind: proto.KindText, Model: "model-alpha"}}
-	c := &db.LogicalConversation{MachineID: "server", SessionID: "side-chat", Epoch: 1}
-	launcher, model := logicalHandoffExecution(proto.Session{MachineID: "server", SessionID: "side-chat", Launcher: "primary-launcher"}, c, items)
-	if launcher != "primary-launcher" || model != "model-alpha" {
-		t.Fatalf("execution = (%q, %q), want (primary-launcher, model-alpha)", launcher, model)
-	}
-}
-
 func TestLogicalSwitchHandoffPreviousSession(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	const path = "/example/session.jsonl"
@@ -306,7 +297,7 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 		}
 		mustDo(t, d.ResolveConversationSwitch(ctx, "server", "side-chat", "operation", "rejected", ""))
 		f.answerNode(DeviceAssistantHandoff, func(_ string, raw json.RawMessage) (any, error) {
-			if carry == assistantwire.SegmentCarryNone || (carry == assistantwire.SegmentCarryReference && !strings.Contains(string(raw), `"reference_only":true`)) {
+			if carry == assistantwire.SegmentCarryNone || (carry == assistantwire.SegmentCarryReference && !strings.Contains(string(raw), `"include_reference":true`)) {
 				t.Errorf("unexpected history read for %s: %s", carry, raw)
 			}
 			return mainHandoff{Summary: "saved summary", NativeSessionID: "previous-thread"}, nil
@@ -352,8 +343,8 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 					t.Fatalf("input did not reach the prepared target: %s (%v)", raw, err)
 				}
 				text := p["text"].(string)
-				wantSummary, wantReference := carry == assistantwire.SegmentCarrySummary && len(policies) == 0, carry != assistantwire.SegmentCarryNone && len(policies) == 0
-				if strings.Contains(text, "saved summary") != wantSummary || strings.Contains(text, "previous-thread") != wantReference || (!wantReference && text != "first" && text != "second") {
+				wantReference := carry != assistantwire.SegmentCarryNone && len(policies) == 0
+				if strings.Contains(text, "saved summary") != wantReference || strings.Contains(text, "previous-thread") != wantReference || (!wantReference && text != "first" && text != "second") {
 					t.Fatalf("unexpected handoff: %s", text)
 				}
 				policies = append(policies, p["supervision_instructions"].(string))

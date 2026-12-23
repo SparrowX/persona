@@ -701,6 +701,11 @@ func (c *Component) ResolveLauncherModel(ctx context.Context, machine, launcher,
 	if match := proto.ResolveCatalogModelEffort(rows, model, "", proto.CatalogResolveOptions{AllowDefaultEffort: true, AllowAliasMatch: true}); match.Matched {
 		return model, true
 	}
+	if l, managed := c.ManagedNamed(ctx, launcher); managed {
+		if matched, ok := c.resolveSyncedGatewayCatalogModel(ctx, l, model); ok {
+			return matched, true
+		}
+	}
 	return "", false
 }
 
@@ -814,7 +819,7 @@ func (s *Component) LauncherModelResolution(ctx context.Context, machine, launch
 // AskLauncherModels is machine's node's /model list of launcher name (node/launcher_models.go), with the models of
 // the plugin gateway behind it, one row per model (oneRowPerModel). A Claude Code row no one gave levels (not Claude
 // Code, not the provider's saved models) takes the catalog's for its model (catalogClaudeEfforts), unless the provider
-// explicitly declared it takes no effort (NoEffort); a typed one keeps none, as the apps offer every level for it.
+// explicitly declared it takes no effort (NoEffort). WithCustomModels adds remembered typed IDs afterwards.
 // Each row's price is its model's reference price (modelPrice: the catalog's, else OpenRouter's list).
 func (s *Component) AskLauncherModels(ctx context.Context, machine, name string, refresh bool) (proto.LauncherModels, error) {
 	started := time.Now()
@@ -823,6 +828,7 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 		return res, err
 	}
 	l, managed := s.ManagedNamed(ctx, name)
+	storedLauncher := l
 	if res.Agent == "" && managed && l.AgentType() == "agy" {
 		res.Agent = "agy"
 	}
@@ -831,10 +837,16 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 		if l.GatewayCatalog != nil {
 			if bindings := s.gatewayModelBindings(ctx); bindings != nil {
 				catalogRows, _ := reconcileGatewayCatalog(l, bindings[l.Name])
-				// Usage surfaces (chat/new-Agent picker) offer only the checked selection, enriched from the
-				// catalog, plus models currently bound to a purpose or a tier slot. The full catalog stays in
-				// LauncherView.CatalogModels for the settings browser (#25509 conflated the two).
-				l.Models = offeredGatewayModels(l, catalogRows, bindings[l.Name])
+				if len(storedLauncher.Models) > 0 {
+					// Usage surfaces (chat/new-Agent picker) offer only the checked selection, enriched from the
+					// catalog, plus models currently bound to a purpose or a tier slot. The full catalog stays in
+					// LauncherView.CatalogModels for the settings browser (#25509 conflated the two).
+					l.Models = offeredGatewayModels(l, catalogRows, bindings[l.Name])
+				} else {
+					// A managed launcher with no saved static selection stays passthrough and exposes its
+					// dynamically synced gateway catalog instead of narrowing to a single default slot.
+					l.Models = catalogRows
+				}
 				res = gatewayLauncherModelRows(res, l)
 			} else {
 				l.GatewayCatalog = nil // the active bindings could not be read; keep the old list for this read
@@ -863,11 +875,27 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 			id = m.Resolved
 		}
 		res.Models[i].Price = s.modelPrice(id)
-		if claude && len(m.Efforts) == 0 && !m.Custom && !savedModelForEffort(saved, m).NoEffort {
-			res.Models[i].Efforts = catalogClaudeEfforts(id)
+		if claude && !m.Custom && !savedModelForEffort(saved, m).NoEffort {
+			if len(m.Efforts) == 0 {
+				res.Models[i].Efforts = catalogClaudeEfforts(id)
+			}
+			// A CLI picker can acknowledge levels the model silently drops. Only narrow exact Claude
+			// entries, not inherited generations, mapped variants, or another runtime's catalog.
+			if !proto.IsExternalLauncher(name) && len(m.EffortModels) == 0 && len(m.EffortOptions) == 0 && strings.HasPrefix(normalizeCatalogID(id), "claude-") {
+				if row, ok := CatalogModel(id); ok && row.InheritedFrom == "" && (row.NoEffort || len(row.Efforts) > 0) {
+					out := &res.Models[i]
+					out.NoEffort = row.NoEffort
+					out.Efforts = slices.DeleteFunc(slices.Clone(out.Efforts), func(e string) bool {
+						return row.NoEffort || !slices.Contains(row.Efforts, e)
+					})
+					if !slices.Contains(out.Efforts, out.DefaultEffort) {
+						out.DefaultEffort = ""
+					}
+				}
+			}
 		}
 	}
-	res.ModelPolicy = s.launcherModelPolicy(ctx, name, l, managed, res)
+	res.ModelPolicy = s.launcherModelPolicy(ctx, name, storedLauncher, managed, res)
 	// Older nodes may omit effort_rule / effort_options on Cursor catalogs; backfill them here so clients do not need
 	// per-agent rules while rolling upgrades are in flight.
 	if res.Agent == "cursor" {

@@ -3,8 +3,8 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"github.com/nwverse/persona/server/internal/assistant/cardledger"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy/cardledger"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -86,7 +86,7 @@ const (
 	cardKBOutage           = "kb_outage"                         // knowledge_wire.go: a prolonged knowledge base outage
 	cardSpendingCap        = platform.CardSourceSpendingCap      // models/spending_cap.go: global spending-cap threshold crossed (#32095)
 	cardTerminalCooldown   = platform.CardSourceTerminalCooldown // models/terminal_cooldown_notify.go: opt-in terminal model cooldown alert (#32524)
-	cardExternalReceipt    = "external_receipt"                  // notifylog_wire.go: deterministic receipt for an owner-resolved outward-write approval
+	cardExternalReceipt    = "external_receipt"                  // push_delivery_followup.go: deterministic receipt for an owner-resolved outward-write approval
 	cardLarkUndelivered    = "lark_undelivered"                  // lark_chat.go: an inbound Lark message could not be delivered
 	cardUntagged           = "untagged"                          // a push no source was named for
 	// Per-why_owner decision and ask_escalate sources.
@@ -99,20 +99,20 @@ const (
 	cardAskEscalatedOutward      = "ask_escalated_outward"      // ask_route.go: ask_escalate with why_owner visible_to_others
 	cardAskEscalatedIrreversible = "ask_escalated_irreversible" // ask_route.go: ask_escalate with why_owner irreversible
 	// Producer-stamped decision-class sources (untagged legacy sources above stay category 0).
-	cardHealthTellFailed     = "health_tell_failed"    // healthtell_wire.go: isolated Health track unconfirmed failure; owner must inspect in person
-	cardSettingsDirection    = "settings_direction"    // persona_settings: goals, direction, delivery bar or autonomy rules
-	cardSettingsOwnerKnows   = "settings_owner_knows"  // persona_settings: personal facts, triage rules, notification or privacy preferences
-	cardSettingsOutward      = "settings_outward"      // persona_settings: outward identity or reply-relay settings
-	cardSettingsMoney        = "settings_money"        // persona_settings: launcher, model or subscription tier selection
-	cardSettingsIrreversible = "settings_irreversible" // persona_settings: data retention, module disable or mail account removal
-	cardSettingsInPerson     = "settings_in_person"    // persona_settings: password or secret form typed by the owner on the phone
-	cardOwnerDirection       = "owner_direction"       // trusted server-produced owner decision card: goals and direction
-	cardOwnerKnows           = "owner_knows"           // trusted server-produced owner decision card: only the owner knows
-	cardOwnerMoney           = "owner_money"           // trusted server-produced owner decision card: money
-	cardOwnerIrreversible    = "owner_irreversible"    // trusted server-produced owner decision card: irreversible, never said
-	cardOwnerInPerson        = "owner_in_person"       // trusted server-produced owner decision card: only the owner in person
-	cardOwnerTurnQuestion    = "owner_turn_question"   // an Agent's question in a turn the owner started, with no task supervising the session
-	cardAgentCardsToOwner    = "agent_cards_to_owner"  // ask_owner.go: owner switched on "Agents' cards come straight to me" (#20354)
+	cardHealthTellFailed     = platform.CardSourceHealthTellFailed // health.go: isolated Health track unconfirmed failure; owner must inspect in person
+	cardSettingsDirection    = "settings_direction"                // persona_settings: goals, direction, delivery bar or autonomy rules
+	cardSettingsOwnerKnows   = "settings_owner_knows"              // persona_settings: personal facts, triage rules, notification or privacy preferences
+	cardSettingsOutward      = "settings_outward"                  // persona_settings: outward identity or reply-relay settings
+	cardSettingsMoney        = "settings_money"                    // persona_settings: launcher, model or subscription tier selection
+	cardSettingsIrreversible = "settings_irreversible"             // persona_settings: data retention, module disable or mail account removal
+	cardSettingsInPerson     = "settings_in_person"                // persona_settings: password or secret form typed by the owner on the phone
+	cardOwnerDirection       = "owner_direction"                   // trusted server-produced owner decision card: goals and direction
+	cardOwnerKnows           = "owner_knows"                       // trusted server-produced owner decision card: only the owner knows
+	cardOwnerMoney           = "owner_money"                       // trusted server-produced owner decision card: money
+	cardOwnerIrreversible    = "owner_irreversible"                // trusted server-produced owner decision card: irreversible, never said
+	cardOwnerInPerson        = "owner_in_person"                   // trusted server-produced owner decision card: only the owner in person
+	cardOwnerTurnQuestion    = "owner_turn_question"               // an Agent's question in a turn the owner started, with no task supervising the session
+	cardAgentCardsToOwner    = "agent_cards_to_owner"              // ask_owner.go: owner switched on "Agents' cards come straight to me" (#20354)
 )
 
 // cardCategories is the pure source-to-bucket table in cardpolicy (kinds 1-6 owner decisions, 7 alerts/reminders, 0 none);
@@ -145,12 +145,6 @@ func withCard(ctx context.Context, source string) context.Context {
 
 // cardSourceOf is the source withCard put on ctx, "" for none.
 func cardSourceOf(ctx context.Context) string { return platform.CardSource(ctx) }
-func settingsDecisionCardSource(class proto.DecisionClass) string {
-	return cardpolicy.SettingsDecisionCardSource(class)
-}
-func decisionClassCardSource(class proto.DecisionClass) string {
-	return cardpolicy.DecisionClassCardSource(class)
-}
 
 // ownCardSource is the source of a card the manager asks itself (ask) when its caller named none.
 func ownCardSource(ix proto.Interaction) string {
@@ -175,7 +169,7 @@ func (s *Service) inputCardSource(ix proto.Interaction, escalated bool) string {
 
 // inputCardSourceWithWhy is inputCardSource with an escalation's why_owner when known. It first checks the ask cache
 func (s *Service) inputCardSourceWithWhy(ix proto.Interaction, escalated bool, whyOwner string) string {
-	if v, ok := s.cardAsks.Load(ix.ID); ok {
+	if v, ok := s.cardAsks.Load(ix.ID); ok && v != cardAskUser { // the fallback, which an escalation overrides
 		return v.(string)
 	}
 	return inputCardSourceWithWhy(ix, escalated, whyOwner)
@@ -186,7 +180,7 @@ func inputCardSourceWithWhy(ix proto.Interaction, escalated bool, whyOwner strin
 	return cardpolicy.InputCardSourceWithWhy(ix, slices.Contains(outboundVerbs, connector.WriteVerb(ix.ToolName)), escalated, whyOwner)
 }
 
-// The card ledger component lives in internal/assistant/cardledger; these settings names stay aliases for tests and self-check.
+// The card ledger component lives in internal/assistant/cardpolicy/cardledger; these settings names stay aliases for tests and self-check.
 const (
 	cardLedgerKey     = cardledger.DaysKey
 	cardLedgerToldKey = cardledger.ToldKey

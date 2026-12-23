@@ -32,6 +32,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agents"
 	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -115,9 +116,24 @@ type Options struct {
 	// AssistantSocket serves the assistant's WebSocket routes (assistantwire.SocketRoutes: a meeting's audio socket),
 	// which the hub relays here over a relay stream like the extensions' routes; nil: they are 404 (tests).
 	AssistantSocket http.HandlerFunc
+	// AudioStreamAdmission applies the Manager writer-lease gate before a migratable audio WebSocket is proxied to a
+	// candidate extension. The legacy Assistant socket applies the same gate itself. nil (tests) admits directly.
+	AudioStreamAdmission func() (release func(), ok bool)
 	// RecordingCapture returns the assistant's server-internal meeting capture port; nil when the recording module
 	// is absent or switched off (tests).
 	RecordingCapture func() recordinghost.Capture
+	// RecordingBridge returns the independent host-Ports provider for the recording UDS seams. It does not depend on
+	// a live legacy Capture; nil falls back to type-asserting RecordingCapture for older embedders.
+	RecordingBridge func() any
+	// RecordingRuntime is the same Manager-scoped selector used by the Assistant. It decides both candidate seals,
+	// route fail-closed behavior and readiness; nil in older embedders preserves the default legacy seal.
+	RecordingRuntime *meetingbook.RecordingRuntime
+	// RestartManager performs the supervised full Manager restart after a trial selection is committed. Nil refuses
+	// the trial before freezing the current writer; an in-process writer swap is never substituted.
+	RestartManager func()
+	// BuiltinExecutable overrides the binary used for compiled standard extensions. Production leaves it empty and
+	// runs the current personad executable; an integration harness can point it at a separately built personad.
+	BuiltinExecutable string
 	// TranscriptionChanged invalidates the assistant's availability cache after an extension registry change.
 	// It must not block or call back into the registry; nil means no observer.
 	TranscriptionChanged func()
@@ -360,8 +376,9 @@ type Manager struct {
 	// cuaSessions is what is known of the Cua Driver session labels the computer tools call under (computer_session.go).
 	cuaSessions cuaSessionBook
 
-	started chan struct{} // closed once Run started everything
-	stopped chan struct{}
+	starting atomic.Bool
+	started  chan struct{} // closed once Run started everything
+	stopped  chan struct{}
 
 	// schedules is the extension job arm/pause loop (#13402, schedules.go); created in New and started from Run.
 	schedules *scheduler

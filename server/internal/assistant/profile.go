@@ -32,6 +32,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
+	"github.com/nwverse/persona/server/internal/assistant/readiness"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
@@ -88,8 +89,7 @@ func (s *Service) assistantRel() string {
 // modelSettings are the settings in effect as the models read them (settingsView).
 func (s *Service) modelSettings(ctx context.Context) models.SettingsView {
 	v := s.settings(ctx)
-	return models.NewSettingsView(v.MachineID, v.Main, v.mainRouteMachine(), v.Launcher, v.DefaultPermissionMode, v.LimitFallbacks, v.collaborationRolesOn()).
-		WithAutomaticLimitFallbacks(autonomy.LimitFallbacksAuto(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks))
+	return models.NewSettingsView(v.MachineID, v.Main, v.mainRouteMachine(), v.Launcher, v.DefaultPermissionMode, v.LimitFallbacks, v.collaborationRolesOn())
 }
 
 // savedLauncher is the main chat's launcher as saved ("": none); false while the settings cannot be read.
@@ -473,7 +473,7 @@ type Settings struct {
 	Leaders []string `json:"leaders,omitempty"`
 	// LimitFallbacks are the launchers, first choice first, that a conversation the owner relies on goes on with when a
 	// subscription's usage limit stops it, until that limit resets (#14435, limit_fallback.go). Empty (the default):
-	// it waits for the reset (autonomous: other launchers unless LimitFallbacksOff). persona_settings writes both, PUT not.
+	// it waits for the reset in every orchestration mode. Keep LimitFallbacksOff for older managers.
 	LimitFallbacks    []string `json:"limit_fallbacks,omitempty"`
 	LimitFallbacksOff bool     `json:"limit_fallbacks_off,omitempty"`
 	// MachineFallbacks are the backup computers, first choice first, that the main conversation, direction leaders, and
@@ -519,6 +519,7 @@ type Settings struct {
 	ToolSurface  assistantwire.ToolSurfaceMode `json:"sota_tool_surface,omitempty"`
 	// ToolFolding is the MCP tool-folding switch (#23568); an unset value defaults on (toolfold.ToolFoldingEnabled), explicit false is the rollback.
 	ToolFolding *bool `json:"tool_folding,omitempty"`
+	CodeMode    *bool `json:"code_mode,omitempty"` // assistant.code_mode owner read-only whole-tool aggregation; nil off
 	// ToolFoldingSensitive selects the high-sensitivity treatment: "exclude" (default scene baseline) or "fold" (fold-only).
 	ToolFoldingSensitive string `json:"tool_folding_sensitive,omitempty"`
 	// NextSuggestions: chats that have no suggestion of their own (Persona's conversations, Codex and the other
@@ -559,6 +560,8 @@ type Settings struct {
 	SupervisionTodoIntervalMinutes *int `json:"supervision_todo_interval_minutes,omitempty"`
 	// SupervisionDedupWindowMinutes bounds elapsed-time semantic fingerprint suppression while the digest is on.
 	SupervisionDedupWindowMinutes *int `json:"supervision_dedup_window_minutes,omitempty"`
+	// SupervisionDirectionDenoise opts into folding identical routine notices across parallel tasks in one direction.
+	SupervisionDirectionDenoise *bool `json:"supervision_direction_denoise,omitempty"`
 	// StaleTodoEnabled defaults on. False suppresses supervisor, briefing and owner-escalation stale paths.
 	StaleTodoEnabled *bool `json:"stale_todo_enabled,omitempty"`
 	// StaleTodoAfterMinutes is the first no-next-step supervisor threshold (#25853). Nil uses 1440 minutes.
@@ -709,7 +712,7 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 		v = s.effective(ctx, v)
 		return settings.NewMCPToolSettings(v.ToolFolding, v.LoadAllTools, v.WorkGuide, v.Dashboards, v.OwnerReplyApproval,
 			v.WaitUntil != nil && *v.WaitUntil, settings.BoolOn(v.ExternalDeployVerifiers), v.MachineID, v.Main, v.mainRouteMachine(),
-			v.BackgroundSupervisor, cmp.Or(v.BackgroundSupervisorMachineID, v.MachineID), v.Leaders).WithBudgets(settings.EffectiveToolBudgets(v.ToolBudgets))
+			v.BackgroundSupervisor, cmp.Or(v.BackgroundSupervisorMachineID, v.MachineID), v.Leaders).WithBudgets(settings.EffectiveToolBudgets(v.ToolBudgets)).WithCodeMode(v.CodeMode != nil && *v.CodeMode)
 	}
 	before, floor := settings.MCPToolSettings{}, ""
 	var previous Settings
@@ -986,6 +989,11 @@ func (s *Service) notes(ctx context.Context) string {
 }
 
 func quietOn(v *bool) bool { return v == nil || *v }
+
+// namingPrefs converts the saved profile values to the naming component's preferences.
+func namingPrefs(v Settings) agentnaming.Prefs {
+	return agentnaming.NewPrefs(quietOn(v.AgentAutoNaming), agentnaming.Limit(v.AgentAutoNamingMax), agentnaming.Interval(v.AgentAutoNamingIntervalHours))
+}
 
 func inboxTriageEnabledOf(v Settings) bool    { return quietOn(v.InboxTriageEnabled) }
 func inboxTranslateEnabledOf(v Settings) bool { return quietOn(v.InboxTranslateEnabled) }
@@ -1323,6 +1331,7 @@ func (s *Service) settingsChanged(ctx context.Context) {
 	s.ProfileChanged(ctx)
 	s.syncAgyIdleCompactionToNodes(ctx)
 	s.revalidateFailedStartDeferrals(ctx)
+	s.todos.workCache.Invalidate() // the Can wait SLA may have changed how long held decisions stay held (#39237)
 	s.publish(ctx)
 }
 
@@ -1531,6 +1540,7 @@ type assistantView struct {
 	SupervisionDigestEnabled       bool `json:"supervision_digest_enabled"`
 	SupervisionTodoIntervalMinutes int  `json:"supervision_todo_interval_minutes"`
 	SupervisionDedupWindowMinutes  int  `json:"supervision_dedup_window_minutes"`
+	SupervisionDirectionDenoise    bool `json:"supervision_direction_denoise"`
 	StaleTodoEnabled               bool `json:"stale_todo_enabled"`
 	StaleTodoAfterMinutes          int  `json:"stale_todo_after_minutes"`
 	StaleTodoUnstartedAfterMinutes int  `json:"stale_todo_unstarted_after_minutes"`
@@ -1720,6 +1730,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		SupervisionDigestEnabled:       supervisionDigestSwitchOn(v),
 		SupervisionTodoIntervalMinutes: supervisionTodoIntervalMinutesOf(v),
 		SupervisionDedupWindowMinutes:  supervisionDedupWindowMinutesOf(v),
+		SupervisionDirectionDenoise:    settings.BoolOn(v.SupervisionDirectionDenoise),
 		StaleTodoEnabled:               staleTodoEnabled(v),
 		StaleTodoAfterMinutes:          int(staleThresholds.Supervisor / time.Minute),
 		StaleTodoUnstartedAfterMinutes: int(radar.EarlyThreshold(v.StaleTodoUnstartedAfterMinutes) / time.Minute),
@@ -1985,12 +1996,11 @@ func (s *Service) profileRoutes() {
 		// What the main conversation still needs, for the first screen's card (docs/assistant/onboarding.md 5.1); no probe, and
 		// bounded so that opening the tab stays quick.
 		out := map[string]any{"ok": true}
-		if rd := s.readinessQuick(r.Context(), readinessWaitWarm); rd != nil {
+		if rd := s.readiness().Quick(r.Context(), readiness.WaitWarm); rd != nil {
 			out["readiness"] = rd
 		}
 		apierr.WriteJSON(w, out)
 	})
-	s.memoryDreams().Routes()
 	s.handle("GET /api/v1/assistant/memory", func(w http.ResponseWriter, r *http.Request) {
 		var res json.RawMessage
 		op := map[string]any{"op": "list", "space": r.URL.Query().Get("space")}

@@ -418,7 +418,9 @@ describe("InterfaceLayoutPreview modular lazy scenes", () => {
       { scene: "inbox", testId: "uil-preview-inbox" },
       { scene: "overview", testId: "uil-preview-overview" },
       { scene: "tasks", testId: "uil-preview-tasks" },
-      { scene: "agents", testId: "uil-preview-agents" },
+      { scene: "agents", testId: "uil-preview-agents", regionId: "core/agents.directory-actions" },
+      { scene: "new_agent", testId: "uil-preview-new-agent", regionId: "core/agents.launch-bar" },
+      { scene: "workspace_board", testId: "uil-preview-workspace-board", regionId: "core/agents.workspace-board-toolbar" },
       { scene: "messages", testId: "uil-preview-messages", regionId: "core/messages.workspace-toolbar" },
       { scene: "schedules", testId: "uil-preview-schedules", regionId: "core/schedules.automation-toolbar" },
       { scene: "devices", testId: "uil-preview-devices", regionId: "core/devices.actions" },
@@ -437,6 +439,14 @@ describe("InterfaceLayoutPreview modular lazy scenes", () => {
     // Sidebar overlay only mounts on Chat scene when one of the 3 overlay regions is active.
     await renderScene("chat", "core/navigation.sidebar-hover-card");
     expect(host.querySelector('[data-testid="uil-preview-hover-card"]')).not.toBeNull();
+    const hoverDetails = host.querySelector('[data-testid="uil-preview-hover-details"]')!;
+    expect(hoverDetails).not.toBeNull();
+    expect(hoverDetails.querySelectorAll(":scope > div").length).toBeGreaterThan(0);
+    expect(hoverDetails.querySelector(":scope > button")).toBeNull();
+    for (const row of hoverDetails.querySelectorAll(":scope > div")) {
+      expect(row.querySelector(":scope > dt")).not.toBeNull();
+      expect(row.querySelector(":scope > dd > button")).not.toBeNull();
+    }
     await renderScene("inbox", "core/navigation.sidebar-hover-card");
     expect(host.querySelector('[data-testid="uil-preview-hover-card"]')).toBeNull();
 

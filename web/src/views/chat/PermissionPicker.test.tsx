@@ -22,6 +22,7 @@ vi.mock("../../lib/store", async (importOriginal) => ({ ...(await importOriginal
 const askConfirm = vi.hoisted(() => vi.fn(async (_request: { title: string; message?: string; confirmLabel: string }) => false));
 vi.mock("../../ui/confirm", () => ({ askConfirm }));
 
+import { SessionChangeStatus } from "./SessionChangeStatus";
 import { PermissionPicker, usePlanMode, type PlanMode } from "./PermissionPicker";
 import { requestPermissionPicker } from "../../lib/permissions-command";
 import { permissionModes, switchableModes } from "../../lib/session-actions";
@@ -67,7 +68,7 @@ const panel = () => document.querySelector<HTMLElement>('[role="menu"]')!;
 const label = (id: string) => permissionModes().find((m) => m.id === id)!.title;
 
 describe("the chip (#5324)", () => {
-  it("names each mode in cindy's words, with its symbol and a chevron (the assistant's default: its symbol alone), and says what it does on hover", () => {
+  it("names each mode in cindy's words, with its symbol and a chevron (including the Assistant default), and says what it does on hover", () => {
     expect(permissionModes().map((m) => m.title)).toEqual([
       t("lib-session-actions.mode_default"), t("lib-session-actions.mode_accept_edits"), t("lib-session-actions.mode_plan"), t("lib-session-actions.mode_auto"), t("lib-session-actions.mode_bypass_permissions"),
     ]);
@@ -76,10 +77,8 @@ describe("the chip (#5324)", () => {
       expect(html).toContain(`aria-label="${t("chat-sessiondialogs.header_mode", { mode: m.title })}"`);
       expect(html).toContain(`title="${m.id === "bypassPermissions" ? t("lib-session-actions.bypass_warning") : m.detail}"`);
       if (m.id === "default") {
-        // the assistant's box says only what is not as usual: at the default mode the chip is its symbol alone, the
-        // words staying its accessible name and tooltip
-        expect(html).not.toContain(`>${m.title}<`);
-        expect(html.match(/<svg/g)).toHaveLength(1);
+        expect(html).toContain(`>${m.title}<`);
+        expect(html.match(/<svg/g)).toHaveLength(2);
         // an Agent's own composer still names the default mode in words
         const agent = renderToStaticMarkup(<PermissionPicker session={{ ...session, assistant: false, permission_mode: m.id } as Session} />);
         expect(agent).toContain(`>${m.title}<`);
@@ -171,7 +170,8 @@ describe("its menu (#5584, #5324)", () => {
     const key = (k: string) => act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })));
     key("ArrowDown");
     await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-    expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), { method: "POST", timeout: 95_000, json: { permission_mode: "default" } });
+    // the write starts once its code is in (session-mode-writes.ts, asked for when the menu opened)
+    await vi.waitFor(() => expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), { method: "POST", timeout: 95_000, json: { permission_mode: "default" } }));
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 });
@@ -475,10 +475,10 @@ describe("the pick drawn before the hub answers (#6476)", () => {
     expect(up).toHaveBeenLastCalledWith(expect.objectContaining({ permission_mode: "default", bypass_pending: true }));
     expect(api).toHaveBeenLastCalledWith(expect.stringContaining("/modes"), expect.objectContaining({ json: { permission_mode: "bypassPermissions" } }));
     await applyModes(() => ({ ...s, bypass_pending: true }), { permission_mode: "auto" });
-    expect(up).toHaveBeenLastCalledWith(expect.objectContaining({ permission_mode: "auto", bypass_pending: undefined }));
-    // where shift+tab reaches it, it is drawn at once
+    expect(up).toHaveBeenLastCalledWith(expect.objectContaining({ permission_mode: "default", pending_permission_mode: "auto", bypass_pending: false }));
+    // No permission is effective until it is confirmed.
     await applyModes(() => ({ ...s, bypass_available: true }), { permission_mode: "bypassPermissions" });
-    expect(up).toHaveBeenLastCalledWith(expect.objectContaining({ permission_mode: "bypassPermissions" }));
+    expect(up).toHaveBeenLastCalledWith(expect.objectContaining({ permission_mode: "default", pending_permission_mode: "bypassPermissions" }));
   });
 });
 
@@ -527,5 +527,134 @@ describe("a session that lists its modes (#8261)", () => {
     ]);
     expect(rows()[0].getAttribute("aria-checked")).toBe("true");
     expect(rows()[1].getAttribute("aria-checked")).toBe("false");
+  });
+});
+
+
+it("requires explicit confirmation on Assistant even while approval is outstanding", async () => {
+  act(() => root.render(<PermissionPicker session={{ ...session, state: "needs_you", pending_interactions: 1 }} assistant />));
+  open();
+  const full = rows().find((row) => row.textContent?.includes(label("bypassPermissions")))!;
+  await act(async () => full.click());
+  expect(api).not.toHaveBeenCalled();
+  expect(panel().textContent).toContain(t("chat-sessiondialogs.bypass_confirm"));
+  await act(async () => full.click());
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), expect.objectContaining({ json: { permission_mode: "bypassPermissions" } }));
+});
+
+it.each([true, false])("keeps Full access visible when a downgrade has not taken effect (failed: %s)", (failed) => {
+  const s = { ...session, permission_mode: "bypassPermissions", pending_permission_mode: "default", permission_change_failed: failed };
+  act(() => root.render(<><PermissionPicker session={s} assistant /><SessionChangeStatus session={s} /></>));
+  expect(chip().dataset.mode).toBe("bypassPermissions");
+  expect(chip().dataset.pending).toBe("default");
+  expect(host.querySelector("[data-session-change]")?.textContent).toBe(t(failed ? "chat-sessiondialogs.permission_failed" : "chat-sessiondialogs.permission_wait", { current: label("bypassPermissions"), target: label("default") }));
+});
+
+
+it.each([true, false])("uses only native thread modes, requiring confirmation (assistant=%s)", async (assistant) => {
+  const s = { ...session, assistant, agent: "codex", permission_mode: "default", capabilities: { read: true, send: true, permission_modes: ["default", "bypassPermissions"] } } as Session;
+  act(() => root.render(<PermissionPicker session={s} assistant={assistant} />));
+  expect(chip().textContent).toBe(t("chat-sessiondialogs.permission_workspace"));
+  open();
+  expect(rows()).toHaveLength(2);
+  await act(async () => rows()[1].click());
+  expect(api).not.toHaveBeenCalled();
+  expect(panel().textContent).toContain(t("chat-sessiondialogs.bypass_confirm"));
+  await act(async () => rows()[1].click());
+  expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), expect.objectContaining({ json: { permission_mode: "bypassPermissions" } }));
+});
+
+it("does not invent a workspace grant or an elevation option on an unconfirmed thread", () => {
+  const s = { ...session, agent: "codex", permission_mode: undefined, capabilities: { read: true, send: true, permission_modes: ["default"] } } as Session;
+  act(() => root.render(<PermissionPicker session={s} assistant />));
+  expect(chip().textContent).toBe(t("chat-sessiondialogs.permission_unknown"));
+  open();
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0].getAttribute("aria-checked")).toBe("false");
+  expect(rows()[0].textContent).toContain(t("chat-sessiondialogs.permission_workspace"));
+});
+
+it("names both the running conversation and the next message, then clears when they match", () => {
+  const s = { ...session, launcher: "claude", model: "opus", effort: "high", model_pick: { launcher: "claude", model: "opus", effort: "low" } };
+  act(() => root.render(<SessionChangeStatus session={s} />));
+  expect(host.textContent).toMatch(/High.*Low/s);
+  act(() => root.render(<SessionChangeStatus session={{ ...s, effort: "low" }} />));
+  expect(host.textContent).toBe("");
+});
+
+it("closes an open thread menu when the device withdraws all permission choices", () => {
+  const s = { ...session, agent: "codex", capabilities: { read: true, send: true, permission_modes: ["default"] } } as Session;
+  act(() => root.render(<PermissionPicker session={s} assistant />));
+  open();
+  expect(rows()).toHaveLength(1);
+  act(() => root.render(<PermissionPicker session={{ ...s, capabilities: { ...s.capabilities!, permission_modes: [] } }} assistant />));
+  expect(chip().disabled).toBe(true);
+  expect(chip().title).toBe(t("chat-sessiondialogs.permission_unavailable"));
+  expect(rows()).toHaveLength(0);
+  expect(requestPermissionPicker(`${s.machine_id}/${s.session_id}`)).toBe(false);
+});
+
+describe("a Persona conversation on Codex whose computer reports no permission choices (a node older than them)", () => {
+  // `permission_modes` left out, as such a node sends the row; [] is a newer node withdrawing its choices
+  const older = (over: Partial<Session> = {}) => ({ ...session, agent: "codex", permission_mode: "default", status: "idle", state: "idle", capabilities: { read: true, send: true }, ...over }) as Session;
+  let plan: PlanMode | undefined;
+  function Page({ s }: { s: Session }) {
+    plan = usePlanMode(s, true);
+    return <><PermissionPicker session={s} assistant /><SessionChangeStatus session={s} /></>;
+  }
+  const show = (s: Session) => act(() => root.render(<Page s={s} />));
+
+  it("still changes them, Plan mode included, and says nothing against it", async () => {
+    show(older());
+    expect(chip().disabled).toBe(false);
+    expect(chip().textContent).toBe(label("default"));
+    expect(host.querySelector("[data-session-change]")).toBeNull();
+    expect(plan?.on).toBe(false);
+    open();
+    expect(rows().map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "false", "false", "false"]);
+    await act(async () => rows()[1].click());
+    expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), expect.objectContaining({ json: { permission_mode: "acceptEdits" } }));
+  });
+
+  it("asks before Full access, as every other conversation does", async () => {
+    show(older());
+    open();
+    await act(async () => rows().at(-1)!.click());
+    expect(api).not.toHaveBeenCalled();
+    expect(panel().textContent).toContain(t("chat-sessiondialogs.bypass_confirm"));
+  });
+
+  it.each(["working", "needs_you"] as const)("changes them during a turn too (%s), and says it counts from the next one", async (state) => {
+    show(older({ status: "working", state }));
+    expect(chip().disabled).toBe(false);
+    expect(plan?.on).toBe(false);
+    open();
+    expect(rows()).toHaveLength(4);
+    expect(panel().textContent).toContain(t("chat-sessiondialogs.permission_next_turn"));
+    await act(async () => rows()[1].click());
+    expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), expect.objectContaining({ json: { permission_mode: "acceptEdits" } }));
+  });
+
+  it("says nothing about the next turn between turns", () => {
+    show(older());
+    open();
+    expect(panel().textContent).not.toContain(t("chat-sessiondialogs.permission_next_turn"));
+  });
+
+  it("names a waiting level for the next message, as the model pill does", () => {
+    show(older({ model: "gpt-5.5", effort: "high", pending_effort: "low" }));
+    const line = host.querySelector("[data-session-change]")!.textContent!;
+    expect(line.split("\n")).toHaveLength(2);
+    expect(line.split("\n")[1].startsWith(t("chat-modelpill.current_and_next", { current: "", next: "" }).split("\n")[1].trimEnd())).toBe(true);
+  });
+
+  it("leaves a Codex Agent, and choices a newer node withdrew, without a change", () => {
+    for (const s of [older({ assistant: false }), older({ capabilities: { read: true, send: true, permission_modes: [] } as Session["capabilities"] })]) {
+      act(() => root.render(<><PermissionPicker session={s} assistant={s.assistant} /><SessionChangeStatus session={s} /></>));
+      expect(chip().disabled).toBe(true);
+      expect(chip().title).toBe(t("chat-sessiondialogs.permission_unavailable"));
+      expect(host.textContent).toContain(t("chat-sessiondialogs.permission_unavailable"));
+    }
   });
 });

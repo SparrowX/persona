@@ -51,12 +51,18 @@ func (c *Client) Ready() bool {
 	return c != nil && c.baseURL != "" && c.token != ""
 }
 
+// PermissionModeReadOnly selects Persona Hub's read-only ("plan") mode for new conversations.
+const PermissionModeReadOnly = "plan"
+
 // StartRequest opens a brand-new non-main Persona assistant conversation.
 type StartRequest struct {
-	Prompt    string `json:"prompt"`
-	Space     string `json:"space,omitempty"`
-	Launcher  string `json:"launcher,omitempty"`
-	MachineID string `json:"machine_id,omitempty"`
+	Prompt         string `json:"prompt"`
+	Space          string `json:"space,omitempty"`
+	Launcher       string `json:"launcher,omitempty"`
+	MachineID      string `json:"machine_id,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
 }
 
 // SessionRef identifies a running Persona assistant conversation.
@@ -82,6 +88,15 @@ func (c *Client) StartConversation(ctx context.Context, req StartRequest) (Sessi
 	}
 	if strings.TrimSpace(req.MachineID) != "" {
 		payload["machine_id"] = strings.TrimSpace(req.MachineID)
+	}
+	if strings.TrimSpace(req.Model) != "" {
+		payload["model"] = strings.TrimSpace(req.Model)
+	}
+	if strings.TrimSpace(req.Effort) != "" {
+		payload["effort"] = strings.TrimSpace(req.Effort)
+	}
+	if strings.TrimSpace(req.PermissionMode) != "" {
+		payload["permission_mode"] = strings.TrimSpace(req.PermissionMode)
 	}
 
 	var out struct {
@@ -147,10 +162,12 @@ func (c *Client) Interrupt(ctx context.Context, ref SessionRef) error {
 
 // SessionInfo describes the live status of a Persona conversation.
 type SessionInfo struct {
-	ID       string `json:"id"`
-	Status   string `json:"status"`
-	State    string `json:"state"`
-	LastText string `json:"last_text"`
+	ID        string `json:"id"`
+	SessionID string `json:"session_id"`
+	Status    string `json:"status"`
+	State     string `json:"state"`
+	Starting  bool   `json:"starting"`
+	LastText  string `json:"last_text"`
 }
 
 // TranscriptItem is a subset of proto.Item returned by GET /api/v1/sessions/{mid}/{sid}/items.
@@ -164,22 +181,69 @@ type TranscriptItem struct {
 	IsError     bool   `json:"is_error"`
 }
 
-// GetSessionInfo reads session status via GET /api/v1/sessions/{mid}/{sid}/info.
+// GetSessionInfo reads session status via GET /api/v1/sessions/{mid}/{sid}/info,
+// falling back to GET /api/v1/sessions?machine_id=...&session_id=... when /info
+// omits live lifecycle status/state (as Persona Hub's node-backed /info does).
 func (c *Client) GetSessionInfo(ctx context.Context, ref SessionRef) (SessionInfo, error) {
 	path := fmt.Sprintf("/api/v1/sessions/%s/%s/info", url.PathEscape(ref.MachineID), url.PathEscape(ref.SessionID))
 	var out struct {
-		Session *SessionInfo `json:"session"`
-		ID      string       `json:"id"`
-		Status  string       `json:"status"`
-		State   string       `json:"state"`
+		Session   *SessionInfo `json:"session"`
+		ID        string       `json:"id"`
+		SessionID string       `json:"session_id"`
+		Status    string       `json:"status"`
+		State     string       `json:"state"`
+		Starting  bool         `json:"starting"`
+		LastText  string       `json:"last_text"`
+	}
+	infoErr := c.doJSON(ctx, http.MethodGet, path, nil, &out)
+	var info SessionInfo
+	if infoErr == nil {
+		if out.Session != nil {
+			info = *out.Session
+		} else {
+			info = SessionInfo{
+				ID:        out.ID,
+				SessionID: out.SessionID,
+				Status:    out.Status,
+				State:     out.State,
+				Starting:  out.Starting,
+				LastText:  out.LastText,
+			}
+		}
+		if strings.TrimSpace(info.Status) != "" || strings.TrimSpace(info.State) != "" {
+			return info, nil
+		}
+	}
+	if listed, ok := c.lookupSessionFromList(ctx, ref); ok {
+		return listed, nil
+	}
+	if infoErr != nil {
+		return SessionInfo{}, infoErr
+	}
+	return info, nil
+}
+
+func (c *Client) lookupSessionFromList(ctx context.Context, ref SessionRef) (SessionInfo, bool) {
+	if strings.TrimSpace(ref.MachineID) == "" || strings.TrimSpace(ref.SessionID) == "" {
+		return SessionInfo{}, false
+	}
+	path := fmt.Sprintf("/api/v1/sessions?machine_id=%s&session_id=%s",
+		url.QueryEscape(ref.MachineID), url.QueryEscape(ref.SessionID))
+	var out struct {
+		Sessions []SessionInfo `json:"sessions"`
 	}
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
-		return SessionInfo{}, err
+		return SessionInfo{}, false
 	}
-	if out.Session != nil {
-		return *out.Session, nil
+	for _, s := range out.Sessions {
+		if s.SessionID == ref.SessionID || s.ID == ref.SessionID {
+			return s, true
+		}
 	}
-	return SessionInfo{ID: out.ID, Status: out.Status, State: out.State}, nil
+	if len(out.Sessions) > 0 {
+		return out.Sessions[0], true
+	}
+	return SessionInfo{}, false
 }
 
 // GetSessionItems reads transcript items after afterSeq.
@@ -215,11 +279,11 @@ func (c *Client) WaitForAnswer(ctx context.Context, ref SessionRef, clientMsgID 
 			if st == "" {
 				st = strings.ToLower(strings.TrimSpace(info.State))
 			}
-			if st == "working" || st == "running" || st == "thinking" {
+			if info.Starting || st == "working" || st == "running" || st == "thinking" {
 				seenWorking = true
 			}
 			answer, matched := extractAnswer(items, clientMsgID)
-			turnDone := st == "done" || st == "idle" || st == "ready" || st == "stopped" || st == "error" || st == "failed"
+			turnDone := !info.Starting && (st == "done" || st == "idle" || st == "unread" || st == "ready" || st == "stopped" || st == "interrupted" || st == "error" || st == "failed")
 			if turnDone && (matched || seenWorking || time.Since(start) > 3*pollInterval) {
 				if answer != "" {
 					return answer, nil
@@ -227,7 +291,7 @@ func (c *Client) WaitForAnswer(ctx context.Context, ref SessionRef, clientMsgID 
 				if strings.TrimSpace(info.LastText) != "" && clientMsgID == "" {
 					return strings.TrimSpace(info.LastText), nil
 				}
-				if st == "error" || st == "failed" || st == "stopped" {
+				if st == "error" || st == "failed" || st == "stopped" || st == "interrupted" {
 					return "", fmt.Errorf("conversation ended with status %s", st)
 				}
 			}
@@ -296,7 +360,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) e
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("X-Persona-Client-Protocol", "2")
+	req.Header.Set("X-Persona-Client-Protocol", "3")
 	req.Header.Set("X-Persona-Min-Hub-Protocol", "1")
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")

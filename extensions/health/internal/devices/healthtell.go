@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -24,12 +25,15 @@ const (
 	TellReceived  TellState = "received"
 	TellDelivered TellState = "delivered"
 	TellExecuted  TellState = "executed"
+	// TellFailed is a terminal legacy failure. It never becomes received
+	// again and the delivery worker skips it.
+	TellFailed TellState = "failed"
 )
 
-// Valid reports whether s is one of the three lifecycle states.
+// Valid reports whether s is one of the lifecycle states.
 func (s TellState) Valid() bool {
 	switch s {
-	case TellReceived, TellDelivered, TellExecuted:
+	case TellReceived, TellDelivered, TellExecuted, TellFailed:
 		return true
 	default:
 		return false
@@ -128,6 +132,7 @@ type Tell struct {
 	ID             string       `json:"id"`
 	InstallationID string       `json:"-"`
 	ClientID       string       `json:"-"`
+	DeviceID       string       `json:"-"`
 	Text           string       `json:"text,omitempty"`
 	Source         CallerSource `json:"source"`
 	State          TellState    `json:"state"`
@@ -138,6 +143,9 @@ type Tell struct {
 	LastFailure    string       `json:"last_failure,omitempty"`
 	DeliveryID     string       `json:"-"`
 	ExecutionID    string       `json:"-"`
+	// ReconcileRequired marks a legacy send with an unknown outcome or
+	// unresolved reservation. The worker must not resend it blindly.
+	ReconcileRequired bool `json:"reconcile_required,omitempty"`
 }
 
 // TellReceipt is the idempotent answer to receiving a sentence.
@@ -151,10 +159,11 @@ type TellCounts struct {
 	Received  int `json:"received"`
 	Delivered int `json:"delivered"`
 	Executed  int `json:"executed"`
+	Failed    int `json:"failed,omitempty"`
 }
 
 // Total returns all retained entries.
-func (c TellCounts) Total() int { return c.Received + c.Delivered + c.Executed }
+func (c TellCounts) Total() int { return c.Received + c.Delivered + c.Executed + c.Failed }
 
 // TellQuery pages the inbox.
 type TellQuery struct {
@@ -175,6 +184,7 @@ type TellPage struct {
 type TellStore interface {
 	CreateTell(ctx context.Context, tell Tell) (Tell, bool, error)
 	GetTell(ctx context.Context, id string) (Tell, bool, error)
+	GetTellByClient(ctx context.Context, installationID, clientID string) (Tell, bool, error)
 	ListTells(ctx context.Context, q TellQuery) (TellPage, error)
 	TellCounts(ctx context.Context) (TellCounts, error)
 	MarkTellDelivered(ctx context.Context, id, deliveryID string, at time.Time) (Tell, error)
@@ -219,11 +229,14 @@ type TellDelivery interface {
 
 // HealthTell owns receive, delivery and execution transitions.
 type HealthTell struct {
-	store          TellStore
-	delivery       TellDelivery
-	clock          healthapi.Clock
-	spaceID        string
-	installationID string
+	store    TellStore
+	delivery TellDelivery
+	clock    healthapi.Clock
+	spaceID  string
+
+	installationMu      sync.RWMutex
+	installationID      string
+	quickInstallationID string
 }
 
 // NewHealthTell constructs the inbox. A nil store fails closed on every write;
@@ -239,7 +252,40 @@ func (h *HealthTell) bind(spaceID, installationID string) {
 	if spaceID != "" {
 		h.spaceID = spaceID
 	}
+	h.installationMu.Lock()
 	h.installationID = installationID
+	h.installationMu.Unlock()
+}
+
+// BindQuickInstallation pins the Manager-authenticated installation generation used by quick actions. The stable
+// record pseudonym from initialization is a different identity, so it remains the pin for ordinary callers while
+// the first trusted quick generation is bound separately. A later generation in the same running namespace is
+// rejected instead of silently moving the inbox to another installation's idempotency namespace.
+func (h *HealthTell) BindQuickInstallation(installation string) error {
+	installation = strings.TrimSpace(installation)
+	if !validRoutingValue(installation, 128) {
+		return ErrUnverifiedCaller
+	}
+	h.installationMu.Lock()
+	defer h.installationMu.Unlock()
+	if h.quickInstallationID == "" {
+		h.quickInstallationID = installation
+		return nil
+	}
+	if h.quickInstallationID != installation {
+		return ErrSpaceMismatch
+	}
+	return nil
+}
+
+func (h *HealthTell) checkCaller(caller VerifiedCaller) error {
+	h.installationMu.RLock()
+	installationID := h.installationID
+	if caller.quick {
+		installationID = h.quickInstallationID
+	}
+	h.installationMu.RUnlock()
+	return caller.check(h.spaceID, installationID)
 }
 
 func (h *HealthTell) now() time.Time { return h.clock.Now().UTC() }
@@ -247,7 +293,20 @@ func (h *HealthTell) now() time.Time { return h.clock.Now().UTC() }
 // Receive validates the verified caller, maps the request and persists it.
 // Repeating the same client ID returns the original entry and Duplicate=true.
 func (h *HealthTell) Receive(ctx context.Context, caller VerifiedCaller, req TellRequest) (TellReceipt, error) {
-	if err := caller.check(h.spaceID, h.installationID); err != nil {
+	return h.receive(ctx, caller, "", req)
+}
+
+// ReceiveQuick is Receive with the authenticated device identity that owns the quick-operation receipt.
+func (h *HealthTell) ReceiveQuick(ctx context.Context, caller VerifiedCaller, deviceID string, req TellRequest) (TellReceipt, error) {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" || len(deviceID) > 128 {
+		return TellReceipt{}, ErrUnverifiedCaller
+	}
+	return h.receive(ctx, caller, deviceID, req)
+}
+
+func (h *HealthTell) receive(ctx context.Context, caller VerifiedCaller, deviceID string, req TellRequest) (TellReceipt, error) {
+	if err := h.checkCaller(caller); err != nil {
 		return TellReceipt{}, err
 	}
 	cmd, err := MapTellRequest(caller, req, h.now())
@@ -261,6 +320,7 @@ func (h *HealthTell) Receive(ctx context.Context, caller VerifiedCaller, req Tel
 		ID:             newID("tell"),
 		InstallationID: cmd.InstallationID,
 		ClientID:       cmd.ClientID,
+		DeviceID:       deviceID,
 		Text:           cmd.Text,
 		Source:         cmd.Source,
 		State:          TellReceived,
@@ -271,6 +331,31 @@ func (h *HealthTell) Receive(ctx context.Context, caller VerifiedCaller, req Tel
 		return TellReceipt{}, err
 	}
 	return TellReceipt{Tell: stored, Duplicate: !created}, nil
+}
+
+// QuickReceipt returns the tell behind a quick operation id. Only the device that submitted a quick tell may read
+// it through this surface; the ordinary owner inbox remains unchanged.
+func (h *HealthTell) QuickReceipt(ctx context.Context, caller VerifiedCaller, deviceID, clientID string) (Tell, error) {
+	if err := h.checkCaller(caller); err != nil {
+		return Tell{}, err
+	}
+	if h.store == nil {
+		return Tell{}, ErrUnavailable
+	}
+	if !validClientID(clientID) {
+		return Tell{}, ErrInvalidQuery
+	}
+	tell, ok, err := h.store.GetTellByClient(ctx, caller.installationID, clientID)
+	if err != nil {
+		return Tell{}, err
+	}
+	if !ok {
+		return Tell{}, ErrNotFound
+	}
+	if tell.DeviceID != "" && tell.DeviceID != deviceID {
+		return Tell{}, ErrUnverifiedCaller
+	}
+	return tell, nil
 }
 
 // Get returns one entry for the authenticated page/detail view.
@@ -308,7 +393,7 @@ func (h *HealthTell) Counts(ctx context.Context) (TellCounts, error) {
 // is rejected; a repeated execution callback is idempotent. The caller is the
 // verified host/space binding, not a session supplied in request arguments.
 func (h *HealthTell) MarkExecuted(ctx context.Context, caller VerifiedCaller, id, executionID string) (Tell, error) {
-	if err := caller.check(h.spaceID, h.installationID); err != nil {
+	if err := h.checkCaller(caller); err != nil {
 		return Tell{}, err
 	}
 	if h.store == nil {
@@ -334,7 +419,7 @@ func (h *HealthTell) DeliverOne(ctx context.Context, id string) (Tell, error) {
 	if !ok {
 		return Tell{}, ErrNotFound
 	}
-	if tell.State != TellReceived {
+	if tell.State != TellReceived || tell.ReconcileRequired {
 		return tell, nil
 	}
 	cmd := TellDeliveryCommand{
@@ -370,29 +455,46 @@ func (h *HealthTell) DeliverOne(ctx context.Context, id string) (Tell, error) {
 	return h.store.MarkTellDelivered(ctx, id, result.DeliveryID, h.now())
 }
 
-// DeliverPending sends received entries oldest first until one cannot be
-// resolved. The caller is the trusted integration's worker; this method never
-// starts a goroutine or writes a schedule.
+// DeliverPending walks every inbox page past completed entries and sends
+// received ones oldest first, stopping on the first unresolved delivery or
+// after limit attempts. The caller is the trusted integration's worker; this
+// method never starts a goroutine or writes a schedule.
 func (h *HealthTell) DeliverPending(ctx context.Context, limit int) (DeliverRound, error) {
 	limit = clampPageSize(limit)
-	page, err := h.List(ctx, TellQuery{Limit: limit})
-	if err != nil {
-		return DeliverRound{}, err
-	}
 	round := DeliverRound{}
-	for _, tell := range page.Items {
-		if tell.State != TellReceived {
-			continue
-		}
-		round.Attempted++
-		updated, err := h.DeliverOne(ctx, tell.ID)
-		if err != nil {
-			round.Unknown = errors.Is(err, ErrDeliveryUnknown)
+	cursor := ""
+	for {
+		if err := ctx.Err(); err != nil {
 			return round, err
 		}
-		if updated.State == TellDelivered || updated.State == TellExecuted {
-			round.Delivered++
+		page, err := h.List(ctx, TellQuery{Limit: limit, Cursor: cursor})
+		if err != nil {
+			return round, err
 		}
+		for _, tell := range page.Items {
+			if tell.State != TellReceived || tell.ReconcileRequired {
+				continue
+			}
+			round.Attempted++
+			updated, err := h.DeliverOne(ctx, tell.ID)
+			if err != nil {
+				round.Unknown = errors.Is(err, ErrDeliveryUnknown)
+				return round, err
+			}
+			if updated.State == TellDelivered || updated.State == TellExecuted {
+				round.Delivered++
+			}
+			if round.Attempted >= limit {
+				return round, nil
+			}
+		}
+		if !page.HasMore {
+			break
+		}
+		if page.NextCursor == "" || page.NextCursor == cursor {
+			return round, ErrUnavailable
+		}
+		cursor = page.NextCursor
 	}
 	return round, nil
 }

@@ -99,6 +99,11 @@ final class UDPRouteNode: @unchecked Sendable {
     /// How many incoming `use` packets to ignore before replying with `resumed` (simulates lost use/resumed datagrams).
     var dropUses: Int { get { lock.withLock { ignoredUses } } set { lock.withLock { ignoredUses = newValue } } }
     private var ignoredUses = 0
+    var pongCounters: (UInt64, UInt64, UInt64) {
+        get { lock.withLock { counters } }
+        set { lock.withLock { counters = newValue } }
+    }
+    private var counters: (UInt64, UInt64, UInt64) = (0, 0, 0)
 
     init(tls: PipeEnd, udp: DatagramEnd) {
         self.tls = tls
@@ -138,6 +143,11 @@ final class UDPRouteNode: @unchecked Sendable {
         if let p { udp.send(p) }
     }
 
+    func pong(_ micros: UInt64) {
+        let (data, parity, resent) = pongCounters
+        send(.pong(micros: micros, dataBytes: data, parityBytes: parity, resentBytes: resent))
+    }
+
     private func udpLoop() async {
         while let p = try? await udp.receive() {
             guard let head = ScreenUDPPacket.read(p), head.flow == flowID,
@@ -164,7 +174,7 @@ final class UDPRouteNode: @unchecked Sendable {
                 }
                 if reply { send(.resumed(entries.map { ScreenLinkOffset($0.channel, 0) })) }
             case let .ping(micros, _, _):
-                send(.pong(micros: micros, dataBytes: 0, parityBytes: 0, resentBytes: 0))
+                pong(micros)
             case let .nack(ch, entries):
                 for e in entries {
                     guard let (msg, droppable) = lock.withLock({ sentMessages[e.offset] }) else { continue }
@@ -358,6 +368,32 @@ final class ScreenLinkUDPTests: XCTestCase {
         XCTAssertLessThan(Double(ScreenLinkSession.flowTickNanoseconds(carrying: false)) / 1e9, 0.2, "under the hellos' 0.2 s")
     }
 
+    func testPongCounterDeltasIgnoreRegressions() async throws {
+        typealias Counters = (UInt64, UInt64, UInt64)
+        let cases: [(initial: Counters, next: Counters)] = [
+            ((.max, 0, 0), (0, 0, 0)),
+            ((0, 1, 0), (100_000, 0, 0)),
+            ((0, 0, 1), (100_000, 0, 0)),
+        ]
+        for sample in cases {
+            let r = try await rig(configureRoute: { $0.pongCounters = sample.initial })
+            await until("video on UDP") { r.route.usedOnUDP() }
+            r.route.pongCounters = sample.next
+            r.route.pong(UInt64(ScreenLinkSession.monotonic() * 1e6))
+            let first = frame(0, size: 64)
+            r.route.video(first, ch: 2, at: 0)
+            await until("data after the pong acknowledged") { self.acked(r.route.udpMessages(), UInt64(first.count)) }
+            let before = r.events.all().count
+            await until("flow status sampled after the pong", timeout: 3) {
+                r.events.all().dropFirst(before).contains {
+                    if case let .flow(status?) = $0 { return status.overhead == 0 }
+                    return false
+                }
+            }
+            await r.s.close(ScreenLinkWire.rfb)
+        }
+    }
+
     /// The video moves onto the flow once the route carries the session, comes whole and in order over it, and goes
     /// back to the route's TLS connection when the flow goes silent, from where the phone was.
     func testTheVideoRidesTheFlowAndFallsBackToTheRoute() async throws {
@@ -386,6 +422,33 @@ final class ScreenLinkUDPTests: XCTestCase {
         try await r.route.say(.data(channel: 2, offset: off, bytes: next))
         let after = try await r.video.receive()
         XCTAssertEqual(after, next)
+    }
+
+    func testClosingVideoLetsTheNextChannelReuseTheFlow() async throws {
+        let r = try await rig()
+        defer { r.s.rfb().close() }
+        await until("video on UDP") { r.route.usedOnUDP() }
+        r.video.close()
+        let closed = expectation(description: "the UDP-carried channel ended")
+        Task {
+            defer { closed.fulfill() }
+            do { _ = try await r.video.receive(); XCTFail("the closed channel received bytes") } catch {}
+        }
+        await fulfillment(of: [closed], timeout: 1)
+
+        let (phone, node) = PipeEnd.pair()
+        defer { node.close() }
+        try await FakeNode(node).say(.resumed([ScreenLinkOffset(3, 0)]))
+        let next = try await r.s.attachVideo(phone)
+        await until("the existing flow carries the new channel", timeout: 3) {
+            r.route.udpMessages().contains { message in
+                if case let .use(entries) = message { return entries.contains { $0.channel == 3 } }
+                return false
+            }
+        }
+        let received = Received(next), picture = frame(3, size: 100)
+        r.route.video(picture, ch: 3, at: 0)
+        await until("the new channel received its frame", timeout: 3) { received.data == picture }
     }
 
     /// Muting flows (the DEBUG command channel's `screenFlow mute`, as a network dropping UDP) sends the video back to

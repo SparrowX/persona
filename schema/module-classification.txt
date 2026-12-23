@@ -116,9 +116,6 @@ go server/cmd/weekly-review weekly-review
 go server/internal/acceptloop core
 go server/internal/actionbatch core
 go server/internal/agentdesc core
-go server/internal/agentexec core
-go server/internal/agentexec/agentutil core
-go server/internal/agentexec/builtin core
 go server/internal/agentjson core
 go server/internal/agentprompt core
 go server/internal/agentref core
@@ -207,13 +204,14 @@ go server/internal/assistant/clientapps core
 go server/internal/assistant/clubagentread core
 go server/internal/assistant/cardburst core
 go server/internal/assistant/cardburst/integration core
-go server/internal/assistant/cardledger core
 go server/internal/assistant/cardpolicy core
+go server/internal/assistant/cardpolicy/cardledger core
 go server/internal/assistant/cardreceipt core
 go server/internal/assistant/cardreport core
 go server/internal/assistant/channelimages core
 go server/internal/assistant/channelpace core
 go server/internal/assistant/channelroute core
+go server/internal/assistant/channelroute/integration core
 go server/internal/chatsearch core
 go server/internal/chatsearch/searchtext core
 go server/internal/assistant/checkpointfork core
@@ -477,6 +475,8 @@ go server/internal/assistant/quotaroute core
 go server/internal/assistant/readiness core
 go server/internal/assistant/reconcile core
 go server/internal/assistant/reconcile/integration core
+go server/internal/assistant/reconcile/relayrows core
+go server/internal/assistant/reconcile/relayrows/integration core
 go server/internal/assistant/relayfold core
 go server/internal/assistant/relaypriority core
 go server/internal/assistant/relaypriority/integration core
@@ -686,6 +686,7 @@ go server/internal/cliwire core
 go server/internal/claudeplugin core
 go server/internal/clitext core
 go server/internal/closeout core
+go server/internal/codemode core
 go server/internal/codexwake core
 go server/internal/collabwire core
 go server/internal/collab core
@@ -775,6 +776,7 @@ go server/internal/hub/extterminal/extsocket/extsockettest core
 go server/internal/hub/federation core
 go server/internal/hub/federation/integration core
 go server/internal/hub/federation/tunneltest core
+go server/internal/hub/files/servemime core
 go server/internal/hub/httpauth core
 go server/internal/hub/httpauth/healthstatus core
 go server/internal/hub/hubttft core
@@ -783,15 +785,17 @@ go server/internal/hub/inboxdelta/deltatest core
 go server/internal/hub/keptentry core
 go server/internal/hub/lookupload core
 go server/internal/hub/machinecards core
-go server/internal/hub/machineid core
 go server/internal/hub/machineremove core
 go server/internal/hub/peercount core
+go server/internal/hub/personas core
 go server/internal/hub/previeworigin core
 go server/internal/hub/publicshare core
+go server/internal/hub/push core
 go server/internal/hub/push/app core
 go server/internal/hub/push/rules core
 go server/internal/hub/pushburst core
 go server/internal/hub/reviewshares core
+go server/internal/hub/reviewshares/reviewsections core
 go server/internal/hub/reviewshares/reviewtest core
 go server/internal/hub/rewind core
 go server/internal/hub/routeowner core
@@ -804,7 +808,6 @@ go server/internal/hub/storeguard core
 go server/internal/hub/swarmhttp core
 go server/internal/hub/swarmhttptest core
 go server/internal/hub/taskcaps core
-go server/internal/hub/todocreate core
 go server/internal/hub/todoids core
 go server/internal/hub/transcripttext core
 go server/internal/hub/updateprogram core
@@ -868,6 +871,8 @@ go server/internal/netproxy core
 go server/internal/netshape core
 go server/internal/node core
 go server/internal/node/actionbatchgate core
+go server/internal/node/agentexec core
+go server/internal/node/agentexec/agentutil core
 go server/internal/node/agentexec/agy core
 go server/internal/node/agentexec/agy/agyfulltext core
 go server/internal/node/agentexec/agy/agygeminidir core

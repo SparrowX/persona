@@ -684,7 +684,8 @@ final class AppModel {
             ShellTrace.shared.note("tab \(oldValue)->\(selectedTab)")
             #endif
             // The shell routes it now, not when a view is next drawn (docs/apple/shell.md).
-            if selectedTab != oldValue { tabRouter?.route(selectedTab, in: self) }
+            // Forward same-tab assignments while the router covers the tab with More or a pinned place (#39284).
+            if selectedTab != oldValue || tabRouter?.isCoveringTab == true { tabRouter?.route(selectedTab, in: self) }
             // A to-dos push held while the Persona tab was not in front is read as it comes back.
             if selectedTab != oldValue { TodoStore.frontChanged() }
             #if os(visionOS)
@@ -1373,6 +1374,14 @@ final class AppModel {
             guard let self, self.rosterAnswered(for: group), let roster = self.managerRosters[group] else { return nil }
             return roster
         }
+        link.healthRelayDeviceID = { [weak self, weak link] in
+            guard let self, let link else { return nil }
+            let peers = self.registry.hubs.filter { $0.group == group }
+            let on = link.config
+            return (peers.first { $0.config == on }
+                ?? peers.first { !($0.hubID?.isEmpty ?? true) && $0.hubID == link.hello.hubID }
+                ?? self.registry.primary(group))?.deviceID
+        }
         link.live.onEvent = { [weak self, weak link] ev in
             guard let self, let link, self.link(group) === link else { return }
             self.handle(ev.stamped(group), group: group)
@@ -1392,6 +1401,7 @@ final class AppModel {
         link.live.onChange = { [weak self] in
             self?.connection.update()
             self?.socketChanged(group)
+            self?.link(group)?.refreshHealthRelay()
             #if DEBUG
             self?.traceLink(group)
             #endif
@@ -1997,7 +2007,10 @@ final class AppModel {
         #if DEBUG && os(iOS)
         ProductionContinuityShadow.shared.closeAll()
         #endif
-        for link in links { link.live.disconnect() }
+        for link in links {
+            link.stopHealthRelay(notifyHub: false, forgetConsent: true)
+            link.live.disconnect()
+        }
         closeAllTunnels() // no hub left to route through a tunnel (also drops HubTransport's routes)
         PortForwarder.shared.closeAll() // no hub left for a forwarded port to reach
         LoopbackCertificateTrustStore.shared.reset()
@@ -3706,7 +3719,9 @@ final class AppModel {
     var managersRevision = 0
     /// Each group's hub's managers, as `AppModel+Managers.swift` reads them; a group without one: a hub from before
     /// managers, or not read yet.
-    var managerRosters: [String: ManagerRoster] = [:]
+    var managerRosters: [String: ManagerRoster] = [:] {
+        didSet { refreshHealthRelays() }
+    }
     /// Each group's latest roster read: an earlier one answering after it is dropped.
     @ObservationIgnored var managerRosterReads: [String: Int] = [:]
     /// The groups whose roster in `managerRosters` is the one the last launch kept (`restoreSnapshot`), until the hub
@@ -4786,7 +4801,19 @@ final class AppModel {
 
     /// Offers this phone's tools to every group's hub (their assistants may call them).
     func registerPhone() {
+        refreshHealthRelays()
         for link in links { registerPhone(link) }
+    }
+
+    func refreshHealthRelays() {
+        let active = hub?.group
+        for link in links {
+            if link.group == active {
+                link.refreshHealthRelay()
+            } else {
+                link.stopHealthRelay(notifyHub: true, forgetConsent: true)
+            }
+        }
     }
 
     private func registerPhone(_ link: HubLink) {
@@ -7707,6 +7734,7 @@ final class AppModel {
         if let k = openChat, gone.contains(k.group) { openChat = nil }
         if let k = assistantCurrent, gone.contains(k.group) { assistantCurrent = nil }
         for g in gone {
+            link(g)?.stopHealthRelay(notifyHub: false, forgetConsent: true)
             StateCache.remove(Self.snapshotName(g), in: stateFolder)
             PinsStore.forget(suffix: g)
             AgentsDisplayStore.forget(group: g, in: stateFolder)
@@ -8676,6 +8704,13 @@ nonisolated struct TabBadges: Equatable, Sendable {
 @MainActor protocol TabRouter: AnyObject {
     func route(_ tab: AppTab, in model: AppModel)
     func show(_ page: ShellPage)
+    /// True while a surface outside `AppTab` (More or a pinned tab) is in front, so routing back to the already
+    /// selected tab must still reach `route(_:in:)` (#39284).
+    var isCoveringTab: Bool { get }
+}
+
+extension TabRouter {
+    var isCoveringTab: Bool { false }
 }
 
 /// The Persona conversations of one group, newest first: open and archived (`AppModel.assistantConversations`), and

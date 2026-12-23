@@ -13,7 +13,7 @@ import {
   uIPlacementScope,
   type UIPlacementBucket,
 } from "../../../lib/ui-placements-wire";
-import { layoutHistoryStore } from "../interface-layout-history";
+import { captureLayoutHistoryPayload, layoutHistoryStore } from "../interface-layout-history";
 import { useWorkbenchController, type WorkbenchController } from "./useWorkbenchController";
 
 vi.mock("../interface-layout-history", async (importOriginal) => {
@@ -49,6 +49,27 @@ function snapshot(revision = "first"): client.PublicPlacements {
 
 let root: Root;
 let controller: WorkbenchController;
+
+function withTimeline(state: client.PublicPlacements): client.PublicPlacements {
+  state.layout.timeline = {
+    adopted: true,
+    baseline: [],
+    overrides: [{
+      scope: regular,
+      entries: [{ class_id: "patrol_followup", position: "inside" }],
+      grouping: "adjacent",
+      style: "compact",
+    }],
+  };
+  state.recommendation.timeline = {
+    catalog: [{ class_id: "patrol_followup", hosts: ["web"], default_position: "inside" }],
+    baseline: [],
+    disclosures: ["collapsed", "expanded"],
+    groupings: ["adjacent", "same_class", "single"],
+    styles: ["compact", "card"],
+  };
+  return state;
+}
 
 function Harness() {
   controller = useWorkbenchController();
@@ -211,5 +232,195 @@ describe("layout workbench controller", () => {
     await act(() => controller.restore.handleConfirmRestoreAll());
     expect(getSidebarPrefs().order).toEqual([]);
     expect(controller.navigation.toolbar.restoreOpen).toBe(false);
+  });
+
+  it("offers single-step undo for timeline position, scene, clear, and scope reset but not protected adoption", async () => {
+    vi.mocked(client.usePublicUIPlacements).mockReturnValue(withTimeline(snapshot()));
+    const patch = vi.spyOn(client, "patchPublicUIPlacements")
+      .mockResolvedValue({ status: "saved", revision: uIPlacementRevision("next") });
+    act(() => root.render(<Harness />));
+    const flush = async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+
+    act(() => controller.edits.handleSetTimelinePosition("patrol_followup", "outside"));
+    await flush();
+    expect(controller.undo.pending?.changes).toMatchObject([
+      { leaf: "timeline_position", target: { class_id: "patrol_followup" }, before: "inside", after: "outside" },
+    ]);
+    await act(async () => { await controller.undo.execute(); });
+    expect(patch).toHaveBeenLastCalledWith(expect.objectContaining({
+      operations: [{ op: "set_timeline_position", class_id: "patrol_followup", position: "inside" }],
+    }));
+
+    act(() => controller.edits.handleSetTimelineScene({ grouping: "same_class" }));
+    await flush();
+    expect(controller.undo.pending?.changes).toMatchObject([
+      { leaf: "timeline_scene", target: { field: "grouping" }, before: "adjacent", after: "same_class" },
+    ]);
+
+    act(() => controller.edits.handleClearTimelineOverride("style"));
+    await flush();
+    expect(controller.undo.pending?.changes).toMatchObject([
+      { leaf: "timeline_scene", target: { field: "style" }, before: "compact", after: null },
+    ]);
+
+    act(() => controller.edits.handleResetTimelineScope());
+    await flush();
+    expect(controller.undo.pending?.changes).toHaveLength(3);
+    expect(controller.undo.pending?.changes?.map((change) => change.leaf)).toEqual([
+      "timeline_position",
+      "timeline_scene",
+      "timeline_scene",
+    ]);
+
+    act(() => controller.undo.dismiss());
+    act(() => controller.edits.handleAdoptTimelineBaseline());
+    await flush();
+    expect(controller.undo.pending).toBeNull();
+  });
+
+  it("chunks a >64-operation history rollback and advances the base revision per batch", async () => {
+    const state = snapshot("bulk");
+    const ids = Array.from({ length: 70 }, (_, index) => uIPlacementID(`core/conversation.bulk-${index}`));
+    const adopted = ids.map((id) => ({
+      id,
+      visibility: "pinned" as const,
+      binding: { hosts: ["web"] },
+    }));
+    state.layout.baseline = [
+      ...state.layout.baseline,
+      { scope: regular, region_id: region, entries: adopted },
+    ];
+    state.recommendation.baseline = [
+      ...state.recommendation.baseline,
+      { scope: regular, region_id: region, entries: adopted },
+    ];
+    state.layout.overrides = [{
+      scope: regular,
+      region_id: region,
+      entries: ids.map((id) => ({ id, visibility: "hidden" as const })),
+    }];
+    vi.mocked(client.usePublicUIPlacements).mockReturnValue(state);
+    act(() => root.render(<Harness />));
+
+    const empty = { ...state, layout: { ...state.layout, overrides: [] } };
+    const payload = captureLayoutHistoryPayload({
+      publicSnapshot: empty,
+      privateSnapshot: undefined,
+      scope: regular,
+      managerId: "owner",
+      sidebarPrefs: { order: [], shown: [], hidden: [] },
+      overviewPrefs: [],
+    });
+    act(() => {
+      layoutHistoryStore.captureBeforeAction(regular, payload, "before_restore");
+    });
+    const entry = layoutHistoryStore.getEntries(regular)[0]!;
+
+    const calls: { revision: string; count: number }[] = [];
+    const patch = vi.spyOn(client, "patchPublicUIPlacements").mockImplementation(async (args) => {
+      calls.push({
+        revision: args.base?.layout.revision as string,
+        count: args.operations.length,
+      });
+      return { status: "saved", revision: uIPlacementRevision(`rev-${calls.length + 1}`) };
+    });
+
+    await act(async () => {
+      await controller.restore.handleRollbackSnapshot(entry);
+    });
+
+    expect(calls).toEqual([
+      { revision: "bulk", count: 64 },
+      { revision: "rev-2", count: 6 },
+    ]);
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(controller.status.busy).toBe(false);
+  });
+
+  it("retries a failed history rollback after the committed batch instead of replaying it", async () => {
+    const state = snapshot("bulk");
+    const ids = Array.from({ length: 70 }, (_, index) => uIPlacementID(`core/conversation.bulk-${index}`));
+    const recommended = ids.map((id) => ({
+      id,
+      visibility: "pinned" as const,
+      binding: { hosts: ["web"] },
+    }));
+    // Recommended but not yet adopted, so the rollback plan starts with adopt_recommendation.
+    state.recommendation.baseline = [
+      ...state.recommendation.baseline,
+      { scope: regular, region_id: region, entries: recommended },
+    ];
+    state.layout.overrides = [{
+      scope: regular,
+      region_id: region,
+      entries: ids.map((id) => ({ id, visibility: "hidden" as const })),
+    }];
+    vi.mocked(client.usePublicUIPlacements).mockReturnValue(state);
+    act(() => root.render(<Harness />));
+
+    const target = {
+      ...state,
+      layout: {
+        ...state.layout,
+        overrides: [{
+          scope: regular,
+          region_id: region,
+          entries: ids.map((id) => ({ id, visibility: "pinned" as const })),
+        }],
+      },
+    };
+    const payload = captureLayoutHistoryPayload({
+      publicSnapshot: target,
+      privateSnapshot: undefined,
+      scope: regular,
+      managerId: "owner",
+      sidebarPrefs: { order: [], shown: [], hidden: [] },
+      overviewPrefs: [],
+    });
+    act(() => {
+      layoutHistoryStore.captureBeforeAction(regular, payload, "before_restore");
+    });
+    const entry = layoutHistoryStore.getEntries(regular)[0]!;
+
+    const calls: { revision: string; count: number; kinds: string[]; operations: readonly unknown[] }[] = [];
+    const patch = vi.spyOn(client, "patchPublicUIPlacements").mockImplementation(async (args) => {
+      calls.push({
+        revision: args.base?.layout.revision as string,
+        count: args.operations.length,
+        kinds: args.operations.map((op) => op.op),
+        operations: args.operations,
+      });
+      if (calls.length === 1) {
+        state.layout.revision = uIPlacementRevision("rev-2");
+        return { status: "saved", revision: uIPlacementRevision("rev-2") };
+      }
+      if (calls.length === 2) return { status: "read_only", reason: "owner_changed" };
+      return { status: "saved", revision: uIPlacementRevision("rev-3") };
+    });
+
+    await act(async () => {
+      await controller.restore.handleRollbackSnapshot(entry);
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ revision: "bulk", count: 64 });
+    expect(calls[0]!.kinds).toContain("adopt_recommendation");
+    expect(calls[1]).toMatchObject({ revision: "rev-2", count: 7 });
+    expect(controller.restore.rollbackReport?.outcomes.public).toBe("failed");
+    expect(controller.restore.rollbackReport?.plan.public).toHaveLength(7);
+
+    await act(async () => {
+      await controller.restore.handleRetryRollbackSource("public");
+    });
+
+    expect(patch).toHaveBeenCalledTimes(3);
+    expect(calls[2]).toMatchObject({ revision: "rev-2", count: 7 });
+    expect(calls[2]!.operations).toEqual(calls[1]!.operations);
+    expect(calls[2]!.kinds).not.toContain("adopt_recommendation");
+    expect(controller.restore.rollbackReport).toBeNull();
   });
 });

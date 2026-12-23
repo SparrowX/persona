@@ -808,56 +808,6 @@ func (job *updateCheckRun) wait(ctx context.Context) error {
 	}
 }
 
-func (u *updater) writeAsyncCheck(w http.ResponseWriter, r *http.Request, job *updateCheckRun, brief bool) {
-	w.Header().Set("Cache-Control", "no-store")
-	if brief && !updateprogram.WaitForReply(r.Context(), job.done) {
-		return
-	}
-	lang := u.h.requestLang(r)
-	u.mu.Lock()
-	progress := job.progress
-	done := !job.finishedAt.IsZero()
-	err := job.err
-	view, ok := job.views[lang]
-	if !ok {
-		view, ok = job.views[i18n.Fallback]
-	}
-	u.mu.Unlock()
-	if !done {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusAccepted)
-		writeJSON(w, progress)
-		return
-	}
-	if ok {
-		u.writeCheckResult(w, r, err, &view)
-	} else {
-		u.writeCheckResult(w, r, err, nil)
-	}
-}
-
-func (u *updater) writeCheckResult(w http.ResponseWriter, r *http.Request, err error, view *updateView) {
-	if err != nil && !errors.Is(err, errNotRelease) {
-		if errors.Is(err, errUpgradeRecovery) {
-			if view == nil {
-				u.writeUpdateConflict(w, r, err)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusConflict)
-			writeJSON(w, view)
-			return
-		}
-		writeErr(w, http.StatusBadGateway, err)
-		return
-	}
-	if view == nil {
-		current := u.viewIn(u.h.requestLang(r))
-		view = &current
-	}
-	writeJSON(w, view)
-}
-
 // layerInputs gathers what the status layers merge: the online managers' switch objects and the computers' deploy
 // states. It takes the roster's and the machine list's own locks, so no update lock may be held when it is called.
 func (h *Hub) layerInputs() ([]updatelayers.ManagerInput, []updatelayers.NodeInput) {
@@ -882,11 +832,8 @@ func (u *updater) layersLocked(now time.Time, managers []updatelayers.ManagerInp
 	if r := u.release; r != nil && r.Manifest != nil {
 		to = assistantwire.SwitchVersion{Version: r.Manifest.Version, Build: r.Manifest.Build}
 	}
-	var busy []assistantwire.SwitchRef
-	for _, b := range u.busy {
-		busy = append(busy, assistantwire.SwitchRef{Kind: assistantwire.SwitchRefConversation, ID: assistantwire.SwitchRefID(b.SessionID), Title: b.Title})
-	}
-	hub := updatelayers.NewHubInput(u.state, assistantwire.SwitchVersion{Version: u.h.version, Build: u.h.build.Number}, to, busy, nil)
+	hub := updatelayers.NewHubInput(u.state, assistantwire.SwitchVersion{Version: u.h.version, Build: u.h.build.Number}, to,
+		updateprogram.SwitchBlocks(u.busy), nil)
 	l := updatelayers.Build(now, "", 0, to, hub, managers, nodes)
 	u.layerSince.Stamp(l.Items, now)
 	first := u.layerEpoch == ""
@@ -945,4 +892,71 @@ func controlledDatabaseTarget(cfg *Config, part string) (backup.Target, error) {
 		StartsBuiltin: cfg.Assistant.StartsBuiltin(),
 		ServiceBound:  cfg.Assistant.ServiceBound(),
 	}, part)
+}
+
+// routesDeps exposes the locked updater state the update API's HTTP layer needs. Route patterns, decoding and
+// response envelopes live in updateprogram; nothing here registers a route or writes a response.
+func (u *updater) routesDeps() updateprogram.RoutesDeps {
+	return updateprogram.RoutesDeps{
+		Load:            u.load,
+		View:            func(r *http.Request) updateprogram.StatusView { return u.viewIn(u.h.requestLang(r)) },
+		Admit:           func() { _ = u.admitUpdate() },
+		Cancel:          u.requestCancel,
+		BroadcastStatus: u.broadcastStatus,
+		CheckObjectKeys: checkUniqueObjectKeys,
+		Backups:         u.developmentBackups,
+		BrowseBackup:    u.browseDevelopmentBackup,
+		BeginRestore:    u.beginDevelopmentRestore,
+		BeginTarget:     u.beginTarget,
+		ApplySettings:   u.applyUpdateSettings,
+		ReserveCheck: func(ctx context.Context, in updateprogram.CheckOptions) (*updateprogram.CheckJob, bool, error) {
+			job, start, err := u.reserveCheck(ctx, updateCheckOptions{
+				preview: in.Preview, fromHTTP: in.FromHTTP, async: in.Async, autoAfter: in.AutoAfter,
+			})
+			if job == nil {
+				return nil, start, err
+			}
+			return u.routeCheckJob(job), start, err
+		},
+		FindCheck: func(id string) *updateprogram.CheckJob {
+			u.mu.Lock()
+			job := u.findCheckLocked(updateCheckID{value: id}, time.Now())
+			u.mu.Unlock()
+			if job == nil {
+				return nil
+			}
+			return u.routeCheckJob(job)
+		},
+		History: func() []updateprogram.HistoryRecord {
+			u.mu.Lock()
+			out := slices.Clone(u.settings.History)
+			u.mu.Unlock()
+			return out
+		},
+		LayerDetail: u.layerDetail,
+	}
+}
+
+// routeCheckJob binds one check run's done channel, locked view snapshot and background finish to the HTTP handle.
+func (u *updater) routeCheckJob(job *updateCheckRun) *updateprogram.CheckJob {
+	return updateprogram.NewCheckJob(job.done, func(r *http.Request) updateprogram.CheckState {
+		lang := u.h.requestLang(r)
+		u.mu.Lock()
+		progress := updateprogram.CheckProgress{
+			ID: job.progress.ID.value, Stage: job.progress.Stage, Version: job.progress.Version,
+		}
+		done := !job.finishedAt.IsZero()
+		err := job.err
+		view, ok := job.views[lang]
+		if !ok {
+			view, ok = job.views[i18n.Fallback]
+		}
+		u.mu.Unlock()
+		state := updateprogram.CheckState{Progress: progress, Done: done, Err: err}
+		if ok {
+			v := view
+			state.View = &v
+		}
+		return state
+	}, func(ctx context.Context) { u.finishHTTPCheck(ctx, job) })
 }

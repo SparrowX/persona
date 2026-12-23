@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -616,8 +617,7 @@ func newTasksState() tasksState {
 		overlapCache:         map[string]planOverlapCache{},
 		overlapRefresh:       map[string]uint64{},
 		turns: turnsState{again: map[string]bool{}, looked: map[turnRecoveryKey]turnLook{}, recovering: map[string]bool{}, tries: map[string]int{},
-			retry:  map[turnRecoveryKey]turnRetry{},
-			closed: map[SessionRef]rowProof{}}}
+			retry: map[turnRecoveryKey]turnRetry{}}}
 }
 
 // ---- plans and the feed: storage ----
@@ -1483,7 +1483,7 @@ func (s *Service) listTaskPlans(w http.ResponseWriter, r *http.Request) {
 	lang := s.requestLang(r)
 	for _, p := range pending {
 		if !ext || visible[p.ID] != nil {
-			plans = append(plans, s.planWithSpace(ctx, s.planWithSuggestion(ctx, p, lang)))
+			plans = append(plans, s.planWithSpace(ctx, s.planWithSuggestion(ctx, cmp.Or(visible[p.ID], p), lang)))
 		}
 	}
 	apierr.WriteJSON(w, map[string]any{"plans": plans})

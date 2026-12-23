@@ -108,10 +108,12 @@ nonisolated final class RFBReader: @unchecked Sendable {
     private var at = 0
     /// Every byte that came so far.
     private(set) var received = 0
+    private(set) var largestRead = 0
 
     init(_ transport: RFBTransport) { self.transport = transport }
 
     func bytes(_ n: Int) async throws -> [UInt8] {
+        if n > largestRead { largestRead = n }
         while buffer.count - at < n {
             let more = try await transport.receive()
             received += more.count
@@ -235,6 +237,13 @@ nonisolated final class RFBClient: @unchecked Sendable {
         case noCredentials
     }
 
+    /// The server announced more than this step can need; reading it could allocate without bound (#39275).
+    private static var invalidPayload: Failure { .protocolError(String(localized: "Connection lost")) }
+    /// Clipboard text longer than this is left out; the session goes on.
+    private static let maxCutText = 1 << 20
+    /// The longest side of a pointer image, in pixels.
+    private static let maxCursor = 1024
+
     /// One of the server's screens (ExtendedDesktopSize): its id and where it is on the framebuffer, in pixels.
     struct Screen: Sendable, Equatable {
         var id: UInt32
@@ -274,6 +283,8 @@ nonisolated final class RFBClient: @unchecked Sendable {
     let outbox = RFBOutbox()
     /// Bytes that came from the Mac so far (the page's numbers in DEBUG builds).
     var received: Int { reader.received }
+    /// Largest single read requested from the reader (tests).
+    var largestRead: Int { reader.largestRead }
     /// holdUpdates: whether updates are held, and whether one came while they were (its next request owed).
     private let updateLock = NSLock()
     private var held = false
@@ -397,8 +408,9 @@ nonisolated final class RFBClient: @unchecked Sendable {
         if try await reader.u32() != 0 { throw Failure.refused(try await reason()) }
         try await transport.send([1]) // ClientInit: shared
         let width = try await reader.u16(), height = try await reader.u16()
+        guard RFBFramebuffer.allowsSize(width: width, height: height) else { throw Self.invalidPayload }
         _ = try await reader.bytes(16) // its pixel format: the client asks for its own next
-        let name = String(decoding: try await reader.bytes(Int(try await reader.u32())), as: UTF8.self)
+        let name = String(decoding: try await payload(maxBytes: 4096), as: UTF8.self)
         framebufferLock.withLock {
             framebuffer = RFBFramebuffer(width: width, height: height)
             damage = RFBRegion(CGRect(x: 0, y: 0, width: width, height: height))
@@ -464,6 +476,22 @@ nonisolated final class RFBClient: @unchecked Sendable {
         return String(decoding: try await reader.bytes(min(n, 4096)), as: UTF8.self)
     }
 
+    private func payload(maxBytes: Int) async throws -> [UInt8] {
+        let count = Int(try await reader.u32())
+        guard count <= maxBytes else { throw Self.invalidPayload }
+        return try await reader.bytes(count)
+    }
+
+    /// Reads past what the client has no use for, a piece at a time.
+    private func skip(_ count: Int) async throws {
+        var left = count
+        while left > 0 {
+            let piece = min(left, 1 << 16)
+            _ = try await reader.bytes(piece)
+            left -= piece
+        }
+    }
+
     private func request(incremental: Bool) async throws {
         try await transport.send(requestBytes(incremental: incremental))
     }
@@ -480,8 +508,12 @@ nonisolated final class RFBClient: @unchecked Sendable {
             case 3:
                 _ = try await reader.bytes(3)
                 let n = Int(try await reader.u32())
-                let text = try await reader.bytes(n)
-                onCutText(String(text.map { Character(Unicode.Scalar($0)) }))
+                if n > Self.maxCutText {
+                    try await skip(n)
+                } else {
+                    let text = try await reader.bytes(n)
+                    onCutText(String(text.map { Character(Unicode.Scalar($0)) }))
+                }
             case let t: throw Failure.protocolError(String(localized: "Unknown message \(t)"))
             }
         }
@@ -499,16 +531,30 @@ nonisolated final class RFBClient: @unchecked Sendable {
             let encoding = try await reader.s32()
             switch encoding {
             case 0:
-                let data = try await reader.bytes(w * h * 4)
+                guard RFBFramebuffer.allowsSize(width: w, height: h) else { throw Self.invalidPayload }
+                let byteCount = w * h * 4
+                guard framebuffer.inside(x, y, w, h) else {
+                    try await skip(byteCount)
+                    continue
+                }
+                let data = try await reader.bytes(byteCount)
                 framebufferLock.withLock { data.withUnsafeBytes { framebuffer.raw(x: x, y: y, w: w, h: h, $0) } }
             case 1:
                 let sx = try await reader.u16(), sy = try await reader.u16()
                 framebufferLock.withLock { framebuffer.copy(x: x, y: y, w: w, h: h, from: sx, sy) }
             case 16:
-                let compressed = try await reader.bytes(Int(try await reader.u32()))
-                let tiles = try zrle.inflate(compressed)
-                try framebufferLock.withLock { try zrle.draw(tiles, x: x, y: y, w: w, h: h, into: framebuffer) }
+                guard framebuffer.inside(x, y, w, h) else { throw Self.invalidPayload }
+                let maxBytes = RFBZRLE.maxTileBytes(width: w, height: h)
+                // Allow DEFLATE block overhead and the zlib header and flush bytes.
+                let compressed = try await payload(maxBytes: maxBytes + maxBytes / 4 + 64)
+                do {
+                    let tiles = try zrle.inflate(compressed, maxBytes: maxBytes)
+                    try framebufferLock.withLock { try zrle.draw(tiles, x: x, y: y, w: w, h: h, into: framebuffer) }
+                } catch is RFBZRLE.Failure {
+                    throw Self.invalidPayload
+                }
             case -223:
+                guard RFBFramebuffer.allowsSize(width: w, height: h) else { throw Self.invalidPayload }
                 resize(width: w, height: h)
                 onResize(w, h)
                 dirty = CGRect(x: 0, y: 0, width: w, height: h)
@@ -518,6 +564,7 @@ nonisolated final class RFBClient: @unchecked Sendable {
                 // failed status answers a client's resize request, which this client never sends.
                 let screens = try await extendedScreens()
                 guard y == 0 else { continue }
+                guard RFBFramebuffer.allowsSize(width: w, height: h) else { throw Self.invalidPayload }
                 if w != framebuffer.width || h != framebuffer.height {
                     resize(width: w, height: h)
                     onResize(w, h)
@@ -526,6 +573,7 @@ nonisolated final class RFBClient: @unchecked Sendable {
                 onScreens(screens)
                 continue
             case -239:
+                guard w <= Self.maxCursor, h <= Self.maxCursor else { throw Self.invalidPayload }
                 let pixels = try await reader.bytes(w * h * 4), mask = try await reader.bytes((w + 7) / 8 * h)
                 onCursor(Self.cursor(width: w, height: h, hotX: x, hotY: y, pixels: pixels, mask: mask))
                 continue

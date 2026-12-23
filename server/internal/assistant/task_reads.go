@@ -73,6 +73,7 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, role := assistantwire.WithOwnerRows(r.Context(), page.OwnerRows()), r.Header.Get(RoleHeader)
 	ext := role == roleExtension
+	cards := page.Cards() && fullRole(r)
 	var partial bool
 	build := func(ctx context.Context) (routes.ListSnapshot, error) {
 		cfg := s.todoListSettings(ctx)
@@ -87,7 +88,7 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 				return routes.ListSnapshot{}, err
 			}
 		} else {
-			if s.todoViewsSeen(gen, p, nil) {
+			if s.todoViewsSeen(gen, writes, p, nil) {
 				s.todoViewDiffers()
 			}
 			if revision = s.taskListRevision(ctx, cfg, p, writes); revision == "" {
@@ -107,6 +108,9 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			snapshot.Add(shown(*row.taskSummary), row.Title, row.Notes, taskview.Count)
+			if cards && row.taskSummary.WaitsOnOwner() {
+				snapshot.AddCard(s.waitingCard(ctx, row))
+			}
 		}
 		return snapshot, nil
 	}
@@ -162,7 +166,7 @@ func (s *Service) currentTaskRevision(ctx context.Context, cfg Settings) string 
 }
 
 func (s *Service) taskListRevision(ctx context.Context, cfg Settings, p todoProjection, writes uint64) string {
-	if writes != s.trevision.writes.Load() {
+	if p.taskListErr != nil || writes != s.trevision.writes.Load() {
 		return ""
 	}
 	views := make([][32]byte, 0, len(p.tasks))

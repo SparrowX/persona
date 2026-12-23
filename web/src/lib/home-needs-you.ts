@@ -2,7 +2,8 @@ import { isObject } from "./extension-ui-read";
 import { sameManager } from "./manager-choice";
 import { decisionDismissed, reviewState } from "./supervision";
 import { byTime } from "./times";
-import { isCancelled, openAsk, type Todo } from "./todos";
+import { activeDecisionLater, isCancelled, openAsk, type Todo } from "./todos";
+import { answerableDecisionAsk, hubNeedsYouSection, ownerDeliveryApproval } from "./todo-triage";
 import type { Interaction } from "./types";
 
 /** Resolve evidence through the hub's projected ask ID, within the to-do's manager. */
@@ -18,7 +19,7 @@ export function linkedDecisionEvidence(todo: Todo, interactions: readonly Intera
 
 /** Open cross-direction to-do decisions waiting on the owner (`needs_user` / decide / cannot), longest waiting first. */
 export function homeNeedsYouDecisions(todos: readonly Todo[], interactions: readonly Interaction[] = []): Todo[] {
-  return todos
+  const decisions = todos
     .filter((t) => {
       if (t.done_at || isCancelled(t) || decisionDismissed(t)) return false;
       const a = openAsk(t);
@@ -30,6 +31,18 @@ export function homeNeedsYouDecisions(todos: readonly Todo[], interactions: read
       return ok || v.reason === "owner_decides";
     })
     .sort((a, b) => byTime(decisionSinceAt(a), decisionSinceAt(b)) || a.id.localeCompare(b.id));
+  const visible = decisions.filter((t) => !activeDecisionLater(t) &&
+    (hubNeedsYouSection(t) === true || (!t.view && hubNeedsYouSection(t) === undefined)));
+  const seen = new Set(visible.map((t) => t.id));
+  const fallback = todos.filter((t) => {
+    if (seen.has(t.id) || t.done_at || isCancelled(t)) return false;
+    if (ownerDeliveryApproval(t)) return true;
+    if (hubNeedsYouSection(t) !== undefined || decisionDismissed(t) || activeDecisionLater(t)) return false;
+    const ask = openAsk(t);
+    return reviewState(t) === "needs_user" || ask?.outcome === "decide" || ask?.outcome === "cannot";
+  });
+  return [...visible, ...fallback].sort((a, b) => byTime(decisionSinceAt(a), decisionSinceAt(b)) || a.id.localeCompare(b.id))
+    .map((t) => t.ask && ownerDeliveryApproval(t) && !answerableDecisionAsk(t) ? { ...t, ask: undefined } : t);
 }
 
 /**

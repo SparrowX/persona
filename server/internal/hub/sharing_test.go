@@ -19,6 +19,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
+	"github.com/nwverse/persona/server/internal/hub/reviewshares"
+	"github.com/nwverse/persona/server/internal/hub/reviewshares/reviewsections"
 	"github.com/nwverse/persona/server/internal/hub/reviewshares/reviewtest"
 )
 
@@ -239,18 +241,6 @@ func TestShareIngressCannotBeFloodedShut(t *testing.T) {
 	}
 }
 
-func TestShareSourceKeyGroupsIPv6Prefix(t *testing.T) {
-	a := shareSourceKey("[2001:db8:1:2:aaaa::1]:443")
-	b := shareSourceKey("[2001:db8:1:2:bbbb::9]:443")
-	c := shareSourceKey("[2001:db8:1:3::1]:443")
-	if a != b || a == c {
-		t.Fatalf("IPv6 /64 grouping wrong: %q %q %q", a, b, c)
-	}
-	if shareSourceKey("192.0.2.4:1234") != "192.0.2.4" || shareSourceKey("[::ffff:192.0.2.4]:1") != "192.0.2.4" {
-		t.Fatal("IPv4 source key changed")
-	}
-}
-
 func TestShareOriginNormalizesUppercaseDefaultPort(t *testing.T) {
 	cases := []struct {
 		raw  string
@@ -416,7 +406,7 @@ func readOnlyReviewRoutes(hub *Hub) http.Handler {
 
 func reviewRoutesAs(hub *Hub, caller principal) http.Handler {
 	mux := http.NewServeMux()
-	hub.reviewOwnerRoutes(mux)
+	reviewshares.RegisterOwnerRoutes(mux, hub.reviewOwnerDeps())
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		ctx := context.WithValue(request.Context(), principalKey{}, caller)
 		mux.ServeHTTP(writer, request.WithContext(ctx))
@@ -538,7 +528,7 @@ func TestReviewSectionLabelsSeenAndPersistentEcho(t *testing.T) {
 	}
 	mgr.mu.Unlock()
 
-	reviewtest.CheckEcho(t, fixture, reviewSectionLabels, messages, func() (assistantwire.InboxRound, assistantwire.HTTPRequest) {
+	reviewtest.CheckEcho(t, fixture, reviewsections.Labels, messages, func() (assistantwire.InboxRound, assistantwire.HTTPRequest) {
 		mgr.mu.Lock()
 		defer mgr.mu.Unlock()
 		if len(mgr.rounds) != 1 {

@@ -34,7 +34,19 @@ The web settings editor exposes the independent translation row. Native SwiftUI 
 
 The background supervisor follows Conversation defaults. It can choose its own launcher, model or effort with a sparse,
 revision-checked `PATCH /api/v1/model-config/purposes/assistant.supervise`. Its record is `model_config.assistant.supervise`.
-The choice applies when the supervisor's conversation starts and to each new message. See [Background supervisor](unified-entry.md#background-supervisor-4927).
+The background conversation uses this default unless the owner has picked a model for that chat.
+See [Background supervisor](unified-entry.md#background-supervisor-4927).
+
+For an automatic supervision message, an explicit supervision provider, model, pool or backup chain takes priority
+for that turn, even when the main chat or a leader receives it. Without one, the recipient keeps its own choice.
+A custom role prompt alone never selects a different model. The owner's next message retains the conversation's pick.
+If the selected model cannot run in the existing profile, delivery waits. The node also waits if a busy process
+would have to run the message on a different model.
+
+The manager checks the selected account and model before dispatch. During a known quota wait, a queued message
+keeps its delivery ID and a pending decision stays available for revalidation. Both wait until the reset.
+An interrupted turn that the runtime will resume keeps its existing grace period. Unrelated models and accounts
+remain eligible. An ordinary rate limit never starts a node-side search through the model catalog.
 
 ### The background supervisor in the catalog
 
@@ -85,7 +97,9 @@ The chain follows a shared purpose's owner record and can combine a purpose's ow
 
 ### Ordered backup model chains on a launcher purpose
 
-An editable `kind: "launcher"` purpose (`assistant`, `agent.new`, `inbox.agent`, `lark.agent`, `larkx.guest`, `meeting.room`, `review.code`, `assistant.main`, `assistant.supervise`, `owner_words.progress`, `task.*`) accepts `"fallbacks": [{"provider": "launcher.<name>", "model": "<id>", "effort": "<level>"}]` through the revision-checked `PUT` / `PATCH /api/v1/model-config/purposes/{id}` route. Up to eight ordered backups may be configured; `null` or `[]` clears the list, and sparse binding saves or profile switches preserve it. When unset, existing single-model behavior is unchanged and the field is omitted on the wire.
+An editable `kind: "launcher"` purpose (`assistant`, `agent.new`, `inbox.agent`, `lark.agent`, `larkx.guest`, `meeting.room`, `review.code`, `assistant.main`, `assistant.supervise`, `owner_words.progress`, `schedule.default`, `health.workout`, `task.*`) accepts `"fallbacks": [{"provider": "launcher.<name>", "model": "<id>", "effort": "<level>"}]` through the revision-checked `PUT` / `PATCH /api/v1/model-config/purposes/{id}` route. Up to eight ordered backups may be configured; `null` or `[]` clears the list, and sparse binding saves or profile switches preserve it. When unset, existing single-model behavior is unchanged and the field is omitted on the wire.
+
+- **Defaults for model-less scheduled tasks and the workout analysis** (#38845): `schedule.default` is the model of a scheduled follow-up or routine running in its own conversation that names no tier, launcher, model or effort (follow-ups returning to their origin conversation keep that conversation's model), and `health.workout` is the model of the automatic post-workout analysis (a Health-space task whose id starts with `workout-`). Both are `launcher` purposes that inherit Conversation defaults until they get a binding of their own, so a hub that sets neither resolves exactly as before, and setting one never reads or writes the main chat's record. A task's own record or tier still wins; the task's baseline is `health.workout` for a workout report and `schedule.default` for every other task. They are edited through `PUT` / `PATCH /api/v1/model-config/purposes/{id}` and through `persona_settings` (`model_config.schedule.default`, `model_config.health.workout`), with the same revision, compatibility and provider-delete checks as other launcher overrides. When `health.workout` is set, a workout report whose Health chat runs on a different model or has no matching pick starts in its own Health conversation on `health.workout` rather than falling back to the main chat. They are deliberately not rows of the legacy catalog (`GET /api/v1/model-config`), so older clients see the same list; the inheritance view lists them under Conversation defaults. Code: `server/internal/assistant/models/scheduled_defaults.go`.
 
 - **Validation and visibility**: writes fail closed on unknown, unconfigured, wrong-kind, composite-fallback, hidden, or purpose-incompatible launchers, on duplicate `(provider, model, effort)` entries, on entries matching the primary binding, and on non-empty backup chains when an opt-in purpose has no primary. Hidden launchers are omitted from reads and skipped at runtime unless explicitly authorized in context.
 - **Inheritance**: shared read-only `schedule` uses `assistant`'s backup chain. An editable child purpose with its own `fallbacks` uses its own chain; a child that explicitly overrides its primary model binding without setting `fallbacks` stays scoped and does not inherit parent backups; a child with neither a model override nor `fallbacks` inherits its parent's backup chain and filters each backup through the child's own compatibility rules at runtime.
@@ -98,7 +112,7 @@ It is returned by the model-configuration list and detail endpoints, never store
 
 | Purpose | `kind` | `launch` | Execution |
 | --- | --- | --- | --- |
-| `assistant`, `schedule`, `task.*`, `assistant.supervise`, `meeting.room`, `inbox.agent`, `lark.agent` | `launcher` | `headless` | Background process, without a terminal panel (`meeting.room`: always Claude Code's CLI, #7980) |
+| `assistant`, `schedule`, `schedule.default`, `health.workout`, `task.*`, `assistant.supervise`, `meeting.room`, `inbox.agent`, `lark.agent` | `launcher` | `headless` | Background process, without a terminal panel (`meeting.room`: always Claude Code's CLI, #7980) |
 | `agent.new` | `launcher` | `engine` | Interactive Agent in the target computer's terminal host |
 | `kb`, `inbox.triage`, `agent.delegate`, `meeting.minutes`, other API purposes, `extension.*` | `api` | omitted | HTTP requests sent directly by the assistant; with a Claude Code, Codex, or Antigravity launcher that has no Messages gateway picked, one isolated headless CLI run (`claude -p`, `codex exec`, or `agy -p`) per request on the main chat's computer (#5823, #12027) |
 | `plugin.*` | `plugin` | omitted | The plugin's own model service |

@@ -1,3 +1,4 @@
+import type { TodoCardLink } from "./card-links-wire";
 import type { TodoWaitWatch, TodoWaitWatchObservation } from "./todo-wait-wire";
 import type { CriterionArtifact } from "./criterion-evidence-wire";
 import type { DeliveryVerification } from "./delivery-verification";
@@ -58,7 +59,7 @@ export function parkInteractionID(todo: Todo): string | undefined {
 export function linkedParkInteraction(todo: Todo, interactions: readonly Interaction[]): Interaction | undefined {
   const id = parkInteractionID(todo);
   const ix = id ? interactions.find((candidate) => candidate.id === id) : undefined;
-  if (!id || !ix) return undefined;
+  if (!id || !ix || ix.delegating) return undefined;
   return (todo.agents ?? []).some((a) => !a.dismissed_at && !a.start_error && a.machine_id === ix.machine_id && a.session_id === ix.session_id) ? ix : undefined;
 }
 
@@ -93,6 +94,8 @@ export interface TaskReview {
   checks?: ReviewCheck[];
   note?: string;
   reason?: string;
+  link?: string;
+  links?: TodoCardLink[];
   recommend?: string;
   options?: { label: string; leads_to?: string }[];
   until?: string;

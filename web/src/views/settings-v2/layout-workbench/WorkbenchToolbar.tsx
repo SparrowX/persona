@@ -2,7 +2,7 @@
 // Unified 3-in-1 Device/Scope selector (with Preview-Only section), compact Scene selector (12 scenes),
 // integrated Search + Region Directory, unified Layout Tools menu (Preset / Copy / History / Restore),
 // Fullscreen toggle, and conditional Scope Mismatch strip (hidden when editing matches preview).
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { t } from "../../../i18n";
 import { lazyPage } from "../../../lib/lazy-page";
 import { uIPlacementScope, type UIPlacementScope } from "../../../lib/ui-placements-wire";
@@ -11,6 +11,7 @@ import { setTheme } from "../../theme";
 import type { WorkbenchScene } from "../interface-layout-catalog";
 import { COPY_TARGET_OPTIONS } from "../interface-layout-model";
 import { HistoryPopover } from "./HistoryPopover";
+import type { LayoutTransferMode } from "./LayoutTransferDialog";
 import { RestoreAllDialog } from "./RestoreAllDialog";
 import { StageViewportHud } from "./StageViewportHud";
 import type { WorkbenchController } from "./useWorkbenchController";
@@ -23,15 +24,18 @@ import { WorkbenchSearch } from "./WorkbenchSearch";
 
 const PRIMARY_SCENES: readonly { id: WorkbenchScene; icon: IconName }[] = [
   { id: "chat", icon: "chat" },
+  { id: "timeline", icon: "activity" },
   { id: "files", icon: "folder" },
   { id: "terminal", icon: "terminal" },
   { id: "inbox", icon: "inbox" },
   { id: "overview", icon: "home" },
   { id: "tasks", icon: "checklist" },
   { id: "agents", icon: "agent" },
+  { id: "new_agent", icon: "compose" },
 ];
 
 const SECONDARY_SCENES: readonly { id: WorkbenchScene; icon: IconName }[] = [
+  { id: "workspace_board", icon: "grid" },
   { id: "messages", icon: "chat" },
   { id: "schedules", icon: "clock" },
   { id: "devices", icon: "machine" },
@@ -61,6 +65,10 @@ const CopyDiffDialog = lazyPage(() =>
   import("./CopyDiffDialog").then((m) => m.CopyDiffDialog),
 );
 
+const LayoutTransferDialog = lazyPage(() =>
+  import("./LayoutTransferDialog").then((m) => m.LayoutTransferDialog),
+);
+
 export interface WorkbenchToolbarProps {
   controller: WorkbenchController;
   previewDark?: boolean;
@@ -69,6 +77,7 @@ export interface WorkbenchToolbarProps {
   isViewModified?: boolean;
   onStepZoom?: (direction: -1 | 1) => void;
   onResetView?: () => void;
+  onOpenTransfer?: (mode: LayoutTransferMode) => void;
 }
 
 export function WorkbenchToolbar({
@@ -79,8 +88,11 @@ export function WorkbenchToolbar({
   isViewModified = false,
   onStepZoom,
   onResetView,
+  onOpenTransfer,
 }: WorkbenchToolbarProps) {
   const { navigation, layout, restore, status, history, copyDiff, preset, edits } = controller;
+  const [localTransferMode, setLocalTransferMode] = useState<LayoutTransferMode | null>(null);
+  const openTransfer = onOpenTransfer ?? setLocalTransferMode;
   const {
     previewViewport,
     setPreviewViewport,
@@ -500,6 +512,38 @@ export function WorkbenchToolbar({
                   )}
                 </button>
 
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="uil-locate-item uil-tools-item"
+                  data-testid="uil-export-layout-trigger"
+                  disabled={busy}
+                  title={t("settings-ui-layout.transfer_export_menu_hint")}
+                  onClick={() => {
+                    closeMenu("tools");
+                    openTransfer("export");
+                  }}
+                >
+                  <Icon name="download" size={13} stroke={1.85} className="uil-menu-item-icon" />
+                  <span className="uil-locate-item-label">{t("settings-ui-layout.transfer_export_menu")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="uil-locate-item uil-tools-item"
+                  data-testid="uil-import-layout-trigger"
+                  disabled={busy}
+                  title={t("settings-ui-layout.transfer_import_menu_hint")}
+                  onClick={() => {
+                    closeMenu("tools");
+                    openTransfer("import");
+                  }}
+                >
+                  <Icon name="upload" size={13} stroke={1.85} className="uil-menu-item-icon" />
+                  <span className="uil-locate-item-label">{t("settings-ui-layout.transfer_import_menu")}</span>
+                </button>
+
                 <div className="uil-menu-sep" role="separator" />
 
                 <button
@@ -672,7 +716,7 @@ export function WorkbenchToolbar({
       )}
 
       {/* Floating Bottom-Right Canvas Viewport HUD (X-Ray, Theme, Zoom) */}
-      {effectiveScale !== undefined && zoomPercent !== undefined && onStepZoom && onResetView && (
+      {scene !== "timeline" && effectiveScale !== undefined && zoomPercent !== undefined && onStepZoom && onResetView && (
         <StageViewportHud
           previewDark={previewDark}
           showHidden={showHidden}
@@ -697,6 +741,17 @@ export function WorkbenchToolbar({
             busy={busy}
             onConfirm={() => void copyDiff.confirmCopy()}
             onCancel={copyDiff.cancelCopy}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-loaded Portable Layout Export / Import Dialog (#28869) when toolbar is used standalone */}
+      {!onOpenTransfer && localTransferMode && (
+        <Suspense fallback={null}>
+          <LayoutTransferDialog
+            mode={localTransferMode}
+            controller={controller}
+            onClose={() => setLocalTransferMode(null)}
           />
         </Suspense>
       )}

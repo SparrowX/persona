@@ -943,45 +943,6 @@ func TestBackgroundSupervisorAloneDoesNotRouteAsks(t *testing.T) {
 		}
 	}
 }
-func TestBackgroundSupervisorModelPurpose(t *testing.T) {
-	s, _, _ := modelService(t)
-	ctx := context.Background()
-	p, err := s.models().ModelPurposeDef(ctx, models.PurposeSupervise)
-	requireSupervisionOK(t, err)
-	if p.Parent != "assistant" || p.CategoryID != "assistant" || p.LaunchForm() != "headless" || models.ModelRecordID(p) != models.PurposeSupervise {
-		t.Fatalf("purpose = %+v, record %q", p, models.ModelRecordID(p))
-	}
-	main, err := s.models().ResolveModel(ctx, "assistant")
-	requireSupervisionOK(t, err)
-	if got, err := s.models().ResolveModel(ctx, models.PurposeSupervise); err != nil || got != main {
-		t.Fatalf("with nothing saved it runs %+v, the main chat %+v (%v)", got, main, err)
-	}
-	if got := purposeOf(t, s, models.PurposeSupervise); len(got.Fields) == 0 || got.Effective != purposeOf(t, s, "assistant").Effective {
-		t.Fatalf("the purpose as the apps read it: %+v", got)
-	}
-	if r := modelRequest(s, "PATCH", models.PurposeSupervise, `{"revision":0,"model":"small-model"}`); r.Code != 200 {
-		t.Fatalf("giving it its own model: %d %s", r.Code, r.Body.String())
-	}
-	if got, err := s.models().ResolveModel(ctx, models.PurposeSupervise); err != nil || got.Model != "small-model" || got.Provider != main.Provider {
-		t.Fatalf("its own model: %+v %v", got, err)
-	}
-	if again, _ := s.models().ResolveModel(ctx, "assistant"); again != main {
-		t.Fatalf("the main chat's model moved with it: %+v", again)
-	}
-	var catalog struct{ Purposes []models.ModelPurpose }
-	if r := modelRequest(s, "GET", "", ""); r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &catalog) != nil {
-		t.Fatalf("catalog: %d %s", r.Code, r.Body.String())
-	}
-	listed := slices.DeleteFunc(slices.Clone(catalog.Purposes), func(p models.ModelPurpose) bool { return p.ID != models.PurposeSupervise })
-	if len(listed) != 1 || catalog.Purposes[len(catalog.Purposes)-6].ID != models.PurposeSupervise || catalog.Purposes[len(catalog.Purposes)-5].ID != purposeMeetingRoom {
-		t.Fatalf("the catalog's rows for it: %+v", listed)
-	}
-	own := purposeOf(t, s, models.PurposeSupervise)
-	own.Inheritance = nil // Compare the legacy fields shared by the catalog and detail.
-	if !reflect.DeepEqual(listed[0], own) || own.Description == "" || own.Launch != "headless" {
-		t.Fatalf("listed %+v, by its id %+v", listed[0], own)
-	}
-}
 func TestProviderOfBackgroundSupervisorIsNotDeleted(t *testing.T) {
 	s, f, _ := modelService(t)
 	f.mu.Lock()
@@ -1083,13 +1044,6 @@ func TestGoldenBackgroundSupervisor(t *testing.T) {
 	golden(t, "context.background", prompts.RenderAssistantContext(prompts.AssistantContext{Background: true, Owner: "Example user", Snapshot: "（快照）"}))
 	golden(t, "context.main_background_started", prompts.RenderAssistantContext(prompts.AssistantContext{Main: true, Owner: "Example user",
 		BackgroundStarted: "a1b2c3d4-0000-4000-8000-000000000009", Snapshot: "（快照）"}))
-	golden(t, "supervise.background", prompts.RenderSupervise(prompts.Supervise{Leader: true, Background: true, Asked: true, AskMinutes: 5,
-		Entries: sortEntries([]prompts.SuperviseEntry{
-			{ID: "t1", Title: "修登录崩溃", Kind: sigReview, Machine: "Mac", Session: "a1b2c3d4", DoneWhen: []string{"PR 合并到 main"}, Last: "做完了，PR 已合并"},
-			{ID: "t2", Title: "补测试", Kind: sigAsk, Asks: []prompts.SuperviseAsk{{ID: "ix1", Kind: proto.IxQuestion, Machine: "Mac", Session: "b2c3d4e5", Text: "用哪个分支？"}}},
-		})}))
-	golden(t, "supervise.background_escalated", prompts.RenderSupervise(prompts.Supervise{Escalated: true, BackgroundEscalated: true, Entries: []prompts.SuperviseEntry{
-		{ID: "t1", Title: "修登录崩溃", Kind: sigEscalated, Background: true, Detail: "要不要顺手改 iPhone 横屏", Recommend: "先只修 iPad"}}}))
 	bare := claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local"})
 	s := newTestService(t, bare)
 	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})

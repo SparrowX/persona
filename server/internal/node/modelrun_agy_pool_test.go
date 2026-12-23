@@ -319,11 +319,15 @@ func runFakeAgyHelper(args []string) int {
 				continue
 			}
 			appendCap := mode != "no_cap"
+			version := 1
+			if mode == "wrong_protocol" {
+				version = 2
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
 				"result": map[string]any{
-					"protocolVersion": 1,
+					"protocolVersion": version,
 					"agentInfo":       map[string]any{"name": "fake-agy", "version": "1.5.18-fake"},
 					"authMethods":     []map[string]any{{"id": "gemini-api-key"}},
 					"agentCapabilities": map[string]any{
@@ -1016,6 +1020,37 @@ func TestModelRunAgyWarmReuseAndSessionCleanup(t *testing.T) {
 	}
 }
 
+func TestAgyWarmRejectsIncompatibleProtocol(t *testing.T) {
+	fx := setupFakeAgyWarm(t, map[string]string{"FAKE_ACP_MODE": "wrong_protocol"})
+	got, err := runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "version"})
+	if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != "cold:version" {
+		t.Fatalf("incompatible initialize must fall back before session/new: %#v %v", got, err)
+	}
+	for _, ev := range readFakeTrace(t, fx.tracePath) {
+		if ev.Method == "session/new" {
+			t.Fatal("started a session on an incompatible worker")
+		}
+	}
+}
+
+func TestAgyWarmUnsupportedExpiresOnUpgrade(t *testing.T) {
+	fx := setupFakeAgyWarm(t, nil)
+	p := proto.ModelRunParams{Launcher: "agy", Prompt: "upgrade"}
+	t.Setenv("FAKE_ACP_MODE", "no_cap")
+	got, err := runModelWithNode(t, fx.node, p)
+	if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != "cold:upgrade" {
+		t.Fatalf("unexpected fallback: %+v %v", got, err)
+	}
+	t.Setenv("FAKE_ACP_MODE", "")
+	updated := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(fx.exePath, updated, updated); err != nil {
+		t.Fatal(err)
+	}
+	if a := mustAgyWarmRun(t, fx.node, p); a.Text != "warm(sys=):upgrade" {
+		t.Fatalf("upgraded binary did not reprobe: %+v", a)
+	}
+}
+
 // Scenario 2: Dynamic System isolation (ALPHA -> BETA -> empty) and fail-closed fallback + caching
 // when initialize omits systemPrompt.append capability.
 func TestModelRunAgyWarmSystemIsolationAndCapabilityFallback(t *testing.T) {
@@ -1307,7 +1342,7 @@ func TestModelRunAgyWarmAnomaliesDestroyAndRebuild(t *testing.T) {
 		pool.Unlock()
 
 		_, err = runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "BLOCK_GATE_TIMEOUT", TimeoutMS: 250})
-		if runCode(err) != proto.CodeModelRunTimeout {
+		if refusalCode(err) != proto.CodeModelRunTimeout {
 			t.Fatalf("expected CodeModelRunTimeout, got %v", err)
 		}
 		if _, statErr := os.Stat(dir1); !os.IsNotExist(statErr) {
@@ -1369,7 +1404,7 @@ func TestModelRunAgyWarmAnomaliesDestroyAndRebuild(t *testing.T) {
 		defer conn.Close()
 		cancel()
 
-		if err := <-errCh; runCode(err) != proto.CodeModelRunTimeout {
+		if err := <-errCh; refusalCode(err) != proto.CodeModelRunTimeout {
 			t.Fatalf("expected CodeModelRunTimeout on ctx cancel, got %v", err)
 		}
 		if _, statErr := os.Stat(dir1); !os.IsNotExist(statErr) {
@@ -1388,7 +1423,7 @@ func TestModelRunAgyWarmAnomaliesDestroyAndRebuild(t *testing.T) {
 		pool.Unlock()
 
 		_, err := runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "TRIGGER_AUTH_ERR"})
-		if runCode(err) != proto.CodeModelRunLoggedOut {
+		if refusalCode(err) != proto.CodeModelRunLoggedOut {
 			t.Fatalf("expected CodeModelRunLoggedOut, got %v", err)
 		}
 		if _, statErr := os.Stat(dir1); !os.IsNotExist(statErr) {
@@ -2027,7 +2062,7 @@ func TestModelRunAgyWarmWriteBlockedNoDeadlock(t *testing.T) {
 			TimeoutMS: 300,
 		})
 		elapsed := time.Since(start)
-		if runCode(err) != proto.CodeModelRunTimeout {
+		if refusalCode(err) != proto.CodeModelRunTimeout {
 			t.Fatalf("expected CodeModelRunTimeout on stalled stdin write, got %v (elapsed %s)", err, elapsed)
 		}
 		if elapsed > 5*time.Second {

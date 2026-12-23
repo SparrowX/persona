@@ -30,8 +30,8 @@ func TestWriterScanPendingPartialAndRecovery(t *testing.T) {
 	if !ok || after.Incomplete(3, &after) || len(fresh.Holders) != 0 || len(fresh.Procs) != 0 || len(fresh.Stdio) != 0 || len(fresh.Desktop) != 0 {
 		t.Fatal("recovery retained a stale hold")
 	}
-	if !after.Incomplete(3, &before) || !after.Incomplete(3, &during) {
-		t.Fatal("accepted a list from a superseded discovery")
+	if !after.Incomplete(3, &before) || !after.Incomplete(3, &during) || !during.ReplacedBy(after) {
+		t.Fatal("complete replacement or recovered evidence was classified incorrectly")
 	}
 }
 
@@ -39,8 +39,8 @@ func TestWriterScanOutOfOrder(t *testing.T) {
 	started := make(chan struct{})
 	finish := make(chan struct{})
 	published := make(chan bool, 1)
-	older := NewWriterScan(1)
 	var latest uint64
+	older := NewWriterScan(1)
 	go func() {
 		close(started)
 		<-finish
@@ -112,7 +112,7 @@ func TestWriterScanDiscoveryTransitions(t *testing.T) {
 	}
 	latest++
 	state, ok = NewWriterScan(latest).Finish(latest, true, nil, nil, nil, nil)
-	if !ok || state.Incomplete(latest, nil) || !state.Incomplete(latest, &disabled) {
+	if !ok || state.Incomplete(latest, nil) || !state.Incomplete(latest, &disabled) || !disabled.ReplacedBy(state) {
 		t.Fatal("fresh evidence did not replace the disabled snapshot")
 	}
 }
@@ -126,23 +126,22 @@ func TestWriterScanRoutineRescanKeepsCompleteSnapshot(t *testing.T) {
 	if !ok || complete.Incomplete(1, nil) {
 		t.Fatal("complete scan reported incomplete")
 	}
-	// Scan 2 has started (latest=2) but not finished: the list is still complete.
 	if complete.Incomplete(2, nil) || complete.Incomplete(2, &complete) {
 		t.Fatal("routine rescan in flight flipped a complete snapshot to incomplete")
 	}
-	// A list that began before scan 2 finished is not valid afterwards.
 	next, ok := NewWriterScan(2).Finish(2, true, nil, nil, nil, nil)
 	if !ok || next.Incomplete(2, nil) || !next.Incomplete(2, &complete) {
 		t.Fatal("snapshot replaced during a list was accepted")
 	}
-	// A scan superseded by a newer one cannot publish, so the newest snapshot stays.
 	if _, ok := NewWriterScan(3).Finish(4, true, nil, nil, nil, nil); ok || next.Incomplete(4, nil) {
 		t.Fatal("superseded scan published or fenced the current snapshot")
 	}
-	// A failed scan stays incomplete while the next routine rescan is in flight.
 	failed, ok := NewWriterScan(4).Finish(4, false, nil, nil, nil, nil)
 	if !ok || !failed.Incomplete(4, nil) || !failed.Incomplete(5, nil) {
 		t.Fatal("failed scan lost its fence during the next rescan")
+	}
+	if !complete.ReplacedBy(next) || complete.ReplacedBy(failed) {
+		t.Fatal("only a complete snapshot transition is retryable")
 	}
 	// Re-enabling discovery owes a fresh sample, also across a rescan in flight.
 	var cfg proto.CodexConfig

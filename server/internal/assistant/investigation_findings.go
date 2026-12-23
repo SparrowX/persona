@@ -12,11 +12,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/aisearch"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 )
 
@@ -24,6 +26,9 @@ const (
 	maxInvestigationFindings   = 30
 	findingOwnerDecisionPrefix = taskapp.FindingOwnerDecisionPrefix
 )
+
+// searchTitleOf is a conversation's title as chat search shows it.
+func searchTitleOf(c proto.Session, main string) string { return aisearch.SessionTitle(c, main) }
 
 type investigationFinding struct {
 	ID      string `json:"id"`
@@ -62,6 +67,7 @@ type investigationFindings struct {
 	Stale      bool                    `json:"stale,omitempty"`
 	Required   bool                    `json:"required,omitempty"`
 	ReportedAt time.Time               `json:"reported_at,omitzero"`
+	RestartAt  time.Time               `json:"user_check_restart_at,omitzero"`
 	Worker     SessionRef              `json:"worker,omitzero"`
 	Items      []recordedFinding       `json:"items"`
 	Rejections *closeoutgate.Rejection `json:"closeout_rejections,omitempty"`
@@ -153,7 +159,10 @@ func (d findingDisposition) followUpIDs() []string {
 	return nil
 }
 func (r *investigationFindings) currentGeneration(t Todo, v *Supervision) bool {
-	if r.Version == 0 || r.Round != v.Round || t.ReopenedAt != nil && r.ReportedAt.Before(*t.ReopenedAt) {
+	if r.Version == 0 || r.Round != v.Round {
+		return false
+	}
+	if at := t.ReopenedAt; at != nil && r.ReportedAt.Before(*at) && !at.Equal(r.RestartAt) && !at.Equal(r.RestartAt.Truncate(time.Microsecond)) {
 		return false
 	}
 	for _, a := range t.Agents {
@@ -225,6 +234,7 @@ func (s *Service) recordInvestigationFindings(ctx context.Context, t Todo, worke
 			return false
 		}
 		version++
+		r.RestartAt = time.Time{}
 		r.Version, r.Round, r.ReportedAt, r.Worker, r.Stale = version, v.Round, now.UTC(), worker, false
 		// A later empty array cannot erase or confirm an earlier finding.
 		if len(r.Items) == 0 {
@@ -927,8 +937,11 @@ func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *f
 		}
 		return "", problem
 	}
-	for _, next := range boundNotes {
-		_, _ = s.appendFeed(ctx, cmp.Or(t.Origin, supervisorOf(t)), feedRouted, t.ID, map[string]string{"text": i18n.T(i18n.From(ctx), "assistant-tasks.investigation_closeout_acceptance_prefix") + next, "from": routedFromAssistant})
+	if summary := formatCloseoutBoundCriteria(boundNotes); summary != "" {
+		_, _ = s.appendFeed(ctx, cmp.Or(t.Origin, supervisorOf(t)), feedRouted, t.ID, map[string]string{
+			"text": i18n.T(i18n.From(ctx), "assistant-tasks.investigation_closeout_acceptance_prefix") + summary,
+			"from": routedFromAssistant,
+		})
 	}
 	if in == nil {
 		if report.unreportedEmpty() {
@@ -939,6 +952,24 @@ func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *f
 	}
 	s.dismissAgentSendReplyWaitsForTodo(reviewer, t.ID, time.Now(), t.Agents...)
 	return closeoutgate.FindingsReviewReply(in.Version, current.DoneAt != nil), nil
+}
+
+// formatCloseoutBoundCriteria coalesces newly bound closeout criteria into a single feed summary
+// so closing a finding batch emits at most one timeline entry instead of one per criterion.
+func formatCloseoutBoundCriteria(notes []string) string {
+	var cleaned []string
+	for _, note := range notes {
+		if s := oneLine(note); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	if len(cleaned) == 1 {
+		return clip(cleaned[0], 600)
+	}
+	return clip(fmt.Sprintf("(%d) %s", len(cleaned), strings.Join(cleaned, "; ")), 600)
 }
 
 type receivedFinding struct {

@@ -179,7 +179,7 @@ type fleetBook struct {
 
 	undelivered heldActs // answers the manager's own Action did not take yet
 
-	live liveState // the Live Activity's content as last told, the counts view's and the trays' (fleetlive_wire.go)
+	live liveState // the Live Activity's content as last told, the counts view's and the trays' (counts_view.go)
 
 	started  sync.Once
 	loops    sync.WaitGroup // expireLoop and the live loop (fleetStart)
@@ -207,11 +207,12 @@ type fleetReport struct {
 	completed    map[[2]string]TodoLink
 	originWork   map[string]proto.WorkState // origin conversation -> its todo-only work counts
 	quiet        map[[2]string]bool
-	marks        map[[2]string][]string  // conversation → the channels its messages came from, newest first
-	turns        map[[2]string]time.Time // conversation → when a channel's turn in it was answered (zero: followed now)
-	inbox        map[string]bool         // the inbox agents' conversations
-	tasks        []TaskView              // the scheduled tasks (nil: not read yet)
-	profile      *Profile                // its settings as the hub's features need them (nil: not read yet)
+	marks        map[[2]string][]string            // conversation → the channels its messages came from, newest first
+	turns        map[[2]string]time.Time           // conversation → when a channel's turn in it was answered (zero: followed now)
+	inbox        map[string]bool                   // the inbox agents' conversations
+	tasks        []TaskView                        // the scheduled tasks (nil: not read yet)
+	profile      *Profile                          // its settings as the hub's features need them (nil: not read yet)
+	unknownTags  fleetinventory.UnknownTagMachines // machines needing authoritative tag republish (#38511)
 }
 
 // fleetStore is what of the store the fleet keeps (db.DB); a store without it keeps nothing.
@@ -449,23 +450,20 @@ var (
 func (s *Service) supersededCutoffs(opts ...inventoryOption) map[[2]string]time.Time {
 	for _, opt := range opts {
 		if opt.round != nil {
-			return opt.round.cutoffs
+			return opt.round.m
 		}
 	}
-	s.todos.mu.RLock()
-	tasks := make([]fleetstate.OwnedTask, 0, len(s.todos.todos))
-	for _, t := range s.todos.todos {
-		if t == nil {
-			continue
+	return s.todos.cutoffs.Read(s.todos.gen.Load(), time.Now(), func(read func(uint64, map[string]*Todo)) {
+		s.todos.mu.RLock()
+		defer s.todos.mu.RUnlock()
+		read(s.todos.gen.Load(), s.todos.todos)
+	}, func(t *Todo) fleetstate.OwnedTask {
+		agents := make([]fleetstate.OwnedAgent, len(t.Agents))
+		for i, a := range t.Agents {
+			agents[i] = fleetstate.NewOwnedAgentAt(a.MachineID, a.SessionID, a.ReleasedAt, a.DismissedAt)
 		}
-		agents := make([]fleetstate.OwnedAgent, 0, len(t.Agents))
-		for _, a := range t.Agents {
-			agents = append(agents, fleetstate.NewOwnedAgentAt(a.MachineID, a.SessionID, a.ReleasedAt, a.DismissedAt))
-		}
-		tasks = append(tasks, fleetstate.NewOwnedTaskAt(t.closedForGood(), t.DoneAt, agents))
-	}
-	s.todos.mu.RUnlock()
-	return fleetstate.SupersededCutoffs(tasks)
+		return fleetstate.NewOwnedTaskAt(t.closedForGood(), t.DoneAt, agents)
+	})
 }
 
 func (s *Service) supervisedWorkerLauncherFailure(ctx context.Context, sess proto.Session) bool {

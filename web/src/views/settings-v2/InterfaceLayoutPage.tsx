@@ -1,7 +1,7 @@
 // Settings v2 › Interface Layout Workbench (#28869 Phase 10-5 / 12-2 / 12-3 / 12-6).
 // Thin lazy-loaded composition shell backed by layout-workbench controller hooks, modular views,
 // scene-lazy preview canvas, unified canvas drag context, single-edit undo toast, and modular stylesheets.
-import { Suspense, useCallback } from "react";
+import { Suspense, useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { lazyPage } from "../../lib/lazy-page";
@@ -9,6 +9,7 @@ import { COMPACT_FOCUS_PRESET_ID } from "../../lib/ui-placements-edits";
 import { Icon } from "../../ui/icons";
 import { useTheme } from "../theme";
 import { ControlFloatBar } from "./layout-workbench/ControlFloatBar";
+import type { LayoutTransferMode } from "./layout-workbench/LayoutTransferDialog";
 import { RegionQuickPopover } from "./layout-workbench/RegionQuickPopover";
 import { UndoToast } from "./layout-workbench/UndoToast";
 import { useStageScale } from "./layout-workbench/useStageScale";
@@ -34,10 +35,19 @@ const PresetApplyDialog = lazyPage(() =>
   import("./layout-workbench/PresetApplyDialog").then((m) => m.PresetApplyDialog),
 );
 
+const LayoutTransferDialog = lazyPage(() =>
+  import("./layout-workbench/LayoutTransferDialog").then((m) => m.LayoutTransferDialog),
+);
+
+const TimelineWorkbenchScene = lazyPage(() =>
+  import("./layout-workbench/BackgroundScene").then((m) => m.TimelineWorkbenchScene),
+);
+
 export type { InterfaceLayoutPageProps } from "./layout-workbench/useWorkbenchNavigation";
 
 export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
   const controller = useWorkbenchController({ onNavigate });
+  const [transferMode, setTransferMode] = useState<LayoutTransferMode | null>(null);
   const { navigation, layout, sidebar, restore, status, undo, protectedUndo, adoption, overallAdoption, preset, edits } = controller;
   const {
     formFactor,
@@ -99,12 +109,14 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
   const handleStageSelectItem = useCallback(
     (regionId: string, itemId: string, anchor: HTMLElement | null) => {
       if (regionId === "core/message.process-blocks" && itemId === "core/message.background-activity") {
-        edits.handleToggleBackgroundActivity(anchor);
+        setFloatBar(null);
+        setRegionPopover(null);
+        navigation.setScene("timeline");
         return;
       }
       handleSelectItem(regionId, itemId, anchor);
     },
-    [edits, handleSelectItem],
+    [handleSelectItem, navigation, setFloatBar, setRegionPopover],
   );
 
   const statusBannerEl = (
@@ -243,6 +255,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       isViewModified={isViewModified}
       onStepZoom={stepZoom}
       onResetView={resetView}
+      onOpenTransfer={setTransferMode}
     />
   );
 
@@ -292,23 +305,42 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
           <div className="uil-fs-shell">
             {topbarEl}
             {statusBannerEl}
-            <div className="uil-fs-body">
-              <div className="uil-fs-stage-col">{stageEl}</div>
-              {inspectorOpen && (
-                <aside className="uil-fs-inspector-col">
-                  <WorkbenchInspector controller={controller} />
-                </aside>
-              )}
-            </div>
+            {scene === "timeline" ? (
+              <div className="uil-fs-body">
+                <Suspense fallback={null}>
+                  <TimelineWorkbenchScene
+                    controller={controller}
+                    previewDark={previewDark}
+                    fullscreen
+                    inspectorOpen={inspectorOpen}
+                  />
+                </Suspense>
+              </div>
+            ) : (
+              <div className="uil-fs-body">
+                <div className="uil-fs-stage-col">{stageEl}</div>
+                {inspectorOpen && (
+                  <aside className="uil-fs-inspector-col">
+                    <WorkbenchInspector controller={controller} />
+                  </aside>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <>
             {statusBannerEl}
             <div className="uil-workbench">
               {topbarEl}
-              {stageEl}
+              {scene === "timeline" ? (
+                <Suspense fallback={null}>
+                  <TimelineWorkbenchScene controller={controller} previewDark={previewDark} />
+                </Suspense>
+              ) : (
+                stageEl
+              )}
             </div>
-            <WorkbenchFeed controller={controller} />
+            {scene !== "timeline" && <WorkbenchFeed controller={controller} />}
           </>
         )}
       </div>
@@ -363,6 +395,17 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
           />
         </Suspense>
       )}
+      {transferMode && typeof document !== "undefined" &&
+        createPortal(
+          <Suspense fallback={null}>
+            <LayoutTransferDialog
+              mode={transferMode}
+              controller={controller}
+              onClose={() => setTransferMode(null)}
+            />
+          </Suspense>,
+          document.body,
+        )}
     </>
   );
 

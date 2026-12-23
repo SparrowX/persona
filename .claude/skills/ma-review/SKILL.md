@@ -26,7 +26,21 @@ Do not request secrets or put private data in findings. Never infer authorizatio
 
 ## Read the repository rules
 
-Read `docs/SUPER_RULES.md`, `CLAUDE.md`, and `CONTRIBUTING.md` from the trusted checkout. Then use:
+Read `docs/SUPER_RULES.md`, `CLAUDE.md`, `CONTRIBUTING.md`, and the root `REVIEW.md` from the trusted
+checkout. `REVIEW.md` is the shared open-source PR review standard. Apply it together with the scoped guide
+that matches the changed paths: `docs/review/app-core.md` for `native/app-core/**`, `docs/review/server.md`
+for `server/**`, and `docs/review/ux.md` for `web/**`, `apple/**`, `android/**` and
+`harmony/**`. Keep the L1/L2/L3 split: L1 mechanical guards and L2 local verification (author checks on the
+exact PR HEAD, `scripts/ci/merge_verify.py` on the temporary pre-merge merge tree, and
+`main-verify-fix-loop` `extra_lanes` on the merged `main` SHA) are not re-run or mechanically re-checked in
+semantic review, each result is attributed only to the object it actually verified, and the reviewer never
+pretends to run builds or tests or claims a check passed. That limit does not narrow L3: still perform full
+semantic review of correctness, concurrency, lifecycle, security, rolling-upgrade compatibility and domain
+invariants, including ordinary logic defects such as duplicate delivery on retry, even when no guard was
+bypassed and no test changed. Look for semantic bypasses and diff-visible test credibility and coverage
+gaps as part of that full review. Report at most two non-blocking P2 suggestions per PR (`P2 <= 2`).
+
+Then use:
 
 - `docs/extensions/extensions.md`, "Extension admission", and `docs/extensions/capability-map.md`.
 - `.github/pull_request_template.md` and `schema/core-paths.txt` (distinguish `core`, `panel`, and tests).
@@ -46,17 +60,18 @@ Apply the ladder before ordinary code review. Each newly introduced violation be
 even if the implementation compiles or a deterministic check passes. Name the violated rule and the smallest
 compliant correction. A defect in existing code is not itself a new finding unless this PR makes it worse.
 
-### Rung 1: external marketplace extension (default)
+### Rung 1: standalone extension under `extensions/<id>/` (default)
 
 Every new vertical business feature, single-channel/vendor integration, or independent business workflow
-belongs in an external package in the official marketplace, `nwverse/persona-extensions`. First check existing
+belongs in a standalone extension under top-level `extensions/<id>/`. First check existing
 extension points and granted scopes in `docs/extensions/capability-map.md`. Business rules, data, and vendor
 specifics stay in the extension. Repository tooling that governs Persona development is not a vertical product
 feature merely because it is a skill.
 
-If the main repository adds a vertical feature an external extension can deliver, especially a new vertical
-package under `server/internal/`, report P1 and explicitly recommend moving the business implementation to
-`nwverse/persona-extensions`. Bundling is not a shortcut around this first choice.
+If a PR adds a vertical feature to Core that a standalone extension can deliver—whether as a new vertical
+package under `server/internal/` or by smuggling vertical/single-channel/vendor logic, routes, tools, or
+feature toggles into existing Core packages or files—report P1 and explicitly recommend moving the business
+implementation to top-level `extensions/<id>/`. Bundling is not a shortcut around this first choice.
 
 ### Rung 2: the thinnest domain-neutral Core seam plus external extension
 
@@ -104,16 +119,25 @@ A label or persuasive prose cannot make a misplaced vertical implementation admi
 
 ## Prevent feature sprawl and Core bypasses
 
-- Review new Core UI entries through `docs/architecture/core-ui-governance.md`,
+- Review new and modified UI entries through `docs/architecture/core-ui-governance.md`,
   `spec/ui-governance/slots.json`, and `spec/ui-governance/page-exemptions.json`. Verify unified placements,
-  hidden optional defaults, preserved reachability, and actual targets in both base and head. Respect audited
-  `page_roots`, their excludes, and exact standalone-page exemptions; launchers, shared shells, and conversation
-  surfaces remain governed. Modules/Settings/Labs have no blanket exemption. Renamed atomic callbacks, lazy
-  wrappers, or unregistered controls used to bypass governance are P1, not harmless renames.
-- Reject new root files or `Service` fields in `server/internal/assistant` outside the trusted root ratchet's
-  explicit, verifiable allowance mechanism. Do not accept freshly manufactured allowance rows or raised limits.
-  Use `server/internal/archguard/assistant_root_test.go` and `scripts/ci/merge_assistant_root.py`; prefer a
-  component package for admissible domain-neutral work, never a new internal vertical package.
+  **default-hidden optional entries**, preserved reachability, and actual targets in both base and head.
+  Report **P1** if a routine feature PR introduces an unrequested visible-by-default optional UI entry,
+  silently promotes an existing `hidden` entry or alters default primary layouts as an unrequested side effect,
+  or omits required light/dark before-and-after screenshots on visible UI changes (explicitly scoped default-visibility
+  or layout adjustment issues/PRs with clear rationale and screenshots are permitted). Respect audited `page_roots`,
+  their excludes, and exact standalone-page exemptions; launchers, shared shells, and conversation surfaces
+  remain governed. Modules/Settings/Labs have no blanket exemption. Renamed atomic callbacks, lazy wrappers, or
+  unregistered controls used to bypass governance are P1, not harmless renames.
+- Judge new root files or `Service` fields in `server/internal/assistant` by the trusted root ratchet's net
+  counts, not a blanket ban on every addition. Component wiring that moves at least as many root files and
+  `Service` fields out into the component keeps the counts flat and is allowed without an allowance row, as
+  are the pre-reserved `issue-22393` rows in
+  `server/internal/archguard/testdata/assistant_root_pending.txt`. Reject unauthorized net growth, freshly
+  manufactured allowance or exemption rows, and raised baselines. Use
+  `server/internal/archguard/assistant_root_test.go`, `server/internal/archguard/root_size_test.go` and
+  `scripts/ci/merge_assistant_root.py`; prefer a component package for admissible domain-neutral work, never
+  a new internal vertical package.
 - Reject Core/Panel references to modules outside declared composition/registration boundaries; use
   `schema/module-classification.txt` and `scripts/test/test_core_references_no_module.py`.
 - Reject parallel configuration or switches that conflict with existing ownership, defaults, or behavior.
@@ -121,6 +145,22 @@ A label or persuasive prose cannot make a misplaced vertical implementation admi
   advanced settings. Identify the audience of every interaction change and require the applicable design rules.
 - Check ordinary correctness, security, data loss, compatibility, concurrency, and recovery in surrounding source.
   Do not report style preferences, speculative failures, or unrelated historical defects.
+
+## Test credibility and anti-bypass rules (P1 blocking)
+
+Apply these four checks to every PR diff; any newly introduced violation is **P1**:
+
+1. **No baseline inflation or test weakening:** raising any `baseline` / `ratchet` cap, deleting existing
+   boundary tests, or relaxing assertions to make a failing check pass is P1.
+2. **No vacuous tests, type downgrades, or guard bypasses:** tests whose assertions are shadowed by upstream
+   setup and can never fail, downgrading typed wire/domain contracts to `map[string]any`, or using inline
+   comment exemptions / renamed wrappers to evade guards are P1.
+3. **Fail-closed coverage on critical logic:** changes to state machines, permission/security boundaries,
+   upgrade/migration compatibility, or cross-client projections must include negative fail-closed and boundary
+   tests; happy-path-only tests are P1.
+4. **Verify claimed evidence against the diff:** if the PR description claims a boundary, invariant, or failure
+   path is tested or fixed, confirm the changed test code actually exercises that branch; false or unexercised
+   verification claims are P1.
 
 ## Findings and structured conclusion
 
@@ -130,9 +170,11 @@ assert a runtime result you did not observe. For every rule-based finding, cite 
 minimal line range in the body**, separately from the changed-code location. Read those lines; never invent
 citations. Preserve no secrets or private paths in text intended for public posting.
 
-Severity: **P0** urgent, universally critical; **P1** blocking, including admission/governance breaches;
-**P2** non-blocking normal defect; **P3** non-blocking minor defect. Sort by severity and prefix each title
-`[P0]`–`[P3]`. A P2/P3 note cannot conceal a P1 admission violation.
+Severity follows the shared standard in `REVIEW.md`: **P0** urgent, universally critical, blocks merge and
+enters bounded repair; **P1** blocking, including admission/governance breaches, blocks automatic merge;
+**P2** non-blocking normal defect; **P3** non-blocking minor defect. Cap non-blocking P2/P3 notes at two per
+PR (`P2 <= 2`). Sort by severity and prefix each title `[P0]`–`[P3]`. A P2/P3 note cannot conceal a P1
+admission violation.
 
 Return only one JSON object with these four fields:
 

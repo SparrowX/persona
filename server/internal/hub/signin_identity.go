@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/hub/personas"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/webasset"
@@ -28,7 +29,7 @@ const (
 	signInIdentityPath     = "/api/v1/auth/identity"
 	signInAvatarPathPrefix = "/api/v1/auth/identity/avatar/"
 	defaultBrandName       = "Persona"
-	defaultBuiltinMgrName  = "助手" // i18n-ignore: seed name created by assistant_process.go / setup_manager.go when unrenamed
+	defaultBuiltinMgrName  = i18n.BuiltinAssistantSeedName
 	signInAvatarTargetPx   = 256
 	meshSignInTimeout      = 2 * time.Second
 )
@@ -445,7 +446,7 @@ func (h *Hub) serveSignInAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", ct)
 	immutable := rev != "" && r.URL.Query().Get("rev") == rev
-	personaFileHeaders(w, file, immutable)
+	personas.FileHeaders(w, file, immutable)
 	if !immutable {
 		w.Header().Set("Cache-Control", "no-store")
 	}

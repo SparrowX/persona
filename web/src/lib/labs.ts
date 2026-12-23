@@ -2,9 +2,10 @@ import { uiLabPreference } from "./ui-lab-preferences";
 import { localUILabChoice, uiLabStorageKey } from "./labs-catalog";
 import { useSyncExternalStore } from "react";
 import { useStore } from "./store";
-import { usePublicUIPlacements } from "./ui-placements-client";
+import { usePublicUIPlacements, type PublicPlacements } from "./ui-placements-client";
 import { effectiveUIPlacements } from "./ui-placements-effective";
-import { webUIPlacementScope } from "./ui-placements-projection";
+import { scopeLayers, webUIPlacementScope } from "./ui-placements-projection";
+import type { FeatureDecision } from "./types";
 import { NARROW, useMedia } from "./viewport";
 
 // Browser-kept Labs preferences (docs/web/web.md "Labs"). The terminal renderer switch graduated in #36568: both
@@ -115,21 +116,24 @@ export function useSidebarDerivedNav(): boolean {
   const localChoice = useSyncExternalStore(subscribeSidebarDerivedNav, localSidebarDerivedNavChoice, () => null);
   const placements = usePublicUIPlacements();
   const narrow = useMedia(NARROW);
+  return sidebarNavChoice(placements, narrow, localChoice, server, features).active;
+}
+
+/** Both the live sidebar and Labs follow the same inherited layout choice. */
+export function sidebarNavChoice(placements: PublicPlacements | undefined, narrow: boolean, localChoice: boolean | null, server?: boolean, features?: FeatureDecision[]) {
   const scope = webUIPlacementScope(narrow ? "compact" : "regular");
   const region = "core/navigation.sidebar-conversations";
-  const override = placements?.layout.overrides.find((bucket) => bucket.region_id === region && bucket.scope === scope);
-  if (override?.variant === "three-column") return true;
-  if (override?.variant === "default" || override?.variant === "compact") return false;
-  const effective = effectiveUIPlacements(placements, scope).find((bucket) => bucket.region_id === region);
-  if (effective?.variant === "default" || effective?.variant === "compact") return false;
-  if (effective?.variant === "three-column") {
-    const serverDecision = features?.find((f) => f.id === "sidebar_derived_nav");
-    if (serverDecision?.source === "override") return serverDecision.effective;
-    if (server === undefined && localChoice === false) return false;
-    if (!serverDecision && server === false) return false;
-    return true;
+  const scopes = scopeLayers(scope);
+  const explicit = placements?.layout.overrides.some((b) => b.region_id === region && scopes.includes(b.scope) && b.variant);
+  const variant = effectiveUIPlacements(placements, scope).find((bucket) => bucket.region_id === region)?.variant;
+  if (variant === "default" || variant === "compact" || (explicit && variant === "three-column")) {
+    return { active: variant === "three-column", fixed: true };
   }
-  return typeof server === "boolean" ? server : localChoice === true;
+  const decision = features?.find((f) => f.id === "sidebar_derived_nav");
+  const active = variant !== "three-column" ? server ?? localChoice === true
+    : decision?.source === "override" ? decision.effective
+    : server === undefined ? localChoice !== false : Boolean(decision) || server;
+  return { active, fixed: false };
 }
 
 // Settings › Labs: graph cards that stay readable at phone width. Local to this browser (localStorage), off by
@@ -199,4 +203,31 @@ export function workspaceLab(): boolean {
   } catch {
     return false;
   }
+}
+
+// Settings › Labs › Direction question outline (#38708). Local to this browser and off by default: off, Overview keeps
+// its follow-up list and digest, and no conversation, direction page or message bar draws the outline or asks the hub
+// for it. lib/labs-direction-outline.ts draws the switch.
+export const DIRECTION_OUTLINE_LAB_KEY = "persona.labs.direction_outline";
+const directionOutlineListeners = new Set<() => void>();
+
+/** Whether the direction outline lab is on in this browser; unset, unknown or unreadable values read as off. */
+export function directionOutlineLab(): boolean {
+  try {
+    return localStorage.getItem(DIRECTION_OUTLINE_LAB_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writeDirectionOutlineLab(on: boolean): boolean {
+  return storePreference(DIRECTION_OUTLINE_LAB_KEY, on ? "1" : null, directionOutlineListeners);
+}
+
+export function subscribeDirectionOutlineLab(listener: () => void): () => void {
+  return subscribePreference(DIRECTION_OUTLINE_LAB_KEY, directionOutlineListeners, () => listener());
+}
+
+export function useDirectionOutlineLab(): boolean {
+  return useSyncExternalStore(subscribeDirectionOutlineLab, directionOutlineLab, () => false);
 }

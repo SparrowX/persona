@@ -33,6 +33,33 @@ export const TASK_INCLUDE_OWNER_ROWS = "owner_rows";
  */
 export const TASK_OWNER_ROWS_HEADER = "X-Persona-Tasks-Owner-Rows";
 
+/** The one value of `/tasks`'s `cards` parameter: the cards of the page's tasks that wait on the owner come with the
+ *  list (#39368). Matches `assistantwire.TaskCardsWaiting`; an older hub ignores it and sends none. */
+export const TASK_CARDS_WAITING = "waiting";
+
+/** One waiting task's card beside the list's summaries (`assistantwire.WaitingCard`). */
+export interface WaitingCard {
+  id: string;
+  manager?: string;
+  /** Changes whenever something of the task's detail does. */
+  version: string;
+  /** The detail's `task`, its long parts cut as `/todos?fields=list` cuts them. */
+  task: TaskDetailRow;
+}
+
+/** The rich rows the cards give, by task: what a detail read gives, less the long parts. `card_version` tells a card on
+ *  screen when its own detail is worth another read. */
+export function waitingCardRows(summaries: readonly TaskSummary[], cards: readonly WaitingCard[]): Map<string, Todo> {
+  const byTask = new Map(cards.map((card) => [`${card.manager ?? ""}/${card.id}`, card]));
+  const rows = new Map<string, Todo>();
+  for (const summary of summaries) {
+    const card = byTask.get(`${summary.manager ?? ""}/${summary.id}`);
+    const row = card && taskDetailToTodoRow({ ...card.task, manager: summary.manager });
+    if (card && row) rows.set(summary.id, { ...row, card_version: card.version });
+  }
+  return rows;
+}
+
 /** Structural roster shape the closed-window fan-out needs (kept structural to avoid a type cycle). */
 export interface StrictClosedRoster {
   default?: string;
@@ -103,6 +130,24 @@ export function coreWaitToTodoWait(wait: CoreTaskWait): TodoWait {
   };
 }
 
+/** What a Core summary and a Core detail give a row alike: the scalars they share with it, a creation time, closed clocks
+ *  from the phase, the plain priority and the wait in the To-dos wait's words, with every task it names. */
+function coreRow(row: TaskSummary): Todo {
+  const { wait } = row;
+  const priority = row.priority === "normal" ? "" : (row.priority ?? undefined);
+  return {
+    ...(row as unknown as Todo),
+    id: row.id,
+    title: row.title,
+    manager: row.manager,
+    created_at: row.created_at ?? row.updated_at,
+    updated_at: row.updated_at,
+    ...phaseLifecycle(row),
+    ...(priority !== undefined ? { priority } : {}),
+    ...(wait ? { wait: coreWaitToTodoWait(wait), waits_for: wait.blocked_by } : {}),
+  };
+}
+
 /**
  * Adapt one narrow Core Task summary to the wide legacy `Todo` row the store/UI cache consumes. TaskSummary overlaps
  * Todo's scalar fields by wire construction (id/manager/title/clocks/due/project/priority/direction/…), so the
@@ -116,18 +161,9 @@ export function taskSummaryToTodo(summary: TaskSummary): Todo {
   if (!summary || typeof summary.id !== "string" || !summary.id) {
     throw new Error("taskSummaryToTodo requires a TaskSummary with an id");
   }
-  const priority = summary.priority === "normal" ? "" : (summary.priority ?? undefined);
   const direction = summary.effective_direction_id?.trim() || "";
   return {
-    ...(summary as unknown as Todo),
-    id: summary.id,
-    title: summary.title,
-    manager: summary.manager,
-    created_at: summary.created_at ?? summary.updated_at,
-    updated_at: summary.updated_at,
-    ...phaseLifecycle(summary),
-    ...(priority !== undefined ? { priority } : {}),
-    ...(summary.wait ? { wait: coreWaitToTodoWait(summary.wait) } : {}),
+    ...coreRow(summary),
     ...(direction ? { origin: direction } : {}),
     ...(summary.phase === "working" && summary.working?.reason === "reviewing" ? { supervision: { supervisor: direction, state: "pending_review" } } : {}),
   };
@@ -217,18 +253,7 @@ export function taskDetailEnrichmentNeeded(summary: Pick<TaskSummary, "phase" | 
  */
 export function taskDetailToTodoRow(detail: TaskDetailRow | undefined | null): Todo | undefined {
   if (!detail || typeof detail.id !== "string" || !detail.id) return undefined;
-  const priority = detail.priority === "normal" ? "" : (detail.priority ?? undefined);
-  return {
-    ...(detail as unknown as Todo),
-    id: detail.id,
-    title: detail.title,
-    manager: detail.manager,
-    created_at: detail.created_at ?? detail.updated_at,
-    updated_at: detail.updated_at,
-    ...phaseLifecycle(detail as unknown as TaskSummary),
-    ...(priority !== undefined ? { priority } : {}),
-    ...(detail.wait ? { wait: coreWaitToTodoWait(detail.wait) } : {}),
-  };
+  return coreRow(detail as unknown as TaskSummary);
 }
 
 /**

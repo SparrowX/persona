@@ -51,6 +51,11 @@ type (
 func (s *Service) historyDB(ctx context.Context) conversationHistoryStore {
 	return s.durableHistory().DB(ctx)
 }
+
+// searchKey is one conversation by computer and id. Durable history's dirty mark and the root's test fakes key their
+// books by it; the search component has its own unexported key.
+type searchKey struct{ machine, session string }
+
 func (s *Service) historyDirty(k searchKey) bool {
 	return s.durableHistory().Dirty(k.machine, k.session)
 }
@@ -68,10 +73,7 @@ const (
 	historyProbeInterval   = durablehistory.ProbeInterval
 )
 
-var (
-	errHistoryGenerationUnavailable = durablehistory.ErrGenerationUnavailable
-	isConversationDeletedErr        = durablehistory.IsConversationDeleted
-)
+var isConversationDeletedErr = durablehistory.IsConversationDeleted
 
 func (s *Service) historyCall(ctx context.Context, machine, method string, raw json.RawMessage) (json.RawMessage, bool, error) {
 	if !searchindex.IsBackgroundCall(ctx) {

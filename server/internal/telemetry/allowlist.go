@@ -150,7 +150,8 @@ var (
 		// operation, a page view and a net span; a dropped socket's or a retried request's attempts, a drop's cause, how
 		// long the page was hidden or offline in it and its whole length (a net span itself covers at most its last
 		// minutes, so its start stays in the window); a drop's close code, and how long of it the page was frozen
-		// (Chrome's freeze / resume) or the computer slept (#38408); the requests an operation sent again.
+		// (Chrome's freeze / resume) or the computer slept (#38408), and the same of the silence before it (#39567); the
+		// requests an operation sent again.
 		"net.state":          {on: webNetOn, kind: kindEnum, values: []string{"offline", "online"}},
 		"net.type":           {on: webNetOn, kind: kindEnum, values: webNetTypes},
 		"net.effective_type": {on: webNetOn, kind: kindEnum, values: []string{"2g", "3g", "4g", "slow-2g"}},
@@ -165,6 +166,10 @@ var (
 		"close_code":         {on: []string{"net"}, kind: kindInt, most: 4999},
 		"frozen_ms":          {on: []string{"net"}, kind: kindInt, most: webWeekMs},
 		"slept_ms":           {on: []string{"net"}, kind: kindInt, most: webWeekMs},
+		"quiet_ms":           {on: []string{"net"}, kind: kindInt, most: webWeekMs},
+		"quiet_hidden_ms":    {on: []string{"net"}, kind: kindInt, most: webWeekMs},
+		"quiet_frozen_ms":    {on: []string{"net"}, kind: kindInt, most: webWeekMs},
+		"quiet_slept_ms":     {on: []string{"net"}, kind: kindInt, most: webWeekMs},
 		"retries":            {on: []string{"op"}, kind: kindInt, most: 1000},
 		// the layout probe (web/src/lib/rum/layout-probe.ts): its times in microseconds, the page's counts, whether the
 		// page has shown the inbox, and seconds since the last route change and since the page loaded
@@ -330,6 +335,14 @@ var (
 		desc: "Bytes of those frames", keys: busKeys})
 	metricFirstToken = listedMetric(metricDef{name: "persona.turn.first_token", unit: "ms", kind: "histogram",
 		desc: "Time from a message the hub handed to an Agent to the Agent's first streamed token"})
+)
+
+// What the spans above do not show, so a gap in a trace view can be told from a program that stood still.
+var (
+	metricRequestsOver = listedMetric(metricDef{name: "persona.trace.requests.over_limit", unit: "{request}", kind: "counter",
+		desc: "Requests whose sampled trace the hub did not continue, their device being over its limit for the minute"})
+	metricSpansDropped = listedMetric(metricDef{name: "persona.trace.spans.dropped", unit: "{span}", kind: "counter",
+		desc: "Spans dropped because the queue to the exporter was full"})
 )
 
 // allowlist is every name telemetry may send, one per line, sorted within its section: the file

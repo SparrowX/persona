@@ -2,8 +2,6 @@ package node
 
 import "github.com/nwverse/persona/server/internal/node/codexrewrite"
 
-// Only file names of the selected processes are retained. A failed scan cannot
-// establish the absence of a writer, even when some descriptors were readable.
 func scanOpenRollouts(processes []codexProcess) (map[int][]string, bool) {
 	pids := make([]int, 0, len(processes))
 	for _, p := range processes {
@@ -14,15 +12,20 @@ func scanOpenRollouts(processes []codexProcess) (map[int][]string, bool) {
 	return codexrewrite.ScanOpenRollouts(pids, func() (map[int][]string, bool) { return scanOpenRolloutsOS(processes) })
 }
 
-func (n *Node) writersIncomplete(pass *codexListPass) bool {
+type writerSnapshotDecision struct{ retry, incomplete bool }
+
+func (n *Node) writerSnapshotDecision(pass *codexListPass) writerSnapshotDecision {
 	if n.codices == nil {
-		return false
+		return writerSnapshotDecision{}
 	}
-	r := n.codices
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if pass == nil {
-		return r.writers.Incomplete(r.writerScan, nil)
+	n.codices.mu.Lock()
+	defer n.codices.mu.Unlock()
+	if pass == nil || pass.writers == nil {
+		return writerSnapshotDecision{incomplete: n.codices.writers.Incomplete(n.codices.writerScan, nil)}
 	}
-	return r.writers.Incomplete(r.writerScan, pass.writers)
+	current := n.codices.writers
+	return writerSnapshotDecision{
+		retry:      pass.writers.ReplacedBy(current),
+		incomplete: current.Incomplete(n.codices.writerScan, pass.writers),
+	}
 }

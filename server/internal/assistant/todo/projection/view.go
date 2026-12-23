@@ -2,6 +2,7 @@ package projection
 
 import (
 	"cmp"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -526,11 +527,56 @@ func (r *reading) ownAsk() (assistantwire.OwnerAsk, *Ask) {
 	round := listed(a.AskedAt)
 	out := assistantwire.OwnerAsk{ID: DecisionAskID(a.AskedAt), Kind: assistantwire.OwnerAskKindDecision,
 		Home: assistantwire.OwnerAskHomeTodo, Round: round, Text: a.Question, Recommend: a.Recommend,
-		Options: a.Options, CanWait: r.canWaitAsk(a), Delivery: a.Delivery, Chosen: a.Chosen}
+		Options: a.Options, Link: validOwnerAskURL(a.Link), Links: validOwnerAskLinks(a.Links),
+		CanWait: r.canWaitAsk(a), Delivery: a.Delivery, Chosen: a.Chosen}
 	if a.Default == defaultTaken && a.Deadline != nil {
 		out.DefaultAt = utc(*a.Deadline)
 	}
 	return withRisk(out, a.Risk), a
+}
+
+// validOwnerAskURL keeps only valid http(s) URLs without whitespace, control characters, or embedded credentials.
+func validOwnerAskURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	for _, r := range u {
+		if r <= 0x20 || r == 0x7f || r == '<' || r == '>' {
+			return ""
+		}
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return u
+	default:
+		return ""
+	}
+}
+
+// validOwnerAskLinks keeps only valid http(s) links, deduplicated by URL.
+func validOwnerAskLinks(links []proto.TodoCardLink) []assistantwire.OwnerAskLink {
+	if len(links) == 0 {
+		return nil
+	}
+	out := make([]assistantwire.OwnerAskLink, 0, len(links))
+	seen := make(map[string]bool, len(links))
+	for _, lk := range links {
+		u := validOwnerAskURL(lk.URL)
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, assistantwire.OwnerAskLink{Label: lk.Label, URL: u, Kind: string(lk.Kind)})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // canWaitDecision: a decision that can wait for the briefing.
@@ -1032,10 +1078,11 @@ func withArg(l *assistantwire.TodoLine, name, value string) *assistantwire.TodoL
 	if l == nil {
 		return nil
 	}
-	args := map[string]string{name: value}
+	args := make(map[string]string, len(l.Args)+1)
 	for k, a := range l.Args {
 		args[k] = a
 	}
+	args[name] = value
 	return &assistantwire.TodoLine{Key: l.Key, Args: args}
 }
 
@@ -1108,12 +1155,7 @@ func nextChange(f *Facts, now time.Time, v assistantwire.TodoSummary) time.Time 
 // of a due day, when the board's due buckets move the to-do from later into today (DueMoments).
 func NextReadBoundary(facts *Facts, now time.Time) time.Time {
 	var next time.Time
-	if supervision := facts.Supervision; supervision != nil {
-		if parked := supervision.Parked; parked != nil && parked.FollowUpAt.After(now) {
-			next = parked.FollowUpAt
-		}
-	}
-	if _, day, _, ok := DueMoments(facts); ok && day.After(now) && (next.IsZero() || day.Before(next)) {
+	if _, day, _, ok := DueMoments(facts); ok && day.After(now) {
 		next = day
 	}
 	for _, at := range moments(facts, now) {
@@ -1167,6 +1209,9 @@ func moments(f *Facts, now time.Time) []time.Time {
 		add(u.Add(inactiveAfter))
 	}
 	add(f.DecisionLaterUntil)
+	if sv := f.Supervision; sv != nil && sv.Parked != nil {
+		add(sv.Parked.FollowUpAt)
+	}
 	add(lastActivity(f, now).Add(inactiveAfter))
 	if due, ok := dueEnd(f); ok {
 		add(due)

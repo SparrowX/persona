@@ -2,12 +2,14 @@ package assistant
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/feed"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -74,7 +76,7 @@ func (s *Service) shownFeed(ctx context.Context, conversation string, items []Fe
 // extensionFeed is what of a feed's items and of the plans they name an extension's token is shown
 // (feed.ExtensionFeed), the plans as tasks.go keeps them.
 func (s *Service) extensionFeed(ctx context.Context, items []FeedItem, plans map[string]*TaskPlan) ([]FeedItem, map[string]*TaskPlan, func(TaskCard) bool) {
-	return feed.ExtensionFeed(feedOf(s), ctx, items, plans, planScope)
+	return feed.ExtensionFeed(feedOf(s), ctx, items, plans, planScope, s.todosSaid)
 }
 
 // planScope is what an extension's scope reads of a plan (feed.ExtensionFeed): its tasks' to-dos and directories, in
@@ -245,4 +247,14 @@ func (h feedHost) TodoOpen(id string) bool {
 
 func (h feedHost) TodosHidden(ctx context.Context, ids []string) map[string]bool {
 	return h.s.todosHidden(ctx, ids, nil)
+}
+
+func (s *Service) todosSaid(texts []string) [][]string {
+	s.todos.mu.RLock()
+	titles := make(map[string]string, len(s.todos.todos))
+	for id, t := range s.todos.todos {
+		titles[id] = t.Title
+	}
+	s.todos.mu.RUnlock()
+	return taskview.Said(texts, maps.All(titles))
 }

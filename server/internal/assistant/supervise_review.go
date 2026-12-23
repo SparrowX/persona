@@ -322,6 +322,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	a.TodoID = strings.TrimSpace(a.TodoID)
 	parkRequested := a.Verdict == reviewParked
+	if pre, ok := s.todoNow(a.TodoID); a.Verdict == reviewAccepted && ok && s.canReviewLedger(ctx, self, pre, pre.Supervision) {
+		_, _ = checkStaleAccept(ctx, s, &pre, a.Verdict, true)
+	}
 	if a.Verdict == reviewAccepted || a.Verdict == reviewCancelled {
 		s.tasks.reviews.acquire(a.TodoID)
 		defer s.tasks.reviews.release(a.TodoID)
@@ -598,10 +601,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if verdict == reviewAccepted { // delivery_gate: owner wait & criteria first, then PR/issue/deploy gate (supervise_review_delivery.go)
 		ctx = withFollowupWatchHints(ctx)
-		var blocked bool
-		stillStopped, blocked = s.resumedReview(ctx, t)
-		if blocked {
-			return "", s.resumedAcceptError(ctx, t)
+		var staleErr error
+		stillStopped, staleErr = checkStaleAccept(ctx, s, &t, verdict, false)
+		if staleErr != nil {
+			return "", staleErr
 		}
 		if t.DoneAt == nil && t.Supervision != nil && t.Supervision.Waits != nil && !withdraw {
 			w := *t.Supervision.Waits
@@ -863,13 +866,15 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 	}
 	if ledger {
-		var ownerResultChanged, curOpen bool
+		var ownerResultChanged, curOpen, carryFindings bool
 		var followUpErr error
 		var coverTargetErr error
 		var guard func(Todo) bool
-		if structuredDrop || selectorsResolved || a.FollowUpTodoID != "" || coverReg.targetID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
+		if restartUserCheck || structuredDrop || selectorsResolved || a.FollowUpTodoID != "" || coverReg.targetID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
 			guard = func(cur Todo) bool {
 				curOpen = cur.DoneAt == nil
+				carryFindings = restartUserCheck && curOpen && cur.Supervision.state(cur) == reviewUserCheck &&
+					cur.Supervision.Investigation != nil && cur.Supervision.Investigation.current(cur, cur.Supervision)
 				if structuredDrop {
 					if findingErr = validateFindingDropOptions(cur, decision.Options, time.Time{}); findingErr != nil {
 						return false
@@ -1068,6 +1073,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				r.Reason, r.Link = strings.TrimSpace(a.Reason), validWebURL(a.Link)
 			}
 			reviewedAt = r.At
+			if carryFindings && (verdict == reviewNeedsUser || verdict == reviewParked) {
+				v.Investigation.RestartAt = reviewedAt
+			}
 			v.applyChecks(checks, r.At, "supervisor:"+self)
 			if verdict == reviewNeedsUser {
 				r.DecisionKey = intent.Key()
@@ -1163,9 +1171,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if err != nil {
 		if errors.Is(err, db.ErrTodoRolePipelineConflict) {
-			s.rolePipelines.mu.Lock()
-			delete(s.rolePipelines.byTodo, t.ID)
-			s.rolePipelines.mu.Unlock()
+			rolePipelineStoreHost{s}.DropCached(t.ID)
 			return "", errors.New("the collaboration pipeline changed before the review could be applied; retry task_review; nothing was recorded")
 		}
 		if rechecking && (errors.Is(err, db.ErrTodoDeliveryChanged) || errors.Is(err, db.ErrTodoRepositoryRevision)) {
@@ -1192,12 +1198,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			if saved != nil {
 				saved.Revision = pipelineWrite.ExpectedRevision + 1
 				saved.UpdatedAt = pipelineWrite.At
-				s.rolePipelines.mu.Lock()
-				if s.rolePipelines.byTodo == nil {
-					s.rolePipelines.byTodo = map[string]*assistantwire.RolePipeline{}
-				}
-				s.rolePipelines.byTodo[t.ID] = rolepipeline.Clone(saved)
-				s.rolePipelines.mu.Unlock()
+				rolePipelineStoreHost{s}.SetCached(t.ID, saved)
 				s.todosChanged(ctx)
 				pipelineErr = s.finishRolePipelineReviewCommit(context.WithoutCancel(ctx), t, pipelineCommit, saved)
 			}
@@ -1460,7 +1461,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				"count as consent. Any other answer returns the task to you immediately. Do not park it again while this card is open.",
 				t.ID, park.Until.In(s.location(ctx)).Format(toolTimeLayout)), nil
 		}
-		if heldNow, _ := s.waitsForBriefing(t.ID); held && !heldNow { // the ask was not kept as held: nothing would push it later
+		if heldNow, _ := s.briefingHolds()(t.ID); held && !heldNow { // the ask was not kept as held: nothing would push it later
 			held, notHeld = false, directionwake.NotKept
 		}
 		// A held decision that blocks the direction's only active work tells main now, without a
@@ -1470,11 +1471,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if held && escalates && s.supervisionRoleOf(ctx, v.Supervisor).IsLeader() {
 			if wake, ok := s.directionWakeCheck(ctx, self, t.ID, time.Now()); ok && wake.OnlyHeldDecisionLeft() && s.markAskMainTold(ctx, t.ID) {
 				heldMainTold = true
-				s.escalateToMain(ctx, self, t, v.Round, cmp.Or(conclusion.Headline, conclusion.Reason, note), decision.Recommend, true, false)
+				s.escalateToMain(ctx, self, t, v.Round, conclusion.AskedAt, cmp.Or(conclusion.Headline, conclusion.Reason, note), decision.Recommend, true, false)
 			}
 		}
-		if !held && escalates {
-			s.escalateToMain(ctx, self, t, v.Round, cmp.Or(conclusion.Headline, conclusion.Reason, note), decision.Recommend, false, false)
+		if !held && escalates && !carded {
+			s.escalateToMain(ctx, self, t, v.Round, conclusion.AskedAt, cmp.Or(conclusion.Headline, conclusion.Reason, note), decision.Recommend, false, false)
 		}
 		// A recommendation is also pushed to their phone, whose OK takes it (todo_ask.go), with the bot on or off. The hub
 		// taking the push does not say a device got it, nor that the app shows its OK: without a card the supervisor still

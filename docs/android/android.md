@@ -1772,6 +1772,9 @@ CHAT=<machine>/<session> COLD=6 python3 scripts/diag/android_build_perf.py <seri
 If ADB fails or a frame sample lacks usable counters, the command stops with an error. The output keeps only earlier
 complete checkpoints, so a disconnected device does not appear as a zero-jank run.
 
+For cold starts alone, set `RUNS=0` and a positive `COLD`. If every timing is discarded, the command fails and
+leaves the output untouched. When scroll rounds are enabled, they can still produce a report without cold timings.
+
 ## Baseline Profile
 
 `android/app/src/main/baseline-prof.txt` lists the app's classes and methods that ART should compile ahead of time
@@ -3253,7 +3256,7 @@ The same card and rules as the web's (#3434, `web/src/lib/workflows.ts`): the ru
 Same as iOS (`docs/apple/ios.md` ("Translation")) / web (`docs/web/web.md`): Auto-translate uses hub model purpose translate for content not in target (default Simplified Chinese). Mail default on, selected Lark chats default none, others' messages only.
 
 - Local settings survive hub change/re-pair: `TranslationSettings` / `TranslationPrefs` core:contracts, targets same assistantwire/inbox.go TranslateLanguages, unknown defaults; `StoredTranslationSettings` App SharedPreferences persona-translate, iOS translate.* keys, selected chat names JSON, malformed empty.
-- Sync: `WiredDeviceSettings` reads device prefs translate on each connect (`GET /api/v1/devices/{id}/prefs`), sends PUT translate if local enabled/target/mail differ, all 3 including false; sends on changes, unreadable hub treated absent; failed retries next change/connect (`syncTranslation`). Hub pretranslates new mail (`assistant/inboxtranslate_wire.go`) into item translations[target]. Selected Lark chats stay local.
+- Sync: `WiredDeviceSettings` reads device prefs translate on each connect (`GET /api/v1/devices/{id}/prefs`), sends PUT translate if local enabled/target/mail differ, all 3 including false; sends on changes, unreadable hub treated absent; failed retries next change/connect (`syncTranslation`). Hub pretranslates new mail (`assistant/inbox_collect.go`) into item translations[target]. Selected Lark chats stay local.
 - `TranslationSettingsPage`: AI below Model configuration, target/Off summary; toggle, model translate summary/link, enabled target sheet, scope mail toggle/Lark N chats or No translation, selected rows with ✕. Picker selected first (even absent recently), pinned then recent via `ConnectorsManagement.larkChatChoices`: `/api/v1/lark/pinned` skip legacy, `/api/v1/lark/conversations?scope=chats&limit=60`, search name. Hide Lark section if `LocalLarkFeatures.chats` false. Demo explanation only.
 - Inbox translations (#1745):
   - Mail rows pretranslated `InboxRecord.translations` JSON/list cache shows translated title/preview, title translation icon (`MessageItem.titleIcon`, absent unchanged). Android one preview still AI summary if present, then only title translated; iOS/web separate AI summary and sender:translated preview.

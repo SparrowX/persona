@@ -46,7 +46,7 @@ func msOr(ms int64, def time.Duration) time.Duration {
 func (t fleetTimings) doneDelay() time.Duration { return msOr(t.DoneDelayMS, 60*time.Second) }
 func (t fleetTimings) longTurn() time.Duration  { return msOr(t.LongTurnMS, 60*time.Second) }
 func (t fleetTimings) backgroundHold() time.Duration {
-	return msOr(t.BackgroundHoldMS, 120*time.Minute)
+	return msOr(t.BackgroundHoldMS, donealert.DefaultBackgroundHold)
 }
 func (t fleetTimings) hookTimeout() time.Duration { return msOr(t.HookTimeoutMS, 30*time.Minute) }
 
@@ -88,7 +88,7 @@ func (s *Service) afterTurnCompletion(delay time.Duration, run func()) {
 
 // notifyFinishedNow is notifyFinished once its delay is over, with the timings it was read with.
 func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings, end supervisionEnd) {
-	if s.justMeNow(machine, id) {
+	if s.meetingHooks().JustMeNow(machine, id) {
 		// A Just me turn: never on a screen but the meeting page (meeting_justme.go). Over all the same unless its
 		// background work goes on (the turn that work's report wakes keeps the mark): its start and its hold are not
 		// the next turn's (#4133).
@@ -118,7 +118,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	}
 	start, seen := s.turnsBook().StartOf(machine+"/"+id), sess.Archived || agentState(sess, s.seenAt(machine, id)) == proto.StateIdle
 	if ok && !donealert.CompletionChild(sess) {
-		receiptSuppressed := s.muted(machine, id) || seen || s.quietSession(machine, id) || s.justMeNow(machine, id) ||
+		receiptSuppressed := s.muted(machine, id) || seen || s.quietSession(machine, id) || s.meetingHooks().JustMeNow(machine, id) ||
 			s.isInboxAgent(id) || s.channelAnsweredPush(id) || s.isAside(context.Background(), id) || chatBridgeFinish(sess) ||
 			(sess.IsAgentIntroduced() && s.hideAgentIntroducedUnread(context.Background()))
 		s.maybeExternalReceipt(context.Background(), machine, id, start,

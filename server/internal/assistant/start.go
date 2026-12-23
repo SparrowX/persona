@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
+	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	assistantsettings "github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
@@ -545,7 +546,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 	}
 	if p.GuestTools != nil {
 		// The node starts it with no built-in tools and only these of Persona's (node/assistant_guest.go).
-		params["guest"] = larkxdm.StartGuestParam(p.GuestLarkxDM, p.GuestTools)
+		params["guest"] = larkxdm.StartGuestParamFor(p.GuestLarkxDM, p.GuestGroup, p.GuestTools)
 	}
 	if p.NewSessionID != "" {
 		params["new_session_id"] = p.NewSessionID // node/assistant_guest.go: under this id, once
@@ -690,6 +691,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 	}
 	s.readiness().StartRefused(ctx, machine, used, err) // Claude Code or the launcher missing: the readiness's claude step
 	if err != nil {
+		s.models().NoteAssistantSignInRefusal(ctx, machine, used, params, err)
 		if d, ok := s.device(ctx, machine); ok {
 			err = apierr.OnMachine(err, d.Name) // claude_missing on a sample user's MacBook (docs/assistant/onboarding.md 4.6)
 		}
@@ -805,6 +807,14 @@ func (s *Service) start(ctx context.Context, p StartParams) (proto.Session, erro
 	return s.startConversationOn(ctx, p, false)
 }
 
+func (s *Service) beginPageRoutineStart(ctx context.Context, machine string, p StartParams, main bool) string {
+	if p.Origin != OriginTask {
+		return ""
+	}
+	source := s.startModelSource(ctx, p, main)
+	return s.pageRoutine().Begin(ctx, machine, source.Routine, p.OriginRef, p.NewSessionID)
+}
+
 func (s *Service) startConversationOn(ctx context.Context, p StartParams, main bool) (sess proto.Session, err error) {
 	if p.Space == SpaceHealth && !s.healthOn() {
 		return proto.Session{}, badRequest(errHealthDisabled)
@@ -826,8 +836,10 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	}
 	// MCP discovery and the first assistant.context can arrive before assistant.send returns its session ID.
 	// Keep the manager's authorization and in-flight start space until origin and space are recorded.
-	finishStart := s.beginAssistantStartSpace(machine, p.Space, p.NewSessionID)
-	defer finishStart()
+	origin := convOrigin{MachineID: machine, Origin: firstNonEmpty(p.Origin, OriginUser), Ref: p.OriginRef, Ext: p.OpenedBy, Visitor: p.Visitor, DM: p.DMVisitor}
+	ownerStart := origin.Origin == OriginUser && origin.Ext == "" && p.GuestTools == nil && !origin.Visitor && origin.DM == ""
+	catalog := sessionauth.NewStartCatalog(p.Space, origin.Origin, ownerStart, outwardOrigin(&origin) || origin.DM != "")
+	defer s.startingAssistants.Begin(s.canonical(machine), p.NewSessionID, catalog)()
 	pendingPageStart := s.beginPageRoutineStart(ctx, machine, p, main)
 	defer func() { s.pageRoutine().Finish(ctx, pendingPageStart, err) }()
 	if p.Origin == OriginAside { // a runtime side picks its id before originSet can hold it (aside_policy.go)
@@ -887,11 +899,11 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 		}
 		guestAdopted = true
 	}
-	sess.Origin, sess.OriginRef, sess.OpenedBy = firstNonEmpty(p.Origin, OriginUser), p.OriginRef, p.OpenedBy
+	sess.Origin, sess.OriginRef, sess.OpenedBy, origin.MachineID = origin.Origin, origin.Ref, origin.Ext, sess.MachineID
 	if err = s.pageRoutine().Bind(ctx, pendingPageStart, sess.MachineID, sess.SessionID); err != nil {
 		return sess, err
 	}
-	if err = s.noteOrigin(ctx, sess.SessionID, convOrigin{MachineID: sess.MachineID, Origin: sess.Origin, Ref: sess.OriginRef, Ext: sess.OpenedBy, Visitor: p.Visitor, DM: p.DMVisitor}); err != nil && p.DMVisitor != "" {
+	if err = s.noteOrigin(ctx, sess.SessionID, origin); err != nil && p.DMVisitor != "" {
 		return sess, err // a visitor's is noted theirs, or its start fails
 	}
 	// Its space, for when no computer lists it (conversation_space.go).
@@ -1464,8 +1476,7 @@ type appConversationStart struct {
 
 // The owner's Lark /agent or mention has the same fallback policy as the app.
 func (app appConversationStart) ownerStart() bool {
-	origin := app.Start.Origin
-	return !app.Guest && app.Start.GuestTools == nil && (origin == "" || origin == OriginUser || origin == OriginLarkAgent)
+	return startops.OwnerStart(app.Start.Origin, app.Guest, app.Start.GuestTools)
 }
 
 type appConversationStarted struct {
@@ -1924,6 +1935,9 @@ func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]a
 	defer delete(params, "runtime")
 	delete(params, "origin") // only the manager's origin book may attest an existing conversation
 	delete(params, "origin_known")
+	if err := larkxdm.EndorseSendParams(params, s.visitorOfNonGuest(ctx, p.MachineID, p.SessionID)); err != nil {
+		return nil, false, err
+	}
 	origin, originKnown := s.managerOriginDecision(ctx, p.MachineID, p.SessionID, "", false)
 	if originKnown {
 		params["origin_known"] = true // an empty origin is an explicit ordinary decision, including on assistant.model
@@ -2099,7 +2113,7 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 }
 
 func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p map[string]any, lang i18n.Lang, supervisor bool) error {
-	if handled, err := s.larkAgentFollowsCurrentModel(ctx, machine, sid, p, lang); handled {
+	if handled, err := s.larkAgentModel().FollowsCurrentModel(ctx, machine, sid, p); handled {
 		return err
 	}
 	// A conversation Switch all models made follow the defaults does too, until a model is picked for it again.
@@ -2166,52 +2180,15 @@ func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p m
 	purpose := s.conversationModelPurpose(ctx, machine, sid)
 	def := s.models().DefaultOf(purpose)
 	if l == "" {
-		c, known := s.session(ctx, machine, sid)
-		if known && c.SourceKind == proto.SourceRuntime {
-			// Preserve existing runtime inheritance unless the main chat has its
-			// own binding, or its inherited binding already targets this runtime
-			// launcher with a configured model or effort.
-			if p["is_main"] != true || handedOff {
-				return nil
+		row, known := s.session(ctx, machine, sid)
+		if known {
+			if followsSetting && s.isConfirmedVisitor(ctx, machine, sid) && s.models().DefaultChangesLauncher(ctx, def, row.Launcher) {
+				followsSetting = false
 			}
-			record, err := s.models().ModelRecord(ctx, models.PurposeMain)
-			if err != nil {
+			var inherited bool
+			l, inherited, err = s.models().InheritSendModel(ctx, machine, def, row, p, followsSetting, handedOff)
+			if err != nil || inherited {
 				return err
-			}
-			if record.Binding == (ModelBinding{}) {
-				resolved, err := s.models().ResolveModel(ctx, models.PurposeMain)
-				if err != nil {
-					return err
-				}
-				if c.Launcher == "" || resolved.Provider != models.LauncherProvider(c.Launcher) || (resolved.Model == "" && resolved.Effort == "") {
-					return nil
-				}
-			}
-		}
-		// Following a default that would leave the managed profile the session runs in keeps its connection instead.
-		followsSetting = followsSetting && !(known && s.models().DefaultLeavesProfile(ctx, machine, def, c.Launcher))
-		if known && !followsSetting {
-			l = c.Launcher // no launcher picked: the one this conversation runs
-			if l != "" {
-				p["launcher"] = l
-			} else if handedOff {
-				return nil
-			}
-			// And the model it runs, so no pick keeps it; one that is no model id (Claude's "<synthetic>") is not.
-			if _, asked := p["model"]; !asked {
-				model := c.Model // older nodes only report the transcript name
-				if c.RequestedModel != nil {
-					model = *c.RequestedModel
-				}
-				if proto.ValidModelID(model) {
-					p["model"] = model
-				}
-			}
-			// And the effort it runs, so follow-up turns do not silently clear it to "".
-			if e, _ := p["effort"].(string); strings.TrimSpace(e) == "" {
-				if effort := strings.TrimSpace(c.Effort); effort != "" {
-					p["effort"] = effort
-				}
 			}
 		}
 	}
@@ -2279,7 +2256,7 @@ func (s *Service) conversationModelPurpose(ctx context.Context, machine, sid str
 		return models.PurposeSupervise
 	}
 	if s.larkAgentConversation(ctx, machine, sid) &&
-		(!s.larkAgentChannelOrigin(ctx, machine, sid) || s.larkAgentOverrideSaved(ctx)) {
+		(!s.larkAgentChannelOrigin(ctx, machine, sid) || s.larkAgentModel().OverrideSaved(ctx)) {
 		return models.PurposeLarkAgent
 	}
 	return "assistant"

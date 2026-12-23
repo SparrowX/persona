@@ -5,8 +5,10 @@ import { saveOverview } from "../../../lib/overview-card-more";
 import { getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
 import { restoreSidebarPrefs } from "../../../lib/sidebar-page-more";
 import {
+  buildAdoptTimelineBaselineEdit,
   buildGroupedAdoptOperations,
   buildOverallAdoptOperations,
+  buildResetTimelineScopeOps,
   COMPACT_FOCUS_PRESET_ID,
   planOverallLayoutAdoption,
   planPresetApply,
@@ -22,6 +24,12 @@ import {
   type UIPlacementIndent,
   type UIPlacementPresetID,
   type UIPlacementScope,
+  type UIPlacementTimelineClassID,
+  type UIPlacementTimelineDisclosure,
+  type UIPlacementTimelineGrouping,
+  type UIPlacementTimelineLeaf,
+  type UIPlacementTimelinePosition,
+  type UIPlacementTimelineStyle,
   type UIPlacementVisibility,
 } from "../../../lib/ui-placements-wire";
 import { toast } from "../../../ui/atoms";
@@ -48,11 +56,13 @@ import {
   buildResetRegionOps,
   buildSetIndentOp,
   buildSetVariantOp,
+  targetRegionIdForEntry,
   type ComposerDestination,
   type ResolvedSavedPromptPlacement,
   type ResolvedWorkbenchItem,
   type ResolvedWorkbenchRegion,
 } from "../interface-layout-model";
+import { activeDestinationOf } from "./EntryPresentationControls";
 import {
   dismissRecommendationDigest,
   useDismissedRecommendationDigest,
@@ -116,13 +126,13 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       canWritePlacements &&
       displaySnapshot &&
       entry.overridden &&
-      buildResetEntryOps(uIPlacementRegionID(region.id), uIPlacementID(entry.item.id), displaySnapshot, effectiveScope).length > 0,
+      buildResetEntryOps(targetRegionIdForEntry(region.id, entry.item), uIPlacementID(entry.item.id), displaySnapshot, effectiveScope).length > 0,
     );
 
   const handleVisibilityChange = useCallback(
     (region: WorkbenchRegionDef, entry: ResolvedWorkbenchItem, visibility: UIPlacementVisibility) => {
       if (entry.source === "protected" || entry.source === "bundled" || entry.item.visibilityLocked || !snapshot) return;
-      const region_id = uIPlacementRegionID(region.id);
+      const region_id = targetRegionIdForEntry(region.id, entry.item);
       const id = uIPlacementID(entry.item.id);
       const undoLabel = t("settings-ui-layout.undo_saved_item", { item: t(entry.item.titleKey) });
       // core/message.background-activity is a single global two-state toggle bridged to assistant.main_background_folded (#36137).
@@ -180,7 +190,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       if (!snapshot) return;
       const isGlobalBackground = entry.item.id === MESSAGE_BACKGROUND_ACTIVITY;
       const targetScope = isGlobalBackground ? uIPlacementScope("global") : effectiveScope;
-      const ops = buildResetEntryOps(uIPlacementRegionID(region.id), uIPlacementID(entry.item.id), snapshot, targetScope);
+      const ops = buildResetEntryOps(targetRegionIdForEntry(region.id, entry.item), uIPlacementID(entry.item.id), snapshot, targetScope);
       if (!ops.length) return;
       const label = t("settings-ui-layout.reset_entry_done", { item: t(entry.item.titleKey) });
       void runPlacementPatch(ops, {
@@ -269,7 +279,9 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       if (!composerResolved) return;
       const entry = composerResolved.items.find((row) => row.item.id === entryId);
       if (!entry || entry.source === "protected" || entry.source === "bundled") return;
-      const slotPeers = composerResolved.items.filter(
+      const entryTargetRegion = entry.item.targetRegionId ?? composerResolved.region.id;
+      const activeDest = activeDestinationOf(entry);
+      const legacyPeers = composerResolved.items.filter(
         (row) =>
           !row.item.hostProtected &&
           (row.source === "live" || row.source === "adoptable") &&
@@ -277,6 +289,18 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
           row.visibility === entry.visibility &&
           (row.visibility !== "pinned" || row.slot === entry.slot),
       );
+      const hasLR = Boolean(entry.entryChoices?.slots?.some((s) => s === "in-composer-left" || s === "in-composer-right"));
+      const slotPeers = hasLR
+        ? composerResolved.items.filter(
+            (row) =>
+              !row.item.hostProtected &&
+              (row.source === "live" || row.source === "adoptable") &&
+              (row.item.targetRegionId ?? composerResolved.region.id) === entryTargetRegion &&
+              (row.item.id !== "core/composer.open-attachments" || Boolean(row.entryChoices?.slots?.length)) &&
+              row.visibility === entry.visibility &&
+              (row.visibility !== "pinned" || activeDestinationOf(row) === activeDest),
+          )
+        : legacyPeers.filter((row) => (row.item.targetRegionId ?? composerResolved.region.id) === entryTargetRegion);
       const idx = slotPeers.findIndex((row) => row.item.id === entryId);
       const neighbor = slotPeers[idx + direction];
       if (idx < 0 || !neighbor) return;
@@ -454,8 +478,21 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       }
       if (!snapshot) return;
       cancelIndentDebounce();
-      const recognized = new Set(region.items.filter((i) => !i.hostProtected).map((i) => i.id as string));
-      const ops = buildResetRegionOps(uIPlacementRegionID(region.id), snapshot, effectiveScope, recognized);
+      const byTarget = new Map<ReturnType<typeof uIPlacementRegionID>, Set<string>>();
+      byTarget.set(uIPlacementRegionID(region.id), new Set());
+      for (const entry of resolved.items) {
+        if (entry.item.hostProtected) continue;
+        const targetRid = targetRegionIdForEntry(region.id, entry.item);
+        let set = byTarget.get(targetRid);
+        if (!set) {
+          set = new Set<string>();
+          byTarget.set(targetRid, set);
+        }
+        set.add(entry.item.id);
+      }
+      const ops = [...byTarget.entries()].flatMap(([targetRid, recognized]) =>
+        buildResetRegionOps(targetRid, snapshot, effectiveScope, recognized),
+      );
       if (!ops.length) return;
       const label = t("settings-ui-layout.reset_slot_done", { area: t(region.titleKey) });
       void runPlacementPatch(ops, {
@@ -481,7 +518,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       const excludedEntryIds = new Set<string>();
       const visibilityLockedEntryIds = new Set<string>();
       for (const item of resolved.region.items) {
-        if (item.hostProtected) excludedEntryIds.add(item.id);
+        if (item.hostProtected || !layout.isEntryAvailable(item.id)) excludedEntryIds.add(item.id);
         if (item.visibilityLocked) visibilityLockedEntryIds.add(item.id);
       }
       optionsByRegion.set(regionId, { excludedEntryIds, visibilityLockedEntryIds });
@@ -489,7 +526,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     return planOverallLayoutAdoption(snapshot, effectiveScope, regionIds, {
       regionOptions: (regionId) => optionsByRegion.get(regionId),
     });
-  }, [effectiveScope, resolvedRegions, snapshot]);
+  }, [effectiveScope, layout.isEntryAvailable, resolvedRegions, snapshot]);
 
   const adoptionPlansByRegion = useMemo(() => {
     const map = new Map<string, RegionAdoptionPlan>();
@@ -794,6 +831,66 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     [privateResolved.liveEntryIds, runPrivatePlacementPatch],
   );
 
+  const handleSetTimelinePosition = useCallback(
+    (classId: UIPlacementTimelineClassID, position: UIPlacementTimelinePosition) => {
+      if (!snapshot || !canWritePlacements) return;
+      void runPlacementPatch(
+        [{ op: "set_timeline_position", scope: effectiveScope, class_id: classId, position }],
+      );
+    },
+    [canWritePlacements, effectiveScope, runPlacementPatch, snapshot],
+  );
+
+  const handleSetTimelineScene = useCallback(
+    (patch: {
+      initial_disclosure?: UIPlacementTimelineDisclosure;
+      grouping?: UIPlacementTimelineGrouping;
+      style?: UIPlacementTimelineStyle;
+    }) => {
+      if (!snapshot || !canWritePlacements) return;
+      if (patch.initial_disclosure === undefined && patch.grouping === undefined && patch.style === undefined) return;
+      void runPlacementPatch(
+        [{ op: "set_timeline_scene", scope: effectiveScope, ...patch }],
+      );
+    },
+    [canWritePlacements, effectiveScope, runPlacementPatch, snapshot],
+  );
+
+  const handleClearTimelineOverride = useCallback(
+    (leaf: UIPlacementTimelineLeaf, classId?: UIPlacementTimelineClassID) => {
+      if (!snapshot || !canWritePlacements) return;
+      void runPlacementPatch(
+        [{
+          op: "clear_timeline_override",
+          scope: effectiveScope,
+          leaf,
+          ...(leaf === "position" && classId ? { class_id: classId } : {}),
+        }],
+      );
+    },
+    [canWritePlacements, effectiveScope, runPlacementPatch, snapshot],
+  );
+
+  const handleAdoptTimelineBaseline = useCallback(() => {
+    if (!snapshot || !canWritePlacements) return;
+    const op = buildAdoptTimelineBaselineEdit(snapshot);
+    if (!op) return;
+    void runPlacementPatch([op], {
+      skipUndo: true,
+      skipOptimistic: true,
+      successToast: t("settings-ui-layout.tl_adopt_done"),
+    });
+  }, [canWritePlacements, runPlacementPatch, snapshot]);
+
+  const handleResetTimelineScope = useCallback(() => {
+    if (!snapshot || !canWritePlacements) return;
+    const ops = buildResetTimelineScopeOps(snapshot, effectiveScope);
+    if (!ops.length) return;
+    void runPlacementPatch(ops, {
+      successToast: t("settings-ui-layout.tl_reset_scope_done", { scope: scopeLabelFor(effectiveScope) }),
+    });
+  }, [canWritePlacements, effectiveScope, runPlacementPatch, snapshot]);
+
   const handleResetPrivateSavedPrompts = useCallback(() => {
     if (!privateSnapshot) return;
     const recognized = new Set(privateResolved.items.map((item) => item.id as string));
@@ -879,6 +976,8 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       handleLimitChange, handleVariantChange, handleIndentChange, handleResetIndent,
       handleOverviewVisibilityChange, handleOverviewReorder, handleOverviewMoveItem, handleResetRegion, handleCopyToScope,
       handlePrivateVisibilityChange, handlePrivateReorder, handlePrivateMoveItem, handleResetPrivateSavedPrompts,
+      handleSetTimelinePosition, handleSetTimelineScene, handleClearTimelineOverride,
+      handleAdoptTimelineBaseline, handleResetTimelineScope,
     },
   };
 }

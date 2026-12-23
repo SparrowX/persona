@@ -33,11 +33,8 @@ const (
 	ParentByUser      = "user"
 )
 
-// maxParentDepth is how many parents up an item may sit (its parent's parent… counted); maxParentID bounds an id.
-const (
-	maxParentDepth = 8
-	maxParentID    = 256
-)
+// maxParentDepth is how many parents up an item may sit (its parent's parent… counted).
+const maxParentDepth = 8
 
 type InboxParent struct {
 	Kind string `json:"kind"`
@@ -53,7 +50,7 @@ var (
 )
 
 func checkParentRef(kind, id string) error {
-	return inboxcontext.CheckParentRef(kind, id, maxParentID, errParentKind, errParentID)
+	return inboxcontext.CheckParentRef(kind, id, errParentKind, errParentID)
 }
 
 // thingParent is the parent a connector gave a thing, nil when it gave none or one that does not hold up.
@@ -195,11 +192,20 @@ func (s *Service) inboxParentRoutes() {
 	// DELETE /api/v1/inbox/mutes/{id}.)
 	s.handle("PUT /api/v1/inbox/{id}/parent", func(w http.ResponseWriter, r *http.Request) {
 		inboxcontext.ServeSetInboxParent(inboxVisGate(s), w, r,
-			func(p *InboxParent) (string, string) { return p.Kind, p.ID }, s.setInboxParent)
+			func(p *InboxParent) (string, string) { return p.Kind, p.ID },
+			func(ctx context.Context, w http.ResponseWriter, id string) bool {
+				return s.todosReadable(ctx, w) && s.extensionTodoAllowed(ctx, w, id, nil, nil)
+			}, s.setInboxParent)
 	})
 	s.handle("GET /api/v1/inbox/tree/{kind}/{id...}", func(w http.ResponseWriter, r *http.Request) {
 		inboxcontext.ServeInboxTree(inboxVisGate(s), w, r, s.inboxTree,
 			func(t InboxTree, visCfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool) (InboxTree, bool) {
+				unshown := false
+				if t.Node.Kind == ParentTodo {
+					_ = s.ensureTodosLoaded(r.Context()) // when they cannot be read, none is known to be shown
+					// One not kept is hidden too: what hangs under it says no more than under one the extension is not shown.
+					unshown = s.todosHidden(r.Context(), []string{t.Node.ID}, nil)[t.Node.ID]
+				}
 				b := &s.inbox
 				b.mu.Lock()
 				defer b.mu.Unlock()
@@ -210,6 +216,9 @@ func (s *Service) inboxParentRoutes() {
 						return up.Item == nil || inboxVisibilityAllowedLocked(b, up.Item, visCfg, allowed)
 					})
 				t.Children, t.Ancestors = children, ancestors
+				if unshown {
+					t.Children = []InboxItem{}
+				}
 				return t, ok
 			},
 			func(w http.ResponseWriter, r *http.Request, t InboxTree) bool {

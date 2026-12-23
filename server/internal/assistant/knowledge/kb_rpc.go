@@ -24,6 +24,10 @@ import (
 // defaultRPCParamsLimit is the ordinary KB call's object budget.
 const defaultRPCParamsLimit = 1 << 20
 
+// errKBSearchBudget tells a caller that its read did not finish inside the interactive budget, rather than
+// returning a partial result as if the archive had been searched completely.
+var errKBSearchBudget = errors.New("the knowledge search exceeded its read budget; narrow the query and retry")
+
 // DecodeParams is strict so a misspelled update cannot silently succeed without applying the intended change.
 func DecodeParams(method string, raw json.RawMessage, out any) error {
 	return DecodeParamsLimit(method, raw, out, defaultRPCParamsLimit)
@@ -190,7 +194,9 @@ func (c *Component) kbBarePutDoc(context.Context, json.RawMessage) (*kbwire.DocW
 }
 
 func (c *Component) kbListRPC(ctx context.Context, list assistantwire.KBListParams) (*assistantwire.KBListResult, error) {
+	defer c.trackForeground()()
 	const method = assistantwire.MethodKBList
+	c.kbPressure.noteInteraction(time.Now())
 	if !kbwire.ValidBodyFilter(list.BodyState) {
 		return nil, kbInvalidParams(method, "invalid body_state filter")
 	}
@@ -318,6 +324,7 @@ func (c *Component) kbBodylessItemsRPC(ctx context.Context, p assistantwire.KBBo
 
 func (s *Component) kbRecentRPC(ctx context.Context, recent assistantwire.KBRecentParams) (*assistantwire.KBRecentResult, error) {
 	const method = assistantwire.MethodKBRecent
+	s.kbPressure.noteInteraction(time.Now())
 	since, err := time.Parse(time.RFC3339, recent.Since)
 	if err != nil {
 		return nil, kbInvalidParams(method, "since must be an RFC 3339 time")
@@ -371,7 +378,9 @@ func (s *Component) kbRecentRPC(ctx context.Context, recent assistantwire.KBRece
 }
 
 func (c *Component) kbGetRPC(ctx context.Context, get assistantwire.KBGetParams) (*assistantwire.KBGetResult, error) {
+	defer c.trackForeground()()
 	const method = assistantwire.MethodKBGet
+	c.kbPressure.noteInteraction(time.Now())
 	if problem := get.Validate(); problem != "" {
 		return nil, kbInvalidParams(method, problem)
 	}
@@ -394,7 +403,9 @@ func (c *Component) kbGetRPC(ctx context.Context, get assistantwire.KBGetParams)
 }
 
 func (c *Component) kbDayRPC(ctx context.Context, day assistantwire.KBDayParams, sentOrigin bool) (*assistantwire.KBDayResult, error) {
+	defer c.trackForeground()()
 	const method = assistantwire.MethodKBDay
+	c.kbPressure.noteInteraction(time.Now())
 	if strings.TrimSpace(day.ID.String()) == "" {
 		return nil, kbInvalidParams(method, "id is required")
 	}
@@ -420,7 +431,9 @@ func (c *Component) kbDayRPC(ctx context.Context, day assistantwire.KBDayParams,
 }
 
 func (c *Component) kbSearchRPC(ctx context.Context, search assistantwire.KBSearchParams) (*assistantwire.KBSearchResult, error) {
+	defer c.trackForeground()()
 	const method = assistantwire.MethodKBSearch
+	c.kbPressure.noteInteraction(time.Now())
 	if strings.TrimSpace(search.Query) == "" || search.Limit < 0 || search.Limit > 200 {
 		return nil, kbInvalidParams(method, "query is required; limit must be between 0 and 200")
 	}
@@ -435,7 +448,18 @@ func (c *Component) kbSearchRPC(ctx context.Context, search assistantwire.KBSear
 	skipPath := kb.DocSkipPath(e, func(sensitive bool, category string) bool {
 		return kbDocHiddenForGrant(grant, sensitive, category)
 	})
-	hits := e.SearchFiltered(search.Query, search.Messages == nil || *search.Messages, search.Limit, skipPath)
+	searchCtx, cancel := context.WithTimeout(ctx, kb.ForegroundSearchBudget)
+	defer cancel()
+	hits, err := e.SearchFilteredContext(searchCtx, search.Query, search.Messages == nil || *search.Messages, search.Limit, skipPath)
+	if err != nil {
+		return nil, kbRPCError(err)
+	}
+	if ctx.Err() != nil {
+		return nil, kbRPCError(ctx.Err())
+	}
+	if searchCtx.Err() != nil {
+		return nil, kbRPCError(errKBSearchBudget)
+	}
 	if hits == nil {
 		hits = []kb.Hit{}
 	}

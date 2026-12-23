@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -712,7 +713,7 @@ func TestWriterLeaseTakeoverFencesStaleManagerAndCancelsRun(t *testing.T) {
 		}
 		acquired3 <- l
 	}()
-	releaseManagerWriterLease(c2, l2, nil)
+	dbpools.ReleaseWriterLease(c2, l2, defaultWriterLeaseReleaseTimeout, nil)
 	select {
 	case l3 := <-acquired3:
 		if l3 == nil || l3.Epoch != 3 {
@@ -847,7 +848,7 @@ func TestShutdownDrainWaitsForSuperviseParkWatchAndNotifications(t *testing.T) {
 	s.supervise.timer = time.AfterFunc(time.Hour, func() { timerFired = true })
 	s.supervise.mu.Unlock()
 	s.supervise.digestMu.Lock()
-	s.parkWatchSweep.Lock()
+	s.parkWatchSweep.Request() // held, as by a running sweep
 	s.notifs.deliveryWG.Add(1)
 
 	drained := make(chan bool, 1)
@@ -861,7 +862,7 @@ func TestShutdownDrainWaitsForSuperviseParkWatchAndNotifications(t *testing.T) {
 	s.startParkWatchSweep(t.Context(), time.Now())
 
 	s.supervise.digestMu.Unlock()
-	s.parkWatchSweep.Unlock()
+	s.parkWatchSweep.Next(func() bool { return true }) // that sweep ends; stopping, it does not go round again
 	s.notifs.deliveryWG.Done()
 	select {
 	case ok := <-drained:

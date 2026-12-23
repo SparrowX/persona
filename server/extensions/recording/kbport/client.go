@@ -73,12 +73,20 @@ func (e *Error) Error() string {
 	}
 }
 
-// Unwrap exposes the transport cause or the typed kbdoc classification.
+// Unwrap exposes the transport cause or the typed kbdoc classification. A
+// bridge-specific failure such as recording_deleted has no kbdoc error, so it
+// returns nil rather than a typed-nil error interface.
 func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
 	if e.cause != nil {
 		return e.cause
 	}
-	return e.docErr
+	if e.docErr != nil {
+		return e.docErr
+	}
+	return nil
 }
 
 // Status returns the host HTTP status, or zero before an answer.
@@ -89,6 +97,17 @@ func (e *Error) Code() string { return e.code }
 
 // Field returns the offending request field when supplied.
 func (e *Error) Field() string { return e.field }
+
+// Message returns the bridge error message when supplied.
+func (e *Error) Message() string { return e.message }
+
+// Deleted reports that the host explicitly classified the failure as a deleted
+// recording (tombstone). Status alone, an unrelated "deleted" code or matching
+// error text is not enough: those can describe other resources or an ordinary
+// missing record.
+func (e *Error) Deleted() bool {
+	return e != nil && e.status == http.StatusGone && e.code == "recording_deleted"
+}
 
 // AsError returns the typed bridge error in err's chain.
 func AsError(err error) *Error {
@@ -386,4 +405,59 @@ func (c *Client) DayAudioAck(ctx context.Context, id string, held [][2]float64) 
 		OK bool `json:"ok"`
 	}
 	return c.call(ctx, pathDayAudioAck, dayAudioRequest{DomainID: id, Held: held}, &out)
+}
+
+// AuxKind and AuxMode are the closed set of host-owned auxiliary documents a
+// recording commit may change in the same journaled group as its documents.
+const (
+	AuxKindSpeakerTurns = "speaker_turns"
+	AuxModeReplace      = "replace"
+	AuxModeRemove       = "remove"
+)
+
+// auxChange is one compare-and-swap change to a host-owned auxiliary document.
+// ExpectedDigest is the lowercase SHA-256 hex of the current file (empty means
+// the file must be absent). Bytes carries the replacement content and must be
+// empty for AuxModeRemove.
+type auxChange struct {
+	Kind           string `json:"kind"`
+	Mode           string `json:"mode"`
+	ExpectedDigest string `json:"expected_digest,omitempty"`
+	Bytes          []byte `json:"bytes,omitempty"`
+}
+
+// AuxChange is the exported alias of one auxiliary document CAS change.
+type AuxChange = auxChange
+
+// AuxCommitter is the optional extended commit capability. *Client implements
+// it; the host's private commit route applies AuxChange entries in the same
+// journaled group as the public kbdoc.Commit fields.
+type AuxCommitter interface {
+	CommitWithAux(ctx context.Context, commit kbdoc.Commit, aux []AuxChange) (kbdoc.CommitReceipt, error)
+}
+
+var _ AuxCommitter = (*Client)(nil)
+
+// CommitWithAux applies one atomic document commit group together with
+// host-owned auxiliary document changes. Only speaker_turns replace/remove is
+// accepted by the host in this wave.
+func (c *Client) CommitWithAux(ctx context.Context, commit kbdoc.Commit, aux []AuxChange) (kbdoc.CommitReceipt, error) {
+	for i, asset := range commit.Assets {
+		if len(asset.Data) > kbdoc.MaxAssetBytes {
+			return kbdoc.CommitReceipt{}, &kbdoc.Error{
+				Code: kbdoc.CodeInvalidParams, Field: fmt.Sprintf("assets[%d].data", i),
+				Message: "exceeds the 1 MiB asset limit",
+			}
+		}
+	}
+	if len(aux) == 0 {
+		return c.Commit(ctx, commit)
+	}
+	envelope := struct {
+		kbdoc.Commit
+		Aux []AuxChange `json:"aux,omitempty"`
+	}{Commit: commit, Aux: aux}
+	var out kbdoc.CommitReceipt
+	err := c.call(ctx, pathCommit, envelope, &out)
+	return out, err
 }

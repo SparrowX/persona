@@ -229,7 +229,7 @@ func (s *Service) writeDelayedDoneCreation(ctx context.Context, todoID, machine 
 		return false, err
 	}
 	s.todos.mu.Lock()
-	defer s.todos.unlockMutated()
+	defer s.todos.unlockMutated(append(released, todoID)...)
 	for _, oid := range released {
 		other := s.todos.todos[oid]
 		if other == nil {
@@ -315,7 +315,7 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session) bool {
 		s.todos.activeBySession[[2]string{machine, c.SessionID}] = target.ID
 		target.UpdatedAt = now
 		s.tasks.turns.rounds.Linked(target.ID, c, now, time.Time{}, source == "assistant_start") // a start's session has no turn before it
-		s.todos.gen.Add(1)
+		s.todos.touched(append(released, target.ID)...)
 		pending = append(pending, pendingAutoLink{todoID: target.ID, machineID: machine, sessionID: c.SessionID, title: c.Title,
 			cwd: c.Cwd, agent: c.Agent, startError: startError, source: source, via: via, linkedAt: now, run: run, released: released})
 	}
@@ -403,7 +403,7 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session) bool {
 							if s.todos.undoAutoLink(item, time.Now().UTC()) {
 								undone = true
 							}
-							s.todos.unlockMutated()
+							s.todos.unlockMutated(append(item.released, item.todoID)...)
 							s.todos.writing.Unlock()
 							continue // the move/unlink removed this pending link before it reached the store
 						}
@@ -425,7 +425,7 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session) bool {
 					if s.todos.undoAutoLink(item, time.Now().UTC()) {
 						undone = true
 					}
-					s.todos.unlockMutated()
+					s.todos.unlockMutated(append(item.released, item.todoID)...)
 					s.todos.writing.Unlock()
 				}
 				if undone {
@@ -769,6 +769,7 @@ func (s *Service) todoReport(ctx context.Context) *TodoReport {
 // load's hooks would take again).
 func (s *Service) loadedTodoReport() *TodoReport {
 	now := time.Now()
+	origins := s.todos.workCache.TodoWorkCached(now, s.todos.gen.Load(), s.withTodoWorkSource) // before s.todos.mu (#39237)
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	if !s.todos.loaded {
@@ -792,7 +793,7 @@ func (s *Service) loadedTodoReport() *TodoReport {
 		return latest
 	}
 	r := &TodoReport{Links: []TodoLink{}}
-	r.Origins = s.todos.workCache.TodoWorkAt(now, s.todos.gen.Load(), todoWorkSource(s.todos.todos, s.waitsForBriefing))
+	r.Origins = origins
 	for key, id := range s.todos.activeBySession {
 		if t := s.todos.todos[id]; t != nil && t.DoneAt == nil {
 			link := TodoLink{MachineID: key[0], SessionID: key[1], TodoID: t.ID, Title: t.Title, Task: t.Origin != ""}

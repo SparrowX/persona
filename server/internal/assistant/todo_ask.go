@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/todo/boardview"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
@@ -94,27 +95,7 @@ type listedTodo struct {
 
 // askEvidenceLink returns raw when it is a valid http(s) URL and not merely the to-do's own /todos/<id> page.
 func askEvidenceLink(raw, web, todoID string) string {
-	u := validWebURL(raw)
-	if u == "" || isSelfTodoLink(u, web, todoID) {
-		return ""
-	}
-	return u
-}
-
-// isSelfTodoLink reports whether u points solely to todoID's own /todos/<id> page.
-func isSelfTodoLink(u, web, todoID string) bool {
-	if todoID == "" {
-		return false
-	}
-	if self := todoLink(web, todoID); self != "" && strings.TrimRight(u, "/") == strings.TrimRight(self, "/") {
-		return true
-	}
-	parsed, err := url.Parse(u)
-	if err != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return false
-	}
-	selfPath := deeplink.Todo(todoID)
-	return strings.TrimRight(parsed.EscapedPath(), "/") == selfPath || strings.TrimRight(parsed.Path, "/") == "/todos/"+todoID
+	return cardreport.AskEvidenceLink(raw, web, todoID)
 }
 
 // verificationDetails takes the owner's summary and deliverable from the current verification round.
@@ -143,7 +124,7 @@ func (w awaitingAccept) verificationDetails(web, verdict string) (summary, link 
 		}
 		u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
 		target := strings.TrimRight(u.String(), "/")
-		if isSelfTodoLink(target, web, w.todo) || (w.session != "" &&
+		if isSelfTodoLink := cardreport.IsSelfTodoLink(target, web, w.todo); isSelfTodoLink || (w.session != "" &&
 			(target == sessionLink(web, w.machine, w.session, false) || (web == "" && path == deeplink.Session(w.machine, w.session)))) {
 			continue
 		}
@@ -178,13 +159,13 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 		var agents []TodoAgent
 		if !w.ask.Conclusion {
 			a.Summary, a.Link = w.verificationDetails(web, a.Verdict)
-			a.Links = append([]visualLink(nil), w.ask.Links...)
+			a.Links = cardreport.AskEvidenceLinks(w.ask.Links, web, w.todo)
 			if w.review != nil {
-				a.Links = append([]visualLink(nil), w.review.Links...)
+				a.Links = cardreport.AskEvidenceLinks(w.review.Links, web, w.todo)
 			}
 		} else {
 			a.Link = askEvidenceLink(w.ask.Link, web, w.todo)
-			a.Links = append([]visualLink(nil), w.ask.Links...)
+			a.Links = cardreport.AskEvidenceLinks(w.ask.Links, web, w.todo)
 		}
 		if decideAsk(&w.ask) {
 			a.Recommend = w.ask.Recommend
@@ -288,16 +269,14 @@ func askRisk(a *acceptAsk, agents []TodoAgent) string {
 	return assistantwire.OwnerAskRiskSafe
 }
 
-// waitsForBriefing reports whether task id's decision is held for a briefing at the current Can wait SLA and when
-// that hold ends (zero when aging is disabled).
-func (s *Service) waitsForBriefing(id string) (bool, time.Time) {
-	a, ok := s.askCopy(id)
-	if !ok || !heldForBriefing(&a) {
-		return false, time.Time{}
-	}
+// briefingHolds is each decision held for a briefing at the current Can wait SLA and when the hold ends (zero when
+// aging is disabled), read once under s.accept.mu: take it before s.todos.mu, never under it (#39237).
+func (s *Service) briefingHolds() func(string) (bool, time.Time) {
 	cfg, _ := s.cachedSettingsRead()
-	h := cfg.todosV2CanWaitSLAHours()
-	return projection.CanWaitHeld(a.AskedAt, time.Now(), h, h == 0)
+	s.accept.mu.Lock()
+	defer s.accept.mu.Unlock()
+	return projection.BriefingHolds(s.loadAcceptLocked(context.Background()), s.accept.asks,
+		func(a *acceptAsk) (time.Time, bool) { return a.AskedAt, heldForBriefing(a) }, cfg.todosV2CanWaitSLAHours(), time.Now)
 }
 
 // askChanged: a to-do's ask came up, was taken or ended: the apps read the to-dos again ({"type":"todos"}) and the board
@@ -371,6 +350,12 @@ func (s *Service) pushDecisionAbout(ctx context.Context, id string, overdueRound
 	for _, o := range a.Options {
 		n.Todo.Options = append(n.Todo.Options, o.Label)
 	}
+	if pushLinks := cardreport.DecisionPushLinks(a.Link, a.Links, s.webBase(ctx), id, a.MachineID, a.SessionID); len(pushLinks) > 0 {
+		n.Todo.Link = pushLinks[0].URL
+		for _, lk := range pushLinks {
+			n.Body += "\n" + cardreport.FormatDecisionPushLink(l, lk)
+		}
+	}
 	if d := a.deadlineText(l, s.location(ctx), time.Now(), t.Agents); d != "" && a.AgentReply == nil {
 		n.Body += "\n" + d
 	}
@@ -384,7 +369,7 @@ func (s *Service) pushDecisionAbout(ctx context.Context, id string, overdueRound
 	space, _ := s.selfSpace(ctx, sessionID)
 	if s.exitPolicy(ctx, n.Title+"\n"+n.Body+"\n"+strings.Join(n.Todo.Options, "\n"), sessionID, space).Redact {
 		n.Title, n.Body = s.redactedNotice(ctx, l, space)
-		n.Todo.Options, n.Todo.Lockscreen = nil, assistantwire.OwnerAskLockscreenOpenOnly
+		n.Todo.Options, n.Todo.Lockscreen, n.Todo.Link = nil, assistantwire.OwnerAskLockscreenOpenOnly, ""
 	}
 	cardSource := decisionCardSource(a.WhyOwner)
 	notifyCtx := withCardLedger(ctx, cardSource, n.SessionID)

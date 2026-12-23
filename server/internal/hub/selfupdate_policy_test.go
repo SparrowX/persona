@@ -338,6 +338,50 @@ func TestUpdateBusyItemsCarryClosedCodes(t *testing.T) {
 	}
 }
 
+func TestUpdateWaitingIdleProjectionClearsOrNowSkipsRoster(t *testing.T) {
+	for _, forceNow := range []bool{false, true} {
+		name := "idle clears projection"
+		if forceNow {
+			name = "now bypasses roster"
+		}
+		t.Run(name, func(t *testing.T) {
+			p := newPublisher(t, "v2-202611021700", 202611021700)
+			h, m, _, execs := updatingHub(t, p, "release")
+			h.upd.idleEvery = 10 * time.Millisecond
+			h.upd.manualIdle = 30 * time.Second
+			m.info.Protocol = nodeproto.Version
+			m.info.Capabilities = []string{nodeproto.NativeIdle, nodeproto.SessionHost}
+			setSessions(m, proto.Session{SessionID: "gate-task", Status: proto.StatusWorking})
+
+			ctx := context.Background()
+			if _, err := h.upd.check(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.upd.begin(ctx, false); err != nil {
+				t.Fatal(err)
+			}
+			waitForUpdate(t, h.upd, "the projected gate blocker", func() bool {
+				v := h.upd.view()
+				return v.State == "waiting_idle" && len(v.Busy) == 1 && v.Busy[0].SessionID == "gate-task"
+			})
+			if len(execs()) != 0 {
+				t.Fatal("the switch proceeded while the roster refused it")
+			}
+
+			if forceNow {
+				if err := h.upd.begin(ctx, true); err != nil {
+					t.Fatalf("request update now: %v", err)
+				}
+			} else {
+				setSessions(m) // the next native roster check can pass
+			}
+			waitForUpdate(t, h.upd, "switch after idle or explicit now", func() bool {
+				return len(execs()) == 1 && len(h.upd.view().Busy) == 0
+			})
+		})
+	}
+}
+
 // The wait is capped for automatic updates too: past the ceiling the update gives up this round with the busy notice
 // instead of waiting forever. A manual update already did this.
 func TestUpdateWaitCeilingAppliesToAutomaticUpdates(t *testing.T) {

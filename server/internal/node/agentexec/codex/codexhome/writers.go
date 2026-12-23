@@ -13,13 +13,14 @@ type WriterSnapshot struct {
 	incomplete bool
 }
 
-// Incomplete reports whether a list sampled now lacks complete writer evidence:
-// the last scan failed or was reconfigured, the first scan has not finished
-// (scan 0 while one is pending), or the snapshot changed during the list. A
-// routine rescan in flight does not retire the last complete snapshot; its
-// result is applied only by Finish, which drops a superseded scan.
+// Incomplete fences the rows actually built, even if both scans succeeded.
+// Only a caller that rebuilds the list can use the replacement snapshot.
 func (s WriterSnapshot) Incomplete(latest uint64, listed *WriterSnapshot) bool {
 	return s.incomplete || s.scan == 0 && latest != 0 || listed != nil && *listed != s
+}
+
+func (s WriterSnapshot) ReplacedBy(next WriterSnapshot) bool {
+	return !next.incomplete && s.scan != next.scan
 }
 
 type WriterScan = writerScan

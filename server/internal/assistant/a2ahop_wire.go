@@ -51,7 +51,6 @@ type (
 	inTurnNote      = a2ahop.Note
 	a2aWakeBook     = a2ahop.WakeBook
 	wakeInTurnClaim = a2ahop.WakeInTurnClaim
-	claimedWakeCard = a2ahop.ClaimedWakeCard
 )
 
 // ---- Error bridges (identity shared with the engine) ----------------------
@@ -88,9 +87,6 @@ const (
 	a2aUncertain = relaypriority.A2AUncertain
 	a2aExpired   = "unconfirmed"
 	a2aDiscarded = "discarded"
-
-	a2aMaxText   = 12000
-	a2aMaxEvents = 96
 
 	a2aConfirmFor = 10 * time.Minute
 )
@@ -408,7 +404,7 @@ func (d *a2aHopDeps) MachinePending(ctx context.Context, machine string) bool {
 }
 
 func (d *a2aHopDeps) JustMeNow(machine, session string) bool {
-	return d.s.justMeNow(machine, session)
+	return d.s.meetingHooks().JustMeNow(machine, session)
 }
 
 func (d *a2aHopDeps) IsAssistantRow(c proto.Session) bool { return d.s.isAssistantRow(c) }

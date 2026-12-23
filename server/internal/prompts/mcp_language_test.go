@@ -33,12 +33,15 @@ func TestMCPLegacyBytes(t *testing.T) {
 	newTools = append(newTools, workspaceOrchestrationTools...)
 	newTools = append(newTools, workspaceGovernanceTools...)
 	newTools = append(newTools, workspaceProgressTools...)
+	newTools = append(newTools, workspaceOKRTools...)
 	newTools = append(newTools, "resource_lane", "resource_lane_control")
 	newTools = append(newTools, "expand_event", "agent_communication", "inbox_reconcile", "inbox_list", "inbox_get", "wait_until")
 	newTools = append(newTools, "extension_discover", "propose_external_actions")
 	// MCP protocol folding meta-tools (#23568): synthesized by personad mcp, their definitions live under
 	// mcp/fold/ and are loaded like every other MCP prompt.
 	newTools = append(newTools, "persona_tools_search", "persona_tool_call")
+	// Local read-only code aggregation tool (assistant.code_mode): synthesized by personad mcp, definition under mcp/code/.
+	newTools = append(newTools, "code_exec")
 	// The voice model's quick read-only tools and the bound conversation's controls (#33179).
 	newTools = append(newTools, "voice_kb_get", "voice_todo_list", "voice_schedule_list", "voice_get_status", "voice_stop_target", "voice_answer_card")
 	// The listen-only session's one tool (hybrid listening, #33626).
@@ -168,6 +171,14 @@ func TestMCPMeetingBookingGoldens(t *testing.T) {
 
 func TestMCPWorkspaceProgressGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_workspace_progress.json", workspaceProgressTools...)
+}
+
+var workspaceOKRTools = []string{
+	"workspace_okr_get", "workspace_okr_cycle_save", "workspace_okr_observation_record", "workspace_okr_controls_set",
+}
+
+func TestMCPWorkspaceOKRGoldens(t *testing.T) {
+	checkMCPLanguageGolden(t, "testdata/mcp_workspace_okr.json", workspaceOKRTools...)
 }
 
 func checkMCPLanguageGolden(t *testing.T, path string, names ...string) {

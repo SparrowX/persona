@@ -344,6 +344,9 @@ func (m *Machine) call(ctx context.Context, method string, params any, out any) 
 		proto.KeyOfStart(params) != "" {
 		return &rpc.Error{Code: proto.CodeNodeOutdated, Message: i18n.T(m.hub.contextLang(ctx), "assistant-tasks.start_replay_requires_update")}
 	}
+	if (info.Protocol == 0 || !slices.Contains(info.Capabilities, nodeproto.VisitorIsolation)) && proto.ParamsHasVisitor(params) {
+		return &rpc.Error{Code: proto.CodeNodeOutdated, Message: "This computer's Persona needs an update to run visitor sessions."}
+	}
 	select {
 	case <-p.Done(): // closed, a new connection on its way: nothing was sent
 		return fmt.Errorf("%s: %w", m.name(), errOffline)
@@ -953,6 +956,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			p["machine_id"] = m.cfg.ID
 			m.hub.broadcast(p)
 			if sid, _ := p["session_id"].(string); p["event"] == "Stop" {
+				m.hub.ttft.Completed(m.cfg.ID, sid)
 				m.hub.agentTurnEnded(m.cfg.ID, sid) // the extensions' agent.changed (agent_changed.go)
 			}
 		}

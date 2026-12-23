@@ -3,12 +3,15 @@
 // the main conversation tray, a direction conversation and the Overview.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assistantEntries } from "./assistant-entries";
+import { directUserWaiting, directWaitingCount } from "./direct-waiting";
 import { homeNeedsYouDecisions } from "./home-needs-you";
 import { getState, putTodo, refreshTodos, reset } from "./store";
 import { taskInConversation } from "./task-cards";
+import { hubNeedsYou, ownerNeeds } from "./todo-triage";
 import { taskSummaryToTodo } from "./todo-domain-wire";
 import { dismissTaskDecision } from "../features/tasks/api";
 import type { Todo } from "./todos";
+import type { Interaction } from "./types";
 
 const T1 = "2026-12-10T08:00:00Z";
 const T2 = "2026-12-12T09:30:00Z";
@@ -441,5 +444,179 @@ describe("domain backbone needs-you regression (#38519)", () => {
     const row = getState().todos.find((t) => t.id === remoteSummary.id);
     expect(row?.decision_later?.receipt).toBe("later_remote");
     expect(detailCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+
+  it("surfaces quiet main-chat Core Tasks decisions without a legacy view end to end", async () => {
+    const quietSummary = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      manager: "assistant",
+      title: `Quiet ${id}`,
+      phase: "needs_you",
+      ask_pending: true,
+      quiet: true,
+      created_at: T1,
+      updated_at: T2,
+      ...extra,
+    });
+    const summaries = [
+      quietSummary("todo_quiet_decide"),
+      quietSummary("todo_quiet_review", { ask_pending: false }),
+      quietSummary("todo_quiet_delivery"),
+      quietSummary("todo_quiet_briefing"),
+      quietSummary("todo_quiet_dismissed"),
+      quietSummary("todo_quiet_later"),
+      quietSummary("todo_quiet_permission", { needs: { kind: "tool", since: T2 } }),
+      quietSummary("todo_quiet_escalated", { needs: { kind: "tool", since: T2 } }),
+      quietSummary("todo_loud_permission", { quiet: false, needs: { kind: "tool", since: T2 } }),
+    ];
+    const details: Record<string, Record<string, unknown>> = {
+      todo_quiet_decide: {
+        ask: { verdict: "Ship the release?", asked_at: T2, outcome: "decide", question: "Which option?", options: [{ label: "A" }, { label: "B" }] },
+        supervision: { supervisor: MAIN, state: "needs_user", reviews: [{ at: T2, verdict: "needs_user" }] },
+      },
+      todo_quiet_review: {
+        supervision: { supervisor: MAIN, state: "needs_user", reviews: [{ at: T2, verdict: "needs_user", reason: "Card-less review" }] },
+      },
+      todo_quiet_delivery: {
+        ask: { verdict: "Approve the release", asked_at: T2 },
+        delivery: { state: "pr", unblock: "user", gate: "Merge the release" },
+        supervision: { supervisor: MAIN, state: "user_check", reviews: [{ at: T2, verdict: "accepted" }] },
+      },
+      todo_quiet_briefing: {
+        ask: { verdict: "Wait for the briefing", asked_at: T2, outcome: "decide", for_briefing: true },
+        supervision: { supervisor: MAIN, state: "needs_user", reviews: [{ at: T2, verdict: "needs_user" }] },
+      },
+      todo_quiet_dismissed: {
+        ask: { verdict: "Old decision", asked_at: T2, outcome: "decide" },
+        decision_review: { review_at: T2, dismissal_id: "dis_1" },
+        supervision: { supervisor: MAIN, state: "needs_user", reviews: [{ at: T2, verdict: "needs_user" }] },
+      },
+      todo_quiet_later: {
+        ask: { verdict: "Later", asked_at: T2, outcome: "decide" },
+        decision_later: { round_at: T2, later_until: "2099-01-01T00:00:00Z", receipt: "dl_1" },
+        supervision: { supervisor: MAIN, state: "needs_user", reviews: [{ at: T2, verdict: "needs_user" }] },
+      },
+      todo_quiet_permission: { needs: { kind: "tool", since: T2 }, agents: [{ machine_id: "m1", session_id: "s_perm" }] },
+      todo_quiet_escalated: { needs: { kind: "tool", since: T2 }, agents: [{ machine_id: "m1", session_id: "s_esc" }] },
+      todo_loud_permission: { quiet: false, needs: { kind: "tool", since: T2 }, agents: [{ machine_id: "m1", session_id: "s_pub" }] },
+    };
+    const fetchMock = vi.fn((url: string) => {
+      const u = new URL(url, "http://hub");
+      const path = u.pathname;
+      if (path === "/api/v1/tasks" && u.searchParams.get("filter") === "active") return json({ tasks: summaries });
+      if (path === "/api/v1/tasks") return json({ tasks: [] });
+      if (path.startsWith("/api/v1/tasks/") && !path.includes("/timeline")) {
+        const id = path.split("/").pop() ?? "";
+        const summary = summaries.find((s) => s.id === id);
+        if (!summary) return json({ error: "task_not_found" }, { status: 404 });
+        return json({
+          task: { ...summary, origin: MAIN, agents: [], ...(details[id] ?? {}) },
+          decisions: [], rounds: [], criteria: [],
+        });
+      }
+      if (path === "/api/v1/todos") return json({ todos: [] });
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await refreshTodos();
+
+    const byId = new Map(getState().todos.map((t) => [t.id, t]));
+    for (const id of ["todo_quiet_decide", "todo_quiet_review", "todo_quiet_delivery", "todo_quiet_briefing"]) {
+      expect(byId.get(id)?.view).toBeUndefined();
+      expect(byId.get(id)?.phase).toBe("needs_you");
+    }
+    expect(byId.get("todo_quiet_decide")?.quiet).toBe(true);
+    expect(byId.get("todo_quiet_decide")?.ask?.outcome).toBe("decide");
+
+    // #1731: quiet Core rows stay out of the global To-dos badge, while non-quiet needs_you rows count.
+    expect(hubNeedsYou(byId.get("todo_quiet_decide")!, () => false)).toBe(false);
+    expect(hubNeedsYou(byId.get("todo_loud_permission")!, () => false)).toBe(true);
+    const badge = ownerNeeds(getState().todos, undefined, Date.parse(T2) + 1000);
+    for (const id of ["todo_quiet_decide", "todo_quiet_review", "todo_quiet_delivery"]) expect(badge.has(id)).toBe(false);
+
+    const permission = (id: string, session: string, extra: Partial<Interaction> = {}): Interaction => ({
+      id, kind: "permission", machine_id: "m1", session_id: session, created_at: T2, tool_name: "Bash", ...extra,
+    });
+    const interactions = [
+      permission("ix_perm", "s_perm"),
+      permission("ix_esc", "s_esc", { delegate: { reason: "Owner approval required", recommend: "Allow" } }),
+      permission("ix_pub", "s_pub"),
+    ];
+    const entries = assistantEntries({
+      conversation: MAIN, main: MAIN, todos: getState().todos, sessions: [], interactions,
+      plans: {}, feed: [], now: Date.parse(T2) + 1000,
+    });
+    const waiting = directUserWaiting(entries.needsYou);
+    const waitingIds = waiting.filter((item) => item.kind === "task").map((item) => item.todo.id);
+    expect([...waitingIds].sort()).toEqual([
+      "todo_loud_permission",
+      "todo_quiet_decide",
+      "todo_quiet_delivery",
+      "todo_quiet_escalated",
+      "todo_quiet_review",
+    ]);
+    expect(directWaitingCount(waiting, [])).toBe(5);
+    const byTask = new Map(waiting.filter((item) => item.kind === "task").map((item) => [item.todo.id, item.asks.map((ask) => ask.id)]));
+    expect(byTask.get("todo_quiet_decide")).toEqual([]);
+    expect(byTask.get("todo_quiet_review")).toEqual([]);
+    expect(byTask.get("todo_quiet_delivery")).toEqual([]);
+    expect(byTask.get("todo_quiet_escalated")).toEqual(["ix_esc"]);
+    expect(byTask.get("todo_loud_permission")).toEqual(["ix_pub"]);
+    expect(waitingIds).not.toContain("todo_quiet_briefing");
+    expect(waitingIds).not.toContain("todo_quiet_dismissed");
+    expect(waitingIds).not.toContain("todo_quiet_later");
+    expect(waitingIds).not.toContain("todo_quiet_permission");
+
+    const home = homeNeedsYouDecisions(getState().todos).map((t) => t.id);
+    for (const id of ["todo_quiet_decide", "todo_quiet_review", "todo_quiet_delivery"]) expect(home).toContain(id);
+    for (const id of ["todo_quiet_dismissed", "todo_quiet_later", "todo_quiet_permission", "todo_quiet_escalated", "todo_loud_permission"]) {
+      expect(home).not.toContain(id);
+    }
+  });
+
+  it("takes the waiting rows' cards from the list and reads no detail, push after push (#39368)", async () => {
+    const card = (detail: typeof decisionDetail | typeof verifyDetail, version: string, extra = {}) => {
+      const { notes: _long, ...task } = detail;
+      return { id: detail.id, manager: "team", version, task: { ...task, notes_preview: "Pick one plan", ...extra } };
+    };
+    const stamped = [decisionSummary, verifySummary, workingSummary].map((row) => ({ ...row, manager: "team" }));
+    let cards = [card(decisionDetail, "v1"), card(verifyDetail, "v1")];
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      const u = new URL(url, "http://hub");
+      asked.push(u.pathname + u.search);
+      if (u.pathname === "/api/v1/tasks" && u.searchParams.get("filter") === "active") {
+        return json({ tasks: stamped, ...(u.searchParams.get("cards") === "waiting" ? { cards } : {}) });
+      }
+      return json({ tasks: [], todos: [] });
+    }));
+    const row = (id: string) => getState().todos.find((t) => t.id === id);
+
+    await refreshTodos();
+    expect(row(decisionSummary.id)).toMatchObject({ manager: "team", origin: DIR_A, card_version: "v1", notes_preview: "Pick one plan", ask: { outcome: "decide" } });
+    expect(row(verifySummary.id)).toMatchObject({ origin: MAIN, supervision: { state: "user_check" } });
+    expect(row(workingSummary.id)?.card_version).toBeUndefined();
+    expect(homeNeedsYouDecisions(getState().todos).map((t) => t.id)).toContain(decisionSummary.id);
+
+    // another device puts the decision off: neither updated_at nor the summary moves, only the card
+    cards = [card(decisionDetail, "v2", { decision_later: { round_at: T2, later_until: "2026-12-23T08:00:00Z", receipt: "later_remote" } }), cards[1]];
+    await refreshTodos({ invalidateDetails: true });
+    expect(row(decisionSummary.id)).toMatchObject({ card_version: "v2", decision_later: { receipt: "later_remote" } });
+    expect(row(verifySummary.id)?.card_version).toBe("v1");
+    expect(asked.filter((path) => path.startsWith("/api/v1/tasks/"))).toEqual([]);
+  });
+
+  it("reads the detail of a waiting row whose manager sends no card", async () => {
+    const { fetchMock, detailCalls } = stubHubFetch();
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string) => {
+      const u = new URL(url, "http://hub");
+      if (u.pathname !== "/api/v1/tasks" || u.searchParams.get("filter") !== "active") return answer(url);
+      return json({ tasks: [decisionSummary, verifySummary], cards: [{ id: decisionSummary.id, manager: "assistant", version: "v1", task: decisionDetail }] });
+    });
+    await refreshTodos();
+    expect(detailCalls).toEqual([verifySummary.id]);
+    expect(getState().todos.map((t) => t.supervision?.state)).toEqual(["needs_user", "user_check"]);
   });
 });

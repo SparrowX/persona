@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/logicalhistorytest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
@@ -266,11 +267,24 @@ func TestConversationSwitchFreshSegmentRefusesPendingInteraction(t *testing.T) {
 		r.s.fleet.mu.Lock()
 		r.s.fleet.interactions = map[string]*pending{"ix_alias": {ix: proto.Interaction{ID: "ix_alias", SessionID: "busy-chat", MachineID: tc.card}}}
 		r.s.fleet.mu.Unlock()
-		ordinaryBlocked := r.s.conversationSwitchBlocked(tc.machine, "busy-chat", proto.Session{})
-		hostBlocked, _ := (convswitchHost{s: r.s}).ConversationSwitchBlocked(tc.machine, "busy-chat", proto.Session{}, false)
+		ordinaryBlocked := r.s.conversationExecutionView(tc.machine, "busy-chat", proto.Session{}, false).SwitchBlocked()
+		hostBlocked, _ := r.s.conversationSwitchBlocked(tc.machine, "busy-chat", proto.Session{}, false)
 		if ordinaryBlocked != tc.want || hostBlocked != tc.want {
 			t.Fatalf("blocked with card %q and machine %q: ordinary=%v host=%v, want %v", tc.card, tc.machine, ordinaryBlocked, hostBlocked, tc.want)
 		}
+	}
+}
+
+func TestHandoffSummaryDisablesThinking(t *testing.T) {
+	f := newFakeHub()
+	s := newTestService(t, f)
+	f.setHello(logicalhistorytest.SummaryModel(t, true))
+	call, err := handoffSummaryCall("en", "Continue the draft")
+	mustDo(t, err)
+	result, err := s.models().RunModelCall(t.Context(), "kb", "conversation handoff", "conversation handoff", call)
+	mustDo(t, err)
+	if result.Text != "Continue the draft" {
+		t.Fatalf("handoff summary = %q, stop reason = %q", result.Text, result.StopReason)
 	}
 }
 
@@ -279,12 +293,7 @@ func TestConversationSwitchSummarySourceAndFallbackReceipt(t *testing.T) {
 		const checkpointSummary = "Live agy CHECKPOINT summary"
 		r := newFreshAgyRig(t, checkpointSummary)
 		ctx := t.Context()
-		// Seed Postgres conversation_histories with SummaryKnown=true and empty summary (as recorded before agy checkpoint extraction).
-		mustDo(t, r.d.PutConversationPage(ctx, db.ConversationPage{MachineID: "server", SessionID: "agy-chat", History: "h1", Revision: 100, FromSeq: 0, ThroughSeq: 2, Tail: true, Items: []proto.Item{
-			{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "earlier question"}, {ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "earlier answer"},
-		},
-		}))
-		mustDo(t, r.d.PutConversationSummary(ctx, "server", "agy-chat", "h1", 100, ""))
+		logicalhistorytest.SeedHandoff(t, r.d, "")
 		started := freshSegmentSwitchToolCall(t, r.s, `{"conversation_ids":["agy-chat"],"launcher":"gem-agy","model":"test-model","fresh_segment":true}`)
 		conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"agy-chat": convswitch.Switched})
 		status := freshSegmentSwitchToolCall(t, r.s, `{"batch_id":"`+started.BatchID+`"}`)
@@ -384,5 +393,27 @@ func TestAutoFreshInputWinsAtActivation(t *testing.T) {
 	pending, err := r.d.ConversationInputPending(ctx, "server", sid)
 	if err != nil || !pending || c.Epoch != 1 || c.Switch != nil || state.Batches[0].Items[0].Outcome != convswitch.Refused {
 		t.Fatalf("expected input on original segment, pending=%v epoch=%d batch=%+v err=%v", pending, c.Epoch, state.Batches, err)
+	}
+}
+
+func TestReferenceCarry(t *testing.T) {
+	for _, source := range []proto.HandoffSummarySource{proto.HandoffSummaryPersisted, proto.HandoffSummaryRuntime, proto.HandoffSummaryNone} {
+		t.Run(string(source), func(t *testing.T) {
+			r := newFreshAgyRig(t, "")
+			ctx := t.Context()
+			r.f.setHello(logicalhistorytest.SummaryModel(t, false))
+			want, reply := logicalhistorytest.ReferenceSource(t, r.d, source)
+			r.f.answerNode(DeviceAssistantHandoff, reply)
+			c, err := r.d.LogicalConversation(ctx, "server", "agy-chat")
+			mustDo(t, err)
+			h, err := r.s.logicalSwitchHandoff(ctx, r.d, c, "server", assistantwire.SegmentCarryReference)
+			mustDo(t, err)
+			if h.Summary != want || h.SummarySource != source || h.SummaryFallback != "" ||
+				h.NativeSessionID != "previous" || h.TranscriptPath != "/previous.jsonl" ||
+				h.FromLauncher != "gem-agy" || h.FromModel != "test-model" ||
+				len(h.Recent) != 2 || h.Recent[0].Text != "question" || h.Recent[1].Text != "answer" {
+				t.Fatalf("unexpected reference handoff: %+v", h)
+			}
+		})
 	}
 }

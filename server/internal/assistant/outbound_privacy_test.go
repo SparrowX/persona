@@ -14,7 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -239,10 +238,6 @@ func TestOutboundPrivacyScreenAtMessageSend(t *testing.T) {
 	}
 }
 
-func TestOutboundPrivacyPrompt(t *testing.T) {
-	golden(t, "info_tag.outbound", prompts.RenderInfoTag(prompts.InfoTag{Outbound: true}))
-}
-
 func TestOutboundPrivacyUsesIndependentTimeoutBudget(t *testing.T) {
 	if outboundPrivacyTimeout != 30*time.Second {
 		t.Fatalf("outboundPrivacyTimeout = %s, want 30s for the synchronous send gate", outboundPrivacyTimeout)
@@ -403,9 +398,9 @@ func TestSameOwnerInternalAgentSendStillGatesIsolatedAndExternalBoundaries(t *te
 		worker := proto.Session{SessionID: "worker-jm", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true}
 		e.sessions("mac", worker)
 		e.f.setSessions("mac", worker)
-		e.s.justMeSent("server", "lead1")
-		e.s.justMeStarted("server", "lead1", true, false)
-		if !e.s.justMeNow("server", "lead1") {
+		e.s.meetingHooks().JustMeSent("server", "lead1")
+		e.s.meetingHooks().JustMeStarted("server", "lead1", true, false)
+		if !e.s.meetingHooks().JustMeNow("server", "lead1") {
 			t.Fatal("fixture did not activate Just me turn")
 		}
 		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {
@@ -442,9 +437,9 @@ func TestSameOwnerInternalAgentSendStillGatesIsolatedAndExternalBoundaries(t *te
 		needsRecordingModule(t) // Just me is the recording module's
 		e := newRouteEnv(t, nil, true)
 		worker := e.agents[0]
-		e.s.justMeSent("server", "lead1")
-		e.s.justMeStarted("server", "lead1", true, false)
-		if !e.s.justMeNow("server", "lead1") {
+		e.s.meetingHooks().JustMeSent("server", "lead1")
+		e.s.meetingHooks().JustMeStarted("server", "lead1", true, false)
+		if !e.s.meetingHooks().JustMeNow("server", "lead1") {
 			t.Fatal("fixture did not activate Just me turn")
 		}
 		if e.s.ownedAgentFollowUp(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {

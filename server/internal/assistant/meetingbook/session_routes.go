@@ -134,15 +134,50 @@ type recordingKBUpdateBookResponse struct {
 
 func (b *sessionRouteHost) registerRecordingKBDocRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/recording/kbdoc/commit", func(w http.ResponseWriter, r *http.Request) {
-		serveRecordingKBDoc(b, w, r, func(ctx context.Context, store recordingwire.KBDocStore, req kbdoc.Commit) (kbdoc.CommitReceipt, error) {
-			for i, asset := range req.Assets {
+		// The auxiliary changes ride beside the ordinary commit fields on the private transport only; the public
+		// kbdoc.Commit contract is unchanged. Only a Core adapter that understands the closed SpeakerTurns kind is
+		// offered this extended request.
+		var envelope struct {
+			kbdoc.Commit
+			Aux []kb.AuxChange `json:"aux,omitempty"`
+		}
+		if !decodeRecordingKBDocRequest(w, r, &envelope) {
+			return
+		}
+		if !requireMethod(w, r, http.MethodPost) {
+			return
+		}
+		store, err := b.recordingKBDocStore(r.Context())
+		if err != nil {
+			writeRecordingKBDocError(w, err)
+			return
+		}
+		var receipt kbdoc.CommitReceipt
+		if len(envelope.Aux) > 0 {
+			type auxCommitter interface {
+				CommitWithAux(context.Context, kbdoc.Commit, []kb.AuxChange) (kbdoc.CommitReceipt, error)
+			}
+			committer, ok := store.(auxCommitter)
+			if !ok {
+				writeRecordingKBDocError(w, &kbdoc.Error{Code: kbdoc.CodeUnavailable, Message: "auxiliary document commit is not supported by this knowledge base"})
+				return
+			}
+			receipt, err = committer.CommitWithAux(r.Context(), envelope.Commit, envelope.Aux)
+		} else {
+			for i, asset := range envelope.Assets {
 				if len(asset.Data) > kbdoc.MaxAssetBytes {
-					return kbdoc.CommitReceipt{}, &kbdoc.Error{Code: kbdoc.CodeInvalidParams,
-						Field: "assets[" + fmt.Sprintf("%d", i) + "].data", Message: "exceeds the 1 MiB asset limit"}
+					writeRecordingKBDocError(w, &kbdoc.Error{Code: kbdoc.CodeInvalidParams,
+						Field: "assets[" + fmt.Sprintf("%d", i) + "].data", Message: "exceeds the 1 MiB asset limit"})
+					return
 				}
 			}
-			return store.Commit(ctx, req)
-		})
+			receipt, err = store.Commit(r.Context(), envelope.Commit)
+		}
+		if err != nil {
+			writeRecordingKBDocError(w, err)
+			return
+		}
+		writeSessionResult(w, http.StatusOK, receipt)
 	})
 	mux.HandleFunc("/recording/kbdoc/update-book", func(w http.ResponseWriter, r *http.Request) {
 		serveRecordingKBDoc(b, w, r, func(ctx context.Context, store recordingwire.KBDocStore, req recordingKBUpdateBookRequest) (recordingKBUpdateBookResponse, error) {
@@ -197,6 +232,13 @@ type recordingKBDocErrorWire struct {
 }
 
 func writeRecordingKBDocError(w http.ResponseWriter, err error) {
+	// A tombstone is more specific than the kbdoc CodeNotFound carried by the
+	// same error. Classify it before the ordinary code switch so deletion never
+	// collapses into a creatable missing record.
+	if errors.Is(err, kb.ErrRecordingDeleted) {
+		writeDomainBridgeError(w, http.StatusGone, "recording_deleted", "recording was deleted")
+		return
+	}
 	code := kbdoc.ErrorCodeOf(err)
 	status := http.StatusServiceUnavailable
 	message := "knowledge base is unavailable"
@@ -292,12 +334,17 @@ type recordingDayAudioCore interface {
 	Now() time.Time
 }
 
-func recordingAuxExists(core recordingAuxCore, id recordingwire.ID) bool {
+// recordingAuxExists resolves the recording before an auxiliary-file operation.
+// A tombstone stays a deletion error; only a genuinely absent record becomes
+// the ordinary kbdoc not-found classification.
+func recordingAuxExists(core recordingAuxCore, id recordingwire.ID) error {
 	if core.Tombstoned(id) {
-		return false
+		return recordingwire.ErrRecordingDeleted
 	}
-	_, ok := core.Recording(id)
-	return ok
+	if _, ok := core.Recording(id); !ok {
+		return &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "recording was not found"}
+	}
+	return nil
 }
 
 func recordingFileSHA(data []byte) string {
@@ -352,13 +399,20 @@ func (b *sessionRouteHost) handleRecordingAuxRead(w http.ResponseWriter, r *http
 		writeRecordingKBDocError(w, &kbdoc.Error{Code: kbdoc.CodeUnavailable, Message: "current knowledge base does not support recording files"})
 		return
 	}
-	if !recordingAuxExists(core, id) {
-		writeRecordingKBDocError(w, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "recording was not found"})
+	if err := recordingAuxExists(core, id); err != nil {
+		writeRecordingKBDocError(w, err)
 		return
 	}
 	locks := core.Locks()
 	locks.FilesRead.Lock()
 	defer locks.FilesRead.Unlock()
+	// Delete publishes its tombstone before waiting for the files lock. Recheck
+	// after acquiring the read side so a delete that raced the first lookup is
+	// still reported as gone, never as a missing optional file.
+	if core.Tombstoned(id) {
+		writeRecordingKBDocError(w, recordingwire.ErrRecordingDeleted)
+		return
+	}
 	f, err := os.Open(core.Path(id, file))
 	if errors.Is(err, os.ErrNotExist) {
 		writeSessionResult(w, http.StatusOK, recordingAuxReadResponse{})
@@ -408,8 +462,8 @@ func (b *sessionRouteHost) handleRecordingAuxWrite(w http.ResponseWriter, r *htt
 		writeRecordingKBDocError(w, &kbdoc.Error{Code: kbdoc.CodeUnavailable, Message: "knowledge base is read-only"})
 		return
 	}
-	if !recordingAuxExists(core, id) {
-		writeRecordingKBDocError(w, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "recording was not found"})
+	if err := recordingAuxExists(core, id); err != nil {
+		writeRecordingKBDocError(w, err)
 		return
 	}
 	locks := core.Locks()
@@ -418,7 +472,7 @@ func (b *sessionRouteHost) handleRecordingAuxWrite(w http.ResponseWriter, r *htt
 		locks.Files.Unlock()
 		switch {
 		case errors.Is(err, recordingwire.ErrRecordingDeleted):
-			writeRecordingKBDocError(w, &kbdoc.Error{Code: kbdoc.CodeNotFound, Field: "domain_id", Message: "recording was not found"})
+			writeRecordingKBDocError(w, err)
 		case errors.Is(err, recordingwire.ErrTranscriptExpired):
 			writeRecordingKBDocError(w, &kbdoc.Error{Code: kbdoc.CodeConflict, Field: "domain_id", Message: "recording transcript has expired"})
 		default:

@@ -5,7 +5,9 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -243,45 +245,6 @@ func TestPhoneNotifyDecisionGateAndPushCap(t *testing.T) {
 	}
 }
 
-// Verify cardGateClass across ringing classes (1-6 decisions, category 7 subscribed, P0) vs category-0 silent pushes.
-func TestCardGateClassCoversAllCategories(t *testing.T) {
-	for _, src := range []string{
-		cardSecretForm, cardAgentSecretForm, cardOutboundWrite, cardLeaderNeedsUser,
-		cardDecision, cardDecisionDirection, cardDecisionOwnerKnows, cardDecisionOutward, cardDecisionIrreversible,
-		cardAskEscalated, cardAskEscalatedDirection, cardAskEscalatedOwnerKnows, cardAskEscalatedOutward, cardAskEscalatedIrreversible,
-		cardPlanMoney, cardPlanOutward, cardPlanIrreversible,
-		cardHealthTellFailed, cardSettingsDirection, cardSettingsOwnerKnows, cardSettingsOutward,
-		cardSettingsMoney, cardSettingsIrreversible, cardSettingsInPerson,
-		cardOwnerDirection, cardOwnerKnows, cardOwnerMoney, cardOwnerIrreversible, cardOwnerInPerson, cardOwnerTurnQuestion,
-		cardAskUser,
-	} {
-		if got := cardGateClass(src, Notification{Kind: NotifyPush}); got != assistantwire.PushGateDecision {
-			t.Errorf("cardGateClass(%q) = %q, want %q", src, got, assistantwire.PushGateDecision)
-		}
-	}
-	for _, src := range []string{
-		cardTodoRemind, cardHealthWater, cardPageAlert, cardMinutesReady, cardWeeklyReview,
-		cardDayRecap, cardBriefFallback, cardAgentDone, cardAgentCardsToOwner,
-		cardNotifyScheduled, cardNotifyOwnerAsked, cardExternalReceipt, cardKBOutage, cardLarkUndelivered,
-	} {
-		if got := cardGateClass(src, Notification{Kind: NotifyPush}); got != assistantwire.PushGateSubscribed {
-			t.Errorf("cardGateClass(%q) = %q, want %q", src, got, assistantwire.PushGateSubscribed)
-		}
-	}
-	if got := cardGateClass(cardNotifyUser, Notification{Kind: NotifyPush, Level: assistantwire.LevelP0}); got != assistantwire.PushGateUrgent {
-		t.Errorf("cardGateClass(notify_user, P0) = %q, want %q", got, assistantwire.PushGateUrgent)
-	}
-	for _, src := range []string{
-		cardNotifyUser, cardMemoryMerge, cardCaptureSorted, cardKBHistory,
-		cardTaskFailed, cardRelayRefusal, cardScheduleFailed, cardScheduleSkipped,
-		cardScheduleStreak, cardScheduleLimitRetry, cardUntagged,
-	} {
-		if got := cardGateClass(src, Notification{Kind: NotifyPush, Level: assistantwire.LevelP1}); got != assistantwire.PushGateSilent {
-			t.Errorf("cardGateClass(%q, P1) = %q, want %q", src, got, assistantwire.PushGateSilent)
-		}
-	}
-}
-
 // Same-chat one-off follow-ups ring during their live scheduled round and stop ringing once endRound ends it;
 // tasks created from internal non-owner conversations (Inbox AI twin or BackgroundSupervisor) never qualify.
 func TestOwnerSubscribedScheduledTaskLiveRoundAndInternalExclusion(t *testing.T) {
@@ -505,16 +468,67 @@ func TestDecisionGateHeldAnswerLocalized(t *testing.T) {
 	}
 }
 
-// The gate Host reads a conversation's task from the origin book (notifygate_wire.go): an OriginTask ref on its own machine or with either machine unknown, and nothing for another machine or origin.
-func TestNotifyGateHostReadsTheTaskOrigin(t *testing.T) {
+// The gate reads a conversation's task from the origin book (push_quiet.go): an OriginTask ref on its own machine or with either machine unknown, and nothing for another machine or origin.
+func TestNotifyTaskOrigin(t *testing.T) {
 	s, ctx := newTestService(t, newFakeHub().withMachine()), t.Context()
 	s.originSet(ctx, "server", "o-run", OriginTask, "rt_x", "")
 	s.originSet(ctx, "", "o-any", OriginTask, "rt_y", "")
 	s.originSet(ctx, "server", "o-chat", OriginUser, "", "")
 	for _, tc := range []struct{ machine, session, ref string }{
 		{"server", "o-run", "rt_x"}, {"", "o-run", "rt_x"}, {"laptop", "o-run", ""}, {"laptop", "o-any", "rt_y"}, {"server", "o-chat", ""}, {"server", "o-none", ""}} {
-		if ref := (notifyGateHost{s, s}).TaskOrigin(tc.machine, tc.session); ref != tc.ref {
+		if ref := s.notifyTaskOrigin(tc.machine, tc.session); ref != tc.ref {
 			t.Errorf("TaskOrigin(%q, %q) = %q, want %q", tc.machine, tc.session, ref, tc.ref)
 		}
+	}
+}
+
+// pushingHub runs during while a push is on its way to the hub, then fails it with err when set.
+type pushingHub struct {
+	*fakeHub
+	during func()
+	err    error
+}
+
+func (h *pushingHub) NotifyRequest(ctx context.Context, p NotifyRequest) (NotifyResult, error) {
+	if h.during(); h.err != nil {
+		return NotifyResult{}, h.err
+	}
+	return h.fakeHub.NotifyRequest(ctx, p)
+}
+
+// One owner request rings once across both tools, also while the first is still on its way; a push that failed, or that
+// the hub held or dropped, gives it back.
+func TestOwnerQuoteIsHeldWhileANoticeIsOnItsWay(t *testing.T) {
+	f := claudeMDHub(Device{ID: "server", Name: "server", Kind: "local", Home: "/home/me", Online: true, Reachable: true})
+	f.sessions["server"] = []proto.Session{{MachineID: "server", SessionID: "chat-1", Cwd: "/home/me/.persona/assistant", Assistant: true}}
+	f.sentItems = map[string][]proto.Item{"chat-1": {{Seq: 1, Role: "user", Kind: proto.KindText, Text: "tell me when staging is ready", TS: time.Now().UTC()}}}
+	f.answerApp(assistantwire.AppPhone, assistantwire.PhoneCall, func(json.RawMessage) (any, error) { return proto.TextResult("shown", false), nil })
+	hub := &pushingHub{fakeHub: f}
+	s := newServiceOnOpts(t, f, &phoneNotifyTestStore{}, Options{Hub: hub})
+	setSettings(t, s, func(v *Settings) { v.MachineID = "server" })
+	args := map[string]any{"title": "Staging", "body": "Ready", "owner_quote": "tell me when staging is ready"}
+	raw, _ := json.Marshal(args)
+	for _, step := range []struct {
+		name string
+		res  NotifyResult
+		err  error
+	}{{"held", NotifyResult{OK: true, Held: true, Reason: "attention_test"}, nil}, {"failed", NotifyResult{}, errors.New("hub said no")}, {"dropped as a repeat", NotifyResult{OK: true, Reason: pushgrade.ReasonNotifyCooldown}, nil}, {"sent", NotifyResult{OK: true}, nil}} {
+		asked := 0
+		hub.during = func() {
+			asked++
+			_ = s.mcpCall(context.Background(), "server", "chat-1", "phone_notify", raw, true)
+		}
+		f.mu.Lock()
+		f.notifyResult, hub.err = step.res, step.err
+		f.mu.Unlock()
+		_, _ = runToolOn(s, "server", "chat-1", "notify_user", args)
+		if calls := f.appParams(assistantwire.AppPhone, assistantwire.PhoneCall); asked != 1 || len(calls) != 0 {
+			t.Fatalf("%s: the push was tried %d times and phone_notify rang %d times meanwhile, want 1 and 0", step.name, asked, len(calls))
+		}
+	}
+	hub.during = func() { t.Error("the used request went out again") }
+	_ = s.mcpCall(context.Background(), "server", "chat-1", "phone_notify", raw, true)
+	if calls := f.appParams(assistantwire.AppPhone, assistantwire.PhoneCall); len(calls) != 0 {
+		t.Fatalf("phone_notify rang on a used request: %+v", calls)
 	}
 }

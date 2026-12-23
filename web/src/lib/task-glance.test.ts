@@ -107,6 +107,16 @@ describe("a side panel's row built from a Core task", () => {
   });
 });
 
+it("a Core task parked on another one's result names it on the side panel's wait, from its supervision", () => {
+  const handoff = { todo_id: "t2", title: "Error codes", check: "The contract" };
+  const parked = (over: object = {}) => coreDetailRow({ id: "t1", manager: "assistant", title: "Refund API", phase: "waiting", updated_at: iso(5), created_at: iso(600), notes: "", quiet: false, agents: [], done_at: null,
+    wait: { kind: "dependency", reason: "Held" }, supervision: supervision({ state: "parked", parked: { reason: "Held", waiting_on: "todo_handoff", handoff } }), ...over } as unknown as TaskDetailRow)!.wait;
+  expect(parked()).toMatchObject({ kind: "todo_handoff", handoff_todo_id: "t2", waiting_on: "Error codes", wake_condition: "The contract", reason: "Held" });
+  // a recorded prerequisite is what the task itself says it waits for; a review that is no longer parked says nothing
+  expect(parked({ wait: { kind: "dependency", blocked_by: [{ id: "t9", title: "Test data" }] } })).toMatchObject({ handoff_todo_id: "t9", waiting_on: "Test data" });
+  expect(parked({ supervision: supervision({ state: "working", parked: { reason: "Held", waiting_on: "todo_handoff", handoff } }) })?.handoff_todo_id).toBeUndefined();
+});
+
 describe("what the card leaves out rather than guess", () => {
   it("says a review is under way only when a report is under review, not whenever Persona works on it", () => {
     const own = panel({ agents: [agent], ...view("persona_working") }, { status: "waiting", ...live });
@@ -118,6 +128,19 @@ describe("what the card leaves out rather than guess", () => {
     ["C:\\Users\\me\\code\\app", "app"], ["\\\\share\\work\\app\\", "app"], ["/srv/order-service/", "order-service"], ["/srv/a\\b", "a\\b"],
   ])("names the folder of %s", (cwd, folder) => {
     expect(page({ phase: "working", agents: [{ ...agent, cwd }] }).who?.folder).toBe(folder);
+  });
+  it("names who will do it from the task itself, the same on both pages", () => {
+    const detail = { phase: "idle", idle: { reason: "not_started" }, planned_run: { machine_id: "m2", runtime: "claude", model: "claude-sonnet-4-5" } } as Partial<TaskDetailRow>;
+    const who = page(detail).who;
+    expect(who).toMatchObject({ runtime: "Claude Code", machine: "Office Linux", offline: true, planned: "will" });
+    expect(who?.model).toBeTruthy();
+    const row = coreDetailRow({ id: "t1", manager: "assistant", title: "Refund API", updated_at: iso(5), created_at: iso(600), notes: "", quiet: false, agents: [], done_at: null, ...detail } as TaskDetailRow)!;
+    expect(rowGlance(row, { now: NOW, machines, session: () => undefined, status: "not_started" }).who).toEqual(who);
+    // no model named: none written; the start failed: who was to do it; an Agent works on it: that Agent; an older manager: nobody
+    expect(page({ planned_run: { machine_id: "m1" as never, runtime: "codex" as never } }).who).toMatchObject({ runtime: "Codex", model: undefined });
+    expect(page({ ...detail, phase: "needs_you", needs: { kind: "retry" }, start_error: "refused" }).who?.planned).toBe("was");
+    expect(page({ ...detail, agents: [agent] }).who?.planned).toBeUndefined();
+    expect(page({ phase: "idle", idle: { reason: "not_started" }, plan_id: "p1" }).who).toBeUndefined();
   });
   it("names nobody to come on a closed task, though its plan did", () => {
     expect(panel({ done_at: iso(5) }, { planned }).who).toBeUndefined();

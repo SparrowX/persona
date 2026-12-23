@@ -509,6 +509,7 @@ kb.read              GET /api/v1/kb/moments/{id}
 -                    GET /api/v1/kb/selection/candidates
 -                    GET /api/v1/kb/selection/sources
 -                    GET /api/v1/kb/stats
+-                    GET /api/v1/kb/tags
 kb.read              GET /api/v1/kb/{kind}
 kb.read              GET /api/v1/kb/{kind}/{id}
 -                    GET /api/v1/lark/raw/documents/read
@@ -673,6 +674,7 @@ notify               GET /api/v1/push/stats/daily
 -                    GET /api/v1/read-settings
 -                    GET /api/v1/ready
 -                    GET /api/v1/recordings
+-                    GET /api/v1/recordings/{$}
 -                    GET /api/v1/recordings/{id}/artifacts
 -                    GET /api/v1/recordings/{id}/artifacts/{n}
 -                    GET /api/v1/recordings/{id}/audio

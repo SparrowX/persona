@@ -375,6 +375,7 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 	// under the same limits (auto off, manualIdle ceiling).
 	waitStarted := time.Now()
 	firstWait, signed, retryBusy := true, false, false
+	var idleRefusal error
 	for {
 		for {
 			if err := ctx.Err(); err != nil {
@@ -382,10 +383,16 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 				return
 			}
 			busy := u.h.updateBusy()
+			shown := busy
+			if idleRefusal != nil {
+				shown = updateprogram.MergeBusyItems(shown, u.h.idleRefusalBusy(idleRefusal, busy))
+			}
 			u.mu.Lock()
-			u.busy = busy
+			u.busy = shown
 			now, autoOn := u.now, u.autoLocked()
 			u.mu.Unlock()
+			// Only restart interruptions decide whether the wait can end. A planned-switch refusal remains on
+			// display while the next native check runs, without preventing that check.
 			if now || (len(busy) == 0 && !retryBusy) {
 				break
 			}
@@ -462,9 +469,19 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		}
 		// Don't replace files or close writer admission on display-only
 		// evidence. This first pass never reserves the nodes.
-		if !u.forceRequested() && u.h.verifyIdleRoster(false) != nil {
-			retryBusy = true
-			continue
+		if !u.forceRequested() {
+			if err := u.h.verifyIdleRoster(false); err != nil {
+				idleRefusal = err
+				retryBusy = true
+				continue
+			}
+		}
+		if idleRefusal != nil {
+			// The fleet is quiet again: drop the projected refusal before the switch proceeds.
+			idleRefusal = nil
+			u.mu.Lock()
+			u.busy = nil
+			u.mu.Unlock()
 		}
 		p := update.Pending{FromVersion: u.h.version, FromBuild: u.h.build.Number, ToVersion: m.Version, ToBuild: m.Build,
 			Target: target, Started: started, Online: u.onlineIDs(), Auto: auto, PID: os.Getpid(), Args: os.Args,
@@ -714,6 +731,37 @@ func (h *Hub) updateBusy() []busyItem {
 			h.slot != nil && !h.upd.nodesEnabled(), list, archived, unwaited, agentTitle)
 	}
 	return out
+}
+
+// idleRefusalBusy adapts the refusing machine's sessions to the pure refusal
+// projection in updateprogram.
+func (h *Hub) idleRefusalBusy(err error, shown []busyItem) []busyItem {
+	device, reason, ok := updateprogram.IdleRefusalParts(err)
+	if !ok {
+		return nil
+	}
+	lang := h.userLang()
+	var m *Machine
+	if device != "" {
+		m = h.machineByID(device)
+	}
+	name := device
+	var sessions []busyItem
+	if m != nil {
+		name = m.name()
+		if reason == "session_busy_or_unknown" {
+			cards := updateprogram.UnwaitedCards(h.pendingInteractions())
+			m.mu.Lock()
+			sessions = updateprogram.AppendSwitchBlockers(nil, device, name, m.sessions, cards, func(s proto.Session) string {
+				if title := agentTitle(s); title != "" {
+					return title
+				}
+				return su(lang, "broadcast_busy")
+			})
+			m.mu.Unlock()
+		}
+	}
+	return updateprogram.ProjectIdleRefusal(err, shown, sessions, name, lang)
 }
 
 // agentTitle is an agent's title for the update's busy list.

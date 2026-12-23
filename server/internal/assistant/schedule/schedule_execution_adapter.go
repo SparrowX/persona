@@ -26,11 +26,13 @@ type taskAttemptResult struct {
 }
 
 func (c *Component) finishFailure(result taskAttemptResult) (proto.Session, error) {
+	if result.prepareFactsOnFail {
+		factsCtx, cancelFacts := context.WithTimeout(db.Background(context.Background()), routineFactsTimeout)
+		c.prepareRoutineFacts(factsCtx, &result.task, result.run.At, nil)
+		cancelFacts()
+	}
 	ctx, cancel := context.WithTimeout(db.Background(context.Background()), 30*time.Second)
 	defer cancel()
-	if result.prepareFactsOnFail {
-		c.prepareRoutineFacts(ctx, &result.task, result.run.At, nil)
-	}
 	return c.failTaskRun(ctx, result.task, result.run, result.err, result.unknown)
 }
 
@@ -153,7 +155,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		}
 	}
 	legacyExecution := policy.legacyFallback && t.SessionID == "" && t.Space == "" && t.StartGrant == nil &&
-		t.ExecutionMachineID == "" && t.Cwd == "" && model.override == (assistantwire.ModelBinding{})
+		t.ExecutionMachineID == "" && t.Cwd == "" && model.override == (assistantwire.ModelBinding{}) && !model.hasDefaultOverride()
 	fresh := t.startsFresh()
 	if fresh {
 		// Override the destination only for this dispatch. Keeping the origin on the saved task
@@ -171,14 +173,20 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 			return taskAttemptResult{err: c.SkipRun(run, err), handled: true}
 		}
 	}
+	factsCtx, cancelFacts := context.WithTimeout(ctx, routineFactsTimeout)
 	var skipQuiet func() bool
 	if !hasRunIf {
-		skipQuiet = c.quietBriefingPreflight(ctx, t, run, loc)
+		skipQuiet = c.quietBriefingPreflight(factsCtx, t, run, loc)
 	}
 	if dispatch.briefingAt.IsZero() {
 		dispatch.briefingAt = time.Now()
 	}
-	if c.prepareRoutineFacts(ctx, &t, dispatch.briefingAt, skipQuiet) {
+	skipped := c.prepareRoutineFacts(factsCtx, &t, dispatch.briefingAt, skipQuiet)
+	if factsCtx.Err() != nil && ctx.Err() == nil {
+		c.host.Logf("task %s: routine facts exceeded budget (%s): %v", t.ID, routineFactsTimeout, factsCtx.Err())
+	}
+	cancelFacts()
+	if skipped {
 		return taskAttemptResult{handled: true}
 	}
 	if t.TodoID != "" && t.Repeat != RepeatOnce {
@@ -228,6 +236,11 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	// retry: it goes on in the round's conversation, which has its earlier work, and its plans ask.
 	clean := t.SessionID == "" && !retried && t.GrantEligible() && t.LiveGrant(t.RunGrantBasis) != nil
 	if fallback != nil && !workout.UsesOngoingChat() {
+		t.SessionID = ""
+	}
+	if fallback == nil && t.HealthWorkoutReport() && t.SessionID != "" && (t.Tier != "" || model.override != (assistantwire.ModelBinding{}) || model.hasDefaultOverride()) &&
+		!c.workoutSessionMatchesBinding(ctx, t.MachineID, t.SessionID, model.effective) {
+		run.ConversationReason = "execution_changed"
 		t.SessionID = ""
 	}
 	if t.SessionID != "" {
@@ -306,7 +319,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	}
 	machine := c.TaskMachine(ctx, t)
 	binding := model.effective
-	if t.SessionID == "" && t.Tier == "" && model.override == (assistantwire.ModelBinding{}) {
+	if t.SessionID == "" && t.Tier == "" && model.override == (assistantwire.ModelBinding{}) && !model.hasDefaultRouteOverride() {
 		// Recover only an inherited default at dispatch, never an explicit task model or a source conversation.
 		resolved, err := c.recoverUnlistedTaskDefault(ctx, machine, binding)
 		if err != nil {
@@ -318,7 +331,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		}
 		binding = resolved
 	}
-	if machine != "" && machine == c.host.SettingsMachineID(ctx) && t.SessionID == "" && t.Tier == "" && model.override == (assistantwire.ModelBinding{}) {
+	if machine != "" && machine == c.host.SettingsMachineID(ctx) && t.SessionID == "" && t.Tier == "" && model.override == (assistantwire.ModelBinding{}) && !model.hasDefaultRouteOverride() {
 		// Recover only an inherited launcher at dispatch, not when reading settings or continuing a source chat.
 		resolved, err := c.recoverTaskLauncher(ctx, machine, binding)
 		if err != nil {

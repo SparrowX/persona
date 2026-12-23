@@ -391,6 +391,13 @@ var goTypes = map[string]any{
 	"StorageBlobFinishResult":  wire.StorageBlobFinishResult{},
 	"StorageBlobReadParams":    storage.ReadBlob{},
 	"StorageBlobReadResult":    wire.StorageBlobReadResult{},
+
+	"RecordsGetParams":    wire.RecordsGetParams{},
+	"RecordsGetResult":    wire.RecordsGetResult{},
+	"RecordsScanParams":   wire.RecordsScanParams{},
+	"RecordsScanResult":   wire.RecordsScanResult{},
+	"RecordsCommitParams": wire.RecordsCommitParams{},
+	"RecordsCommitResult": wire.RecordsCommitResult{},
 }
 
 // The calls of the server the schemas must list: the connector methods connector/serve answers and calls (the bare
@@ -481,6 +488,7 @@ var codeIntelCalls = []string{ext.CodeIntelNamespace + ".status", ext.CodeIntelN
 	ext.CodeIntelNamespace + ".symbols"}
 
 var storageCalls = []string{"storage.request", "storage.get", "storage.list", "storage.transaction",
+	"storage.records.get", "storage.records.scan", "storage.records.commit",
 	"storage.queue.list", "storage.queue.enqueue", "storage.queue.claim", "storage.queue.renew", "storage.queue.ack", "storage.queue.forget", "storage.queue.retry",
 	"storage.blob.create", "storage.blob.write", "storage.blob.finish", "storage.blob.delete", "storage.blob.read"}
 
@@ -570,6 +578,25 @@ func TestPluginSchemasFollowTheGoTypes(t *testing.T) {
 			continue
 		}
 		s.compare(t, d, s.def(t, d), reflect.TypeOf(v), map[string]bool{})
+	}
+}
+
+func TestConnectorToolAccessIsClosedWireEnum(t *testing.T) {
+	s := loadSchemas(t)
+	tool := s.def(t, "ConnectorTool")["properties"].(map[string]any)
+	access := tool["access"].(map[string]any)
+	if access["$ref"] != "#/$defs/ConnectorToolAccess" {
+		t.Fatalf("ConnectorTool.access must reference its named definition, got %#v", access)
+	}
+	def := s.def(t, "ConnectorToolAccess")
+	if def["x-enum"] != "closed" {
+		t.Fatalf("ConnectorToolAccess must be closed, got %#v", def)
+	}
+	if wire.ConnectorToolAccessRead != "read" || wire.ConnectorToolAccessWrite != "write" {
+		t.Fatalf("generated access constants changed: %q, %q", wire.ConnectorToolAccessRead, wire.ConnectorToolAccessWrite)
+	}
+	if !wire.ConnectorToolAccessRead.Valid() || wire.ConnectorToolAccess("future_access").Valid() {
+		t.Fatal("generated access enum must accept read and reject an unknown value")
 	}
 }
 

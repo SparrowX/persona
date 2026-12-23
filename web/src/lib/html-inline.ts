@@ -1,8 +1,10 @@
 // Files a previewed HTML page uses from beside it (pictures, style sheets and their fonts / imports, scripts, icons),
 // read from the machine through the hub and put into the page itself (data: URLs, inline <style> / <script>): the
 // preview frame has no address to load them from and no network (docs/web/web.md "HTML preview", #1413). The page is parsed
-// with DOMParser, whose documents load nothing and run nothing.
-import { isRelativeRef, resolveRelative, rewriteCssUrls } from "./html-preview";
+// with DOMParser, whose documents load nothing and run nothing. With the page's scripts and network both on, only the
+// files its read scope allows are read (html-read-scope.ts); the rest stay as written.
+import { isRelativeRef, rewriteCssUrls } from "./html-preview";
+import { localRef, pageFolder, readsFile, type HtmlReadScope } from "./html-read-scope";
 
 export type ReadFile = (path: string, maxBytes: number) => Promise<Blob | null>;
 
@@ -13,7 +15,6 @@ const MIME: Record<string, string> = {
   woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf", mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg",
 };
 
-const dirOf = (p: string) => p.slice(0, p.lastIndexOf("/")) || "/";
 const escapeStyleText = (css: string) => css.replace(/<\/style/gi, "<\\/style");
 const IMPORT_RULE = /@import\s+(?:url\(\s*(?:(['"])([^'"]+)\1|([^'")\s]+))\s*\)|(['"])([^'"]+)\4)([^;]*);/gi;
 
@@ -82,8 +83,17 @@ async function dataURL(blob: Blob, path: string, signal?: AbortSignal): Promise<
   }
 }
 
-/** The page with what it uses from beside it inlined; how many files that took and how many could not be read. */
-export async function inlineSiblings(html: string, pagePath: string, read: ReadFile, signal?: AbortSignal): Promise<{ html: string; loaded: number; missing: number }> {
+/**
+ * The page with what it uses from beside it inlined; how many files that took and how many could not be read. `scope`:
+ * only the files it allows are read (scripts and network both on); without one, any file beside the page is read.
+ */
+export async function inlineSiblings(
+  html: string,
+  pagePath: string,
+  read: ReadFile,
+  signal?: AbortSignal,
+  scope?: HtmlReadScope,
+): Promise<{ html: string; loaded: number; missing: number }> {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const blobs = new Map<string, Promise<Blob | null>>();
   const placed = new Set<string>();
@@ -92,6 +102,7 @@ export async function inlineSiblings(html: string, pagePath: string, read: ReadF
   let missing = 0;
   const forPlacement = async (path: string, binary: boolean): Promise<Blob | null> => {
     signal?.throwIfAborted();
+    if (scope && !readsFile(scope, path)) { missing++; return null; }
     const limit = Math.min(INLINE_LIMITS.fileBytes, remaining);
     let pending = blobs.get(path);
     if (!pending) {
@@ -118,15 +129,16 @@ export async function inlineSiblings(html: string, pagePath: string, read: ReadF
   };
   const asText = async (path: string) => (await forPlacement(path, false))?.text() ?? null;
 
-  const rewriteOwnUrls = async (segment: string, baseDir: string): Promise<string> => {
+  const rewriteOwnUrls = async (segment: string, baseDir: string | null): Promise<string> => {
     return rewriteCssUrls(segment, (u) => {
       const clean = u.trim();
-      return isRelativeRef(clean) ? asData(resolveRelative(baseDir, clean)) : null;
+      const path = isRelativeRef(clean) ? localRef(baseDir, clean) : null;
+      return path ? asData(path) : null;
     });
   };
 
   /** A style sheet with its imports pulled in and its url()s inlined, relative to the folder it came from. */
-  const sheet = async (css: string, dir: string, depth = 0): Promise<string> => {
+  const sheet = async (css: string, dir: string | null, depth = 0): Promise<string> => {
     if (depth < 3) {
       const matches = [...css.matchAll(IMPORT_RULE)].filter((m) => isRelativeRef(m[2] ?? m[3] ?? m[5] ?? ""));
       if (matches.length) {
@@ -135,9 +147,9 @@ export async function inlineSiblings(html: string, pagePath: string, read: ReadF
         for (const m of matches) {
           const imp = (m[2] ?? m[3] ?? m[5] ?? "").trim();
           rebuilt += await rewriteOwnUrls(css.slice(cursor, m.index!), dir);
-          const path = resolveRelative(dir, imp);
-          const text = await asText(path);
-          rebuilt += text === null ? "" : wrapImportConditions(await sheet(text, dirOf(path), depth + 1), m[6] ?? "");
+          const path = localRef(dir, imp);
+          const text = path ? await asText(path) : null;
+          rebuilt += text === null ? "" : wrapImportConditions(await sheet(text, pageFolder(path!), depth + 1), m[6] ?? "");
           cursor = m.index! + m[0].length;
         }
         rebuilt += await rewriteOwnUrls(css.slice(cursor), dir);
@@ -147,11 +159,13 @@ export async function inlineSiblings(html: string, pagePath: string, read: ReadF
     return rewriteOwnUrls(css, dir);
   };
 
-  const dir = dirOf(pagePath);
+  // The page's folder on its computer (backslashes, drives and shares understood), or null: nothing is read.
+  const dir = pageFolder(pagePath);
   const inlineAttr = async (el: Element, name: string) => {
     const v = el.getAttribute(name);
-    if (!v || !isRelativeRef(v)) return;
-    const data = await asData(resolveRelative(dir, v));
+    const path = v && isRelativeRef(v) ? localRef(dir, v) : null;
+    if (!path) return;
+    const data = await asData(path);
     if (data) el.setAttribute(name, data);
   };
   const relTokens = (el: Element) => (el.getAttribute("rel") ?? "").toLowerCase().trim().split(/\s+/);
@@ -174,14 +188,14 @@ export async function inlineSiblings(html: string, pagePath: string, read: ReadF
     if (rels.includes("icon")) await inlineAttr(link, "href");
     if (!rels.includes("stylesheet")) continue;
     const href = link.getAttribute("href")!;
-    if (!isRelativeRef(href)) continue;
-    const path = resolveRelative(dir, href);
+    const path = isRelativeRef(href) ? localRef(dir, href) : null;
+    if (!path) continue;
     const text = await asText(path);
     if (text === null) continue;
     const style = doc.createElement("style");
     const media = link.getAttribute("media");
     if (media) style.setAttribute("media", media);
-    style.textContent = escapeStyleText(await sheet(text, dirOf(path)));
+    style.textContent = escapeStyleText(await sheet(text, pageFolder(path)));
     link.replaceWith(style);
   }
   for (const style of styles) style.textContent = escapeStyleText(await sheet(style.textContent ?? "", dir));
@@ -191,8 +205,9 @@ export async function inlineSiblings(html: string, pagePath: string, read: ReadF
   }
   for (const script of doc.querySelectorAll("script[src]")) {
     const src = script.getAttribute("src")!;
-    if (!isRelativeRef(src)) continue;
-    const text = await asText(resolveRelative(dir, src));
+    const path = isRelativeRef(src) ? localRef(dir, src) : null;
+    if (!path) continue;
+    const text = await asText(path);
     if (text === null) continue;
     script.removeAttribute("src");
     script.textContent = text.replace(/<\/script/gi, "<\\/script");

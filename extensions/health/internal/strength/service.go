@@ -135,6 +135,15 @@ func (s *Strength) UpdateExercise(ctx context.Context, id ExerciseID, input Exer
 	if err != nil {
 		return Exercise{}, err
 	}
+	exercises, err := s.store.ListExercises(ctx, false)
+	if err != nil {
+		return Exercise{}, err
+	}
+	for _, other := range exercises {
+		if other.ID != id && strings.EqualFold(strings.TrimSpace(other.Name), normalized.Name) {
+			return Exercise{}, ErrExerciseNameExists
+		}
+	}
 	return s.store.UpdateExercise(ctx, id, normalized, s.clock.Now())
 }
 
@@ -220,10 +229,23 @@ func (s *Strength) SaveDraft(ctx context.Context, id DraftID, expected int64, bo
 	if err != nil {
 		return Draft{}, err
 	}
-	if err := validateDraftBody(draft.Kind, body, exercises); err != nil {
+	if err := validateDraftBody(draft.Kind, body, exercises, s.clock.Now()); err != nil {
 		return Draft{}, err
 	}
 	return s.store.SaveDraft(ctx, id, expected, body, s.clock.Now())
+}
+
+// RemoveDraftSet deletes one draft row without requiring the remaining old
+// rows to reference active exercises. The store still checks the open status
+// and revision atomically.
+func (s *Strength) RemoveDraftSet(ctx context.Context, id DraftID, expected int64, index int) (Draft, error) {
+	if s.store == nil {
+		return Draft{}, ErrUnavailable
+	}
+	if !validRecordID(string(id), 128) || expected <= 0 || index < 0 {
+		return Draft{}, ErrInvalidDraft
+	}
+	return s.store.RemoveDraftSet(ctx, id, expected, index, s.clock.Now())
 }
 
 // Settle commits a draft terminally and then makes a best-effort attempt to
@@ -235,13 +257,17 @@ func (s *Strength) Settle(ctx context.Context, command SettlementCommand) (Settl
 	if s.store == nil {
 		return SettlementResult{}, ErrUnavailable
 	}
-	if !validRecordID(string(command.DraftID), 128) || !validCommandID(command.CommandID) ||
+	if !validRecordID(string(command.DraftID), 128) ||
+		(!validCommandID(command.CommandID) && command.LegacyClientMsgID == "") ||
 		!command.Action.Valid() || command.ExpectedRevision <= 0 || command.ExpectedCardVersion < 0 ||
 		(command.ExpectedCardVersion > 0 && !validRecordID(string(command.CardID), 128)) {
 		return SettlementResult{}, ErrInvalidCommand
 	}
 	if command.At.IsZero() {
 		command.At = s.clock.Now()
+	}
+	if command.Location == nil {
+		command.Location = s.location
 	}
 	existingReceipt, err := s.store.Receipt(ctx, command.CommandID)
 	if err != nil {
@@ -256,12 +282,13 @@ func (s *Strength) Settle(ctx context.Context, command SettlementCommand) (Settl
 			// Do not reveal whether a card exists in another conversation.
 			return SettlementResult{Outcome: SettlementNotFound}, nil
 		}
-		if draft.Status == DraftOpen && command.Action == SettleSave && existingReceipt == nil {
+		if draft.Status == DraftOpen && command.Action == SettleSave && existingReceipt == nil &&
+			!draft.IsLegacyOpenDraft() {
 			exercises, err := s.exerciseMap(ctx)
 			if err != nil {
 				return SettlementResult{}, err
 			}
-			if err := validateSettlementBody(draft.Kind, draft.Body, exercises); err != nil {
+			if err := validateSettlementBody(draft.Kind, draft.Body, exercises, s.clock.Now()); err != nil {
 				return SettlementResult{}, err
 			}
 		}

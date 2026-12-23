@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/node/usagezst/zsttest"
-
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
+	"github.com/nwverse/persona/server/internal/node/usagezst/zsttest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -102,12 +102,15 @@ func TestSessionInfoCheckStopped(t *testing.T) {
 				}
 			}
 			n.rememberSessionProbeList(nil, true)
-			check(false)
+			check(ext != "")
 			alias := proto.Session{SessionID: "live"}
 			alias.SetAliases([]string{remoteRaw})
 			n.rememberSessionProbeList([]proto.Session{alias}, false)
+			n.mu.Lock()
+			n.sessionProbeAt = time.Now().Add(-sessionProbeInventoryMaxAge - time.Second)
+			n.mu.Unlock()
 			check(false)
-			n.rememberSessionProbeList(nil, false)
+			codexapptest.CheckPartialStopVeto(alias, n.rememberSessionProbeList, check)
 			n.state.beginLoad()
 			check(false)
 			n.state.endLoad()

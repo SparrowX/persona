@@ -87,8 +87,8 @@ func TestManifestIsValidSkeleton(t *testing.T) {
 	if api.ID != extensionID || api.Prefix != "recordings" {
 		t.Errorf("api contribution = %+v, want id recording and prefix recordings", api)
 	}
-	if len(api.Routes) != 25 {
-		t.Errorf("api routes = %d, want 25", len(api.Routes))
+	if len(api.Routes) != 22 {
+		t.Errorf("api routes = %d, want 22", len(api.Routes))
 	}
 	if len(api.Events) != 1 || api.Events[0] != "meeting_live" {
 		t.Errorf("api events = %v, want [meeting_live]", api.Events)
@@ -101,8 +101,8 @@ func TestManifestIsValidSkeleton(t *testing.T) {
 			t.Errorf("contributes points = %v, want %s", mapsKeys(rawPoints), point)
 		}
 	}
-	if len(m.Permissions.Hub) != 1 || m.Permissions.Hub[0] != "kb.read" {
-		t.Errorf("permissions.hub = %v, want [kb.read] (existing frozen scope)", m.Permissions.Hub)
+	if len(m.Permissions.Hub) != 2 || m.Permissions.Hub[0] != "kb.read" || m.Permissions.Hub[1] != "models" {
+		t.Errorf("permissions.hub = %v, want [kb.read models] (exact scopes)", m.Permissions.Hub)
 	}
 }
 

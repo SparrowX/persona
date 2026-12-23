@@ -2,11 +2,11 @@
  * Protocol handshake constants, Hub compatibility evaluation, runtime admission helpers,
  * and Hub upgrade two-level decision / confirmation helpers (#21232, #30273).
  * Aligned with `server/internal/hub/client_admission.go`, `requestclient.go`,
- * `selfupdate_routes.go`, `schema/wire/hub-upgrade.schema.json`, and `docs/protocol/protocol.md`.
+ * `selfupdate.go`, `updateprogram/routes.go`, `schema/wire/hub-upgrade.schema.json`, and `docs/protocol/protocol.md`.
  * Zero ArkUI dependencies so Node host tests can import directly.
  */
 
-export const CLIENT_PROTOCOL: number = 2;
+export const CLIENT_PROTOCOL: number = 3;
 export const MIN_HUB_PROTOCOL: number = 1;
 
 export type HubCompatState = 'ok' | 'hubTooOld' | 'appTooOld';

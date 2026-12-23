@@ -67,7 +67,7 @@ func loadRecordingManifestContract(t *testing.T) recordingManifestContract {
 
 func TestRecordingManifestExactMigratableRoutes(t *testing.T) {
 	manifest := loadRecordingManifestContract(t)
-	if got, want := manifest.Permissions.Hub, []string{"kb.read"}; !slices.Equal(got, want) {
+	if got, want := manifest.Permissions.Hub, []string{"kb.read", "models"}; !slices.Equal(got, want) {
 		t.Fatalf("hub permissions = %v, want %v", got, want)
 	}
 	if manifest.Contributes.Tools != nil {
@@ -106,8 +106,8 @@ func TestRecordingManifestExactMigratableRoutes(t *testing.T) {
 	manifestRoutes := slices.Clone(api.Routes)
 	slices.Sort(coreRoutes)
 	slices.Sort(manifestRoutes)
-	if len(manifestRoutes) != 25 {
-		t.Fatalf("manifest route count = %d, want 25", len(manifestRoutes))
+	if len(manifestRoutes) != 22 {
+		t.Fatalf("manifest route count = %d, want 22", len(manifestRoutes))
 	}
 	if !slices.Equal(manifestRoutes, coreRoutes) {
 		t.Fatalf("route mismatch\nmanifest: %v\ncore:     %v", manifestRoutes, coreRoutes)

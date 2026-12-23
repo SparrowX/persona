@@ -8,8 +8,8 @@ follow-up or scheduled run, a task notice, another conversation's message...). E
 message counts for that round. Paths are transcript files or directories searched for *.jsonl; by default the
 assistant directory's projects under ~/.claude*/projects and $CLAUDE_CONFIG_DIR/projects, plus Codex rollouts under
 $CODEX_HOME (default ~/.codex) whose recorded working directory is ~/.persona/assistant. Pass paths explicitly for a
-different assistant directory. Codex's input is reported net of cache reads, like Persona's usage meter; cache creation
-is unknown rather than zero. If an aggregate includes unknown values, it and its shares are unknown.
+different assistant directory. Codex input excludes cache reads and reported writes, like Persona's usage meter.
+Missing write counts stay unknown. If an aggregate includes unknown values, it and its shares are unknown.
 
 It also sizes each supervision event's text and the part of it that is the general handling manual (#5665).
 
@@ -94,9 +94,13 @@ def first_record(path):
     return {}
 
 
+def codex_home():
+    return os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")
+
+
 def default_codex_files():
     """Select the assistant's rollouts by their recorded working directory, never all Codex sessions."""
-    home = os.path.expanduser(os.environ.get("CODEX_HOME", "~/.codex"))
+    home = codex_home()
     assistant = os.path.realpath(os.path.expanduser("~/.persona/assistant"))
     for directory in ("sessions", "archived_sessions"):
         for path in jsonl_files(os.path.join(home, directory), "rollout-*.jsonl"):
@@ -404,9 +408,12 @@ class Report:
                     target = self.kinds[kind]
                     target["model_calls"] += 1
                     self.conversations[conv]["model_calls"] += 1
-                    self.unknown[kind].add("cache_creation_input_tokens")
                     inp, cached, out = (token_count(last.get(key)) for key in ("input_tokens", "cached_input_tokens", "output_tokens"))
-                    values = {"input_tokens": max(0, inp - cached) if inp is not None and cached is not None else None,
+                    # Older rollouts only support subtracting reads. Keep their write count unknown in the report.
+                    written = token_count(last.get("cache_write_input_tokens", 0))
+                    fresh = None if None in (inp, cached, written) else max(0, inp - cached - written)
+                    values = {"input_tokens": fresh,
+                              "cache_creation_input_tokens": written if "cache_write_input_tokens" in last else None,
                               "cache_read_input_tokens": cached, "output_tokens": out}
                     for key, value in values.items():
                         if value is None:

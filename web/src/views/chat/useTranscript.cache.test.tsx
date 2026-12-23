@@ -8,7 +8,7 @@ import { chatLines } from "../../lib/turns";
 import { getState, markConversationDeleted, type listenSession, type ItemsEvent } from "../../lib/store";
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import type { Item, ItemsPage } from "../../lib/types";
-import { FEED_CACHE_SAVE_MS, resetStalePullsForTests, useTranscript, type Transcript } from "./useTranscript";
+import { FEED_CACHE_SAVE_MS, resetStalePullsForTests, useTranscript, type Transcript, type TranscriptTimelineRead } from "./useTranscript";
 
 interface Pending {
   path: string;
@@ -40,15 +40,15 @@ const item = (id: string, seq: number, text = id, role: Item["role"] = "assistan
 const saved = (patch: Partial<FeedCache> = {}): FeedCache => ({
   machineID: "m", sessionID: "main", items: [item("question", 10, "Question", "user"), item("answer", 11, "Cached answer")], hasMore: true, history: "v1", ...patch,
 });
-function Probe({ sid = "main", main = true, manager = "", isFollowing, readOnly, updatedAt, rev, clearFloorSeq, cachedAssistant, cacheMain, foldBackground, skipCacheSave }: {
+function Probe({ sid = "main", main = true, manager = "", isFollowing, readOnly, updatedAt, rev, clearFloorSeq, cachedAssistant, cacheMain, foldBackground, timeline, skipCacheSave }: {
   sid?: string; main?: boolean; manager?: string; isFollowing?: () => boolean; readOnly?: boolean;
   updatedAt?: string; rev?: number; clearFloorSeq?: number; cachedAssistant?: boolean; cacheMain?: boolean;
-  foldBackground?: boolean; skipCacheSave?: boolean;
+  foldBackground?: boolean; timeline?: TranscriptTimelineRead; skipCacheSave?: boolean;
 }) {
   const cache = cachedAssistant ? { scope, manager, main: false }
     : cacheMain !== undefined ? { scope, manager, main: cacheMain }
     : main ? { scope, manager } : undefined;
-  shown = useTranscript("m", sid, { cache, isFollowing, readOnly, updatedAt, rev, clearFloorSeq, foldBackground, skipCacheSave });
+  shown = useTranscript("m", sid, { cache, isFollowing, readOnly, updatedAt, rev, clearFloorSeq, foldBackground, timeline, skipCacheSave });
   renders.push({ loading: shown.loading, ids: shown.items.map((row) => row.id) });
   return <div>{shown.items.map((row) => row.text).join("|")}</div>;
 }
@@ -77,6 +77,7 @@ afterEach(() => {
   Object.assign(getState(), { assistant: null });
   resetManagerChoice();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -177,6 +178,52 @@ describe("main conversation first-screen cache", () => {
     push({ history: "v1", items: rows, from_seq: 1, to_seq: 2 });
     expect(shown.items).toHaveLength(141);
     expect(shown.items[0].id).toBe(protectedKind === "open fold" ? "expanded-detail" : "protected");
+  });
+
+  // A long conversation of turns; the subagent called in turn 10 ends as given, and turn 20 is the one it is kept from.
+  const withSubagent = (end: Item[]) => {
+    const rows = Array.from({ length: 200 }, (_, turn) => [item(`ask-${turn}`, turn * 10 + 1, `Question ${turn}`, "user"), item(`say-${turn}`, turn * 10 + 2)]).flat();
+    const use: Item = { ...item("call", 105), kind: "tool_use", tool_name: "Agent", tool_use_id: "call-1", text: undefined };
+    return [...rows, use, ...end].sort((a, b) => a.seq - b.seq);
+  };
+  const result = (patch: Partial<Item>): Item => ({ ...item("result", 106, "The branch is ready.", "user"), kind: "tool_result", tool_use_id: "call-1", ...patch });
+  const receipt = result({ text: "Async agent launched successfully.\nagentId: a1" });
+  const note = (status: string): Item => ({ ...item(`note-${status}`, 1500, "Subagent", "system"), kind: "notice", task: { kind: "agent", status, tool_use_id: "call-1", task_id: "a1" } as Item["task"] });
+
+  it.each<[string, Item[]]>([
+    ["with a result", [result({})]],
+    ["with an error", [result({ is_error: true, text: "Failed" })]],
+    ["in the background, with its report", [receipt, note("completed")]],
+    ["in the background, stopped", [receipt, note("stopped")]],
+  ])("cuts a chat whose subagent has finished %s, and pages it back (#39468)", async (_how, end) => {
+    render({ isFollowing: () => true });
+    const rows = withSubagent(end);
+    await answer({ history: "v1", items: rows, to_seq: 1999, has_more: false });
+    push({ history: "v1", items: [item("next", 2001, "Next", "user")], from_seq: 1999, to_seq: 2001 });
+    expect(shown.items.length).toBeLessThanOrEqual(128);
+    expect(shown.items[0].id).toMatch(/^ask-/);
+    expect(shown.hasMore).toBe(true);
+    const first = shown.items[0].seq;
+    act(() => { void shown.loadEarlier(); });
+    expect(calls[0].path).toContain(`before_seq=${first}`);
+    await answer({ history: "v1", items: rows.filter((row) => row.seq < first), has_more: false });
+    expect(ids()).toEqual([...rows.map((row) => row.id), "next"]);
+  });
+
+  it.each<[string, Item[], string]>([
+    ["a subagent without a result", [], "ask-10"],
+    ["a background subagent that has not reported", [receipt], "ask-10"],
+    ["a background subagent at work again", [receipt, note("completed"), { ...note("running"), seq: 1510 }], "ask-10"],
+    ["a subagent whose report is among the newest", [receipt, { ...note("completed"), seq: 1950 }], "ask-10"],
+    ["a queued message", [result({}), { ...item("queued", 305, "Later", "user"), queued: true }], "ask-30"],
+  ])("cuts what is older than the turn of %s, and nothing after it (#39468)", async (_what, end, from) => {
+    render({ isFollowing: () => true });
+    const rows = withSubagent(end);
+    await answer({ history: "v1", items: rows, to_seq: 1999, has_more: false });
+    push({ history: "v1", items: [item("next", 2001, "Next", "user")], from_seq: 1999, to_seq: 2001 });
+    expect(shown.items[0].id).toBe(from);
+    expect(shown.hasMore).toBe(true);
+    expect(ids()).toEqual([...rows.slice(rows.findIndex((row) => row.id === from)).map((row) => row.id), "next"]);
   });
 
   it("still trims when an expanded fold lies wholly inside the retained tail", async () => {
@@ -1699,6 +1746,156 @@ describe("Phase 2 fold_background=1, background fold lazy expansion, and continu
     // Folded cache was preserved intact because readOnly+skipCacheSave never evicts or overwrites it.
     expect(readMemoryPage(scope, "m", "bg-drawer")?.items[0]?.id).toBe("bg:10:15");
     expect(readFeedCache(scope)?.items[0]?.id).toBe("bg:10:15");
+  });
+
+  it("does not reuse a cached page from another timeline policy and tags the replacement with the new identity", async () => {
+    vi.useFakeTimers();
+    writeMemoryPage(scope, saved({
+      sessionID: "policy-session",
+      timelineKey: "old-policy",
+      items: [item("old-10", 10, "Old policy row", "user"), item("old-11", 11, "Old reply")],
+    }));
+
+    render({
+      sid: "policy-session", cacheMain: false, foldBackground: true,
+      timeline: { meta: true, foldClasses: "mode_change", cacheKey: "hub-a|owner-a|entry|policy-b" },
+    });
+    expect(renders[0]).toEqual({ loading: true, ids: [] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].path).toContain("timeline_meta=1");
+    expect(calls[0].path).toContain("fold_classes=mode_change");
+    expect(calls[0].path).not.toContain("fold_background=1");
+
+    await answer({
+      items: [item("new-10", 10, "New policy row", "user"), item("new-11", 11, "New reply")],
+      has_more: false, history: "v2", to_seq: 11,
+      timeline_entries: [{
+        id: "feed:new-10" as never, class_id: "mode_change", eligibility: "movable",
+        anchor: { source_kind: "feed", item_id: "new-10" as never },
+      }],
+    });
+    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100); });
+    const cached = readMemoryPage(scope, "m", "policy-session");
+    expect(cached?.items.map((row) => row.id)).toEqual(["new-10", "new-11"]);
+    expect(cached?.timelineKey).toContain("hub-a|owner-a|entry|policy-b");
+  });
+
+  it("rejects an untagged legacy cache page under an explicit timeline policy, including folded legacy pages", async () => {
+    writeMemoryPage(scope, saved({
+      sessionID: "untagged-policy",
+      items: [item("legacy-10", 10, "Legacy row", "user"), item("legacy-11", 11, "Legacy reply")],
+    }));
+
+    render({
+      sid: "untagged-policy", cacheMain: false, foldBackground: true,
+      timeline: { meta: true, foldClasses: "mode_change", cacheKey: "hub-a|owner-a|entry|policy-a" },
+    });
+    expect(renders[0]).toEqual({ loading: true, ids: [] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].path).toContain("fold_classes=mode_change");
+    expect(calls[0].path).not.toContain("after_seq=");
+
+    await answer({ items: [item("new-10", 10)], has_more: false, history: "v2", to_seq: 10 });
+    expect(ids()).toEqual(["new-10"]);
+  });
+
+  it("keeps accepting untagged pages in the legacy fold modes when their item shape fits", async () => {
+    writeMemoryPage(scope, saved({
+      sessionID: "legacy-mode", coveredSeq: 11,
+      items: [item("legacy-10", 10, "Legacy row", "user"), item("legacy-11", 11, "Legacy reply")],
+    }));
+    render({ sid: "legacy-mode", cacheMain: false, foldBackground: true });
+    expect(renders[0].ids).toEqual(["legacy-10", "legacy-11"]);
+    expect(calls[0].path).toContain("after_seq=11");
+  });
+
+  it("does not let a slow IndexedDB hydration from the previous policy replace the new policy frame or read", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("indexedDB", {});
+    type Hydration = { foldKey: unknown; resolve: (page: FeedCache | null) => void };
+    const hydrations: Hydration[] = [];
+    const runner = feedCacheRunner as Required<typeof feedCacheRunner>;
+    const originalRun = runner.run;
+    vi.spyOn(runner, "run").mockImplementation((op: number, ...args: unknown[]) => {
+      if (op === 5) {
+        let resolve!: (page: FeedCache | null) => void;
+        const promise = new Promise<FeedCache | null>((done) => { resolve = done; });
+        hydrations.push({ foldKey: args[4], resolve });
+        return promise;
+      }
+      return originalRun(op, ...args);
+    });
+
+    const policyA = { meta: true, foldClasses: "mode_change", cacheKey: "policy-a" };
+    const policyB = { meta: true, foldClasses: "patrol_followup", cacheKey: "policy-b" };
+    render({ sid: "race-session", cacheMain: false, foldBackground: true, timeline: policyA });
+    expect(hydrations).toHaveLength(1);
+    expect(hydrations[0].foldKey).toBe("policy-a");
+    // The first full read is waiting while hydration is pending (the read starts after hydration settles).
+    expect(calls).toHaveLength(0);
+
+    render({ sid: "race-session", cacheMain: false, foldBackground: true, timeline: policyB });
+    // A policy change reloads the active read directly; it does not mount a second IDB hydration.
+    expect(hydrations).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].path).toContain("fold_classes=patrol_followup");
+    const policyBRead = calls[0];
+    await answer({ items: [item("b-10", 10, "Policy B", "user")], has_more: false, history: "v2", to_seq: 10 });
+    expect(ids()).toEqual(["b-10"]);
+
+    await act(async () => {
+      hydrations[0].resolve(saved({
+        sessionID: "race-session", timelineKey: "policy-a",
+        items: [item("stale-a-10", 10, "Stale A", "user"), item("stale-a-11", 11, "Stale A reply")],
+      }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(ids()).toEqual(["b-10"]);
+    // The discarded hydration must not trigger its deferred readPage() on top of policy B's read.
+    expect(calls).toHaveLength(0);
+    expect(policyBRead.path).toContain("fold_classes=patrol_followup");
+  });
+
+  it("drops a stale deeper-history IDB page when the fold policy changes while it is pending", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("indexedDB", {});
+    let resolveHydration: (page: FeedCache | null) => void = () => {};
+    const runner = feedCacheRunner as Required<typeof feedCacheRunner>;
+    const originalRun = runner.run;
+    vi.spyOn(runner, "run").mockImplementation((op: number, ...args: unknown[]) => {
+      if (op === 5) {
+        expect(args[4]).toBe("policy-a");
+        return new Promise<FeedCache | null>((done) => { resolveHydration = done; });
+      }
+      return originalRun(op, ...args);
+    });
+
+    // A synchronous localStorage/newest page exists, so this mount takes the deeper-history hydration branch.
+    writeFeedCache(scope, saved({
+      sessionID: "deep-race", coveredSeq: 11, timelineKey: "policy-a",
+      items: [item("new-10", 10, "Current A", "user"), item("new-11", 11, "Current A reply")],
+    }));
+    const policyA = { meta: true, foldClasses: "mode_change", cacheKey: "policy-a" };
+    const policyB = { meta: true, foldClasses: "patrol_followup", cacheKey: "policy-b" };
+    render({ sid: "deep-race", cacheMain: true, foldBackground: true, timeline: policyA });
+    expect(calls[0].path).toContain("after_seq=11");
+
+    render({ sid: "deep-race", cacheMain: true, foldBackground: true, timeline: policyB });
+    const policyBIndex = calls.findIndex((call) => call.path.includes("fold_classes=patrol_followup"));
+    expect(policyBIndex).toBeGreaterThanOrEqual(0);
+    await answer({ items: [item("b-20", 20, "Current B", "user")], has_more: false, history: "v1", to_seq: 20 }, policyBIndex);
+    expect(ids()).toEqual(["b-20"]);
+
+    await act(async () => {
+      resolveHydration(saved({
+        sessionID: "deep-race", timelineKey: "policy-a",
+        items: [item("stale-1", 1, "Stale older", "user"), item("stale-2", 2, "Stale older reply")],
+      }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(ids()).toEqual(["b-20"]);
   });
 
   it("preserves inherited ownerAlertAttempt and protectedSpan in saved memory cache across reconciliation (B04)", async () => {
